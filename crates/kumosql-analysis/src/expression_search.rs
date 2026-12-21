@@ -276,22 +276,27 @@ fn masked_copy(e: &Expr) -> Expr {
     copy
 }
 
-/// Every node of an expression in pre-order with its node count.
-fn sized_nodes(e: &Expr) -> Vec<(&Expr, usize)> {
+/// Every node of an expression in pre-order with its node count and raw AST node count
+/// (`sqlutil::node_count`), computed in a single pass.
+fn sized_nodes(e: &Expr) -> Vec<(&Expr, usize, usize)> {
     let mut out = Vec::new();
-    fn walk<'e>(e: &'e Expr, out: &mut Vec<(&'e Expr, usize)>) -> usize {
+    fn walk<'e>(e: &'e Expr, out: &mut Vec<(&'e Expr, usize, usize)>) -> (usize, usize) {
         let index = out.len();
-        out.push((e, 0));
+        out.push((e, 0, 0));
         let mut size = match e {
             Expr::Identifier(_) => 2,
             Expr::CompoundIdentifier(parts) => 1 + parts.len(),
             _ => 1,
         };
+        let mut ast_nodes = 1;
         for child in sqlutil::children(e) {
-            size += walk(child, out);
+            let (cs, ca) = walk(child, out);
+            size += cs;
+            ast_nodes += ca;
         }
         out[index].1 = size;
-        size
+        out[index].2 = ast_nodes;
+        (size, ast_nodes)
     }
     walk(e, &mut out);
     out
@@ -807,14 +812,14 @@ fn root_rows(canon: &Expr, masked: &[String]) -> Vec<Value> {
     let shaped = masked_copy(canon);
     let shapes = sized_nodes(&shaped);
     let mut rows = Vec::new();
-    for ((node, size), (shape_node, _)) in nodes.iter().zip(shapes.iter()) {
+    for ((node, size, ast_nodes), (shape_node, _, _)) in nodes.iter().zip(shapes.iter()) {
         if *size < MIN_NODES || !is_indexed(node) || matches!(node, Expr::Nested(_)) {
             continue;
         }
         let raw = clause_sql(node);
         // The count is that of the printed text parsed again; text with a Dataform expression
         // in it does not parse, so no count is kept for it.
-        let count = (!raw.contains("__sqlx_token_")).then(|| sqlutil::node_count(node));
+        let count = (!raw.contains("__sqlx_token_")).then_some(*ast_nodes);
         let text = resolve_tokens(&raw, masked);
         let shape = resolve_tokens(&clause_sql(shape_node), masked);
         let ladder = if matches!(node, Expr::Case { .. }) {
@@ -833,6 +838,115 @@ fn root_rows(canon: &Expr, masked: &[String]) -> Vec<Value> {
             ladder.map(|l| l.to_json()).unwrap_or(Value::Null),
             count.map_or(Value::Null, |n| json!(n)),
         ]));
+    }
+    rows
+}
+
+/// Fast typed index builder for [`crate::untangle`]: builds only `exact` and `ladders`
+/// without round-tripping every expression and ladder through `serde_json::Value`.
+#[allow(clippy::type_complexity)]
+pub(crate) fn build_untangle_index(
+    pipeline: &Pipeline,
+) -> (BTreeMap<String, Vec<Occurrence>>, Vec<Occurrence>) {
+    let mut exact: BTreeMap<String, Vec<Occurrence>> = BTreeMap::new();
+    let mut ladders: Vec<Occurrence> = Vec::new();
+    let parsed = pipeline.parsed_queries();
+    let mut memo: HashMap<(Vec<String>, Vec<String>), HashMap<String, Vec<TypedRow>>> =
+        HashMap::new();
+    for (key, model) in &pipeline.models {
+        let Some(tree) = parsed.get(key) else {
+            continue;
+        };
+        let sites = select_sites(tree);
+        let mut sources: BTreeSet<String> = BTreeSet::new();
+        for site in &sites {
+            sources.extend(sources_of(site.select));
+        }
+        let sources_vec: Vec<String> = sources.iter().cloned().collect();
+        let model_memo = memo
+            .entry((sources_vec, model.masked_expressions.clone()))
+            .or_default();
+        for site in &sites {
+            let note = scope_note(site);
+            for (place, root) in roots(site.select) {
+                if nodes_of(root) < MIN_NODES && !is_func_like(root) {
+                    continue;
+                }
+                let root_sql = clause_sql(root);
+                let found = if let Some(cached) = model_memo.get(&root_sql) {
+                    cached
+                } else {
+                    let canon = canonical_root(root, &|name, _| sources.contains(name));
+                    let rows = root_rows_typed(&canon, &model.masked_expressions);
+                    model_memo.entry(root_sql).or_insert(rows)
+                };
+                if found.is_empty() {
+                    continue;
+                }
+                let full_place = format!("{place}{note}");
+                for row in found {
+                    let occurrence = Occurrence {
+                        model: key.clone(),
+                        place: full_place.clone(),
+                        exact: row.exact.clone(),
+                        shape: String::new(),
+                        text: row.text.clone(),
+                        ladder: row.ladder.clone(),
+                        nodes: row.nodes,
+                    };
+                    if occurrence.ladder.is_some() {
+                        ladders.push(occurrence.clone());
+                    }
+                    exact
+                        .entry(occurrence.exact.clone())
+                        .or_default()
+                        .push(occurrence);
+                }
+            }
+        }
+    }
+    (exact, ladders)
+}
+
+#[derive(Clone)]
+struct TypedRow {
+    exact: String,
+    text: Option<String>,
+    ladder: Option<Ladder>,
+    nodes: Option<usize>,
+}
+
+fn root_rows_typed(canon: &Expr, masked: &[String]) -> Vec<TypedRow> {
+    let nodes = sized_nodes(canon);
+    if nodes.len() < 2 && nodes_of(canon) < MIN_NODES {
+        return Vec::new();
+    }
+    let mut rows = Vec::new();
+    for (node, size, ast_nodes) in &nodes {
+        if *size < MIN_NODES || !is_indexed(node) || matches!(node, Expr::Nested(_)) {
+            continue;
+        }
+        let raw = clause_sql(node);
+        let has_token = raw.contains("__sqlx_token_");
+        let count = (!has_token).then_some(*ast_nodes);
+        let text = if has_token {
+            resolve_tokens(&raw, masked)
+        } else {
+            raw
+        };
+        let exact = digest16(&text);
+        let kept_text = (text.chars().count() <= MAX_TEXT).then_some(text);
+        let ladder = if matches!(node, Expr::Case { .. }) {
+            ladder_of(node, masked)
+        } else {
+            None
+        };
+        rows.push(TypedRow {
+            exact,
+            text: kept_text,
+            ladder,
+            nodes: count,
+        });
     }
     rows
 }

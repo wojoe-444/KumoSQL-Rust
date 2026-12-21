@@ -253,7 +253,14 @@ fn canonical_text(q: &Query) -> Option<String> {
 
 /// The outside CTE bodies a select reads, so the same text over two different CTEs is not one
 /// logic.
-fn scope_key(site: &SelectSite<'_>, unit_query: &Query) -> String {
+fn scope_key(
+    site: &SelectSite<'_>,
+    unit_query: &Query,
+    cte_plain_cache: &mut HashMap<usize, String>,
+) -> String {
+    if site.cte_bodies.is_empty() {
+        return String::new();
+    }
     let own: BTreeSet<String> = site
         .with
         .map(|w| w.ctes.iter().map(|c| c.name.value.to_lowercase()).collect())
@@ -266,7 +273,13 @@ fn scope_key(site: &SelectSite<'_>, unit_query: &Query) -> String {
             continue;
         }
         if let Some(body) = site.cte_bodies.get(&name) {
-            out.push_str(&format!("|{name}={}", plain(body)));
+            let text = cte_plain_cache
+                .entry(sqlutil::addr(*body))
+                .or_insert_with(|| plain(body));
+            out.push('|');
+            out.push_str(&name);
+            out.push('=');
+            out.push_str(text);
         }
     }
     out
@@ -412,13 +425,80 @@ fn collect_single_part_tables(q: &Query, out: &mut BTreeSet<String>) {
     visit_query(q, &mut scopes, out);
 }
 
-/// `(fingerprint, own text)` of a select site.
-pub(crate) fn fingerprint(site: &SelectSite<'_>) -> (String, String) {
+/// `(fingerprint, own text, scope key)` of a select site, reusing per-run caches.
+fn fingerprint_with_caches(
+    site: &SelectSite<'_>,
+    cte_plain_cache: &mut HashMap<usize, String>,
+    text_cache: &mut HashMap<String, (String, Option<String>)>,
+) -> (String, String, String) {
     let unit = Unit::of(site);
     let q = unit.query();
-    let text = plain(&q);
-    let canonical = canonical_text(&q).unwrap_or_else(|| text.clone()) + &scope_key(site, &q);
-    (digest16(&canonical), text)
+    let compact = kumosql_sql::printer::query_to_sql_compact(&q);
+    let scope = scope_key(site, &q, cte_plain_cache);
+    let (text, canon_opt) = if let Some(cached) = text_cache.get(&compact) {
+        (cached.0.as_str(), cached.1.as_deref())
+    } else {
+        let c = canonical_text(&q);
+        let mut owned_q = q;
+        kumosql_sql::ast::walk_query_exprs_mut(&mut owned_q, &mut |x| match x {
+            Expr::Identifier(i) if !i.quoted => i.value = i.value.to_lowercase(),
+            Expr::CompoundIdentifier(parts) => {
+                for p in parts.iter_mut().filter(|p| !p.quoted) {
+                    p.value = p.value.to_lowercase();
+                }
+            }
+            Expr::FieldAccess { field, .. } if !field.quoted => {
+                field.value = field.value.to_lowercase();
+            }
+            Expr::Function(f) => {
+                for part in &mut f.name.0 {
+                    if !part.quoted {
+                        part.value = part.value.to_ascii_uppercase();
+                    }
+                }
+            }
+            _ => {}
+        });
+        let t = kumosql_sql::printer::query_to_sql_compact(&owned_q);
+        let entry = text_cache.entry(compact).or_insert((t, c));
+        (entry.0.as_str(), entry.1.as_deref())
+    };
+    let canonical = if scope.is_empty() {
+        digest16(canon_opt.unwrap_or(text))
+    } else {
+        let base = canon_opt.unwrap_or(text);
+        let mut buf = String::with_capacity(base.len() + scope.len());
+        buf.push_str(base);
+        buf.push_str(&scope);
+        digest16(&buf)
+    };
+    (canonical, text.to_string(), scope)
+}
+
+/// `(fingerprint, own text)` of a select site.
+pub(crate) fn fingerprint(site: &SelectSite<'_>) -> (String, String) {
+    let mut cte_plain_cache = HashMap::new();
+    let mut text_cache = HashMap::new();
+    let (fp, text, _) = fingerprint_with_caches(site, &mut cte_plain_cache, &mut text_cache);
+    (fp, text)
+}
+
+pub(crate) fn query_fingerprint_cached(
+    q: &Query,
+    text_cache: &HashMap<String, (String, Option<String>)>,
+    local_fp_cache: &mut HashMap<String, String>,
+) -> String {
+    let compact = kumosql_sql::printer::query_to_sql_compact(q);
+    if let Some(fp) = local_fp_cache.get(&compact) {
+        return fp.clone();
+    }
+    let fp = if let Some((text, canon_opt)) = text_cache.get(&compact) {
+        digest16(canon_opt.as_deref().unwrap_or(text))
+    } else {
+        digest16(&canonical_text(q).unwrap_or_else(|| plain(q)))
+    };
+    local_fp_cache.insert(compact, fp.clone());
+    fp
 }
 
 pub(crate) fn query_fingerprint(q: &Query) -> String {
@@ -466,12 +546,13 @@ fn masked_suffix(text: &str, masked: &[String]) -> String {
         .join("|")
 }
 
-/// A select site of one model with its size, fingerprint and own text.
+/// A select site of one model with its size, fingerprint, own text and scope key.
 pub(crate) struct Fingerprinted<'a> {
     pub site: SelectSite<'a>,
     pub size: usize,
     pub fingerprint: String,
     pub sql: String,
+    pub scope_key: String,
 }
 
 /// The sites of one model at least `min_nodes` large, fingerprinted. A select whose fingerprint
@@ -479,17 +560,21 @@ pub(crate) struct Fingerprinted<'a> {
 /// wraps) is left out: the nested select holds the logic.
 pub(crate) fn fingerprinted_sites(query: &Query, min_nodes: usize) -> Vec<Fingerprinted<'_>> {
     let mut found: Vec<Fingerprinted<'_>> = Vec::new();
+    let mut cte_plain_cache = HashMap::new();
+    let mut text_cache = HashMap::new();
     for site in select_sites(query) {
         let size = site_nodes(&site);
         if size < min_nodes {
             continue;
         }
-        let (fingerprint, sql) = fingerprint(&site);
+        let (fingerprint, sql, scope_key) =
+            fingerprint_with_caches(&site, &mut cte_plain_cache, &mut text_cache);
         found.push(Fingerprinted {
             site,
             size,
             fingerprint,
             sql,
+            scope_key,
         });
     }
     remove_wrappers(&mut found);
@@ -518,9 +603,10 @@ fn remove_wrappers(found: &mut Vec<Fingerprinted<'_>>) {
 }
 
 /// Precomputed fingerprinted SELECT sites across a pipeline, reusable between exact and
-/// near-duplicate passes so `canonicalize_query` only runs once per SELECT site.
+/// near-duplicate passes so `canonicalize_query` only runs once per distinct SELECT shape.
 pub(crate) struct PrecomputedSites<'a> {
     by_model: Vec<(&'a String, Vec<Fingerprinted<'a>>)>,
+    text_cache: HashMap<String, (String, Option<String>)>,
 }
 
 pub(crate) fn precompute_sites<'a>(
@@ -529,28 +615,38 @@ pub(crate) fn precompute_sites<'a>(
 ) -> PrecomputedSites<'a> {
     let entries: Vec<(&'a String, &'a Query)> = parsed.iter().collect();
     let results = kumosql_core::parallel::par_map_balanced(&entries, 16, |(_, query)| {
+        let mut cte_plain_cache: HashMap<usize, String> = HashMap::new();
+        let mut local_text_cache: HashMap<String, (String, Option<String>)> = HashMap::new();
         let mut found = Vec::new();
         for site in select_sites(query) {
             let size = site_nodes(&site);
             if size < min_nodes {
                 continue;
             }
-            let (fingerprint, sql) = fingerprint(&site);
+            let (fingerprint, sql, scope_key) =
+                fingerprint_with_caches(&site, &mut cte_plain_cache, &mut local_text_cache);
             found.push(Fingerprinted {
                 site,
                 size,
                 fingerprint,
                 sql,
+                scope_key,
             });
         }
-        found
+        (found, local_text_cache)
     });
-    let by_model = entries
-        .into_iter()
-        .zip(results)
-        .map(|((key, _), found)| (key, found))
-        .collect();
-    PrecomputedSites { by_model }
+    let mut text_cache: HashMap<String, (String, Option<String>)> = HashMap::new();
+    let mut by_model = Vec::with_capacity(entries.len());
+    for ((key, _), (found, local_text_cache)) in entries.into_iter().zip(results) {
+        for (k, v) in local_text_cache {
+            text_cache.entry(k).or_insert(v);
+        }
+        by_model.push((key, found));
+    }
+    PrecomputedSites {
+        by_model,
+        text_cache,
+    }
 }
 
 fn filtered_unwrapped<'a>(
@@ -758,26 +854,41 @@ struct Variant {
 }
 
 struct ShingleInterner {
-    id_of: HashMap<(String, usize), u32>,
-    entries: Vec<(String, usize)>,
+    base_id: HashMap<String, u32>,
+    pair_id: HashMap<(u32, usize), u32>,
+    entries: Vec<(u32, usize)>,
+    labels: Vec<String>,
 }
 
 impl ShingleInterner {
     fn new() -> Self {
         ShingleInterner {
-            id_of: HashMap::new(),
+            base_id: HashMap::new(),
+            pair_id: HashMap::new(),
             entries: Vec::new(),
+            labels: Vec::new(),
         }
     }
 
-    fn intern(&mut self, label: String, occ: usize) -> u32 {
-        let key = (label, occ);
-        if let Some(&id) = self.id_of.get(&key) {
+    fn base(&mut self, label: &str) -> u32 {
+        if let Some(&id) = self.base_id.get(label) {
+            return id;
+        }
+        let id = self.labels.len() as u32;
+        let owned = label.to_string();
+        self.labels.push(owned.clone());
+        self.base_id.insert(owned, id);
+        id
+    }
+
+    fn intern_pair(&mut self, base: u32, occ: usize) -> u32 {
+        let key = (base, occ);
+        if let Some(&id) = self.pair_id.get(&key) {
             return id;
         }
         let id = self.entries.len() as u32;
-        self.entries.push(key.clone());
-        self.id_of.insert(key, id);
+        self.entries.push(key);
+        self.pair_id.insert(key, id);
         id
     }
 }
@@ -806,10 +917,15 @@ pub(crate) fn find_near_duplicates_with_sites(
     if variants.len() < 2 {
         return Vec::new();
     }
-    let candidates: BTreeSet<(usize, usize)> = if variants.len() <= options.exhaustive_limit {
-        (0..variants.len())
-            .flat_map(|i| (i + 1..variants.len()).map(move |j| (i, j)))
-            .collect()
+    let candidates: Vec<(usize, usize)> = if variants.len() <= options.exhaustive_limit {
+        let n = variants.len();
+        let mut pairs = Vec::with_capacity(n * n.saturating_sub(1) / 2);
+        for i in 0..n {
+            for j in i + 1..n {
+                pairs.push((i, j));
+            }
+        }
+        pairs
     } else {
         lsh_candidates(&variants, &interner, num_perm, bands, options.seed)
     };
@@ -903,19 +1019,20 @@ fn collect_variants_with_sites(
             }
         }
     }
-    // Canonicalize and shingle each UNIQUE fingerprint exactly once in parallel.
+    // Canonicalize and shingle each UNIQUE fingerprint exactly once in parallel, reusing
+    // `pre.text_cache` for nested subquery tokens and `f.scope_key` from fingerprinting.
     let built = kumosql_core::parallel::par_map_balanced(&metas, 16, |meta| {
         let f = meta.first;
         let unit = Unit::of(&f.site);
-        let layer = layer_of(&unit);
+        let mut local_fp_cache: HashMap<String, String> = HashMap::new();
+        let layer = layer_of(&unit, &pre.text_cache, &mut local_fp_cache);
         if unit_nodes(&layer) < min_nodes {
             return None;
         }
-        let canonical_layer = canonical_unit(&layer);
-        let raw_shingles = shingles(&canonical_layer);
+        let canonical_layer = canonical_unit_owned(layer);
+        let raw_shingles = raw_shingles_buf(&canonical_layer);
         let tables: BTreeSet<String> = layer_tables(&canonical_layer);
-        let q = unit.query();
-        let sources = (tables, scope_key(&f.site, &q));
+        let sources = (tables, f.scope_key.clone());
         Some((unit, canonical_layer, raw_shingles, sources))
     });
     // Intern shingles and insert into BTreeMap sequentially in exact order for
@@ -927,8 +1044,9 @@ fn collect_variants_with_sites(
         };
         let mut shingle_ids: Vec<u32> = Vec::new();
         for (k, n) in raw_shingles {
+            let base = interner.base(&k);
             for i in 0..n {
-                shingle_ids.push(interner.intern(k.clone(), i));
+                shingle_ids.push(interner.intern_pair(base, i));
             }
         }
         shingle_ids.sort_unstable();
@@ -963,32 +1081,47 @@ fn unit_nodes(unit: &Unit) -> usize {
     n
 }
 
-fn token(q: &Query) -> String {
-    format!("__query_{}__", &query_fingerprint(q)[..8])
+fn token_cached(
+    q: &Query,
+    text_cache: &HashMap<String, (String, Option<String>)>,
+    local_fp_cache: &mut HashMap<String, String>,
+) -> String {
+    format!(
+        "__query_{}__",
+        &query_fingerprint_cached(q, text_cache, local_fp_cache)[..8]
+    )
 }
 
 /// A copy of one query level, with each nested query replaced by a token naming its fingerprint.
-fn layer_of(unit: &Unit) -> Unit {
+fn layer_of(
+    unit: &Unit,
+    text_cache: &HashMap<String, (String, Option<String>)>,
+    local_fp_cache: &mut HashMap<String, String>,
+) -> Unit {
     let mut copy = unit.clone();
     copy.with = None;
     for t in &mut copy.select.from {
-        layer_factor(&mut t.relation);
+        layer_factor(&mut t.relation, text_cache, local_fp_cache);
         for j in &mut t.joins {
-            layer_factor(&mut j.relation);
+            layer_factor(&mut j.relation, text_cache, local_fp_cache);
         }
     }
     for e in copy.exprs_mut() {
-        layer_expr(e);
+        layer_expr(e, text_cache, local_fp_cache);
     }
     copy
 }
 
-fn layer_factor(f: &mut TableFactor) {
+fn layer_factor(
+    f: &mut TableFactor,
+    text_cache: &HashMap<String, (String, Option<String>)>,
+    local_fp_cache: &mut HashMap<String, String>,
+) {
     match f {
         TableFactor::Derived {
             subquery, alias, ..
         } => {
-            let name = token(subquery);
+            let name = token_cached(subquery, text_cache, local_fp_cache);
             *f = TableFactor::Table {
                 name: ObjectName::new([name.as_str()]),
                 alias: alias.clone(),
@@ -997,35 +1130,45 @@ fn layer_factor(f: &mut TableFactor) {
             };
         }
         TableFactor::NestedJoin { table, .. } => {
-            layer_factor(&mut table.relation);
+            layer_factor(&mut table.relation, text_cache, local_fp_cache);
             for j in &mut table.joins {
-                layer_factor(&mut j.relation);
+                layer_factor(&mut j.relation, text_cache, local_fp_cache);
                 if let JoinConstraint::On(e) = &mut j.constraint {
-                    layer_expr(e);
+                    layer_expr(e, text_cache, local_fp_cache);
                 }
             }
         }
         TableFactor::Pivot { table, .. }
         | TableFactor::Unpivot { table, .. }
         | TableFactor::MatchRecognize { table, .. }
-        | TableFactor::Align { table, .. } => layer_factor(table),
-        TableFactor::Unnest { array, .. } => layer_expr(array),
+        | TableFactor::Align { table, .. } => layer_factor(table, text_cache, local_fp_cache),
+        TableFactor::Unnest { array, .. } => layer_expr(array, text_cache, local_fp_cache),
         _ => {}
     }
 }
 
-fn layer_expr(e: &mut Expr) {
+fn layer_expr(
+    e: &mut Expr,
+    text_cache: &HashMap<String, (String, Option<String>)>,
+    local_fp_cache: &mut HashMap<String, String>,
+) {
     sqlutil::transform_top_down(e, &mut |x| match x {
         Expr::Subquery(q) => {
-            *x = Expr::ident(&token(q));
+            *x = Expr::ident(&token_cached(q, text_cache, local_fp_cache));
             true
         }
         Expr::Exists(q) => {
-            *x = Expr::function("EXISTS", vec![Expr::ident(&token(q))]);
+            *x = Expr::function(
+                "EXISTS",
+                vec![Expr::ident(&token_cached(q, text_cache, local_fp_cache))],
+            );
             true
         }
         Expr::ArraySubquery(q) => {
-            *x = Expr::function("ARRAY", vec![Expr::ident(&token(q))]);
+            *x = Expr::function(
+                "ARRAY",
+                vec![Expr::ident(&token_cached(q, text_cache, local_fp_cache))],
+            );
             true
         }
         Expr::InSubquery {
@@ -1034,10 +1177,14 @@ fn layer_expr(e: &mut Expr) {
             negated,
         } => {
             let mut inner = (**expr).clone();
-            layer_expr(&mut inner);
+            layer_expr(&mut inner, text_cache, local_fp_cache);
             *x = Expr::InList {
                 expr: Box::new(inner),
-                list: vec![Expr::ident(&token(subquery))],
+                list: vec![Expr::ident(&token_cached(
+                    subquery,
+                    text_cache,
+                    local_fp_cache,
+                ))],
                 negated: *negated,
             };
             true
@@ -1046,7 +1193,7 @@ fn layer_expr(e: &mut Expr) {
             patterns: LikePatterns::Subquery(q),
             ..
         } => {
-            let t = token(q);
+            let t = token_cached(q, text_cache, local_fp_cache);
             if let Expr::LikeQuantified { patterns, .. } = x {
                 *patterns = LikePatterns::List(vec![Expr::ident(&t)]);
             }
@@ -1083,10 +1230,9 @@ fn factor_name(f: &TableFactor) -> String {
 }
 
 /// Rename a unit's source aliases positionally to `names` (and the column qualifiers that use
-/// them), so copies written with different aliases read alike.
-pub(crate) fn rename_sources(unit: &Unit, names: &[String]) -> Unit {
-    let mut copy = unit.clone();
-    let current = source_names(&copy);
+/// them) in place, so copies written with different aliases read alike.
+fn rename_sources_in_place(unit: &mut Unit, names: &[String]) {
+    let current = source_names(unit);
     let mut map: HashMap<String, String> = HashMap::new();
     for (old, new) in current.iter().zip(names.iter()) {
         if !old.is_empty() && !new.is_empty() {
@@ -1094,7 +1240,7 @@ pub(crate) fn rename_sources(unit: &Unit, names: &[String]) -> Unit {
         }
     }
     if map.is_empty() {
-        return copy;
+        return;
     }
     let mut index = 0usize;
     let rename_factor = |f: &mut TableFactor, index: &mut usize| {
@@ -1123,13 +1269,13 @@ pub(crate) fn rename_sources(unit: &Unit, names: &[String]) -> Unit {
             }
         }
     };
-    for t in &mut copy.select.from {
+    for t in &mut unit.select.from {
         rename_factor(&mut t.relation, &mut index);
         for j in &mut t.joins {
             rename_factor(&mut j.relation, &mut index);
         }
     }
-    for e in copy.exprs_mut() {
+    for e in unit.exprs_mut() {
         sqlutil::transform_bottom_up(e, &mut |x| {
             if let Expr::CompoundIdentifier(parts) = x {
                 if parts.len() >= 2 {
@@ -1140,6 +1286,13 @@ pub(crate) fn rename_sources(unit: &Unit, names: &[String]) -> Unit {
             }
         });
     }
+}
+
+/// Rename a unit's source aliases positionally to `names` (and the column qualifiers that use
+/// them), so copies written with different aliases read alike.
+pub(crate) fn rename_sources(unit: &Unit, names: &[String]) -> Unit {
+    let mut copy = unit.clone();
+    rename_sources_in_place(&mut copy, names);
     copy
 }
 
@@ -1181,13 +1334,13 @@ fn canonicalize_expr_in_place(e: &mut Expr, vars: &Vars) {
 }
 
 /// The canonical form of a unit: sources renamed by position, expressions normalized.
-fn canonical_unit(unit: &Unit) -> Unit {
-    let names: Vec<String> = (0..source_names(unit).len())
+fn canonical_unit_owned(mut unit: Unit) -> Unit {
+    let names: Vec<String> = (0..source_names(&unit).len())
         .map(|i| format!("t{i}"))
         .collect();
-    let mut copy = rename_sources(unit, &names);
-    normalize_unit(&mut copy);
-    copy
+    rename_sources_in_place(&mut unit, &names);
+    normalize_unit(&mut unit);
+    unit
 }
 
 fn layer_tables(unit: &Unit) -> BTreeSet<String> {
@@ -1252,6 +1405,43 @@ fn node(label: impl Into<String>, children: Vec<LNode>) -> LNode {
 
 fn ident_node(name: &str) -> LNode {
     leaf(format!("id:{}", name.to_lowercase()))
+}
+
+fn expr_variant_label(e: &Expr) -> &'static str {
+    match e {
+        Expr::Identifier(_) => "Identifier",
+        Expr::CompoundIdentifier(_) => "CompoundIdentifier",
+        Expr::Literal(_) => "Literal",
+        Expr::Parameter(_) => "Parameter",
+        Expr::UnaryOp { .. } => "UnaryOp",
+        Expr::BinaryOp { .. } => "BinaryOp",
+        Expr::IsNull { .. } => "IsNull",
+        Expr::IsBool { .. } => "IsBool",
+        Expr::IsDistinctFrom { .. } => "IsDistinctFrom",
+        Expr::InList { .. } => "InList",
+        Expr::InSubquery { .. } => "InSubquery",
+        Expr::InUnnest { .. } => "InUnnest",
+        Expr::Between { .. } => "Between",
+        Expr::Like { .. } => "Like",
+        Expr::LikeQuantified { .. } => "LikeQuantified",
+        Expr::Case { .. } => "Case",
+        Expr::Cast { .. } => "Cast",
+        Expr::Extract { .. } => "Extract",
+        Expr::Struct { .. } => "Struct",
+        Expr::Tuple(_) => "Tuple",
+        Expr::Array { .. } => "Array",
+        Expr::ArraySubquery(_) => "ArraySubquery",
+        Expr::Subscript { .. } => "Subscript",
+        Expr::FieldAccess { .. } => "FieldAccess",
+        Expr::Function(_) => "Function",
+        Expr::Subquery(_) => "Subquery",
+        Expr::Exists(_) => "Exists",
+        Expr::ScalarWith { .. } => "ScalarWith",
+        Expr::Lambda { .. } => "Lambda",
+        Expr::NamedArg { .. } => "NamedArg",
+        Expr::Nested(_) => "Nested",
+        Expr::Default => "Default",
+    }
 }
 
 fn expr_tree(e: &Expr) -> LNode {
@@ -1325,17 +1515,13 @@ fn expr_tree(e: &Expr) -> LNode {
             )));
             node(if *safe { "SafeCast" } else { "Cast" }, children)
         }
-        other => {
-            let name = format!("{other:?}");
-            let label: String = name.chars().take_while(|c| c.is_alphanumeric()).collect();
-            node(
-                label,
-                sqlutil::children(other)
-                    .into_iter()
-                    .map(expr_tree)
-                    .collect(),
-            )
-        }
+        other => node(
+            expr_variant_label(other),
+            sqlutil::children(other)
+                .into_iter()
+                .map(expr_tree)
+                .collect(),
+        ),
     }
 }
 
@@ -1453,46 +1639,66 @@ fn unit_tree(unit: &Unit) -> LNode {
     node("Select", children)
 }
 
-/// Node labels and 2- and 3-node downward label paths, as a multiset.
-fn shingles(unit: &Unit) -> HashMap<String, usize> {
-    let mut out: HashMap<String, usize> = HashMap::new();
-    fn visit<'a>(n: &'a LNode, path: &mut Vec<&'a str>, out: &mut HashMap<String, usize>) {
+/// Node labels and 2- and 3-node downward label paths as a multiset, reusing a scratch buffer
+/// to avoid per-node heap allocations during parallel shingling.
+fn raw_shingles_buf(unit: &Unit) -> HashMap<String, usize> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut buf = String::new();
+    fn emit(key: &str, counts: &mut HashMap<String, usize>) {
+        if let Some(entry) = counts.get_mut(key) {
+            *entry += 1;
+        } else {
+            counts.insert(key.to_string(), 1);
+        }
+    }
+    fn visit<'a>(
+        n: &'a LNode,
+        path: &mut Vec<&'a str>,
+        buf: &mut String,
+        counts: &mut HashMap<String, usize>,
+    ) {
         let label = n.label.as_str();
-        *out.entry(n.label.clone()).or_default() += 1;
+        emit(label, counts);
         if let Some(v) = &n.value {
-            let mut key = String::with_capacity(4 + v.len());
-            key.push_str("val:");
-            key.push_str(v);
-            *out.entry(key).or_default() += 1;
+            buf.clear();
+            buf.push_str("val:");
+            buf.push_str(v);
+            emit(buf.as_str(), counts);
         }
         if let Some(&parent) = path.last() {
-            let mut key = String::with_capacity(parent.len() + 1 + label.len());
-            key.push_str(parent);
-            key.push('>');
-            key.push_str(label);
-            *out.entry(key).or_default() += 1;
+            buf.clear();
+            buf.push_str(parent);
+            buf.push('>');
+            buf.push_str(label);
+            emit(buf.as_str(), counts);
         }
         if path.len() >= 2 {
             let gp = path[path.len() - 2];
             let p = path[path.len() - 1];
-            let mut key = String::with_capacity(gp.len() + 1 + p.len() + 1 + label.len());
-            key.push_str(gp);
-            key.push('>');
-            key.push_str(p);
-            key.push('>');
-            key.push_str(label);
-            *out.entry(key).or_default() += 1;
+            buf.clear();
+            buf.push_str(gp);
+            buf.push('>');
+            buf.push_str(p);
+            buf.push('>');
+            buf.push_str(label);
+            emit(buf.as_str(), counts);
         }
         path.push(label);
         for c in &n.children {
-            visit(c, path, out);
+            visit(c, path, buf, counts);
         }
         path.pop();
     }
     let tree = unit_tree(unit);
     let mut str_path: Vec<&str> = Vec::new();
-    visit(&tree, &mut str_path, &mut out);
-    out
+    visit(&tree, &mut str_path, &mut buf, &mut counts);
+    counts
+}
+
+#[derive(Hash, PartialEq, Eq)]
+enum BandKey {
+    Four([u64; 4]),
+    Other(Vec<u64>),
 }
 
 fn jaccard(a: &[u32], b: &[u32]) -> f64 {
@@ -1534,7 +1740,7 @@ fn lsh_candidates(
     num_perm: usize,
     bands: usize,
     seed: u64,
-) -> BTreeSet<(usize, usize)> {
+) -> Vec<(usize, usize)> {
     let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
     let perms: Vec<(u128, u128)> = (0..num_perm)
         .map(|_| {
@@ -1545,7 +1751,7 @@ fn lsh_candidates(
         })
         .collect();
     let rows = num_perm / bands;
-    let mut buckets: HashMap<(usize, Vec<u64>), Vec<usize>> = HashMap::new();
+    let mut buckets: HashMap<(usize, BandKey), Vec<usize>> = HashMap::new();
     let mut permuted: Vec<Option<Vec<u64>>> = vec![None; interner.entries.len()];
     let mut num_buf = [0u8; 20];
     for (index, v) in variants.iter().enumerate() {
@@ -1553,11 +1759,12 @@ fn lsh_candidates(
         for &sid in &v.shingles {
             let slot = &mut permuted[sid as usize];
             let values = slot.get_or_insert_with(|| {
-                let (label, occ) = &interner.entries[sid as usize];
+                let (base, occ) = interner.entries[sid as usize];
+                let label = &interner.labels[base as usize];
                 let mut hasher = Sha256::new();
                 hasher.update(label.as_bytes());
                 hasher.update(b"#");
-                let mut n = *occ;
+                let mut n = occ;
                 let mut pos = num_buf.len();
                 if n == 0 {
                     pos -= 1;
@@ -1589,20 +1796,25 @@ fn lsh_candidates(
             signature = vec![0; num_perm];
         }
         for band in 0..bands {
-            buckets
-                .entry((band, signature[band * rows..(band + 1) * rows].to_vec()))
-                .or_default()
-                .push(index);
+            let slice = &signature[band * rows..(band + 1) * rows];
+            let key = if slice.len() == 4 {
+                BandKey::Four([slice[0], slice[1], slice[2], slice[3]])
+            } else {
+                BandKey::Other(slice.to_vec())
+            };
+            buckets.entry((band, key)).or_default().push(index);
         }
     }
-    let mut pairs = BTreeSet::new();
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
     for members in buckets.values() {
         for x in 0..members.len() {
             for y in x + 1..members.len() {
-                pairs.insert((members[x].min(members[y]), members[x].max(members[y])));
+                pairs.push((members[x].min(members[y]), members[x].max(members[y])));
             }
         }
     }
+    pairs.sort_unstable();
+    pairs.dedup();
     pairs
 }
 
@@ -2133,7 +2345,11 @@ fn describe_cluster(
     } else if !changed.is_empty() && changed.iter().all(|c| c == "columns" || c == "where") {
         let full: Vec<Clauses> = ordered
             .iter()
-            .map(|v| clauses(&rename_sources(&canonical_unit(&v.unit), &names)))
+            .map(|v| {
+                let mut u = canonical_unit_owned(v.unit.clone());
+                rename_sources_in_place(&mut u, &names);
+                clauses(&u)
+            })
             .collect();
         if let Some((sql, r)) = merge_columns_and_filters(&ordered, &full, &changed) {
             shared_sql = Some(sql);

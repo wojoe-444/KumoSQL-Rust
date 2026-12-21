@@ -42,7 +42,7 @@ use serde_json::Value;
 use crate::duplicates::{
     find_duplicates_with_sites, find_near_duplicates_with_sites, precompute_sites, NearOptions,
 };
-use crate::expression_search::{build_index, canonical_root};
+use crate::expression_search::{build_untangle_index, canonical_root};
 use crate::sqlutil::digest16;
 use crate::sqlutil::select_sites;
 use crate::untangle_drift::{drift_pair, DiamondDrift, DriftMemo};
@@ -1436,7 +1436,7 @@ struct DiamondAcc {
 fn model_node_filters(
     pipeline: &Pipeline,
     node: &str,
-    aliases_by_model: &BTreeMap<String, BTreeSet<String>>,
+    parsed_queries: &BTreeMap<String, Query>,
 ) -> Option<BTreeSet<String>> {
     let Some(model) = pipeline.models.get(node) else {
         return Some(BTreeSet::new());
@@ -1445,8 +1445,10 @@ fn model_node_filters(
         return Some(BTreeSet::new());
     }
     let filters = pipeline.model_filters(node)?;
-    let empty_aliases = BTreeSet::new();
-    let model_aliases = aliases_by_model.get(node).unwrap_or(&empty_aliases);
+    let model_aliases = parsed_queries
+        .get(node)
+        .map(query_source_aliases)
+        .unwrap_or_default();
     let mut out = BTreeSet::new();
     for f in filters.row_dropping() {
         if !matches!(
@@ -1860,13 +1862,13 @@ pub fn score_pipeline(
     }
     dup_breakdown.near_duplicates = round4(dup_breakdown.near_duplicates);
 
-    let expr_index = build_index(pipeline, None);
+    let (expr_exact, expr_ladders) = build_untangle_index(pipeline);
     let mut ladder_exact_hashes: BTreeSet<String> = BTreeSet::new();
     let mut ladders_by_sig: BTreeMap<String, (BTreeSet<String>, usize, Vec<(String, String)>)> =
         BTreeMap::new();
     // The text of the first occurrence of each ladder, with the node count recorded for it.
     let mut ladder_text: BTreeMap<String, (String, Option<usize>)> = BTreeMap::new();
-    for occ in &expr_index.ladders {
+    for occ in &expr_ladders {
         ladder_exact_hashes.insert(occ.exact.clone());
         if !scored_set.contains(&occ.model) {
             continue;
@@ -1913,7 +1915,7 @@ pub fn score_pipeline(
     dup_breakdown.repeated_case_ladders = round4(dup_breakdown.repeated_case_ladders);
 
     let mut expr_candidates: Vec<(UntangleFinding, String)> = Vec::new();
-    for (hash, occs) in &expr_index.exact {
+    for (hash, occs) in &expr_exact {
         if ladder_exact_hashes.contains(hash) {
             continue;
         }
@@ -2142,14 +2144,6 @@ pub fn score_pipeline(
     let read_graph = ReadGraph::build(pipeline);
     let dense_graph = DenseGraph::from_read_graph(&read_graph);
     let parsed_queries = pipeline.parsed_queries();
-    let pq_entries: Vec<(&String, &kumosql_sql::ast::Query)> = parsed_queries.iter().collect();
-    let pq_aliases =
-        kumosql_core::parallel::par_map_ordered(&pq_entries, 16, |(_, q)| query_source_aliases(q));
-    let aliases_by_model: BTreeMap<String, BTreeSet<String>> = pq_entries
-        .into_iter()
-        .zip(pq_aliases)
-        .map(|((k, _), a)| (k.clone(), a))
-        .collect();
     let num_nodes = dense_graph.names.len();
     let mut anc_cache: Vec<Option<Vec<u64>>> = vec![None; num_nodes];
     let mut desc_cache: Vec<Option<Vec<u64>>> = vec![None; num_nodes];
@@ -2255,7 +2249,7 @@ pub fn score_pipeline(
     }
     let needed_fids: Vec<usize> = needed_fids_set.into_iter().collect();
     let filter_results = kumosql_core::parallel::par_map_ordered(&needed_fids, 16, |&fid| {
-        model_node_filters(pipeline, &dense_graph.names[fid], &aliases_by_model)
+        model_node_filters(pipeline, &dense_graph.names[fid], parsed_queries)
     });
     for (fid, filters) in needed_fids.into_iter().zip(filter_results) {
         filter_cache[fid] = Some(filters);
@@ -2278,6 +2272,36 @@ pub fn score_pipeline(
         let desc = desc_cache[anc_id].as_ref().expect("cached");
         let a1 = anc_cache[u1_id].as_ref().expect("cached");
         let a2 = anc_cache[u2_id].as_ref().expect("cached");
+        let same_nodes = desc
+            .iter()
+            .zip(a1.iter().zip(a2.iter()))
+            .all(|(&d, (&x, &y))| (d & x) == (d & y));
+        if same_nodes {
+            // Ensure every node along the shared branch has readable filters so
+            // `acc.branch_pairs` matches the unoptimized path identically.
+            let readable = desc
+                .iter()
+                .zip(a1.iter())
+                .enumerate()
+                .all(|(wi, (&d, &x))| {
+                    let mut w = d & x;
+                    while w != 0 {
+                        let tz = w.trailing_zeros() as usize;
+                        let id = wi * 64 + tz;
+                        w &= w - 1;
+                        if filter_cache[id].as_ref().is_none_or(Option::is_none) {
+                            return false;
+                        }
+                    }
+                    true
+                });
+            if readable {
+                let ancestor = &dense_graph.names[anc_id];
+                let acc = diamonds.entry((key.clone(), ancestor.clone())).or_default();
+                acc.branch_pairs += 1;
+            }
+            continue;
+        }
         let collect = |anc: &[u64]| -> Option<BTreeSet<String>> {
             let mut out = BTreeSet::new();
             for (wi, (&d, &a)) in desc.iter().zip(anc.iter()).enumerate() {
