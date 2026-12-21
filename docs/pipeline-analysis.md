@@ -65,6 +65,12 @@ A JavaScript `declare({...})` may carry properties no Dataform action type knows
 
 Sources declared in a loop (`["orders", "customers"].forEach(name => declare({ schema: "raw", name }))`, or `for (const name of [...])`) over a literal array, a local constant or an `includes/` constant are read as declarations. A loop over anything computed leaves the reading incomplete, as before.
 
+### Expressions that stay masked
+
+In the loaded SQL a masked `${...}` is a placeholder (`__sqlx_token_N__`) whose number is a digest of the expression, so the same expression has the same placeholder in every model and two different expressions are never read as one table or value. An expression that uses a name the file's `js` block defines, or `self()`, differs between files that define it differently. `Pipeline::restore_masked` puts the expressions back into a report.
+
+`table-profile`, `transforms`, `untangle`, `duplicates`, `repeated-work`, `metric-definition`, `metrics consistency`, `metric-diff`, `metric-candidates`, `overlap` and `rollups` print the expression as written. They mark it unresolved with `row_scope.reason` or `unresolved` set to `masked_expression`, an `unknown` entry (`transforms`, `untangle`) or `unresolved_expressions` on a finding (`duplicates`, `repeated-work`).
+
 Use `Pipeline::report` for a structured project report and `Pipeline::trace_column` to follow a column upstream. Use `kumosql::pipeline::assess_change` to see which outputs a proposed schema change could affect.
 
 For a script that checks a staging table, copies it with `CREATE TABLE … COPY`, and drops the staging table, column lineage follows the copy when the source columns are known. Whole-script analysis records the validation query as a separate read. BigQuery evaluates the validation when the script runs.

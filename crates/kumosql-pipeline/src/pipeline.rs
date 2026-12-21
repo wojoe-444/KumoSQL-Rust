@@ -119,6 +119,11 @@ pub struct Pipeline {
     /// serialized: it holds the files' text.
     #[serde(skip)]
     pub replaced_definitions: Vec<Model>,
+    /// The expression behind each placeholder the loader put in the SQL, by placeholder (see
+    /// [`Pipeline::restore_masked`]). Unlike [`Model::masked_tokens`] it also covers operations
+    /// and the incremental branch.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub masked_names: BTreeMap<String, String>,
     /// Restricts column tracing to one model's neighborhood (see [`crate::targeted`]); `None`
     /// traces every model.
     #[serde(skip)]
@@ -168,6 +173,7 @@ impl Clone for Pipeline {
             reads_unlisted_files: self.reads_unlisted_files,
             generated_files: self.generated_files.clone(),
             replaced_definitions: self.replaced_definitions.clone(),
+            masked_names: self.masked_names.clone(),
             trace_scope: self.trace_scope.clone(),
             cache: self.cache.clone(),
             analysis: self.analysis.clone(),

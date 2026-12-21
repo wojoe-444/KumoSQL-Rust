@@ -73,7 +73,8 @@
         "fingerprint": { "type": "string" },
         "node_count": { "type": "integer", "minimum": 0 },
         "sql": { "type": "string" },
-        "occurrences": { "type": "array", "items": { "$ref": "#/$defs/occurrence" } }
+        "occurrences": { "type": "array", "items": { "$ref": "#/$defs/occurrence" } },
+        "unresolved_expressions": { "description": "Dataform expressions this entry names that could not be evaluated, as written.", "type": "array", "items": { "type": "string" } }
       }
     },
     "difference": {
@@ -121,7 +122,8 @@
         "min_similarity": { "type": "number" },
         "variants": { "type": "array", "items": { "$ref": "#/$defs/variant" } },
         "shared_sql": { "$ref": "#/$defs/nullable_string" },
-        "parameters": { "type": "array", "items": { "$ref": "#/$defs/parameter" } }
+        "parameters": { "type": "array", "items": { "$ref": "#/$defs/parameter" } },
+        "unresolved_expressions": { "description": "Dataform expressions this entry names that could not be evaluated, as written.", "type": "array", "items": { "type": "string" } }
       }
     }
   }

@@ -69,7 +69,7 @@ pub(crate) fn repeated_work_with_schema(
     };
     let opportunities = find_repeated_work(&pipeline, &options)
         .iter()
-        .map(RepeatedWork::to_json)
+        .map(|work| pipeline.restore_masked_finding(RepeatedWork::to_json(work)))
         .collect();
     Ok(Envelope::new(
         Command::RepeatedWork,

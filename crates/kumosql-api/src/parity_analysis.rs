@@ -485,6 +485,9 @@ pub(crate) fn table_profile_with_schema(
                 .into_iter()
                 .map(|(k, r)| (k, r.to_json()))
                 .collect();
+            let profiles: BTreeMap<String, Value> = pipeline.restore_masked(profiles);
+            let roles: BTreeMap<String, Value> = pipeline.restore_masked(roles);
+            let source_grains = pipeline.restore_masked(source_grains);
             Ok(Envelope::new(
                 Command::TableProfile,
                 TableProfileOutput {
@@ -565,11 +568,11 @@ pub(crate) fn duplicates_with_schema(
     let pipeline = load_project(project_dir, schema)?;
     let exact = duplicate_selects(&pipeline, min_nodes)
         .into_iter()
-        .map(|g| g.to_json())
+        .map(|g| pipeline.restore_masked_finding(g.to_json()))
         .collect();
     let near = near_duplicate_selects(&pipeline, min_nodes, t)
         .into_iter()
-        .map(|c| c.to_json())
+        .map(|c| pipeline.restore_masked_finding(c.to_json()))
         .collect();
     Ok(Envelope::new(
         Command::Duplicates,
@@ -665,7 +668,7 @@ pub(crate) fn overlap_with_schema(
         },
     )
     .map_err(|_| bad_args("the target model is not in this project"))?;
-    let mut json = result.to_json();
+    let mut json = pipeline.restore_masked(result.to_json());
     let summary = json["summary"].as_str().unwrap_or_default().to_string();
     let target = json["target"].take();
     let matches = json["matches"].as_array().cloned().unwrap_or_default();
@@ -749,7 +752,7 @@ pub(crate) fn rollups_with_schema(
         },
     )
     .map_err(|_| bad_args("the target model is not in this project"))?;
-    let mut json = result.to_json();
+    let mut json = pipeline.restore_masked(result.to_json());
     let summary = json["summary"].as_str().unwrap_or_default().to_string();
     let target = json["target"].take();
     let rollups = json["rollups"].as_array().cloned().unwrap_or_default();
@@ -3658,7 +3661,7 @@ pub(crate) fn metric_definition_with_schema(
     Ok(Envelope::new(
         Command::MetricDefinition,
         MetricDefinitionOutput {
-            definitions,
+            definitions: pipeline.restore_masked(definitions),
             unread: read_gaps(&pipeline),
         },
     ))
@@ -3756,7 +3759,7 @@ pub(crate) fn metric_diff_with_schema(
     Ok(Envelope::new(
         Command::MetricDiff,
         MetricDiffOutput {
-            diff: diff_metrics_with(&a, &b, &MetricDiffOptions::default()),
+            diff: pipeline.restore_masked(diff_metrics_with(&a, &b, &MetricDiffOptions::default())),
             unread: read_gaps(&pipeline),
             resolution: pipeline.input_resolution(),
         },
@@ -4031,7 +4034,7 @@ pub(crate) fn metric_candidates_with_schema(
         Command::MetricCandidates,
         MetricCandidatesOutput {
             settings,
-            candidates,
+            candidates: pipeline.restore_masked(candidates),
             bi,
             unread: read_gaps(&pipeline),
             resolution: pipeline.input_resolution(),
@@ -4331,6 +4334,21 @@ fn prove_pair(
     }
 }
 
+/// Put masked Dataform expressions back into the report's texts.
+fn restore_consistency(pipeline: &Pipeline, report: &mut MetricConsistencyReport) {
+    for pair in report.clusters.iter_mut().flat_map(|c| &mut c.pairs) {
+        pair.diff = pipeline.restore_masked(pair.diff.clone());
+        if let Some(proof) = &mut pair.proof {
+            proof.detail = pipeline.restore_masked_text(&proof.detail).into_owned();
+        }
+    }
+    for divergence in &mut report.divergences {
+        divergence.explanation = pipeline
+            .restore_masked_text(&divergence.explanation)
+            .into_owned();
+    }
+}
+
 pub(crate) fn metric_consistency_with_schema(
     project_dir: &Path,
     params: &MetricConsistencyParams,
@@ -4384,7 +4402,8 @@ pub(crate) fn metric_consistency_with_schema(
         max_proofs,
     };
     options.validate().map_err(bad_args)?;
-    let report = kumosql_analysis::metrics::metric_consistency(&pipeline, &options);
+    let mut report = kumosql_analysis::metrics::metric_consistency(&pipeline, &options);
+    restore_consistency(&pipeline, &mut report);
     let gate = baseline.map(|keys| {
         let mut gate = evaluate_gate(&report, &keys);
         gate.enforced = enforced;
@@ -4560,7 +4579,7 @@ pub(crate) fn metric_acknowledge_with_schema(
     Ok(Envelope::new(
         Command::MetricAcknowledge,
         MetricAcknowledgeOutput {
-            recorded: record.entry,
+            recorded: pipeline.restore_masked(record.entry),
             replaced: record.replaced,
             file: record.file,
             unread: read_gaps(&pipeline),

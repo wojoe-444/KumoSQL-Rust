@@ -1223,6 +1223,8 @@ fn untangle_with_schema(
                 // The diff reads the full reports; only the listed findings are cut.
                 let delta = diff_untangle(&report, &head_report);
                 prepared.apply(&mut head_report);
+                let head_report = head_pipeline.restore_masked(head_report);
+                let delta = head_pipeline.restore_masked(pipeline.restore_masked(delta));
                 let head_unread = read_gaps(&head_pipeline);
                 let head_resolution = head_pipeline.input_resolution();
                 (
@@ -1236,6 +1238,7 @@ fn untangle_with_schema(
             None => (None, None, Vec::new(), None, None),
         };
     prepared.apply(&mut report);
+    let report = pipeline.restore_masked(report);
 
     Ok(Envelope::new(
         Command::Untangle,
