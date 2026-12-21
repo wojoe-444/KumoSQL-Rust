@@ -39,6 +39,7 @@ PROFILES = FIXTURES / "profiles.json"
 RUNS = FIXTURES / "serve" / "runs.malloy"
 WORKBOOK = FIXTURES / "to_sqlx" / "workbook.sql"
 LOCAL = FIXTURES / "local"
+OPENMETADATA = FIXTURES / "openmetadata"
 PROOFS = FIXTURES / "proofs"
 GROUPED = (PROOFS / "grouped.sql").read_text(encoding="utf-8").strip()
 REPRESENTATIVE = (PROOFS / "representative.sql").read_text(encoding="utf-8").strip()
@@ -584,6 +585,18 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         ["assets", "notebook", LOCAL],
     ),
     (
+        "catalog-import",
+        lambda: kumosql.catalog_import(OPENMETADATA),
+        ["catalog", "import", OPENMETADATA],
+    ),
+    (
+        "catalog-import-files",
+        lambda: kumosql.catalog_import(
+            [OPENMETADATA / "tables.json", OPENMETADATA / "metrics.yaml"]
+        ),
+        ["catalog", "import", OPENMETADATA / "tables.json", OPENMETADATA / "metrics.yaml"],
+    ),
+    (
         "change-report",
         lambda: kumosql.change_report(LOCAL / "base", LOCAL / "head", schema=SCHEMA),
         ["change-report", LOCAL / "base", LOCAL / "head", "--schema", SCHEMA],
@@ -1125,6 +1138,12 @@ def test_json_schema_equals_the_binary_output(kumosql_bin: Path, command: str) -
 # ---------------------------------------------------------------------------- errors
 
 ERROR_CASES: list[tuple[str, str, Call, list[Any]]] = [
+    (
+        "catalog-import-missing",
+        "not_found",
+        lambda: kumosql.catalog_import(OPENMETADATA / "missing.json"),
+        ["catalog", "import", OPENMETADATA / "missing.json"],
+    ),
     ("bad-contracts", "bad_input", lambda: kumosql.checks(SCHEMA), ["checks", SCHEMA]),
     (
         "prove-missing",
@@ -1549,6 +1568,7 @@ def test_json_schema_returns_dicts() -> None:
         "repeated-work",
         "replay",
         "cache-clear",
+        "catalog-import",
         "capabilities",
         "error",
     )

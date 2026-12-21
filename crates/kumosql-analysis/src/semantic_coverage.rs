@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 /// catalog or from JSON/tests without introducing a workspace cycle.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SemanticCatalogSnapshot {
-    /// Governed metric `source_ref` strings (e.g. `orders.revenue`).
+    /// Governed metric `source_ref` strings (e.g. `orders.revenue`). Empty strings (metrics that
+    /// carry only an expression) are ignored.
     #[serde(default)]
     pub metric_source_refs: BTreeSet<String>,
     /// Governed metric names.
@@ -196,6 +197,7 @@ pub fn compute_semantic_coverage(
         .map(|c| {
             c.metric_source_refs
                 .iter()
+                .filter(|r| !r.trim().is_empty())
                 .map(|r| r.to_ascii_lowercase())
                 .collect()
         })
@@ -296,7 +298,12 @@ pub fn compute_semantic_coverage(
     // Catalog cross-checks against known Malloy source_refs and project tables.
     let mut catalog_findings = Vec::new();
     if let Some(catalog) = input.catalog {
-        for sref in &catalog.metric_source_refs {
+        // A metric recorded with only an expression has no source_ref to cross-check.
+        for sref in catalog
+            .metric_source_refs
+            .iter()
+            .filter(|r| !r.trim().is_empty())
+        {
             let lower = sref.to_ascii_lowercase();
             if !malloy_measure_refs.contains(&lower) {
                 catalog_findings.push(CatalogCrossCheckFinding {

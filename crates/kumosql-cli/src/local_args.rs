@@ -66,6 +66,23 @@ pub enum Local {
     /// Discover or invoke a local, read-only MCP tool.
     #[command(subcommand)]
     Mcp(Mcp),
+    /// Semantic catalogs (kumosql/catalog/v1): import governance metadata from local files.
+    #[command(subcommand)]
+    Catalog(Catalog),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Catalog {
+    /// Import OpenMetadata entity documents (JSON or YAML files, or folders of them) into a
+    /// kumosql/catalog/v1 catalog. Reads only the paths given; nothing is fetched over the
+    /// network and nothing is written. The catalog is the `catalog` member of the report.
+    Import {
+        /// OpenMetadata entity files (.json, .yaml, .yml) or folders, read recursively.
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<PathBuf>,
+        #[command(flatten)]
+        output: OutputFlags,
+    },
 }
 
 #[derive(Debug, ValueEnum, Clone)]
@@ -108,7 +125,7 @@ impl Local {
     pub fn common_mut(&mut self) -> Option<&mut Common> {
         match self {
             Self::ChangeReport { common, .. } | Self::Mcp(Mcp::Call { common, .. }) => Some(common),
-            Self::Assets { .. } | Self::Mcp(Mcp::Tools { .. }) => None,
+            Self::Assets { .. } | Self::Mcp(Mcp::Tools { .. }) | Self::Catalog(_) => None,
         }
     }
 
@@ -149,6 +166,9 @@ impl Local {
                 common.pretty,
             ),
             Self::Mcp(Mcp::Tools { output }) => (Request::McpTools, output.pretty),
+            Self::Catalog(Catalog::Import { paths, output }) => {
+                (Request::CatalogImport { paths }, output.pretty)
+            }
             Self::Mcp(Mcp::Call {
                 project_dir,
                 tool,

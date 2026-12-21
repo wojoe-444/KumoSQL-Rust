@@ -354,6 +354,7 @@ define_commands! {
     RepeatedWork => ("repeated-work", false),
     Replay => ("replay", false),
     CacheClear => ("cache-clear", false),
+    CatalogImport => ("catalog-import", false),
     Capabilities => ("capabilities", false),
     Error => ("error", false),
 }
@@ -1517,6 +1518,10 @@ pub enum Request {
         kind: AssetKind,
         path: PathBuf,
     },
+    /// Import local OpenMetadata entity files or folders into a `kumosql/catalog/v1` catalog.
+    CatalogImport {
+        paths: Vec<PathBuf>,
+    },
     ChangeReport {
         /// A folder or a git revision.
         base: PathBuf,
@@ -2286,6 +2291,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Lineage { .. }
         | Request::QueryContainment { .. }
         | Request::Assets { .. }
+        | Request::CatalogImport { .. }
         | Request::BusinessChecks { .. }
         | Request::BusinessChecksJson { .. }
         | Request::CubePlan { .. }
@@ -2316,6 +2322,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Lineage { .. }
         | Request::QueryContainment { .. }
         | Request::Assets { .. }
+        | Request::CatalogImport { .. }
         | Request::BusinessChecks { .. }
         | Request::BusinessChecksJson { .. }
         | Request::CubePlan { .. }
@@ -2524,6 +2531,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             pretty,
         ),
         Request::Assets { kind, path } => Output::document(scan_assets(*kind, path), pretty),
+        Request::CatalogImport { paths } => Output::document(catalog_import(paths), pretty),
         Request::ChangeReport {
             base,
             head,

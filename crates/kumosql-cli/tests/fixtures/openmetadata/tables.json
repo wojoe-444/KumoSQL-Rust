@@ -1,0 +1,22 @@
+{
+  "id": "0d6c1f4e-0000-4000-8000-000000000001",
+  "name": "orders",
+  "fullyQualifiedName": "warehouse.shop.sales.orders",
+  "displayName": "Orders",
+  "description": "One row per storefront order.",
+  "version": 0.3,
+  "updatedAt": 1700000000000,
+  "updatedBy": "admin",
+  "tableType": "Regular",
+  "owners": [{"type": "team", "name": "analytics-team"}],
+  "domains": [{"type": "domain", "name": "commerce", "fullyQualifiedName": "commerce", "displayName": "Commerce"}],
+  "tags": [
+    {"tagFQN": "Tier.Tier1", "source": "Classification", "labelType": "Manual", "state": "Confirmed"},
+    {"tagFQN": "Business.NetRevenue", "source": "Glossary", "labelType": "Manual", "state": "Confirmed"}
+  ],
+  "certification": {"tagLabel": {"tagFQN": "Certification.Gold", "source": "Classification", "labelType": "Manual", "state": "Confirmed"}},
+  "columns": [
+    {"name": "order_id", "dataType": "STRING", "description": "Order identifier."},
+    {"name": "region", "dataType": "STRING", "description": "Sales region code."}
+  ]
+}

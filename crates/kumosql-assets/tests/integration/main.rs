@@ -1,10 +1,12 @@
 mod asset_index;
 mod bi_metrics;
 mod bi_workbook;
+mod catalog_enrichment;
 mod flexible_inputs;
 mod memory_documents;
 mod memory_rename;
 mod notebook_text;
+mod openmetadata_import;
 mod rename_asset;
 mod report_dependencies;
 mod semantic_catalog;
