@@ -21,21 +21,29 @@
 //! policy, and no unverified structural assumptions remain. Every generated fallback
 //! reconciliation query and assumption-check query is validated by
 //! [`kumosql_sql::validate_readonly_query`].
+//!
+//! The structural comparison reads through CTEs and subqueries in `FROM` when both queries then
+//! read one table. `ParityStatus::Broken` needs a demonstrated difference: a counterexample
+//! database, or a structural finding about queries the comparison reads completely. Before it is
+//! said, the two queries are proved directly; a suspected difference that neither shows is
+//! `ParityStatus::Unproven`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use kumosql_prover::admission::ProofOutcome;
 use kumosql_prover::wildcard::{declared_table_columns, expand_select_wildcards, WildcardError};
 use kumosql_prover::{
-    assess_assumptions, classify_text, prove_by_congruence, prove_equivalent, Assumption,
-    AssumptionCategory, AssumptionPolicy, CongruenceOptions, EquivalenceStatus, ErrorPreservation,
-    ProveOptions, ProverSchema, Resolution, ResolutionKind, UnknownReasonCode, VerdictReason,
+    assess_assumptions, canonicalize_query, classify_text, prove_by_congruence, prove_equivalent,
+    Assumption, AssumptionCategory, AssumptionPolicy, CanonOptions, CongruenceOptions,
+    EquivalenceStatus, ErrorPreservation, ProveOptions, ProverSchema, Resolution, ResolutionKind,
+    UnknownReasonCode, VerdictReason,
 };
 use kumosql_sql::ast::*;
 use kumosql_sql::printer::{data_type_to_sql, expr_to_sql, query_to_sql_compact};
 use serde::{Deserialize, Serialize};
 
 use crate::rollups::DECOMPOSABLE;
+use crate::sqlutil;
 
 const TARGET_ALIAS: &str = "__kumo_parity_target";
 const FACT_ALIAS: &str = "__kumo_parity_fact";
@@ -159,6 +167,9 @@ pub enum ParityStatus {
     /// [`crate::known_differences`]); the entry ids are in [`ParityReport::known_differences`].
     /// Never equivalent: nothing is admitted on its strength.
     KnownDifference,
+    /// A difference is suspected (see [`ParityReport::breaks`]) but none is demonstrated:
+    /// `reconciliation_sql` settles it.
+    Unproven,
     /// Parity could neither be proven nor refuted without guessing.
     Unknown,
 }
@@ -189,7 +200,11 @@ pub struct ParityReport {
     pub reconciliation_sql: Option<String>,
     pub assumption_sql: Vec<AssumptionCheck>,
     pub unknown: Vec<String>,
-    /// For `unknown`: a typed reason, where, and what would settle it.
+    /// For `broken`: a database on which the two sides return different rows, when the prover
+    /// found one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counterexample: Option<serde_json::Value>,
+    /// For `unknown` and `unproven`: a typed reason, where, and what would settle it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unknown_reason: Option<VerdictReason>,
     /// How the congruence mode fared (present only when it was requested).
@@ -417,6 +432,7 @@ impl ParityReport {
             assumption_sql: Vec::new(),
             unknown_reason: Some(synthesis_reason(&reason)),
             unknown: vec![reason],
+            counterexample: None,
             congruence: None,
             known_differences: None,
             left: None,
@@ -704,6 +720,30 @@ fn parity_details(texts: &[String], assessed: &[Assumption]) -> Vec<Assumption> 
 /// Check whether legacy query `request.legacy_sql` can be faithfully reconstructed from
 /// `request.target` using a BI-expressible derivation query `V(N)`.
 pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
+    let mut report = compare_parity(request);
+    // An undecided pair of queries still gets the query that would settle it.
+    let invalid = report
+        .unknown_reason
+        .as_ref()
+        .is_some_and(|r| r.code == UnknownReasonCode::InvalidRequest);
+    if report.status == ParityStatus::Unknown && !invalid && report.reconciliation_sql.is_none() {
+        if let ParityTarget::Single { sql, .. } = &request.target {
+            if parse_single_query(&request.legacy_sql).is_ok() && parse_single_query(sql).is_ok() {
+                report.reconciliation_sql = build_reconciliation_sql(
+                    trim_sql(&request.legacy_sql),
+                    trim_sql(sql),
+                    &[],
+                    &[],
+                    request.reconcile.as_ref(),
+                    &mut report.unknown,
+                );
+            }
+        }
+    }
+    report
+}
+
+fn compare_parity(request: &ParityRequest) -> ParityReport {
     // Wildcards are expanded to explicit column lists first, so everything below (the column
     // mask, the synthesis, the proof and the reconciliation SQL) sees named columns only.
     let (legacy_query, legacy_text) =
@@ -733,6 +773,18 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
         }
     }
 
+    // The structural analysis may read a flattened form of the queries; the proofs and the
+    // generated SQL use them as written.
+    let flat = flattened_pair(&legacy_query, parsed_single.as_ref().map(|(q, _)| q));
+    let (legacy_view, parsed_single) = match flat {
+        Some((legacy, target)) => (
+            legacy,
+            parsed_single.map(|(q, text)| (target.unwrap_or(q), text)),
+        ),
+        None => (legacy_query.clone(), parsed_single),
+    };
+    let target_shape = TargetShape::of(&request.target, parsed_single.as_ref().map(|(q, _)| q));
+
     let target_model =
         match build_target_model(&request.target, request.schema.as_ref(), parsed_single) {
             Ok(t) => t,
@@ -741,7 +793,7 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
             }
         };
 
-    let legacy_select = match outer_select(&legacy_query) {
+    let legacy_select = match outer_select(&legacy_view) {
         Some(s) => s,
         None => {
             return ParityReport::unknown_with(
@@ -754,7 +806,7 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
         }
     };
 
-    if legacy_select.qualify.is_some() || legacy_query.limit.is_some() {
+    if legacy_select.qualify.is_some() || legacy_view.limit.is_some() {
         return ParityReport::unknown_with(Unmodeled::unsupported(
             "legacy SQL: QUALIFY or LIMIT",
             "legacy SQL uses QUALIFY or LIMIT; parity synthesis requires an unclipped SELECT",
@@ -817,6 +869,18 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
         })
         .unwrap_or_default();
 
+    let comparison = Comparison {
+        projected_legacy_sql,
+        required: required_cols.iter().map(|c| c.name.clone()).collect(),
+        masked_columns,
+        ignored_columns,
+        mask_notes: mask_unknown.clone(),
+        legacy_group_keys,
+        legacy_cols: required_cols.clone(),
+        legacy_shape: Shape::of(&legacy_view),
+        target_shape,
+    };
+
     let same_grain = (legacy_has_agg == target_model.is_aggregated && !target_model.is_aggregated)
         || (legacy_has_agg
             && target_model.is_aggregated
@@ -855,14 +919,14 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
     // Synthesize GROUP BY expressions if legacy query aggregates.
     let mut group_by_exprs: Vec<String> = Vec::new();
     let needs_group_by = legacy_has_agg
-        && !legacy_group_keys.is_empty()
+        && !comparison.legacy_group_keys.is_empty()
         && (!target_model.is_aggregated
             || target_model.group_key_strs != legacy_group_key_strs
             || !same_grain);
 
     let mut synthesized_group_keys: BTreeMap<String, String> = BTreeMap::new();
-    if legacy_has_agg && !legacy_group_keys.is_empty() {
-        for gk in &legacy_group_keys {
+    if legacy_has_agg && !comparison.legacy_group_keys.is_empty() {
+        for gk in &comparison.legacy_group_keys {
             let key_str = expr_key(gk);
             match synthesize_expr(&mut ctx, gk, None, false, false) {
                 Some((expr_sql, _sources, _kinds)) => {
@@ -915,7 +979,7 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
             continue;
         }
 
-        let is_global_agg = legacy_has_agg && legacy_group_keys.is_empty();
+        let is_global_agg = legacy_has_agg && comparison.legacy_group_keys.is_empty();
         match synthesize_expr(
             &mut ctx,
             &col.norm_expr,
@@ -982,7 +1046,13 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
                     legacy_single_alias.as_deref(),
                     &legacy_aliases,
                 );
-                match synthesize_expr(&mut ctx, &norm_h, None, true, legacy_group_keys.is_empty()) {
+                match synthesize_expr(
+                    &mut ctx,
+                    &norm_h,
+                    None,
+                    true,
+                    comparison.legacy_group_keys.is_empty(),
+                ) {
                     Some((h_sql, _, _)) => format!(" HAVING {h_sql}"),
                     None => {
                         ctx.record_break(
@@ -1017,24 +1087,24 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
         (None, None)
     };
 
-    // If hard breaks were detected during synthesis, report Broken.
+    // Hard breaks detected during synthesis: broken, when a difference is demonstrated.
     if !ctx.breaks.is_empty() {
         let recon_sql = inlined_v.as_deref().and_then(|v| {
             build_reconciliation_sql(
-                &projected_legacy_sql,
+                &comparison.projected_legacy_sql,
                 v,
-                &masked_columns,
-                &legacy_group_keys,
+                &comparison.masked_columns,
+                &comparison.legacy_group_keys,
                 request.reconcile.as_ref(),
                 &mut ctx.unknown,
             )
         });
-        return ParityReport {
+        let report = ParityReport {
             status: ParityStatus::Broken,
             derivation_sql,
             derivations: ctx.derivations,
-            masked_columns,
-            ignored_columns,
+            masked_columns: comparison.masked_columns.clone(),
+            ignored_columns: comparison.ignored_columns.clone(),
             breaks: ctx.breaks,
             proof_status: None,
             proof_reason: None,
@@ -1047,11 +1117,13 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
             assumption_sql: ctx.assumption_sql,
             unknown_reason: None,
             unknown: ctx.unknown,
+            counterexample: None,
             congruence: None,
             known_differences: None,
             left: None,
             right: None,
         };
+        return demonstrate(request, &comparison, &target_model, report);
     }
 
     let Some(inlined_v_sql) = inlined_v else {
@@ -1059,8 +1131,8 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
             status: ParityStatus::Unknown,
             derivation_sql: None,
             derivations: ctx.derivations,
-            masked_columns,
-            ignored_columns,
+            masked_columns: comparison.masked_columns,
+            ignored_columns: comparison.ignored_columns,
             breaks: ctx.breaks,
             proof_status: None,
             proof_reason: None,
@@ -1077,6 +1149,7 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
             } else {
                 ctx.unknown
             },
+            counterexample: None,
             congruence: None,
             known_differences: None,
             left: None,
@@ -1084,6 +1157,19 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
         };
     };
 
+    let report = prove_candidate(request, &comparison, ctx, derivation_sql, inlined_v_sql);
+    demonstrate(request, &comparison, &target_model, report)
+}
+
+/// Prove the candidate `V(N)` against the projected legacy query and report the verdict.
+fn prove_candidate(
+    request: &ParityRequest,
+    comparison: &Comparison,
+    mut ctx: SynthCtx<'_>,
+    derivation_sql: Option<String>,
+    inlined_v_sql: String,
+) -> ParityReport {
+    let projected_legacy_sql = &comparison.projected_legacy_sql;
     // Run formal equivalence prover on V(N) vs projected L.
     let prove_options = ProveOptions {
         ignore_row_order: true,
@@ -1097,7 +1183,7 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
     let (eq_result, congruence) = if request.congruence {
         let c = prove_by_congruence(
             &inlined_v_sql,
-            &projected_legacy_sql,
+            projected_legacy_sql,
             &CongruenceOptions::new(prove_options.clone())
                 .with_shared_choice(request.shared_choice),
         );
@@ -1105,13 +1191,13 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
         (c.result, Some(report))
     } else {
         (
-            prove_equivalent(&inlined_v_sql, &projected_legacy_sql, &prove_options),
+            prove_equivalent(&inlined_v_sql, projected_legacy_sql, &prove_options),
             None,
         )
     };
     let report = assess_assumptions(
         &inlined_v_sql,
-        &projected_legacy_sql,
+        projected_legacy_sql,
         &eq_result,
         &prove_options,
     );
@@ -1162,7 +1248,7 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
     }
 
     let has_structural_assumptions = !ctx.used_onehot_assumptions.is_empty()
-        || !target_model.join_one_dims.is_empty()
+        || !ctx.target.join_one_dims.is_empty()
         || ctx
             .assumptions
             .iter()
@@ -1241,10 +1327,10 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
 
     let reconciliation_sql = if status != ParityStatus::Equivalent {
         build_reconciliation_sql(
-            &projected_legacy_sql,
+            projected_legacy_sql,
             &inlined_v_sql,
-            &masked_columns,
-            &legacy_group_keys,
+            &comparison.masked_columns,
+            &comparison.legacy_group_keys,
             request.reconcile.as_ref(),
             &mut ctx.unknown,
         )
@@ -1256,8 +1342,8 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
         status,
         derivation_sql,
         derivations: ctx.derivations,
-        masked_columns,
-        ignored_columns,
+        masked_columns: comparison.masked_columns.clone(),
+        ignored_columns: comparison.ignored_columns.clone(),
         breaks: ctx.breaks,
         proof_status,
         proof_reason,
@@ -1276,11 +1362,353 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
                     .then(|| VerdictReason::from_text(&eq_result.reason, "semantic parity"))
             }),
         unknown: ctx.unknown,
+        counterexample: eq_result
+            .counterexample
+            .as_ref()
+            .filter(|_| status == ParityStatus::Broken)
+            .and_then(|cx| serde_json::to_value(cx).ok()),
         congruence,
         known_differences: None,
         left: None,
         right: None,
     }
+}
+
+// ================================================================================ demonstration
+
+/// What the two sides are compared on, shared by the derived and the direct candidate.
+struct Comparison {
+    projected_legacy_sql: String,
+    /// The legacy output columns that must be read back, in order.
+    required: Vec<String>,
+    masked_columns: Vec<String>,
+    ignored_columns: Vec<String>,
+    /// Notes on `column_mask` names the legacy query does not output.
+    mask_notes: Vec<String>,
+    legacy_group_keys: Vec<Expr>,
+    legacy_cols: Vec<LegacyCol>,
+    legacy_shape: Shape,
+    target_shape: TargetShape,
+}
+
+/// How much of a query the structural analysis sees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Shape {
+    /// A CTE, a subquery, a window, a set operation or another source it does not read through.
+    Nested,
+    /// One SELECT over joined tables.
+    Joined,
+    /// One SELECT over at most one table: everything it does is visible.
+    Plain,
+}
+
+impl Shape {
+    fn of(query: &Query) -> Shape {
+        let SetExpr::Select(select) = &query.body else {
+            return Shape::Nested;
+        };
+        if query.with.is_some()
+            || !query.pipes.is_empty()
+            || query.limit.is_some()
+            || select.qualify.is_some()
+            || !select.window.is_empty()
+        {
+            return Shape::Nested;
+        }
+        let tables_only = select.from.iter().all(|item| {
+            std::iter::once(&item.relation)
+                .chain(item.joins.iter().map(|j| &j.relation))
+                .all(|f| matches!(f, TableFactor::Table { .. }))
+        });
+        let group_exprs = match &select.group_by {
+            Some(GroupBy::Items(items)) => items.as_slice(),
+            _ => &[],
+        };
+        let mut exprs = select
+            .projection
+            .iter()
+            .filter_map(|item| match item {
+                SelectItem::Expr { expr, .. } => Some(expr),
+                _ => None,
+            })
+            .chain(&select.where_clause)
+            .chain(&select.having)
+            .chain(group_exprs.iter().filter_map(|item| match item {
+                GroupByItem::Expr(e) => Some(e),
+                _ => None,
+            }));
+        // ROLLUP, CUBE and grouping sets are skipped by the structural analysis.
+        let plain_groups = group_exprs
+            .iter()
+            .all(|item| matches!(item, GroupByItem::Expr(_)));
+        if !tables_only
+            || !plain_groups
+            || exprs.any(|e| sqlutil::has_subquery(e) || sqlutil::has_window(e))
+        {
+            Shape::Nested
+        } else if select.from.len() > 1 || select.from.iter().any(|t| !t.joins.is_empty()) {
+            Shape::Joined
+        } else {
+            Shape::Plain
+        }
+    }
+}
+
+/// The least visible of the replacement's queries.
+struct TargetShape(Shape);
+
+impl TargetShape {
+    fn of(target: &ParityTarget, single: Option<&Query>) -> TargetShape {
+        let of_sql = |sql: &str| parse_single_query(sql).map_or(Shape::Nested, |q| Shape::of(&q));
+        TargetShape(match target {
+            ParityTarget::Single { .. } => single.map_or(Shape::Nested, Shape::of),
+            ParityTarget::Star {
+                fact_sql,
+                dimensions,
+                ..
+            } => dimensions
+                .iter()
+                .map(|d| of_sql(&d.sql))
+                .fold(of_sql(fact_sql), Shape::min),
+        })
+    }
+}
+
+/// The queries as the structural analysis reads them when either has a CTE or a subquery: the
+/// prover's canonical form, which folds those into one SELECT. `None` keeps them as written, which
+/// is also the answer unless every side then reads one table and keeps its output names.
+fn flattened_pair(legacy: &Query, target: Option<&Query>) -> Option<(Query, Option<Query>)> {
+    // An outer QUALIFY or LIMIT is left for the analysis to decline.
+    let clipped =
+        |q: &Query| q.limit.is_some() || outer_select(q).is_some_and(|s| s.qualify.is_some());
+    let folds = |q: &Query| {
+        q.with.is_some()
+            || outer_select(q).is_some_and(|s| {
+                s.from.iter().any(|item| {
+                    std::iter::once(&item.relation)
+                        .chain(item.joins.iter().map(|j| &j.relation))
+                        .any(|f| matches!(f, TableFactor::Derived { .. }))
+                })
+            })
+    };
+    let sides = || std::iter::once(legacy).chain(target);
+    if sides().any(clipped) || !sides().any(folds) {
+        return None;
+    }
+    let names = |q: &Query| {
+        q.output_names()
+            .map(|n| n.iter().map(|n| n.to_lowercase()).collect::<Vec<_>>())
+    };
+    let flat = |q: &Query| {
+        let canonical = canonicalize_query(q, &CanonOptions::default()).ok()?.query;
+        (Shape::of(&canonical) == Shape::Plain && names(&canonical) == names(q))
+            .then_some(canonical)
+    };
+    let legacy = flat(legacy)?;
+    let target = match target {
+        Some(t) => Some(flat(t)?),
+        None => None,
+    };
+    Some((legacy, target))
+}
+
+/// The bare names of the columns `exprs` read.
+fn columns_read<'e>(exprs: impl IntoIterator<Item = &'e Expr>) -> BTreeSet<String> {
+    exprs
+        .into_iter()
+        .flat_map(sqlutil::columns_of)
+        .filter_map(|c| c.implicit_name().map(|n| n.to_lowercase()))
+        .collect()
+}
+
+/// Whether a structural finding establishes a difference by itself: the analysis sees everything
+/// it speaks about, and no other way of writing the same query would produce it.
+fn structurally_certain(brk: &ParityBreak, c: &Comparison, target: &TargetModel) -> bool {
+    if c.legacy_shape == Shape::Nested || c.target_shape.0 == Shape::Nested {
+        return false;
+    }
+    let exposed = columns_read(
+        target
+            .cols
+            .iter()
+            .filter(|t| t.agg.is_none())
+            .map(|t| &t.norm_expr),
+    );
+    // The column reads data the replacement does not output in any form.
+    let absent = |col: &LegacyCol| !columns_read([&col.norm_expr]).is_subset(&exposed);
+    match (brk.kind, brk.column.as_deref()) {
+        (ParityBreakKind::MissingColumn, Some(name)) => c.legacy_cols.iter().any(|col| {
+            col.name == name
+                && (absent(col) || (target.is_aggregated && contains_agg(&col.norm_expr)))
+        }),
+        // A grouping column of the legacy output that the replacement neither has nor can rebuild.
+        (ParityBreakKind::LostGrain, _) => c.legacy_cols.iter().any(|col| {
+            !contains_agg(&col.norm_expr) && absent(col) && target.col_by_name(&col.name).is_none()
+        }),
+        // Conditions, grains and formulas written differently can still be equal: only a
+        // counterexample settles those.
+        _ => false,
+    }
+}
+
+/// `SELECT <required columns> FROM <replacement>`, as display and as inlined SQL, when the
+/// replacement outputs every required column.
+fn direct_candidate(c: &Comparison, target: &TargetModel) -> Option<(String, String)> {
+    let proj = c
+        .required
+        .iter()
+        .map(|n| quote_ident(n))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let display = format!("SELECT {proj} FROM {}", target.display_from);
+    let names = target.cols.iter().map(|t| &t.name);
+    if c.ignored_columns.is_empty() && names.eq(c.required.iter()) {
+        return Some((display, target.inlined_target_sql.clone()));
+    }
+    c.required
+        .iter()
+        .all(|n| !n.starts_with("_col_") && target.col_by_name(n).is_some())
+        .then(|| {
+            let inlined = format!("SELECT {proj} FROM {}", target.inlined_from);
+            (display, inlined)
+        })
+}
+
+/// Read the columns straight from the replacement and prove that against the legacy query.
+fn prove_directly(
+    request: &ParityRequest,
+    c: &Comparison,
+    target: &TargetModel,
+) -> Option<ParityReport> {
+    let (display, inlined) = direct_candidate(c, target)?;
+    let ctx = SynthCtx {
+        target,
+        same_grain: true,
+        active_pivot_filter: None,
+        derivations: c
+            .required
+            .iter()
+            .map(|name| DerivationStep {
+                kind: DerivationKind::RenameOrCast,
+                column: Some(name.clone()),
+                source_columns: vec![name.clone()],
+                expression: quote_ident(name),
+                detail: format!("column '{name}' is read unchanged from the replacement"),
+            })
+            .collect(),
+        breaks: Vec::new(),
+        assumptions: target
+            .join_one_dims
+            .iter()
+            .map(|(_, name, keys, _)| {
+                format!(
+                    "join_one dimension '{name}' is unique on ({})",
+                    keys.join(", ")
+                )
+            })
+            .collect(),
+        assumption_sql: target
+            .join_one_dims
+            .iter()
+            .map(|(_, _, _, check)| check.clone())
+            .collect(),
+        unknown: c.mask_notes.clone(),
+        used_onehot_assumptions: BTreeSet::new(),
+        used_onehot_domains: Vec::new(),
+    };
+    Some(prove_candidate(request, c, ctx, Some(display), inlined))
+}
+
+/// A check for a pair no candidate was built for: the two queries, on the columns both output.
+fn direct_reconciliation_sql(
+    request: &ParityRequest,
+    c: &Comparison,
+    target: &TargetModel,
+    unknown: &mut Vec<String>,
+) -> Option<String> {
+    let (shared, absent): (Vec<&String>, Vec<&String>) = c
+        .required
+        .iter()
+        .partition(|n| !n.starts_with("_col_") && target.col_by_name(n).is_some());
+    let (legacy, replacement) = match direct_candidate(c, target) {
+        Some((_, inlined)) => (c.projected_legacy_sql.clone(), inlined),
+        None if !shared.is_empty() => {
+            let proj = shared
+                .iter()
+                .map(|n| quote_ident(n))
+                .collect::<Vec<_>>()
+                .join(", ");
+            unknown.push(format!(
+                "reconciliation SQL compares only the columns both sides output; not compared: {}",
+                absent
+                    .iter()
+                    .map(|n| n.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+            (
+                format!(
+                    "SELECT {proj} FROM ({}) AS {LEGACY_ALIAS}",
+                    c.projected_legacy_sql
+                ),
+                format!("SELECT {proj} FROM {}", target.inlined_from),
+            )
+        }
+        None => (
+            c.projected_legacy_sql.clone(),
+            target.inlined_target_sql.clone(),
+        ),
+    };
+    build_reconciliation_sql(
+        &legacy,
+        &replacement,
+        &[],
+        &[],
+        request.reconcile.as_ref(),
+        unknown,
+    )
+}
+
+/// Let a `broken` verdict stand only on a demonstrated difference. Queries the prover proves equal
+/// take that verdict; a difference that stays a suspicion is `unproven`, with the findings kept.
+fn demonstrate(
+    request: &ParityRequest,
+    c: &Comparison,
+    target: &TargetModel,
+    mut report: ParityReport,
+) -> ParityReport {
+    if report.status != ParityStatus::Broken {
+        return report;
+    }
+    if let Some(direct) = prove_directly(request, c, target) {
+        if direct.proof_status.as_deref() == Some("proven") {
+            return direct;
+        }
+        // A database that breaks a declared join_one says nothing about the replacement.
+        if direct.counterexample.is_some() && target.join_one_dims.is_empty() {
+            report.counterexample = direct.counterexample;
+            report.proof_status = direct.proof_status;
+            report.proof_reason = direct.proof_reason;
+        }
+    }
+    let certain = report
+        .breaks
+        .iter()
+        .any(|b| structurally_certain(b, c, target));
+    if report.reconciliation_sql.is_none() {
+        report.reconciliation_sql =
+            direct_reconciliation_sql(request, c, target, &mut report.unknown);
+    }
+    if report.counterexample.is_none() && !certain {
+        report.status = ParityStatus::Unproven;
+        report.proof_status = Some("unknown".to_string());
+        report.admission_permitted = Some(false);
+        report.admission_rules = vec!["check.refused".to_string()];
+        let note = "unproven: the findings in `breaks` are suspected, not demonstrated; run `reconciliation_sql` to settle them";
+        report.unknown_reason = Some(synthesis_reason(note));
+        report.unknown.push(note.to_string());
+    }
+    report
 }
 
 // ================================================================================ identical inputs
@@ -1407,6 +1835,7 @@ fn identical_report(
         reconciliation_sql: None,
         assumption_sql: Vec::new(),
         unknown: Vec::new(),
+        counterexample: None,
         unknown_reason: None,
         congruence: request.congruence.then(|| ParityCongruence {
             applied: false,
@@ -4334,6 +4763,139 @@ mod tests {
             .iter()
             .any(|b| b.kind == ParityBreakKind::MissingColumn
                 && b.column.as_deref() == Some("promo_code")));
+    }
+
+    fn parity(legacy: &str, replacement: &str) -> ParityReport {
+        let report = check_semantic_parity(&req(legacy, single("orders_mart", replacement)));
+        assert_all_generated_sql_readonly(&report);
+        report
+    }
+
+    const PAID: &str = "SELECT order_id, amount FROM orders WHERE status = 'paid'";
+    const TOTALS: &str =
+        "SELECT customer_id, SUM(amount) AS total FROM orders GROUP BY customer_id";
+    const PAID_TOTALS: &str = "SELECT customer_id, SUM(amount) AS total FROM orders WHERE status = 'paid' GROUP BY customer_id";
+
+    #[test]
+    fn filters_grain_and_formulas_inside_ctes_and_subqueries_are_seen() {
+        let cte_filter = format!("WITH paid AS ({PAID}) SELECT order_id, amount FROM paid");
+        let sub_filter = format!("SELECT order_id, amount FROM ({PAID}) AS paid");
+        let cte_totals = format!("WITH totals AS ({TOTALS}) SELECT customer_id, total FROM totals");
+        let sub_totals = format!("SELECT customer_id, total FROM ({TOTALS}) AS totals");
+        let filtered_then_grouped = "WITH paid AS (SELECT customer_id, amount FROM orders WHERE status = 'paid') SELECT customer_id, SUM(amount) AS total FROM paid GROUP BY customer_id";
+        for (legacy, replacement) in [
+            (cte_filter.as_str(), PAID),
+            (sub_filter.as_str(), PAID),
+            (PAID, cte_filter.as_str()),
+            (cte_totals.as_str(), TOTALS),
+            (sub_totals.as_str(), TOTALS),
+            (TOTALS, cte_totals.as_str()),
+            (filtered_then_grouped, PAID_TOTALS),
+        ] {
+            let r = parity(legacy, replacement);
+            // Proven; the default policy may still hold back the runtime-error caveat.
+            assert!(
+                matches!(
+                    r.status,
+                    ParityStatus::Equivalent | ParityStatus::ParityWithAssumptions
+                ),
+                "{legacy}: {r:#?}"
+            );
+            assert_eq!(
+                r.proof_status.as_deref(),
+                Some("proven"),
+                "{legacy}: {r:#?}"
+            );
+            assert!(r.breaks.is_empty(), "{legacy}: {r:#?}");
+        }
+    }
+
+    #[test]
+    fn a_nested_join_the_prover_proves_is_not_broken() {
+        let joined = "SELECT c.segment, COUNT(*) AS n FROM orders AS o JOIN customers AS c ON o.customer_id = c.customer_id WHERE o.status = 'paid' GROUP BY c.segment";
+        let nested = "WITH j AS (SELECT c.segment FROM orders AS o JOIN customers AS c ON o.customer_id = c.customer_id WHERE o.status = 'paid') SELECT segment, COUNT(*) AS n FROM j GROUP BY segment";
+        for legacy in [joined, nested] {
+            let r = parity(legacy, joined);
+            assert_eq!(r.status, ParityStatus::Equivalent, "{legacy}: {r:#?}");
+        }
+    }
+
+    #[test]
+    fn a_different_nested_query_is_broken_with_a_counterexample() {
+        let cte_filter = format!("WITH paid AS ({PAID}) SELECT order_id, amount FROM paid");
+        let sub_totals = format!("SELECT customer_id, total FROM ({TOTALS}) AS totals");
+        for (legacy, replacement) in [
+            (
+                cte_filter.as_str(),
+                "SELECT order_id, amount FROM orders WHERE status = 'refunded'",
+            ),
+            (cte_filter.as_str(), "SELECT order_id, amount FROM orders"),
+            (
+                sub_totals.as_str(),
+                "SELECT customer_id, MAX(amount) AS total FROM orders GROUP BY customer_id",
+            ),
+        ] {
+            let r = parity(legacy, replacement);
+            assert_eq!(r.status, ParityStatus::Broken, "{legacy}: {r:#?}");
+            assert!(!r.breaks.is_empty(), "{r:#?}");
+            assert!(r.counterexample.is_some(), "{legacy}: {r:#?}");
+            assert!(r.reconciliation_sql.is_some(), "{legacy}: {r:#?}");
+        }
+    }
+
+    #[test]
+    fn a_suspected_difference_nobody_demonstrates_is_unproven_with_its_check() {
+        // Equal predicates the prover has no rule for, alone and behind a nested join.
+        for (legacy, replacement) in [
+            (
+                "SELECT order_id FROM orders WHERE REGEXP_CONTAINS(status, 'a|b')",
+                "SELECT order_id FROM orders WHERE REGEXP_CONTAINS(status, 'b|a')",
+            ),
+            (
+                "WITH j AS (SELECT o.order_id FROM orders AS o JOIN customers AS c ON o.customer_id = c.customer_id WHERE REGEXP_CONTAINS(c.segment, 'a|b')) SELECT order_id FROM j",
+                "SELECT o.order_id FROM orders AS o JOIN customers AS c ON o.customer_id = c.customer_id WHERE REGEXP_CONTAINS(c.segment, 'b|a')",
+            ),
+        ] {
+            let r = parity(legacy, replacement);
+            assert_eq!(r.status, ParityStatus::Unproven, "{legacy}: {r:#?}");
+            assert!(r.counterexample.is_none(), "{r:#?}");
+            assert_eq!(r.admission_permitted, Some(false));
+            assert!(r.unknown_reason.is_some(), "{r:#?}");
+            assert!(r.unknown.iter().any(|u| u.contains("unproven")), "{r:#?}");
+            assert!(r.reconciliation_sql.is_some(), "{legacy}: {r:#?}");
+        }
+    }
+
+    #[test]
+    fn equal_queries_that_read_other_columns_are_not_broken() {
+        for (legacy, replacement) in [
+            (
+                "SELECT order_id FROM orders WHERE LENGTH(status) >= 0 OR status IS NULL",
+                "SELECT order_id FROM orders",
+            ),
+            (
+                "SELECT customer_id, SUM(amount + 0 * LENGTH(COALESCE(status, ''))) AS total FROM orders GROUP BY customer_id",
+                TOTALS,
+            ),
+            (
+                "SELECT customer_id, SUM(amount) AS total FROM orders GROUP BY customer_id, 0 * LENGTH(COALESCE(status, ''))",
+                TOTALS,
+            ),
+        ] {
+            let r = parity(legacy, replacement);
+            assert_ne!(r.status, ParityStatus::Broken, "{legacy}: {r:#?}");
+            assert!(r.reconciliation_sql.is_some(), "{legacy}: {r:#?}");
+        }
+    }
+
+    #[test]
+    fn an_undecided_pair_still_gets_its_check() {
+        let r = parity(
+            "SELECT order_id FROM orders LIMIT 5",
+            "SELECT order_id FROM orders",
+        );
+        assert_eq!(r.status, ParityStatus::Unknown, "{r:#?}");
+        assert!(r.reconciliation_sql.is_some(), "{r:#?}");
     }
 
     #[test]

@@ -49,9 +49,10 @@ entries' `models` are matched against.
 The legacy query and the replacement are compared again with the columns of the applicable
 **column entries** left out of both sides (the same mechanism as `--columns`). The verdict becomes
 `known_difference` only when that comparison is `equivalent` or `parity_with_assumptions`, so a
-difference is called known only when every differing column is inside an entry.
+difference is called known only when every differing column is inside an entry. This applies to a
+`broken` and to an `unproven` pair.
 
-* A difference outside every entry keeps the verdict `broken` and every break. The entries whose
+* A difference outside every entry keeps the verdict (`broken` or `unproven`) and every break. The entries whose
   columns a break names are listed under `known_differences.applied`, and a note says that a
   difference outside them remains.
 * `known_difference` is never `equivalent`. `admission_permitted` is `false` with the rule
