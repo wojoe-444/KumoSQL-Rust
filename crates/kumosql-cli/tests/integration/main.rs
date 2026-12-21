@@ -23,6 +23,7 @@ mod proof_decisions;
 mod refactor_admission;
 mod repo_root;
 mod rewrite_inputs;
+mod semantic_config;
 mod semantic_parity;
 mod shared_api;
 mod untangle;

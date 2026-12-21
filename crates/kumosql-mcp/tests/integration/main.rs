@@ -10,6 +10,7 @@ mod metric_consistency;
 mod parsecheck_sqlx;
 mod protocol;
 mod semantic_contracts;
+mod semantic_paths;
 mod site_data;
 mod sync;
 mod tools;

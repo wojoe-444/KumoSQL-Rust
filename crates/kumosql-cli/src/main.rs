@@ -7,7 +7,7 @@ mod existing_args;
 mod format_args;
 mod malloy_args;
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -179,13 +179,16 @@ enum Cmd {
     Malloy(MalloyArgs),
     /// Check a Malloy model's primary keys, joins, columns and ratio measures offline.
     CheckMalloy {
-        /// A .malloy file or folder of .malloy files to check.
+        /// A .malloy file or folder of .malloy files to check (default: `semantic.models` of
+        /// kumosql.yaml).
         #[arg(value_name = "PATH")]
-        path: PathBuf,
+        path: Option<PathBuf>,
         /// The Dataform project folder providing declared keys, models and column metadata.
         #[arg(long, value_name = "DIR")]
         project: Option<PathBuf>,
-        /// Root folder bounding relative (`../`) Malloy imports (defaults to --project when enclosing PATH, else PATH's folder).
+        /// Root folder bounding relative (`../`) Malloy imports (defaults to `semantic.models` of
+        /// kumosql.yaml when it encloses PATH, else --project when enclosing PATH, else PATH's
+        /// folder).
         #[arg(long, value_name = "DIR")]
         models_root: Option<PathBuf>,
         #[command(flatten)]
@@ -282,7 +285,9 @@ enum Cmd {
         /// The Dataform project folder that builds the target.
         #[arg(long, value_name = "DIR")]
         project: Option<PathBuf>,
-        /// Root folder bounding relative (`../`) Malloy imports (defaults to --project when enclosing RUN_FILE, else RUN_FILE's folder).
+        /// Root folder bounding relative (`../`) Malloy imports (defaults to `semantic.models` of
+        /// kumosql.yaml when it encloses RUN_FILE, else --project when enclosing RUN_FILE, else
+        /// RUN_FILE's folder).
         #[arg(long, value_name = "DIR")]
         models_root: Option<PathBuf>,
         /// Try a static equivalence proof of the stacked runs against the target's SQL.
@@ -525,16 +530,22 @@ enum Cmd {
     /// one kumosql/cube-plan-request/v1 file: roll-up proofs, SQL sketches and costs. Nothing is
     /// run.
     CubePlan {
-        /// The request JSON file, or - for stdin (up to 1 MiB). Optional with --outputs.
+        /// The request JSON file, or - for stdin (up to 1 MiB). Optional with --outputs or with
+        /// `semantic.output_specs` in kumosql.yaml. Omitted, standard input is read only when it
+        /// is not a terminal and no output spec or --project/--existing-*/--emit-sqlx flag is
+        /// given; otherwise the command stops with a usage error instead of waiting.
         #[arg(value_name = "REQUEST")]
         request: Option<PathBuf>,
-        /// An output spec (YAML or JSON, kumosql/output-spec/v1) to plan over the Malloy model
-        /// given by --model: its measures, group-by paths and joins become cubes, and the plan
-        /// reports the share of measures covered and a typed reason for each that is not.
-        #[arg(long, value_name = "FILE", requires = "model")]
-        outputs: Option<PathBuf>,
-        /// The folder of .malloy files the output spec's sources come from.
-        #[arg(long, value_name = "DIR", requires = "outputs")]
+        /// An output spec (YAML or JSON, kumosql/output-spec/v1), or a folder of them, to plan
+        /// over the Malloy model given by --model: their measures, group-by paths and joins become
+        /// cubes, and the plan reports the share of measures covered and a typed reason for each
+        /// that is not. Repeatable; the specs are planned together. Default:
+        /// `semantic.output_specs` of kumosql.yaml.
+        #[arg(long, value_name = "FILE_OR_DIR")]
+        outputs: Vec<PathBuf>,
+        /// The folder of .malloy files the output specs' sources come from. Default:
+        /// `semantic.models` of kumosql.yaml.
+        #[arg(long, value_name = "DIR")]
         model: Option<PathBuf>,
         /// Contract manifest (JSON or YAML) or saved facts report supplying column-agreement join shortcuts.
         #[arg(long, value_name = "FILE")]
@@ -1106,10 +1117,34 @@ fn parse_group_by(text: &str) -> Result<GroupBy, String> {
     text.parse()
 }
 
+/// The semantic-layer paths of `kumosql.yaml` (none without a file), as one resolver gives them
+/// to every command ([`kumosql_cli::resolve_semantic`]).
+fn semantic_paths(config: Option<&LoadedConfig>) -> kumosql_cli::SemanticPaths {
+    kumosql_cli::resolve_semantic(config, &kumosql_cli::SemanticOverrides::default())
+}
+
+/// Whether `cube-plan` was given a flag of project-driven planning on the command line (not as a
+/// default from kumosql.yaml): then an omitted REQUEST never reads standard input.
+fn cube_plan_project_flags(matches: &clap::ArgMatches) -> bool {
+    let Some(("cube-plan", sub)) = matches.subcommand() else {
+        return false;
+    };
+    [
+        "project",
+        "existing_schema",
+        "existing_name",
+        "existing_tag",
+        "emit_sqlx",
+    ]
+    .iter()
+    .any(|id| sub.value_source(id) == Some(clap::parser::ValueSource::CommandLine))
+}
+
 fn request(
     command: Cmd,
     config: Option<&LoadedConfig>,
     cache_dir: Option<PathBuf>,
+    cube_plan_flags: bool,
 ) -> Result<(Request, bool), CliError> {
     Ok(match command {
         #[cfg(feature = "lsp")]
@@ -1176,7 +1211,12 @@ fn request(
                     None => Request::Malloy {
                         models_dir: args
                             .models_dir
-                            .ok_or_else(|| bad_args("give MODELS_DIR, --text or --stdin"))?,
+                            .or_else(|| semantic_paths(config).models)
+                            .ok_or_else(|| {
+                                bad_args(
+                                    "give MODELS_DIR, --text or --stdin (or set semantic.models in kumosql.yaml)",
+                                )
+                            })?,
                         schema,
                     },
                 };
@@ -1252,15 +1292,24 @@ fn request(
             project,
             models_root,
             common,
-        } => (
-            Request::CheckMalloy {
-                path,
-                project,
-                models_root,
-                schema: common.schema,
-            },
-            common.pretty,
-        ),
+        } => {
+            let semantic = semantic_paths(config);
+            let path = path.or_else(|| semantic.models.clone()).ok_or_else(|| {
+                bad_args(
+                    "give PATH, a .malloy file or folder (or set semantic.models in kumosql.yaml)",
+                )
+            })?;
+            let models_root = models_root.or_else(|| semantic.models_root_for(&path));
+            (
+                Request::CheckMalloy {
+                    path,
+                    project,
+                    models_root,
+                    schema: common.schema,
+                },
+                common.pretty,
+            )
+        }
         Cmd::Serve {
             run_file,
             input,
@@ -1311,6 +1360,8 @@ fn request(
                 None => {
                     let run_file =
                         run_file.ok_or_else(|| bad_args("give RUN_FILE, --text or --stdin"))?;
+                    let models_root =
+                        models_root.or_else(|| semantic_paths(config).models_root_for(&run_file));
                     match target_sql {
                         Some(target_sql) => Request::ServeSql {
                             run_file,
@@ -1590,36 +1641,62 @@ fn request(
         }
         Cmd::CubePlan {
             request,
-            outputs: Some(outputs),
+            outputs,
             model,
             contracts,
             policy,
             cost,
             existing,
             output,
-        } => (
-            Request::CubePlanOutputs {
-                request: request.filter(|r| r.as_os_str() != "-"),
-                outputs,
-                model,
-                contracts,
-                policy,
-                cost: cost.options(),
-                existing: existing.options(),
-            },
-            output.pretty,
-        ),
+        } if !outputs.is_empty()
+            || (request.is_none() && !semantic_paths(config).output_specs.is_empty()) =>
+        {
+            // output-spec mode: --outputs, else (no REQUEST) the configured output specs
+            let semantic = kumosql_cli::resolve_semantic(
+                config,
+                &kumosql_cli::SemanticOverrides {
+                    models: model,
+                    output_specs: outputs,
+                    ..Default::default()
+                },
+            );
+            (
+                Request::CubePlanOutputSpecs {
+                    request: request.filter(|r| r.as_os_str() != "-"),
+                    outputs: semantic.output_specs,
+                    model: semantic.models,
+                    contracts,
+                    policy,
+                    cost: cost.options(),
+                    existing: existing.options(),
+                },
+                output.pretty,
+            )
+        }
         Cmd::CubePlan {
             request,
-            outputs: None,
-            model: _,
+            outputs: _,
+            model,
             contracts,
             policy,
             cost,
             existing,
             output,
         } => {
-            let request = request.unwrap_or_else(|| PathBuf::from("-"));
+            if model.is_some() {
+                return Err(bad_args(
+                    "--model needs --outputs (or semantic.output_specs in kumosql.yaml)",
+                ));
+            }
+            let request = match request {
+                Some(request) => request,
+                None if cube_plan_flags || std::io::stdin().is_terminal() => {
+                    return Err(bad_args(
+                        "give REQUEST (a cube-plan request file, or - to read one from standard input), or --outputs with --model (or semantic.output_specs and semantic.models in kumosql.yaml)",
+                    ));
+                }
+                None => PathBuf::from("-"),
+            };
             let request = if request.as_os_str() == "-" {
                 Request::CubePlanJson {
                     json: kumosql_cli::read_cube_plan_json(std::io::stdin().lock())?,
@@ -1880,11 +1957,11 @@ fn cli_main() -> ExitCode {
     if let Ok(Some(config)) = &loaded {
         parser = config_args::apply(parser, config);
     }
-    let parsed = parser
-        .try_get_matches_from(&args)
-        .and_then(|matches| Cli::from_arg_matches(&matches));
-    let mut cli = match parsed {
-        Ok(cli) => cli,
+    let parsed = parser.try_get_matches_from(&args).and_then(|matches| {
+        Cli::from_arg_matches(&matches).map(|cli| (cli, cube_plan_project_flags(&matches)))
+    });
+    let (mut cli, cube_plan_flags) = match parsed {
+        Ok(parsed) => parsed,
         Err(e) => {
             if matches!(
                 e.kind(),
@@ -1949,7 +2026,7 @@ fn cli_main() -> ExitCode {
         cli.cache_dir.clone(),
         config.as_ref(),
     );
-    match request(cli.command, config.as_ref(), cli.cache_dir) {
+    match request(cli.command, config.as_ref(), cli.cache_dir, cube_plan_flags) {
         Ok((request, pretty)) => {
             let options = RunOptions {
                 ignore: config
@@ -1967,6 +2044,7 @@ fn cli_main() -> ExitCode {
                     .as_ref()
                     .and_then(|c| c.settings.generated_header_lines),
                 cache: cache.clone(),
+                semantic: semantic_paths(config.as_ref()),
             };
             let output = run_with_options(&request, pretty, schema.as_deref(), &options);
             if let Some(cache) = &cache {

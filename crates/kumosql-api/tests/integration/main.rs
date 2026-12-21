@@ -23,6 +23,7 @@ mod reconcile_flags;
 mod refactor_admission;
 mod rewrite_inputs;
 mod schema_snapshots;
+mod semantic_config;
 mod semantic_parity_identical;
 mod semantic_parity_wildcards;
 mod simplify_fd_wildcards;

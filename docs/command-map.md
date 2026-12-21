@@ -181,8 +181,8 @@ means adding a command or writing down why not.
 | `kumosql_analysis::reconcile_rules` | | Support module: named known-difference predicates for a reconciliation (the predicate checker `known_differences` entries reuse); not a flag of `reconcile-sql`, whose file is `--known-differences`. |
 | `kumosql_analysis::repeated_work` | `repeated-work` | |
 | `kumosql_analysis::rollups` | `rollups` | |
-| `kumosql_analysis::semantic_contracts` | | Exposed offline through MCP tools `check_fd_contracts` and `check_stand_ins` (via `kumosql mcp call` and `kumosql-mcp`). |
-| `kumosql_analysis::semantic_coverage` | | Exposed offline through MCP tool `semantic_coverage` (via `kumosql mcp call` and `kumosql-mcp`). |
+| `kumosql_analysis::semantic_contracts` | | Exposed offline through MCP tools `check_fd_contracts` and `check_stand_ins` (via `kumosql mcp call` and `kumosql-mcp`), with inline text, path arguments or the `semantic.contracts` of `kumosql.yaml`. |
+| `kumosql_analysis::semantic_coverage` | | Exposed offline through MCP tool `semantic_coverage` (via `kumosql mcp call` and `kumosql-mcp`), with Malloy models, output specs, a catalog and BI dashboards inline, by path or from `semantic:` of `kumosql.yaml`. |
 | `kumosql_analysis::semantic_parity` | `semantic-parity` | |
 | `kumosql_analysis::shared_logic` | | Library-only: proposals for logic repeated across models. `shared-models` covers repeated CTEs. |
 | `kumosql_analysis::source_grain` | `table-profile` | |

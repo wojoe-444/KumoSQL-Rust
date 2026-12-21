@@ -95,6 +95,31 @@ fn reports_incremental_only_edits_and_disablement_by_name() {
     assert_eq!(same["changes"], json!([]));
 }
 
+/// A kumosql.yaml whose semantic paths are the shipped cube-plan example.
+fn semantic_config() -> String {
+    let docs = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples");
+    let slash = |name: &str| {
+        docs.join(name)
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_start_matches("//?/")
+            .to_string()
+    };
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("mcp-semantic.yaml");
+    std::fs::write(
+        &path,
+        format!(
+            "semantic:\n  models: \"{}\"\n  output_specs: [\"{}\"]\n",
+            slash("cube-plan-model"),
+            slash("cube-plan-output-spec.yaml")
+        ),
+    )
+    .unwrap();
+    path.to_string_lossy().into_owned()
+}
+
 #[test]
 fn discovery_and_invocation_share_the_local_tool_set() {
     let discovery = report(&["mcp", "tools"], "mcp-tools");
@@ -147,6 +172,7 @@ fn discovery_and_invocation_share_the_local_tool_set() {
             "semantic_coverage",
             json!({"malloy_text":"source: orders is shop.orders extend { measure: revenue is amount.sum() }"}),
         ),
+        ("cube_plan", json!({"policy": "contractual"})),
     ];
     assert_eq!(tools.len(), calls.len());
     for (name, args) in calls {
@@ -156,14 +182,21 @@ fn discovery_and_invocation_share_the_local_tool_set() {
             .is_valid(&args));
         let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("mcp-arguments.json");
         std::fs::write(&path, args.to_string()).unwrap();
-        let run = kumosql(&[
-            "mcp",
-            "call",
-            &fixture("dataform"),
-            name,
-            "--arguments",
-            &path.to_string_lossy(),
-        ]);
+        // cube_plan reads its output specs and model from the configured semantic paths.
+        let config = semantic_config();
+        let mut argv = vec![
+            "mcp".to_string(),
+            "call".to_string(),
+            fixture("dataform"),
+            name.to_string(),
+            "--arguments".to_string(),
+            path.to_string_lossy().into_owned(),
+        ];
+        if name == "cube_plan" {
+            argv.splice(0..0, ["--config".to_string(), config.clone()]);
+        }
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let run = kumosql(&argv);
         std::fs::remove_file(path).unwrap();
         compact(&run);
         let result = checked(&run, "mcp-call");

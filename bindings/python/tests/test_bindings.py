@@ -58,6 +58,9 @@ PARITY_TABLES = PARITY / "tables.json"
 PARITY_SIZES = PARITY / "sizes.json"
 PARITY_JOBS = PARITY / "jobs.json"
 INC_PROJECT = FIXTURES / "incremental" / "head"
+EXAMPLES = REPO / "docs" / "examples"
+OUTPUT_SPEC = EXAMPLES / "cube-plan-output-spec.yaml"
+CUBE_MODEL = EXAMPLES / "cube-plan-model"
 VOLATILE = (PROOFS / "volatile.sql").read_text(encoding="utf-8").strip()
 FD = PROOFS / "fd.json"
 BUSINESS = REPO / "docs" / "examples" / "business-checks-request.json"
@@ -224,6 +227,11 @@ CASES: list[tuple[str, Call, list[Any]]] = [
             PROOFS / "cube-plan-contracts.yaml",
             "--offline",
         ],
+    ),
+    (
+        "cube-plan-outputs",
+        lambda: kumosql.cube_plan_outputs(OUTPUT_SPEC, model=CUBE_MODEL),
+        ["cube-plan", "--outputs", OUTPUT_SPEC, "--model", CUBE_MODEL, "--offline"],
     ),
     (
         "cube-plan-exploratory",
@@ -1817,6 +1825,61 @@ def test_cube_plan_invalid_policy_is_private() -> None:
         )
     assert exc.value.kind == "bad_arguments"
     assert "private_marker" not in exc.value.message
+
+
+def _semantic_config(tmp_path: Path) -> tuple[Path, Path]:
+    """A project folder and a kumosql.yaml whose semantic paths are relative to it."""
+    root = tmp_path / "work"
+    (root / "semantic" / "models").mkdir(parents=True)
+    (root / "semantic" / "specs").mkdir(parents=True)
+    for model in CUBE_MODEL.iterdir():
+        shutil.copy(model, root / "semantic" / "models" / model.name)
+    shutil.copy(OUTPUT_SPEC, root / "semantic" / "specs" / "sales.yaml")
+    (root / "semantic" / "specs" / "notes.yaml").write_text("title: not a spec\n", encoding="utf-8")
+    shutil.copytree(DATAFORM, root / "dataform")
+    config = root / "kumosql.yaml"
+    config.write_text(
+        "semantic:\n  models: semantic/models\n  output_specs: [semantic/specs]\n", encoding="utf-8"
+    )
+    return root, config
+
+
+def _without_config(document: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in document.items() if key != "config"}
+
+
+def test_semantic_config_fills_cube_plan_outputs_read_malloy_and_mcp_call(tmp_path: Path) -> None:
+    root, config = _semantic_config(tmp_path)
+    explicit = kumosql.cube_plan_outputs(OUTPUT_SPEC, model=CUBE_MODEL)
+    assert _without_config(kumosql.cube_plan_outputs(config=config)) == _without_config(explicit)
+    # a folder of specs, the model from the config
+    folder = kumosql.cube_plan_outputs(root / "semantic" / "specs", config=config)
+    assert _without_config(folder) == _without_config(explicit)
+    assert explicit["semantic"]["measures_total"] > 0
+
+    models = kumosql.read_malloy(CUBE_MODEL)
+    assert _without_config(kumosql.read_malloy(config=config)) == _without_config(models)
+
+    answer = kumosql.mcp_call(root / "dataform", "cube_plan", config=config)
+    assert answer["tool"] == "cube_plan"
+    assert answer["result"]["counts"]["measures_total"] > 0
+    checked = kumosql.mcp_call(
+        root / "dataform", "semantic_coverage", {"models": "../semantic/models"}, config=config
+    )
+    assert checked["result"]["counts"]["malloy_sources"] > 0
+
+
+def test_semantic_inputs_missing_without_config() -> None:
+    with pytest.raises(kumosql.KumoSQLError) as exc:
+        kumosql.read_malloy()
+    assert exc.value.kind == "bad_arguments"
+    assert "semantic.models" in exc.value.message
+    with pytest.raises(kumosql.KumoSQLError) as exc:
+        kumosql.cube_plan_outputs()
+    assert exc.value.kind == "bad_arguments"
+    with pytest.raises(kumosql.KumoSQLError) as exc:
+        kumosql.mcp_call(DATAFORM, "cube_plan")
+    assert "no output spec to plan" in exc.value.message
 
 
 def test_cube_plan_cost_options(tmp_path: Path) -> None:

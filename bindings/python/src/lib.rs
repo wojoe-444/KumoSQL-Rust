@@ -44,6 +44,42 @@ fn run(py: Python<'_>, request: Request, schema_text: Option<String>) -> (i32, S
     (output.exit_code, output.stdout)
 }
 
+/// [`run`] with the settings of the `kumosql.yaml` file `config` (its Malloy ignore globs and
+/// `semantic:` paths, [`kumosql_api::RunOptions::from_config`]). No file is discovered: only the
+/// one named is read.
+pub(crate) fn run_with_config(
+    py: Python<'_>,
+    request: Request,
+    schema_text: Option<String>,
+    config: Option<&kumosql_api::LoadedConfig>,
+) -> (i32, String) {
+    let Some(config) = config else {
+        return run(py, request, schema_text);
+    };
+    let options = kumosql_api::RunOptions::from_config(config);
+    let output = py.detach(move || {
+        catch_unwind(AssertUnwindSafe(|| {
+            kumosql_api::run_with_options(&request, false, schema_text.as_deref(), &options)
+        }))
+        .unwrap_or_else(|_| {
+            Output::error(
+                &CliError::internal("the analysis stopped unexpectedly (a bug in kumosql)"),
+                false,
+            )
+        })
+    });
+    (output.exit_code, output.stdout)
+}
+
+/// The `kumosql.yaml` file `path`, read and checked; an error is the error document.
+pub(crate) fn load_config(
+    path: Option<PathBuf>,
+) -> Result<Option<kumosql_api::LoadedConfig>, (i32, String)> {
+    path.map(|p| kumosql_api::LoadedConfig::load_file(&p))
+        .transpose()
+        .map_err(|e| error_result(&e))
+}
+
 /// The error document for an invalid argument, as `(exit_status, stdout)`.
 fn error_result(error: &CliError) -> (i32, String) {
     let output = Output::error(error, false);
@@ -93,16 +129,40 @@ fn compiled_lineage(
     )
 }
 
-/// `kumosql malloy`: `(exit_status, json_text)`.
+/// `kumosql malloy`: `(exit_status, json_text)`. Without `models_dir`, `semantic.models` of
+/// the `config` file is read.
 #[pyfunction]
-#[pyo3(signature = (models_dir, schema=None, schema_text=None))]
+#[pyo3(signature = (models_dir=None, schema=None, schema_text=None, config=None))]
 fn malloy(
     py: Python<'_>,
-    models_dir: PathBuf,
+    models_dir: Option<PathBuf>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    config: Option<PathBuf>,
 ) -> (i32, String) {
-    run(py, Request::Malloy { models_dir, schema }, schema_text)
+    let config = match load_config(config) {
+        Ok(config) => config,
+        Err(result) => return result,
+    };
+    let semantic = kumosql_api::resolve_semantic(
+        config.as_ref(),
+        &kumosql_api::SemanticOverrides {
+            models: models_dir,
+            ..Default::default()
+        },
+    );
+    let Some(models_dir) = semantic.models else {
+        return error_result(&CliError::new(
+            ErrorKind::BadArguments,
+            "give models_dir (or a config whose semantic.models is set)",
+        ));
+    };
+    run_with_config(
+        py,
+        Request::Malloy { models_dir, schema },
+        schema_text,
+        config.as_ref(),
+    )
 }
 
 /// `kumosql malloy resolve`: `(exit_status, json_text)`.
@@ -565,6 +625,77 @@ fn cube_plan(
     )
 }
 
+/// `kumosql cube-plan --outputs ...`: plan output specs (files or folders) over a Malloy
+/// models folder, `(exit_status, json_text)`. `outputs` and `model` default to
+/// `semantic.output_specs` and `semantic.models` of the `config` file.
+#[pyfunction]
+#[pyo3(signature = (outputs=None, model=None, request=None, contracts=None, policy=None, schema=None, config=None, stats=None, dry_run_bytes=None, slot_ms_per_gb=None, usd_per_tb=None, usd_per_slot_hour=None))]
+#[allow(clippy::too_many_arguments)]
+fn cube_plan_outputs(
+    py: Python<'_>,
+    outputs: Option<Vec<PathBuf>>,
+    model: Option<PathBuf>,
+    request: Option<PathBuf>,
+    contracts: Option<PathBuf>,
+    policy: Option<String>,
+    schema: Option<PathBuf>,
+    config: Option<PathBuf>,
+    stats: Option<Vec<PathBuf>>,
+    dry_run_bytes: Option<PathBuf>,
+    slot_ms_per_gb: Option<f64>,
+    usd_per_tb: Option<f64>,
+    usd_per_slot_hour: Option<f64>,
+) -> (i32, String) {
+    let config = match load_config(config) {
+        Ok(config) => config,
+        Err(result) => return result,
+    };
+    let policy = match parse_contract_policy(policy) {
+        Ok(p) => p,
+        Err(output) => return (output.exit_code, output.stdout),
+    };
+    let cost = match cost_options(
+        stats,
+        dry_run_bytes,
+        slot_ms_per_gb,
+        usd_per_tb,
+        usd_per_slot_hour,
+    ) {
+        Ok(cost) => cost,
+        Err(output) => return (output.exit_code, output.stdout),
+    };
+    let semantic = kumosql_api::resolve_semantic(
+        config.as_ref(),
+        &kumosql_api::SemanticOverrides {
+            models: model,
+            output_specs: outputs.unwrap_or_default(),
+            ..Default::default()
+        },
+    );
+    let schema = schema.or_else(|| {
+        config
+            .as_ref()
+            .and_then(|c| c.settings.schema.as_ref().map(|s| c.resolve_path(s)))
+    });
+    run_with_config(
+        py,
+        Request::CubePlanOutputSpecs {
+            request,
+            outputs: semantic.output_specs,
+            model: semantic.models,
+            contracts,
+            policy,
+            cost,
+            existing: kumosql_api::ExistingCubeOptions {
+                schema,
+                ..Default::default()
+            },
+        },
+        None,
+        config.as_ref(),
+    )
+}
+
 /// `kumosql cube-plan -` with the request as JSON text: `(exit_status, json_text)`.
 #[pyfunction]
 #[pyo3(signature = (json, contracts=None, policy=None, stats=None, dry_run_bytes=None, slot_ms_per_gb=None, usd_per_tb=None, usd_per_slot_hour=None))]
@@ -868,6 +999,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("CUBE_PLAN_REQUEST", kumosql_api::CUBE_PLAN_REQUEST)?;
     m.add_function(wrap_pyfunction!(cube_plan, m)?)?;
     m.add_function(wrap_pyfunction!(cube_plan_json, m)?)?;
+    m.add_function(wrap_pyfunction!(cube_plan_outputs, m)?)?;
     m.add_function(wrap_pyfunction!(prove, m)?)?;
     m.add_function(wrap_pyfunction!(semantic_parity, m)?)?;
     m.add_function(wrap_pyfunction!(check, m)?)?;

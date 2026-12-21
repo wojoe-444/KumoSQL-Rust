@@ -43,6 +43,7 @@ def mcp_call(
     arguments: str,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    config: _Path | None = None,
 ) -> tuple[int, str]: ...
 
 def actions(
@@ -58,7 +59,10 @@ def compiled_lineage(
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...
 def malloy(
-    models_dir: _Path, schema: _Path | None = None, schema_text: str | None = None
+    models_dir: _Path | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+    config: _Path | None = None,
 ) -> tuple[int, str]: ...
 def malloy_text(
     document: _Document, schema: _Path | None, schema_text: str | None
@@ -168,6 +172,20 @@ def cube_plan(
     request: _Path,
     contracts: _Path | None = None,
     policy: str | None = None,
+    stats: list[_Path] | None = None,
+    dry_run_bytes: _Path | None = None,
+    slot_ms_per_gb: float | None = None,
+    usd_per_tb: float | None = None,
+    usd_per_slot_hour: float | None = None,
+) -> tuple[int, str]: ...
+def cube_plan_outputs(
+    outputs: list[_Path] | None = None,
+    model: _Path | None = None,
+    request: _Path | None = None,
+    contracts: _Path | None = None,
+    policy: str | None = None,
+    schema: _Path | None = None,
+    config: _Path | None = None,
     stats: list[_Path] | None = None,
     dry_run_bytes: _Path | None = None,
     slot_ms_per_gb: float | None = None,
