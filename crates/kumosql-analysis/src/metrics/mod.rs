@@ -68,11 +68,12 @@ pub fn metric_definition(
 /// One definition of a column per branch of the `UNION` it comes from, in written order, whether
 /// the branches are matched by position or `BY NAME`. The `UNION` may be the model's whole query,
 /// or sit in a CTE, subquery or upstream model whose column the `SELECT`s above pass through (as
-/// is, or under rounding, a constant scale or a `COALESCE` default); the filters of a `SELECT`
-/// that names the column apply to every branch, those of a `SELECT *` over it do not (as for
-/// [`metric_definition`]). Nested unions are flattened. A branch that lacks the column (`FULL` or `LEFT ... BY
-/// NAME`) has the measure `NULL`. Any other column gives just [`metric_definition`], as does a
-/// column of an `INTERSECT`, an `EXCEPT` or a union BigQuery rejects, or with very many branches.
+/// is, or under rounding, a constant scale or a `COALESCE` default); the filters of every
+/// `SELECT` over the union, `SELECT *` included, apply to every branch (as for
+/// [`metric_definition`]). Nested unions are flattened. A branch that lacks the column (`FULL` or
+/// `LEFT ... BY NAME`) has the measure `NULL`. Any other column gives just [`metric_definition`],
+/// as does a column of an `INTERSECT`, an `EXCEPT` or a union BigQuery rejects, or with very many
+/// branches.
 pub fn union_branch_metric_definitions(
     pipeline: &Pipeline,
     model: &str,

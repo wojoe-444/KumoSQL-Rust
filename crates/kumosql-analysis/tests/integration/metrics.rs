@@ -972,3 +972,247 @@ fn a_column_without_union_branches_has_its_one_definition() {
         "{rejected:#?}"
     );
 }
+
+const RENAMED_ORDERS: (&str, &str) = (
+    "stg",
+    "SELECT id, customer_id, order_date AS ts, amount AS amt, status AS state FROM proj.raw.orders",
+);
+
+/// `m.<column>` of the two projects, which differ only in writing `SELECT *` or naming the columns:
+/// both must report `expected` as row filters, from the same models, with the same joins and gaps.
+fn star_and_named(
+    star: &[(&str, &str)],
+    named: &[(&str, &str)],
+    column: &str,
+    expected: &[&str],
+) -> (MetricDefinition, MetricDefinition) {
+    let read = |models: &[(&str, &str)]| {
+        let mut all = vec![RENAMED_ORDERS];
+        all.extend_from_slice(models);
+        metric_definition(&pipeline(&all), "m", column, &options())
+    };
+    let (star, named) = (read(star), read(named));
+    let rows = |d: &MetricDefinition| {
+        let scope: Vec<_> = d
+            .row_scope
+            .iter()
+            .map(|p| (p.predicate.clone(), p.origin, p.origin_model.clone()))
+            .collect();
+        let joins: Vec<_> = d
+            .fanout_risk
+            .iter()
+            .map(|f| (f.join.clone(), f.reason.clone(), f.origin_model.clone()))
+            .collect();
+        (scope, joins, d.unresolved.clone())
+    };
+    assert_eq!(filters(&star), expected, "{star:#?}");
+    assert_eq!(rows(&star), rows(&named), "{star:#?}\n{named:#?}");
+    (star, named)
+}
+
+#[test]
+fn a_filter_on_a_select_star_under_an_aggregate_is_in_the_row_scope() {
+    const TOTAL: &str = "SELECT ts, SUM(amt) AS turnover FROM";
+    let kept = ["col:proj.raw.orders.status != 'test'"];
+    let columns = "SELECT ts, amt FROM proj.core.stg WHERE state != 'test'";
+    let stars = [
+        "SELECT * FROM proj.core.stg WHERE state != 'test'",
+        "SELECT s.* FROM proj.core.stg AS s WHERE s.state != 'test'",
+        "SELECT * EXCEPT (id, state) FROM proj.core.stg WHERE state != 'test'",
+    ];
+    for star in stars {
+        let cte = |base: &str| format!("WITH base AS ({base}) {TOTAL} base GROUP BY ts");
+        let subquery = |base: &str| format!("{TOTAL} ({base}) GROUP BY ts");
+        for wrap in [cte, subquery] {
+            let (a, b) = (wrap(star), wrap(columns));
+            let (a, b) = star_and_named(&[("m", &a)], &[("m", &b)], "turnover", &kept);
+            assert!(a.semantic_eq(&b), "{star}: {a:#?}\n{b:#?}");
+        }
+    }
+    let replaced = "WITH base AS (SELECT * REPLACE (amt * 2 AS amt) FROM proj.core.stg
+                     WHERE state != 'test') SELECT ts, SUM(amt) AS turnover FROM base GROUP BY ts";
+    let doubled = "WITH base AS (SELECT ts, amt * 2 AS amt FROM proj.core.stg
+                    WHERE state != 'test') SELECT ts, SUM(amt) AS turnover FROM base GROUP BY ts";
+    let (a, b) = star_and_named(&[("m", replaced)], &[("m", doubled)], "turnover", &kept);
+    assert!(a.semantic_eq(&b), "{a:#?}\n{b:#?}");
+}
+
+#[test]
+fn a_filter_of_an_upstream_select_star_model_is_in_the_row_scope() {
+    let m = (
+        "m",
+        "SELECT ts, SUM(amt) AS turnover FROM proj.core.g GROUP BY ts",
+    );
+    let (a, b) = star_and_named(
+        &[
+            ("f", "SELECT * FROM proj.core.stg WHERE state != 'test'"),
+            ("g", "SELECT * FROM proj.core.f WHERE id > 0"),
+            m,
+        ],
+        &[
+            (
+                "f",
+                "SELECT id, ts, amt FROM proj.core.stg WHERE state != 'test'",
+            ),
+            ("g", "SELECT ts, amt FROM proj.core.f WHERE id > 0"),
+            m,
+        ],
+        "turnover",
+        &[
+            "col:proj.raw.orders.id > 0",
+            "col:proj.raw.orders.status != 'test'",
+        ],
+    );
+    assert!(a.semantic_eq(&b), "{a:#?}\n{b:#?}");
+}
+
+#[test]
+fn a_column_passed_through_a_filtered_select_star_keeps_the_filter() {
+    // No `SELECT` names the column above the filter: the model's own query is the star.
+    let kept = ["col:proj.raw.orders.status != 'test'"];
+    for (star, named) in [
+        (
+            "SELECT * FROM proj.core.stg WHERE state != 'test'",
+            "SELECT amt FROM proj.core.stg WHERE state != 'test'",
+        ),
+        (
+            "WITH a AS (SELECT * FROM proj.core.stg) SELECT * FROM a WHERE state != 'test'",
+            "WITH a AS (SELECT amt, state FROM proj.core.stg) SELECT amt FROM a WHERE state != 'test'",
+        ),
+        (
+            "SELECT * FROM (SELECT * FROM proj.core.stg WHERE state != 'test')",
+            "SELECT amt FROM (SELECT amt FROM proj.core.stg WHERE state != 'test')",
+        ),
+    ] {
+        star_and_named(&[("m", star)], &[("m", named)], "amt", &kept);
+    }
+    // A table the project does not build has no `SELECT` below the star at all.
+    let (a, _) = star_and_named(
+        &[("m", "SELECT * FROM proj.raw.orders WHERE status != 'test'")],
+        &[(
+            "m",
+            "SELECT amount FROM proj.raw.orders WHERE status != 'test'",
+        )],
+        "amount",
+        &kept,
+    );
+    assert_eq!(expression(&a), "col:proj.raw.orders.amount");
+}
+
+#[test]
+fn a_filter_after_aggregation_on_a_select_star_reads_like_the_named_one() {
+    let a = (
+        "a",
+        "SELECT customer_id, SUM(amt) AS turnover FROM proj.core.stg GROUP BY customer_id",
+    );
+    let inline = "WITH a AS (SELECT customer_id, SUM(amt) AS turnover FROM proj.core.stg
+                   GROUP BY customer_id)";
+    let cases = [
+        (
+            format!("{inline} SELECT * FROM a WHERE turnover > 10"),
+            format!("{inline} SELECT customer_id, turnover FROM a WHERE turnover > 10"),
+            "agg:SUM(col:proj.raw.orders.amount) > 10",
+        ),
+        (
+            "SELECT * FROM proj.core.a WHERE customer_id > 3".to_string(),
+            "SELECT customer_id, turnover FROM proj.core.a WHERE customer_id > 3".to_string(),
+            "col:proj.raw.orders.customer_id > 3",
+        ),
+    ];
+    for (star, named, kept) in cases {
+        let (x, y) = star_and_named(&[a, ("m", &star)], &[a, ("m", &named)], "turnover", &[kept]);
+        assert!(x.semantic_eq(&y), "{star}: {x:#?}\n{y:#?}");
+    }
+}
+
+#[test]
+fn joins_qualify_and_limit_of_a_select_star_are_read_like_named_ones() {
+    let join = "FROM proj.core.stg AS s JOIN proj.raw.customers AS c
+                ON c.id = s.customer_id AND c.region = 'x'";
+    let (star, _) = star_and_named(
+        &[("m", &format!("SELECT s.* {join}"))],
+        &[("m", &format!("SELECT s.amt {join}"))],
+        "amt",
+        &[
+            "EXISTS_MATCH(col:proj.raw.customers.id = col:proj.raw.orders.customer_id)",
+            "col:proj.raw.customers.region = 'x'",
+        ],
+    );
+    assert_eq!(star.fanout_risk.len(), 1, "{star:#?}");
+
+    let first = "FROM proj.core.stg WHERE TRUE
+                 QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY ts) = 1";
+    let d = metric_definition(
+        &pipeline(&[RENAMED_ORDERS, ("m", &format!("SELECT * {first}"))]),
+        "m",
+        "amt",
+        &options(),
+    );
+    let named = metric_definition(
+        &pipeline(&[RENAMED_ORDERS, ("m", &format!("SELECT amt {first}"))]),
+        "m",
+        "amt",
+        &options(),
+    );
+    assert_eq!(filters(&d), filters(&named), "{d:#?}\n{named:#?}");
+    assert_eq!(d.unresolved, named.unresolved, "{d:#?}\n{named:#?}");
+    assert!(
+        !d.row_scope.is_empty() || !d.unresolved.is_empty(),
+        "{d:#?}"
+    );
+
+    let (star, _) = star_and_named(
+        &[("m", "SELECT * FROM proj.core.stg LIMIT 10")],
+        &[("m", "SELECT amt FROM proj.core.stg LIMIT 10")],
+        "amt",
+        &[],
+    );
+    assert!(
+        star.unresolved
+            .iter()
+            .any(|u| u.reason.starts_with("limit")),
+        "{star:#?}"
+    );
+}
+
+#[test]
+fn a_column_of_a_filtered_select_star_on_the_optional_side_of_a_join_keeps_the_filter() {
+    let joined = |columns: &str| {
+        format!(
+            "SELECT o.amt FROM proj.raw.customers AS c LEFT JOIN
+             (SELECT {columns} FROM proj.core.stg WHERE state != 'test') AS o
+             ON o.customer_id = c.id"
+        )
+    };
+    let (a, b) = (joined("*"), joined("customer_id, amt"));
+    star_and_named(
+        &[("m", &a)],
+        &[("m", &b)],
+        "amt",
+        &["col:proj.raw.orders.status != 'test'"],
+    );
+}
+
+#[test]
+fn a_select_star_over_a_union_filters_every_branch() {
+    let union = "SELECT id, amount FROM proj.raw.orders
+                 UNION ALL SELECT refund_id, amount FROM proj.raw.refunds";
+    for sql in [
+        format!("WITH u AS ({union}) SELECT * FROM u WHERE id > 0"),
+        format!("WITH u AS ({union}), k AS (SELECT * FROM u WHERE id > 0) SELECT amount FROM k"),
+        format!("SELECT * FROM ({union}) WHERE id > 0"),
+    ] {
+        let p = pipeline(&[("m", &sql)]);
+        let found = union_branch_metric_definitions(&p, "m", "amount", &options());
+        assert_eq!(found.len(), 2, "{sql}: {found:#?}");
+        assert_eq!(filters(&found[0]), ["col:proj.raw.orders.id > 0"], "{sql}");
+        assert_eq!(
+            filters(&found[1]),
+            ["col:proj.raw.refunds.refund_id > 0"],
+            "{sql}"
+        );
+        let whole = metric_definition(&p, "m", "amount", &options());
+        assert!(!whole.row_scope.is_empty(), "{sql}: {whole:#?}");
+        assert!(!whole.fully_resolved(), "{sql}: {whole:#?}");
+    }
+}
