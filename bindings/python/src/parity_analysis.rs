@@ -963,13 +963,13 @@ fn duplicate_drift(
 }
 
 #[pyfunction]
-#[pyo3(signature = (base, head, keep, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, schema=None, schema_text=None, admit=None, data=None, contracts=None, assume_assertions=true, stand_ins=None, logical_tables=None))]
+#[pyo3(signature = (base, head, keep=None, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, schema=None, schema_text=None, admit=None, data=None, contracts=None, assume_assertions=true, stand_ins=None, logical_tables=None, protect_schemas=None, protect_names=None))]
 #[allow(clippy::too_many_arguments)]
 fn verify(
     py: Python<'_>,
     base: PathBuf,
     head: PathBuf,
-    keep: Vec<String>,
+    keep: Option<Vec<String>>,
     keep_file: Option<PathBuf>,
     usage: Option<Vec<PathBuf>>,
     strict_assertions: bool,
@@ -984,6 +984,8 @@ fn verify(
     assume_assertions: bool,
     stand_ins: Option<Vec<PathBuf>>,
     logical_tables: Option<Vec<PathBuf>>,
+    protect_schemas: Option<Vec<String>>,
+    protect_names: Option<Vec<String>>,
 ) -> (i32, String) {
     let admit = match edit_admission(admit.as_deref()) {
         Ok(v) => v,
@@ -999,12 +1001,14 @@ fn verify(
             base,
             head,
             args: kumosql_api::StackArgs {
-                keep,
+                keep: keep.unwrap_or_default(),
                 repo,
                 compiled,
                 keep_args: kumosql_api::ReduceKeepArgs {
                     usage: usage.unwrap_or_default(),
                     keep_file,
+                    protect_schemas: protect_schemas.unwrap_or_default(),
+                    protect_names: protect_names.unwrap_or_default(),
                     strict_assertions,
                     admit,
                     ..Default::default()
@@ -1021,7 +1025,7 @@ fn verify(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project, plan, keep=None, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, max_seconds=None, write=false, schema=None, schema_text=None, admit=None, stand_ins=None, data=None, contracts=None, assume_assertions=true, logical_tables=None))]
+#[pyo3(signature = (project, plan, keep=None, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, max_seconds=None, write=false, schema=None, schema_text=None, admit=None, stand_ins=None, data=None, contracts=None, assume_assertions=true, logical_tables=None, protect_schemas=None, protect_names=None))]
 #[allow(clippy::too_many_arguments)]
 fn apply_plan(
     py: Python<'_>,
@@ -1044,6 +1048,8 @@ fn apply_plan(
     contracts: Option<PathBuf>,
     assume_assertions: bool,
     logical_tables: Option<Vec<PathBuf>>,
+    protect_schemas: Option<Vec<String>>,
+    protect_names: Option<Vec<String>>,
 ) -> (i32, String) {
     let admit = match edit_admission(admit.as_deref()) {
         Ok(v) => v,
@@ -1069,6 +1075,8 @@ fn apply_plan(
                 keep_args: kumosql_api::ReduceKeepArgs {
                     usage: usage.unwrap_or_default(),
                     keep_file,
+                    protect_schemas: protect_schemas.unwrap_or_default(),
+                    protect_names: protect_names.unwrap_or_default(),
                     strict_assertions,
                     admit,
                     ..Default::default()
@@ -1087,12 +1095,12 @@ fn apply_plan(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project, keep, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, max_seconds=None, schema=None, schema_text=None, admit=None, stand_ins=None, cube_request=None, existing_schemas=None, existing_names=None, existing_tags=None, conventions=None, schedules=None, logical_tables=None, suggest_tests=false, suggest_tests_top=None))]
+#[pyo3(signature = (project, keep=None, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, max_seconds=None, schema=None, schema_text=None, admit=None, stand_ins=None, cube_request=None, existing_schemas=None, existing_names=None, existing_tags=None, conventions=None, schedules=None, logical_tables=None, suggest_tests=false, suggest_tests_top=None, protect_schemas=None, protect_names=None))]
 #[allow(clippy::too_many_arguments)]
 fn plan_refactor(
     py: Python<'_>,
     project: PathBuf,
-    keep: Vec<String>,
+    keep: Option<Vec<String>>,
     keep_file: Option<PathBuf>,
     usage: Option<Vec<PathBuf>>,
     strict_assertions: bool,
@@ -1113,6 +1121,8 @@ fn plan_refactor(
     logical_tables: Option<Vec<PathBuf>>,
     suggest_tests: bool,
     suggest_tests_top: Option<usize>,
+    protect_schemas: Option<Vec<String>>,
+    protect_names: Option<Vec<String>>,
 ) -> (i32, String) {
     let admit = match edit_admission(admit.as_deref()) {
         Ok(v) => v,
@@ -1132,12 +1142,14 @@ fn plan_refactor(
             project,
             args: kumosql_api::PlanRefactorArgs {
                 stack: kumosql_api::StackArgs {
-                    keep,
+                    keep: keep.unwrap_or_default(),
                     repo,
                     compiled,
                     keep_args: kumosql_api::ReduceKeepArgs {
                         usage: usage.unwrap_or_default(),
                         keep_file,
+                        protect_schemas: protect_schemas.unwrap_or_default(),
+                        protect_names: protect_names.unwrap_or_default(),
                         strict_assertions,
                         admit,
                         ..Default::default()

@@ -2330,10 +2330,12 @@ def duplicate_drift(
 def verify(
     base: StrPath,
     head: StrPath,
-    keep: Sequence[str],
+    keep: Sequence[str] | None = None,
     *,
     keep_file: StrPath | None = None,
     usage: Sequence[StrPath] | None = None,
+    protect_schemas: Sequence[str] | None = None,
+    protect_names: Sequence[str] | None = None,
     keep_assertions: bool | str = False,
     repo: StrPath | None = None,
     compiled: StrPath | None = None,
@@ -2350,8 +2352,9 @@ def verify(
     """Re-prove every kept output of ``head`` against ``base``, one verdict per output.
 
     Each side is a project folder or a git revision (read read-only from the object store, committed
-    files only). ``keep`` takes names, ``"auto"`` and the same ``keep_file`` and ``usage`` exports as
-    :func:`reduce`. Each entry of ``outputs`` has a ``label``: ``proven``, ``proven_with_assumptions``,
+    files only). ``keep`` takes names, ``"auto"`` and the same ``keep_file``, ``usage``,
+    ``protect_schemas`` and ``protect_names`` keep roots as :func:`reduce` (any one is enough).
+    Each entry of ``outputs`` has a ``label``: ``proven``, ``proven_with_assumptions``,
     ``unchanged``, ``unknown`` or ``missing``. Nothing is written. ``admit`` is as for
     :func:`reduce`. With ``stand_ins`` (as for :func:`reduce`) and ``data`` in ``admit``, an
     output that does not hold against ``base`` is proved against ``base`` with its stand-in readers
@@ -2370,7 +2373,7 @@ def verify(
         _native.verify(
             base,
             head,
-            list(keep),
+            None if keep is None else list(keep),
             keep_file,
             None if usage is None else list(usage),
             keep_assertions == "strict",
@@ -2384,6 +2387,8 @@ def verify(
             assume_assertions=bool(assume_assertions),
             stand_ins=None if stand_ins is None else list(stand_ins),
             logical_tables=None if logical_tables is None else list(logical_tables),
+            protect_schemas=None if protect_schemas is None else list(protect_schemas),
+            protect_names=None if protect_names is None else list(protect_names),
         )
     )
 
@@ -2395,6 +2400,8 @@ def apply_plan(
     keep: Sequence[str] | None = None,
     keep_file: StrPath | None = None,
     usage: Sequence[StrPath] | None = None,
+    protect_schemas: Sequence[str] | None = None,
+    protect_names: Sequence[str] | None = None,
     keep_assertions: bool | str = False,
     repo: StrPath | None = None,
     compiled: StrPath | None = None,
@@ -2453,16 +2460,20 @@ def apply_plan(
             contracts=contracts,
             assume_assertions=bool(assume_assertions),
             logical_tables=None if logical_tables is None else list(logical_tables),
+            protect_schemas=None if protect_schemas is None else list(protect_schemas),
+            protect_names=None if protect_names is None else list(protect_names),
         )
     )
 
 
 def plan_refactor(
     project: StrPath,
-    keep: Sequence[str],
+    keep: Sequence[str] | None = None,
     *,
     keep_file: StrPath | None = None,
     usage: Sequence[StrPath] | None = None,
+    protect_schemas: Sequence[str] | None = None,
+    protect_names: Sequence[str] | None = None,
     keep_assertions: bool | str = False,
     repo: StrPath | None = None,
     compiled: StrPath | None = None,
@@ -2506,7 +2517,7 @@ def plan_refactor(
     return _document(
         _native.plan_refactor(
             project,
-            list(keep),
+            None if keep is None else list(keep),
             keep_file,
             None if usage is None else list(usage),
             keep_assertions == "strict",
@@ -2526,6 +2537,8 @@ def plan_refactor(
             logical_tables=None if logical_tables is None else list(logical_tables),
             suggest_tests=suggest_tests,
             suggest_tests_top=suggest_tests_top,
+            protect_schemas=None if protect_schemas is None else list(protect_schemas),
+            protect_names=None if protect_names is None else list(protect_names),
         )
     )
 

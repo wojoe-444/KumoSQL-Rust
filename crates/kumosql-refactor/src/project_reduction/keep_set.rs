@@ -153,6 +153,15 @@ impl KeepPolicy {
     pub fn is_default(&self) -> bool {
         *self == KeepPolicy::default()
     }
+
+    /// Whether this policy names keep roots of its own (a keep file, a usage export or a
+    /// protected pattern), so that no explicit `keep` list is required.
+    pub fn has_roots(&self) -> bool {
+        self.keep_file.is_some()
+            || !self.usage.is_empty()
+            || !self.protect_schemas.is_empty()
+            || !self.protect_names.is_empty()
+    }
 }
 
 /// What a project offers the derivation.

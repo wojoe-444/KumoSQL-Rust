@@ -913,15 +913,24 @@ pub enum ParityAnalysis {
         #[arg(long, value_name = "FOLDER_OR_REV")]
         head: PathBuf,
         /// Output model to keep (repeatable): the outputs proved. `auto` also keeps every action that
-        /// no action reads. Give this or `--keep-file`.
-        #[arg(long = "keep", required_unless_present = "keep_file")]
+        /// no action reads. Give at least one keep root: this, `--keep-file`, `--usage` (or the
+        /// `usage` config key), or `--protect-schema` / `--protect-name` (or the `protected`
+        /// config key).
+        #[arg(long = "keep")]
         keep: Vec<String>,
         /// A keep-set saved from an earlier reduce run, used as given.
         #[arg(long, value_name = "FILE")]
         keep_file: Option<PathBuf>,
-        /// A usage export; every table it names is a kept output (repeatable).
+        /// A usage export; every table it names is a kept output (repeatable, also the `usage`
+        /// config key).
         #[arg(long, value_name = "FILE")]
         usage: Vec<PathBuf>,
+        /// Schema name glob whose actions stay (repeatable, also config `protected.schemas`).
+        #[arg(long = "protect-schema", value_name = "GLOB")]
+        protect_schemas: Vec<String>,
+        /// Table or action name glob that stays (repeatable, also config `protected.names`).
+        #[arg(long = "protect-name", value_name = "GLOB")]
+        protect_names: Vec<String>,
         /// Assertions: `--keep-assertions strict` also requires every assertion of the base. The bare
         /// flag means the default.
         #[arg(long, value_name = "MODE", num_args = 0..=1, default_missing_value = "guarding")]
@@ -984,9 +993,16 @@ pub enum ParityAnalysis {
         /// A keep-set saved from an earlier reduce run, used as given.
         #[arg(long, value_name = "FILE")]
         keep_file: Option<PathBuf>,
-        /// A usage export; every table it names is a kept output (repeatable).
+        /// A usage export; every table it names is a kept output (repeatable, also the `usage`
+        /// config key).
         #[arg(long, value_name = "FILE")]
         usage: Vec<PathBuf>,
+        /// Schema name glob whose actions stay (repeatable, also config `protected.schemas`).
+        #[arg(long = "protect-schema", value_name = "GLOB")]
+        protect_schemas: Vec<String>,
+        /// Table or action name glob that stays (repeatable, also config `protected.names`).
+        #[arg(long = "protect-name", value_name = "GLOB")]
+        protect_names: Vec<String>,
         /// Assertions: `--keep-assertions strict` never drops any assertion. The bare flag means the
         /// default.
         #[arg(long, value_name = "MODE", num_args = 0..=1, default_missing_value = "guarding")]
@@ -1049,15 +1065,23 @@ pub enum ParityAnalysis {
         #[arg(id = "project_dir", value_name = "PROJECT_DIR")]
         project: PathBuf,
         /// Output model to keep (repeatable). `auto` also keeps every action that no action reads.
-        /// Give this or `--keep-file`.
-        #[arg(long = "keep", required_unless_present = "keep_file")]
+        /// Give at least one keep root: this, `--keep-file`, `--usage` (or the `usage` config
+        /// key), or `--protect-schema` / `--protect-name` (or the `protected` config key).
+        #[arg(long = "keep")]
         keep: Vec<String>,
         /// A keep-set saved from an earlier reduce run, used as given.
         #[arg(long, value_name = "FILE")]
         keep_file: Option<PathBuf>,
-        /// A usage export; every table it names is a kept output and is never dropped (repeatable).
+        /// A usage export; every table it names is a kept output and is never dropped (repeatable,
+        /// also the `usage` config key).
         #[arg(long, value_name = "FILE")]
         usage: Vec<PathBuf>,
+        /// Schema name glob whose actions stay (repeatable, also config `protected.schemas`).
+        #[arg(long = "protect-schema", value_name = "GLOB")]
+        protect_schemas: Vec<String>,
+        /// Table or action name glob that stays (repeatable, also config `protected.names`).
+        #[arg(long = "protect-name", value_name = "GLOB")]
+        protect_names: Vec<String>,
         /// Assertions: `--keep-assertions strict` never drops any assertion. The bare flag means the
         /// default.
         #[arg(long, value_name = "MODE", num_args = 0..=1, default_missing_value = "guarding")]
@@ -1982,6 +2006,8 @@ impl ParityAnalysis {
                 keep,
                 keep_file,
                 usage,
+                protect_schemas,
+                protect_names,
                 keep_assertions,
                 repo,
                 base_compiled,
@@ -2002,6 +2028,8 @@ impl ParityAnalysis {
                         keep_args: kumosql_cli::ReduceKeepArgs {
                             usage,
                             keep_file,
+                            protect_schemas,
+                            protect_names,
                             strict_assertions: keep_assertions == Some(KeepAssertionsMode::Strict),
                             admit: kumosql_api::project_edit_admission(admit.as_deref())?,
                             ..kumosql_cli::ReduceKeepArgs::default()
@@ -2021,6 +2049,8 @@ impl ParityAnalysis {
                 keep,
                 keep_file,
                 usage,
+                protect_schemas,
+                protect_names,
                 keep_assertions,
                 repo,
                 compiled,
@@ -2049,6 +2079,8 @@ impl ParityAnalysis {
                             keep_args: kumosql_cli::ReduceKeepArgs {
                                 usage,
                                 keep_file,
+                                protect_schemas,
+                                protect_names,
                                 strict_assertions: keep_assertions
                                     == Some(KeepAssertionsMode::Strict),
                                 admit: kumosql_api::project_edit_admission(admit.as_deref())?,
@@ -2071,6 +2103,8 @@ impl ParityAnalysis {
                 keep,
                 keep_file,
                 usage,
+                protect_schemas,
+                protect_names,
                 keep_assertions,
                 repo,
                 compiled,
@@ -2099,6 +2133,8 @@ impl ParityAnalysis {
                             keep_args: kumosql_cli::ReduceKeepArgs {
                                 usage,
                                 keep_file,
+                                protect_schemas,
+                                protect_names,
                                 strict_assertions: keep_assertions
                                     == Some(KeepAssertionsMode::Strict),
                                 admit: kumosql_api::project_edit_admission(admit.as_deref())?,
