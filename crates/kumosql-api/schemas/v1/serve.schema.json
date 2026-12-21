@@ -212,7 +212,7 @@
             }
           ]
         },
-        "check_sql": { "description": "BigQuery SQL settling the comparison of status: equivalent is TRUE when both results hold each row equally often (with no shared column: each side's row count). Not run.", "$ref": "#/$defs/nullable_string" },
+        "check_sql": { "description": "BigQuery SQL settling the comparison of status: equivalent is TRUE when both results hold each row equally often (with no shared column: each side's row count; when some run was not compiled: run_rows_missing_from_target, the compiled runs' rows the target lacks). Not run.", "$ref": "#/$defs/nullable_string" },
         "stacked": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/comparison" }] },
         "merged": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/comparison" }] },
         "notes": { "$ref": "#/$defs/strings" }
