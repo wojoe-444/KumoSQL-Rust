@@ -261,13 +261,13 @@ impl MalloyToken {
 }
 
 const PUNCT2: [&str; 8] = ["->", "::", "!=", ">=", "<=", "!~", "=>", "<>"];
-const CONTINUES_AFTER: [&str; 25] = [
-    ",", "=", "!=", "~", "!~", "|", ">", "<", ">=", "<=", "+", "-", "*", "/", "%", "(", "and",
+const CONTINUES_AFTER: [&str; 26] = [
+    ",", "=", "!=", "~", "!~", "|", "&", ">", "<", ">=", "<=", "+", "-", "*", "/", "%", "(", "and",
     "or", "not", "is", "when", "else", "pick", "?", "::",
 ];
-const CONTINUES_BEFORE: [&str; 23] = [
-    "=", "!=", "~", "!~", "|", ">", "<", ">=", "<=", "+", "-", "*", "/", "%", "and", "or", "when",
-    "else", "pick", "?", "::", "{", ".",
+const CONTINUES_BEFORE: [&str; 24] = [
+    "=", "!=", "~", "!~", "|", "&", ">", "<", ">=", "<=", "+", "-", "*", "/", "%", "and", "or",
+    "when", "else", "pick", "?", "::", "{", ".",
 ];
 
 /// Tokenize Malloy source text char-by-char, preserving strings (unescaped), backticked names,

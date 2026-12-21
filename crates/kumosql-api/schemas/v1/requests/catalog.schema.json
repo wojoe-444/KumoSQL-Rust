@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/requests/catalog.schema.json",
   "title": "kumosql semantic catalog",
-  "description": "Reference-only semantic catalog (kumosql/catalog/v1): domains, ownership, certification tiers, glossary concepts, table metadata, and lightweight dashboard references. Query logic lives in .malloy and .sqlx files. Unknown fields are rejected.",
+  "description": "Reference-only semantic catalog (kumosql/catalog/v1): domains, ownership, certification tiers and tags, glossary concepts, table metadata, lightweight dashboard references, and optional column and measure descriptions, metric groups, pipelines, data products, and extensions. Query logic lives in .malloy and .sqlx files; a metric's optional expression is opaque reference text that is never parsed or run. Unknown fields are rejected outside extensions.",
   "type": "object",
   "required": ["schema"],
   "additionalProperties": false,
@@ -12,11 +12,29 @@
     "metrics": {"type": "array", "items": {"$ref": "#/$defs/metric"}},
     "tables": {"type": "array", "items": {"$ref": "#/$defs/table"}},
     "glossary": {"type": "array", "items": {"$ref": "#/$defs/glossary_term"}},
-    "dashboards": {"type": "array", "items": {"$ref": "#/$defs/dashboard"}}
+    "dashboards": {"type": "array", "items": {"$ref": "#/$defs/dashboard"}},
+    "column_descriptions": {"type": "array", "items": {"$ref": "#/$defs/column_description"}},
+    "measure_descriptions": {"type": "array", "items": {"$ref": "#/$defs/measure_description"}},
+    "metric_groups": {"type": "array", "items": {"$ref": "#/$defs/metric_group"}},
+    "pipelines": {"type": "array", "items": {"$ref": "#/$defs/pipeline"}},
+    "data_products": {"type": "array", "items": {"$ref": "#/$defs/data_product"}},
+    "extensions": {"$ref": "#/$defs/extensions"}
   },
   "$defs": {
     "non_empty": {"type": "string", "minLength": 1},
     "tier": {"enum": ["certified", "verified", "draft", "deprecated"]},
+    "dotted_ref": {
+      "type": "string",
+      "pattern": "^[^.\\s]+(\\.[^.\\s]+)+$",
+      "description": "Logical reference to <source>.<measure> or <model>.<column>."
+    },
+    "strings": {"type": "array", "items": {"type": "string"}},
+    "certification": {"type": "string", "description": "Certification tag, for example Certification.Gold."},
+    "extensions": {
+      "type": "object",
+      "description": "Arbitrary values kept verbatim through load, merge, and serialization; never interpreted as SQL or any other code.",
+      "additionalProperties": true
+    },
     "domain": {
       "type": "object",
       "required": ["name"],
@@ -25,12 +43,15 @@
         "name": {"$ref": "#/$defs/non_empty"},
         "display_name": {"type": "string"},
         "description": {"type": "string"},
-        "owner": {"type": "string"}
+        "owner": {"type": "string"},
+        "certification": {"$ref": "#/$defs/certification"},
+        "extensions": {"$ref": "#/$defs/extensions"}
       }
     },
     "metric": {
       "type": "object",
-      "required": ["name", "source_ref"],
+      "required": ["name"],
+      "anyOf": [{"required": ["source_ref"]}, {"required": ["expression"]}],
       "additionalProperties": false,
       "properties": {
         "name": {"$ref": "#/$defs/non_empty"},
@@ -40,13 +61,21 @@
         "owner": {"type": "string"},
         "tier": {"$ref": "#/$defs/tier"},
         "group": {"type": "string"},
-        "source_ref": {
-          "type": "string",
-          "pattern": "^[^.\\s]+(\\.[^.\\s]+)+$",
-          "description": "Logical reference to <source>.<measure> or <model>.<column>."
+        "source_ref": {"$ref": "#/$defs/dotted_ref"},
+        "tags": {"$ref": "#/$defs/strings"},
+        "synonyms": {"$ref": "#/$defs/strings"},
+        "certification": {"$ref": "#/$defs/certification"},
+        "expression": {
+          "type": "object",
+          "description": "Expression text recorded from an external catalog, with its language when known. Never parsed or run. Required when source_ref is absent.",
+          "required": ["code"],
+          "additionalProperties": false,
+          "properties": {
+            "code": {"type": "string"},
+            "language": {"type": "string"}
+          }
         },
-        "tags": {"type": "array", "items": {"type": "string"}},
-        "synonyms": {"type": "array", "items": {"type": "string"}}
+        "extensions": {"$ref": "#/$defs/extensions"}
       }
     },
     "table": {
@@ -60,8 +89,10 @@
         "domain": {"type": "string"},
         "owner": {"type": "string"},
         "tier": {"$ref": "#/$defs/tier"},
-        "tags": {"type": "array", "items": {"type": "string"}},
-        "glossary_terms": {"type": "array", "items": {"type": "string"}}
+        "tags": {"$ref": "#/$defs/strings"},
+        "glossary_terms": {"$ref": "#/$defs/strings"},
+        "certification": {"$ref": "#/$defs/certification"},
+        "extensions": {"$ref": "#/$defs/extensions"}
       }
     },
     "glossary_term": {
@@ -73,8 +104,9 @@
         "description": {"type": "string"},
         "domain": {"type": "string"},
         "owner": {"type": "string"},
-        "synonyms": {"type": "array", "items": {"type": "string"}},
-        "related_terms": {"type": "array", "items": {"type": "string"}}
+        "synonyms": {"$ref": "#/$defs/strings"},
+        "related_terms": {"$ref": "#/$defs/strings"},
+        "extensions": {"$ref": "#/$defs/extensions"}
       }
     },
     "dashboard": {
@@ -87,9 +119,77 @@
         "description": {"type": "string"},
         "domain": {"type": "string"},
         "owner": {"type": "string"},
-        "tables": {"type": "array", "items": {"type": "string"}},
-        "metrics": {"type": "array", "items": {"type": "string"}},
-        "tags": {"type": "array", "items": {"type": "string"}}
+        "tables": {"$ref": "#/$defs/strings"},
+        "metrics": {"$ref": "#/$defs/strings"},
+        "tags": {"$ref": "#/$defs/strings"},
+        "extensions": {"$ref": "#/$defs/extensions"}
+      }
+    },
+    "column_description": {
+      "type": "object",
+      "description": "Description of one column. Without table it applies to a column of that name in any table; column may be a dotted path to a nested field.",
+      "required": ["column", "description"],
+      "additionalProperties": false,
+      "properties": {
+        "table": {"$ref": "#/$defs/non_empty"},
+        "column": {"$ref": "#/$defs/non_empty"},
+        "description": {"type": "string"}
+      }
+    },
+    "measure_description": {
+      "type": "object",
+      "required": ["source_ref", "description"],
+      "additionalProperties": false,
+      "properties": {
+        "source_ref": {"$ref": "#/$defs/dotted_ref"},
+        "description": {"type": "string"}
+      }
+    },
+    "metric_group": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"$ref": "#/$defs/non_empty"},
+        "display_name": {"type": "string"},
+        "description": {"type": "string"},
+        "domain": {"type": "string"},
+        "owner": {"type": "string"},
+        "metrics": {"$ref": "#/$defs/strings"},
+        "extensions": {"$ref": "#/$defs/extensions"}
+      }
+    },
+    "pipeline": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"$ref": "#/$defs/non_empty"},
+        "display_name": {"type": "string"},
+        "description": {"type": "string"},
+        "domain": {"type": "string"},
+        "owner": {"type": "string"},
+        "schedule": {"type": "string", "description": "When the pipeline runs, in words or as a cron expression (descriptive only)."},
+        "produces": {"$ref": "#/$defs/strings"},
+        "extensions": {"$ref": "#/$defs/extensions"}
+      }
+    },
+    "data_product": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"$ref": "#/$defs/non_empty"},
+        "display_name": {"type": "string"},
+        "description": {"type": "string"},
+        "domain": {"type": "string"},
+        "owners": {"$ref": "#/$defs/strings"},
+        "certification": {"$ref": "#/$defs/certification"},
+        "tables": {"$ref": "#/$defs/strings"},
+        "metrics": {"$ref": "#/$defs/strings"},
+        "output_specs": {"$ref": "#/$defs/strings"},
+        "tags": {"$ref": "#/$defs/strings"},
+        "extensions": {"$ref": "#/$defs/extensions"}
       }
     }
   }

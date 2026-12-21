@@ -23,30 +23,51 @@
 //!   limit: ..., timezone: ... }`, `run: src -> view_name` (a `view:` of the source),
 //!   `run: named_query`;
 //! * dimension and measure references, expanded recursively, and join paths `alias.field` with
-//!   the `LEFT JOIN`s the source declares (`join_one: x with fk`, `join_one: x is ... on ...`);
+//!   the `LEFT JOIN`s the source declares (`join_one: x with fk`, `join_one: x is ... on ...`,
+//!   `join_many: x on ...`, `join_cross: x [on ...]`, a cross join without `on` as `ON TRUE`);
 //! * aggregates `count()`, `count(x)` and `count(distinct x)` (both distinct counts),
 //!   `x.count()`, `sum(x)`, `x.sum()`, `avg`, `min`, `max`, filtered aggregates
 //!   `agg { where: ... }`, literals (including `@YYYY-MM-DD` dates and `@YYYY-MM-DD HH:MM:SS`
 //!   timestamps), arithmetic, comparisons, `|` alternations (`x = 'a' | 'b'` as `IN`,
 //!   `x != 'a' | 'b'` as `COALESCE(NOT IN, TRUE)`, and boolean `a | b` as `OR`), pattern matches
 //!   `~` / `!~` (SQL `LIKE`, `r'...'` regex via `REGEXP_CONTAINS`, and `|` combinations),
-//!   `and`/`or`/`not`, `is null`, simple `pick ... when ... else ...`, a few scalar functions and
-//!   casts to `string`, `date`, `timestamp` and `boolean`. `!=`, `!~` and `not` keep Malloy's
-//!   null handling (`COALESCE(..., TRUE)`); a sum keeps Malloy's 0 for no values
-//!   (`COALESCE(SUM(x), 0)`); `%` is `MOD`.
-//! * `timezone: '...'` on sources, inline `extend {}` blocks, or queries. `UTC` matches
-//!   BigQuery's defaults. Non-UTC timezones lower naive `@YYYY-MM-DD HH:MM:SS` literals to
-//!   `TIMESTAMP(..., tz)` and typed `::date` / `::timestamp` casts to `DATE(x, tz)` /
-//!   `TIMESTAMP(x, tz)`; casts with unknown operand types are refused rather than guessed.
+//!   `and`/`or`/`not`, `is null`, a few scalar functions and casts to `string`, `date`,
+//!   `timestamp` and `boolean`. `!=`, `!~` and `not` keep Malloy's null handling
+//!   (`COALESCE(..., TRUE)`); a sum keeps Malloy's 0 for no values (`COALESCE(SUM(x), 0)`); `%`
+//!   is `MOD`.
+//! * `pick v when c ... [else e]`, chained; without `else` a value no arm picks is NULL.
+//! * `?` (apply): `x ? 'a' | 'b'` (as `IN`), partial comparisons `x ? > 5 & < 10` (`&` and, `|`
+//!   or, brackets), `x ? 1 to 10` (`>= 1` and `< 10`), `x ? ~ 'a%'`, `x ? r'...'`, `x ? null`,
+//!   and the applied pick `x ? pick v when < 5 pick when 'a' [else e]` (`pick when` picks `x`
+//!   itself; without `else` an unmatched `x` stays itself, refused when its type differs from the
+//!   picked values').
+//! * `now` (BigQuery `CURRENT_TIMESTAMP()`) and its casts (`now::date`, in the query timezone).
+//! * Temporal filter literals `x ~ f'...'` / `x !~ f'...'` on DATE and TIMESTAMP values: the forms
+//!   of Malloy's temporal filter language (`2024`, `2024-Q2`, `2024-03`, `today`, `last 7 days`,
+//!   `this month`, `3 days ago`, `before today`, `2024 to 2025`, `not null`, `and`/`or`/`not`,
+//!   ...; see `malloy_time_filter`), computed in the query timezone with weeks starting on Sunday.
+//!   Other filter literals (strings, numbers) and values of unknown type are refused by name.
+//! * Aggregate locality and fan-out, as Malloy defines them. `sum(x)`, `avg(x)`, `count()` and
+//!   `source.sum(x)` are computed at the grain of the source they are written in, `j.sum(x)` and
+//!   `j.count()` at join `j`'s grain, `j.f.sum()` at the grain of `f`'s source (a measure of a
+//!   joined source at that source's grain). When the run's joins repeat the rows of that grain
+//!   (a `join_many` or `join_cross` anywhere, or a `join_one` above the grain), the aggregate uses
+//!   Malloy's keyed (symmetric) form on the grain's `primary_key`:
+//!   `SUM(DISTINCT hash(key) + value) - SUM(DISTINCT hash(key))` with a 64-bit
+//!   `FARM_FINGERPRINT` and values rounded to 9 decimal places, `COUNT(DISTINCT key)`, and their
+//!   ratio for `avg`; otherwise (for example at the leaf of the only `join_many` path) the plain
+//!   aggregate. A grain without a `primary_key`, a value its grain's row does not determine
+//!   (`sum(join_many_alias.x)`: Malloy's own "cannot compute `sum` across `join_many`" error) and
+//!   a BIGNUMERIC keyed sum are refused with the reason. `count(x)`, `min` and `max` are the
+//!   same at any grain.
 //!
-//! Anything else (`nest:`, `calculate:`, `select:`, multi-stage pipelines, refinements, `?`
-//! alternations, `f'...'` filter literals, time truncation `.day`, `now`, `join_many` and
-//! `join_cross`, `<join>.count()`, `sum`/`avg` across a join (Malloy computes those at the
-//! joined source's grain), `rename:`, `accept:` and `except:` in the source or a joined source,
+//! Anything else (`nest:`, `calculate:`, `select:`, multi-stage pipelines, refinements, time
+//! truncation `.day`, `rename:`, `accept:` and `except:` in the source or a joined source,
 //! definitions that refer to each other in a cycle,
 //! `limit` without `order_by` (Malloy's default ordering)) makes that run `unknown` with the
 //! reason; the rest of the report is still produced. `join_one` joins are read as many-to-one on
-//! the joined source's key, as Malloy assumes; that assumption is listed in the report.
+//! the joined source's key, as Malloy assumes; that assumption is listed in the report, as are
+//! the clock (`now`, relative filter times) and the keyed forms when a run uses them.
 //!
 //! The report ([`ServingReport`]) holds per run the SQL, output columns (type, dimension or
 //! measure, additivity) and grain; the stacked SQL; the column comparison with the target
@@ -807,6 +828,19 @@ impl AggFn {
 enum MPattern {
     Like(MExpr),
     Regex(String),
+    /// A Malloy filter literal `f'...'`, read against the matched field's type.
+    Filter(String),
+}
+
+/// The right-hand side of Malloy's `?` (apply): partial comparisons applied to one value.
+#[derive(Debug, Clone)]
+enum Partial {
+    /// `op value`; a bare value is `= value`.
+    Cmp(String, MExpr),
+    /// `~ pattern` or `!~ pattern`.
+    Match(MPattern, bool),
+    And(Vec<Partial>),
+    Or(Vec<Partial>),
 }
 
 /// A Malloy expression as read.
@@ -842,6 +876,12 @@ enum MExpr {
     Filtered(Box<MExpr>, Vec<MExpr>),
     Call(String, Vec<MExpr>),
     Pick(Vec<(MExpr, MExpr)>, Option<Box<MExpr>>),
+    /// `value ? partial`.
+    Apply(Box<MExpr>, Box<Partial>),
+    /// `value ? pick v when partial ... [else e]`; without `else` the value itself.
+    ApplyPick(Box<MExpr>, Vec<(MExpr, Partial)>, Option<Box<MExpr>>),
+    /// `now`: the query's current time.
+    Now,
     Cast(Box<MExpr>, String),
 }
 
@@ -1038,7 +1078,9 @@ impl<'t> Parser<'t> {
         if self.peek().is_some_and(|t| t.word_is("f"))
             && self.peek_at(1).is_some_and(|t| t.kind == K::Str)
         {
-            return Err("a Malloy filter literal (`f'...'`) is not compiled".into());
+            self.bump();
+            let s = self.bump().ok_or("a filter literal ends early")?;
+            return Ok(MPattern::Filter(s.text.clone()));
         }
         if self.peek().is_some_and(|t| t.word_is("r"))
             && self.peek_at(1).is_some_and(|t| t.kind == K::Str)
@@ -1253,7 +1295,18 @@ impl<'t> Parser<'t> {
                 continue;
             }
             if t.is("?") {
-                return Err("Malloy's `?` (apply or alternation) is not compiled".into());
+                if min > 4 {
+                    break;
+                }
+                self.bump();
+                if self.peek().is_some_and(|n| n.word_is("pick")) {
+                    self.bump();
+                    left = self.applied_pick(left)?;
+                } else {
+                    let partial = self.partial_or()?;
+                    left = MExpr::Apply(Box::new(left), Box::new(partial));
+                }
+                continue;
             }
             if t.is("~") || t.is("!~") {
                 if min > 4 {
@@ -1297,6 +1350,10 @@ impl<'t> Parser<'t> {
                 left = MExpr::IsNull(Box::new(left), negated);
                 continue;
             }
+            // a value of a partial comparison stops at `to` (`x ? 1 to 10`)
+            if t.word_is("to") && min >= 5 {
+                break;
+            }
             if t.word_is("in") || t.word_is("for") || t.word_is("to") {
                 return Err(format!(
                     "`{}` (a Malloy range or list) is not compiled",
@@ -1325,7 +1382,9 @@ impl<'t> Parser<'t> {
             _ => {}
         }
         if t.word_is("f") && self.peek().is_some_and(|n| n.kind == K::Str) {
-            return Err("a Malloy filter literal (`f'...'`) is not compiled".into());
+            return Err(
+                "a Malloy filter literal (`f'...'`) is only compiled after `~` or `!~`".into(),
+            );
         }
         if t.word_is("r") && self.peek().is_some_and(|n| n.kind == K::Str) {
             return Err("a regex literal (`r'...'`) is only compiled with `~` or `!~`".into());
@@ -1351,7 +1410,10 @@ impl<'t> Parser<'t> {
             return self.pick();
         }
         if t.word_is("now") {
-            return Err("`now` is not compiled".into());
+            if self.peek().is_some_and(|n| n.is(".")) {
+                return Err("time truncation (`now.day`, ...) is not compiled".into());
+            }
+            return Ok(MExpr::Now);
         }
         if (t.word_is("ungrouped") || t.word_is("all") || t.word_is("exclude"))
             && self.peek().is_some_and(|n| n.is("("))
@@ -1446,24 +1508,13 @@ impl<'t> Parser<'t> {
             } else if distinct {
                 return Err(format!("`{lower}(distinct ...)` is not Malloy"));
             }
-            return Ok(match (arg, receiver.is_empty()) {
-                (arg, true) => MExpr::Agg {
-                    func,
-                    arg,
-                    distinct,
-                    receiver: Vec::new(),
-                },
-                (None, false) => MExpr::Agg {
-                    func,
-                    arg: None,
-                    distinct: false,
-                    receiver,
-                },
-                (Some(_), false) => {
-                    return Err(format!(
-                        "`source.{lower}(expression)` (aggregate locality) is not compiled"
-                    ))
-                }
+            // `x.sum()`, `j.count()` and `j.sum(expression)` keep their receiver: it names
+            // the grain (aggregate locality)
+            return Ok(MExpr::Agg {
+                func,
+                distinct,
+                arg,
+                receiver,
             });
         }
         if !receiver.is_empty() {
@@ -1507,9 +1558,127 @@ impl<'t> Parser<'t> {
                     let e = self.expr(0)?;
                     return Ok(MExpr::Pick(arms, Some(Box::new(e))));
                 }
-                _ => return Err("a `pick` without `else` is not compiled".into()),
+                // without `else`, a value no arm picks is NULL
+                _ => return Ok(MExpr::Pick(arms, None)),
             }
         }
+    }
+
+    /// `pick v when partial [pick ...] [else e]` after `value ?` (the `pick` already read).
+    fn applied_pick(&mut self, input: MExpr) -> PResult<MExpr> {
+        let mut arms = Vec::new();
+        loop {
+            // `pick when ...` picks the applied value itself
+            let value = if self.peek().is_some_and(|t| t.word_is("when")) {
+                input.clone()
+            } else {
+                self.expr(0)?
+            };
+            match self.bump() {
+                Some(t) if t.word_is("when") => {}
+                _ => return Err("an applied `pick` without `when`".into()),
+            }
+            let cond = self.partial_or()?;
+            arms.push((value, cond));
+            match self.peek() {
+                Some(t) if t.word_is("pick") => {
+                    self.bump();
+                }
+                Some(t) if t.word_is("else") => {
+                    self.bump();
+                    let e = self.expr(0)?;
+                    return Ok(MExpr::ApplyPick(Box::new(input), arms, Some(Box::new(e))));
+                }
+                // without `else`, a value no arm picks stays itself
+                _ => return Ok(MExpr::ApplyPick(Box::new(input), arms, None)),
+            }
+        }
+    }
+
+    /// Partial comparisons joined by `|` (or).
+    fn partial_or(&mut self) -> PResult<Partial> {
+        let mut items = vec![self.partial_and()?];
+        while self.peek().is_some_and(|t| t.is("|")) {
+            self.bump();
+            items.push(self.partial_and()?);
+        }
+        Ok(if items.len() == 1 {
+            items.pop().expect("one item")
+        } else {
+            Partial::Or(items)
+        })
+    }
+
+    /// Partial comparisons joined by `&` (and).
+    fn partial_and(&mut self) -> PResult<Partial> {
+        let mut items = vec![self.partial_atom()?];
+        while self.peek().is_some_and(|t| t.is("&")) {
+            self.bump();
+            items.push(self.partial_atom()?);
+        }
+        Ok(if items.len() == 1 {
+            items.pop().expect("one item")
+        } else {
+            Partial::And(items)
+        })
+    }
+
+    fn partial_atom(&mut self) -> PResult<Partial> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return Err("an expression nests too deeply".into());
+        }
+        let t = self.peek().ok_or("`?` with nothing to apply")?;
+        if t.is("(") {
+            let (saved, saved_depth) = (self.pos, self.depth);
+            self.bump();
+            self.depth += 1;
+            let inner = self.partial_or();
+            self.depth = saved_depth;
+            if let Ok(p) = inner {
+                if self.peek().is_some_and(|t| t.is(")")) {
+                    self.bump();
+                    let continues = self.peek().is_some_and(|t| {
+                        t.kind == K::Punct
+                            && matches!(t.text.as_str(), "+" | "-" | "*" | "/" | "%" | "::")
+                    });
+                    if !continues {
+                        return Ok(p);
+                    }
+                }
+            }
+            self.pos = saved;
+        }
+        if t.kind == K::Punct
+            && matches!(t.text.as_str(), "=" | "!=" | "<>" | ">" | "<" | ">=" | "<=")
+        {
+            let op = if t.text == "<>" {
+                "!="
+            } else {
+                t.text.as_str()
+            };
+            self.bump();
+            return Ok(Partial::Cmp(op.to_string(), self.expr(5)?));
+        }
+        if t.is("~") || t.is("!~") {
+            let negated = t.is("!~");
+            self.bump();
+            return Ok(Partial::Match(self.parse_one_pattern()?, negated));
+        }
+        // `? r'...'` matches a regular expression
+        if t.word_is("r") && self.peek_at(1).is_some_and(|n| n.kind == K::Str) {
+            return Ok(Partial::Match(self.parse_one_pattern()?, false));
+        }
+        let value = self.expr(5)?;
+        // `? a to b`: from `a` up to, not including, `b`
+        if self.peek().is_some_and(|t| t.word_is("to")) {
+            self.bump();
+            let upper = self.expr(5)?;
+            return Ok(Partial::And(vec![
+                Partial::Cmp(">=".into(), value),
+                Partial::Cmp("<".into(), upper),
+            ]));
+        }
+        Ok(Partial::Cmp("=".into(), value))
     }
 }
 
@@ -1646,10 +1815,93 @@ enum Ir {
         distinct: bool,
         arg: Option<Box<Ir>>,
         filter: Option<Box<Ir>>,
+        /// Whose rows a `sum`, `avg` or `count()` counts once each. After [`Compiler::settle`],
+        /// `Some` only when the joins of the run repeat those rows: the keyed (symmetric) form.
+        grain: Option<Grain>,
     },
     Func(String, Vec<Ir>),
     Case(Vec<(Ir, Ir)>, Option<Box<Ir>>),
     Cast(Box<Ir>, String),
+}
+
+/// The rows an aggregate counts once each: a source or join alias and its primary key.
+#[derive(Debug, Clone, PartialEq)]
+struct Grain {
+    alias: String,
+    key: Option<Box<Ir>>,
+}
+
+/// `value` at 9 decimal places as BIGNUMERIC (exact for INT64 and NUMERIC).
+fn sym_value(value: &Ir) -> String {
+    let cast = format!("CAST(COALESCE({}, 0) AS BIGNUMERIC)", value.sql());
+    match value.ty().as_deref() {
+        Some("INT64" | "NUMERIC") => cast,
+        _ => format!("ROUND({cast}, 9)"),
+    }
+}
+
+/// A 64-bit fingerprint of `key` shifted below the 9 decimal places of [`sym_value`], so that
+/// `SUM(DISTINCT hash + value) - SUM(DISTINCT hash)` adds each key's value once.
+fn sym_hash(key: &Ir) -> String {
+    format!(
+        "CAST(FARM_FINGERPRINT(CAST({} AS STRING)) AS BIGNUMERIC) * BIGNUMERIC '0.0000000000000000001'",
+        key.sql()
+    )
+}
+
+/// The keyed (symmetric) form of an aggregate whose rows the joins repeat.
+fn symmetric_sql(func: AggFn, arg: Option<&Ir>, filter: Option<&Ir>, key: &Ir) -> String {
+    let only = |cond: Option<String>, inner: String| match cond {
+        Some(c) => format!("CASE WHEN {c} THEN {inner} END"),
+        None => inner,
+    };
+    let filter_sql = filter.map(Ir::sql);
+    match (func, arg) {
+        (AggFn::Count, _) | (_, None) => {
+            format!("COUNT(DISTINCT {})", only(filter_sql, key.sql()))
+        }
+        (AggFn::Sum, Some(a)) => {
+            let hash = sym_hash(key);
+            let out = match a.ty().as_deref() {
+                Some("INT64") => "INT64",
+                Some("NUMERIC") => "NUMERIC",
+                _ => "FLOAT64",
+            };
+            format!(
+                "COALESCE(CAST(SUM(DISTINCT {}) - SUM(DISTINCT {}) AS {out}), 0)",
+                only(filter_sql.clone(), format!("{hash} + {}", sym_value(a))),
+                only(filter_sql, hash.clone()),
+            )
+        }
+        (_, Some(a)) => {
+            // avg: the keyed sum over the keyed count, both of non-null values
+            let present = format!("{} IS NOT NULL", wrap_sql(a));
+            let cond = Some(match filter_sql {
+                Some(f) => format!("({f}) AND {present}"),
+                None => present,
+            });
+            let hash = sym_hash(key);
+            let out = if a.ty().as_deref() == Some("NUMERIC") {
+                "NUMERIC"
+            } else {
+                "FLOAT64"
+            };
+            format!(
+                "CAST((SUM(DISTINCT {}) - SUM(DISTINCT {})) / NULLIF(COUNT(DISTINCT {}), 0) AS {out})",
+                only(cond.clone(), format!("{hash} + {}", sym_value(a))),
+                only(cond.clone(), hash.clone()),
+                only(cond, key.sql()),
+            )
+        }
+    }
+}
+
+fn wrap_sql(e: &Ir) -> String {
+    if e.is_simple() {
+        e.sql()
+    } else {
+        format!("({})", e.sql())
+    }
 }
 
 fn quote(name: &str) -> String {
@@ -1716,12 +1968,17 @@ impl Ir {
                 e.aliases(out);
                 items.iter().for_each(|i| i.aliases(out));
             }
-            Ir::Agg { arg, filter, .. } => {
+            Ir::Agg {
+                arg, filter, grain, ..
+            } => {
                 if let Some(a) = arg {
                     a.aliases(out);
                 }
                 if let Some(f) = filter {
                     f.aliases(out);
+                }
+                if let Some(k) = grain.as_ref().and_then(|g| g.key.as_ref()) {
+                    k.aliases(out);
                 }
             }
             Ir::Func(_, args) => args.iter().for_each(|a| a.aliases(out)),
@@ -1797,9 +2054,17 @@ impl Ir {
             }
             Ir::Agg {
                 func,
+                arg,
+                filter,
+                grain: Some(Grain { key: Some(key), .. }),
+                ..
+            } => symmetric_sql(*func, arg.as_deref(), filter.as_deref(), key),
+            Ir::Agg {
+                func,
                 distinct,
                 arg,
                 filter,
+                ..
             } => {
                 let inner = match (arg, filter) {
                     (None, None) => "*".to_string(),
@@ -1853,9 +2118,20 @@ impl Ir {
                     arithmetic_type(op, &a, &b)
                 }
             },
-            Ir::Agg { func, arg, .. } => match func {
+            Ir::Agg {
+                func, arg, grain, ..
+            } => match func {
                 AggFn::Count => Some("INT64".into()),
                 AggFn::Min | AggFn::Max => arg.as_ref()?.ty(),
+                // the keyed forms cast to these
+                AggFn::Sum | AggFn::Avg if grain.is_some() => {
+                    let t = arg.as_ref()?.ty();
+                    Some(match (func, t.as_deref()) {
+                        (AggFn::Sum, Some("INT64")) => "INT64".into(),
+                        (_, Some("NUMERIC")) => "NUMERIC".into(),
+                        _ => "FLOAT64".into(),
+                    })
+                }
                 AggFn::Sum => match arg.as_ref()?.ty()?.as_str() {
                     "INT64" => Some("INT64".into()),
                     "FLOAT64" => Some("FLOAT64".into()),
@@ -1878,7 +2154,7 @@ impl Ir {
                 "LENGTH" => Some("INT64".into()),
                 "STARTS_WITH" | "ENDS_WITH" | "REGEXP_CONTAINS" => Some("BOOL".into()),
                 "DATE" => Some("DATE".into()),
-                "TIMESTAMP" => Some("TIMESTAMP".into()),
+                "TIMESTAMP" | "CURRENT_TIMESTAMP" => Some("TIMESTAMP".into()),
                 "COALESCE" | "IFNULL" | "GREATEST" | "LEAST" | "NULLIF" => {
                     let types: Vec<Option<String>> = args
                         .iter()
@@ -2058,6 +2334,14 @@ struct JoinUse {
     on: String,
 }
 
+/// How a join alias hangs off its parent.
+#[derive(Debug, Clone)]
+struct JoinLink {
+    parent: String,
+    /// `one`, `many` or `cross`.
+    kind: String,
+}
+
 /// Column types of tables, from the schema snapshot or the project's declared sources.
 struct Catalog<'a> {
     schema: Option<&'a SchemaFile>,
@@ -2096,7 +2380,10 @@ struct Compiler<'m> {
     joins: Vec<JoinUse>,
     state: BTreeMap<String, JoinState>,
     scopes: BTreeMap<String, Scope>,
-    many: bool,
+    /// Every join of the run: its parent and kind.
+    links: BTreeMap<String, JoinLink>,
+    /// Whether a keyed (symmetric) aggregate was written.
+    symmetric: bool,
     /// The fields being expanded, innermost last.
     expanding: Vec<(String, String)>,
     assumptions: BTreeSet<String>,
@@ -2127,7 +2414,8 @@ impl<'m> Compiler<'m> {
             joins: Vec::new(),
             state: BTreeMap::new(),
             scopes: BTreeMap::new(),
-            many: false,
+            links: BTreeMap::new(),
+            symmetric: false,
             expanding: Vec::new(),
             assumptions: BTreeSet::new(),
             keys: BTreeMap::new(),
@@ -2240,10 +2528,11 @@ impl<'m> Compiler<'m> {
                 .cloned()
                 .ok_or_else(|| "a join refers to itself".into());
         }
-        match join.kind.as_str() {
-            "many" => self.many = true,
-            "cross" => return Err(format!("`join_cross: {}` is not compiled", join.alias)),
-            _ => {}
+        if join.kind != "one" && matches!(join.cond, JoinCond::With(_)) {
+            return Err(format!(
+                "`join_{}: {}` is written with `with`, which Malloy rejects (write `on`)",
+                join.kind, join.alias
+            ));
         }
         if let Some(reason) = &join.unread {
             return Err(format!("join `{}`: {reason}", join.alias));
@@ -2305,6 +2594,8 @@ impl<'m> Compiler<'m> {
                     Parser::whole(tokens).map_err(|e| format!("join `{}`: {e}", join.alias))?;
                 self.expr(parent, &cond, depth + 1)?
             }
+            // a cross join without a condition pairs every row with every row
+            JoinCond::None if join.kind == "cross" => Ir::Lit("TRUE".into(), Some("BOOL".into())),
             JoinCond::None => {
                 return Err(format!(
                     "join `{}` has no `with` or `on` condition",
@@ -2325,6 +2616,13 @@ impl<'m> Compiler<'m> {
             ));
         }
         self.tables.insert(table.clone());
+        self.links.insert(
+            alias.clone(),
+            JoinLink {
+                parent: parent.alias.clone(),
+                kind: join.kind.clone(),
+            },
+        );
         self.joins.push(JoinUse {
             alias: alias.clone(),
             table,
@@ -2332,6 +2630,458 @@ impl<'m> Compiler<'m> {
         });
         self.state.insert(alias, JoinState::Done);
         Ok(scope)
+    }
+
+    /// The scope a join path (`a.b`) leads to, when every name on it is a join.
+    fn join_path(
+        &mut self,
+        scope: &Scope,
+        path: &[String],
+        depth: usize,
+    ) -> PResult<Option<Scope>> {
+        let mut at = scope.clone();
+        for name in path {
+            let Some(join) = at.src.joins.get(name).cloned() else {
+                return Ok(None);
+            };
+            at = self.join(&at, &join, depth + 1)?;
+        }
+        Ok(Some(at))
+    }
+
+    /// The scope whose field the last name of `path` is (joins along the way followed).
+    fn owner(&mut self, scope: &Scope, path: &[String], depth: usize) -> PResult<Scope> {
+        let mut at = scope.clone();
+        for name in &path[..path.len().saturating_sub(1)] {
+            let Some(join) = at.src.joins.get(name).cloned() else {
+                break;
+            };
+            at = self.join(&at, &join, depth + 1)?;
+        }
+        Ok(at)
+    }
+
+    /// Whether a row of `from` determines the row of `alias`: the same alias, or one reached
+    /// from it through `join_one`s only.
+    fn determined_by(&self, from: &str, alias: &str) -> bool {
+        let mut at = alias;
+        loop {
+            if at == from {
+                return true;
+            }
+            match self.links.get(at) {
+                Some(link) if link.kind == "one" => at = &link.parent,
+                _ => return false,
+            }
+        }
+    }
+
+    /// The joins between `alias` and the run's source, nearest first.
+    fn chain(&self, alias: &str) -> Vec<(String, JoinLink)> {
+        let mut out = Vec::new();
+        let mut at = alias.to_string();
+        while let Some(link) = self.links.get(&at) {
+            out.push((at.clone(), link.clone()));
+            at = link.parent.clone();
+            if out.len() > self.links.len() {
+                break;
+            }
+        }
+        out
+    }
+
+    fn describe_grain(&self, alias: &str) -> String {
+        if alias == self.base.alias {
+            format!("source {}", self.base.src.name)
+        } else {
+            format!("join `{alias}`")
+        }
+    }
+
+    /// `sum`, `avg`, `count`, `min` or `max`, with Malloy's aggregate locality: the function
+    /// form `sum(x)` and `source.sum(x)` at the grain of the source they are written in,
+    /// `j.sum(x)` and `j.count()` at join `j`'s grain, `j.f.sum()` at the grain of `f`'s source.
+    fn aggregate(
+        &mut self,
+        scope: &Scope,
+        func: AggFn,
+        arg: Option<&MExpr>,
+        distinct: bool,
+        receiver: &[String],
+        depth: usize,
+    ) -> PResult<Ir> {
+        let mut distinct = distinct;
+        let name = func.sql().to_ascii_lowercase();
+        let own = receiver.len() == 1
+            && (receiver[0] == scope.src.name || receiver[0].eq_ignore_ascii_case("source"))
+            && !scope.src.joins.contains_key(&receiver[0]);
+        // (grain, value, whether the locality is written, whether it is the `f.sum()` form)
+        let (grain, value, explicit, field_form) = if receiver.is_empty() || own {
+            let value = match arg {
+                Some(a) => Some(self.expr(scope, a, depth + 1)?),
+                None => None,
+            };
+            (scope.clone(), value, own, false)
+        } else if let Some(at) = self.join_path(scope, receiver, depth)? {
+            match arg {
+                Some(a) => (at, Some(self.expr(scope, a, depth + 1)?), true, false),
+                None if func == AggFn::Count => (at, None, true, false),
+                None => {
+                    return Err(format!(
+                        "`{}.{name}()` names a join, not a field: write `{}.{name}(expression)`",
+                        receiver.join("."),
+                        receiver.join(".")
+                    ))
+                }
+            }
+        } else {
+            if arg.is_some() {
+                return Err(format!(
+                    "`{}.{name}(...)`: `{}` is neither a join nor the source",
+                    receiver.join("."),
+                    receiver[0]
+                ));
+            }
+            if func == AggFn::Count {
+                // `field.count()` counts the field's distinct values
+                distinct = true;
+            }
+            let owner = self.owner(scope, receiver, depth)?;
+            (
+                owner,
+                Some(self.path(scope, receiver, depth + 1)?),
+                true,
+                true,
+            )
+        };
+        if value.as_ref().is_some_and(Ir::has_agg) {
+            return Err("an aggregate inside an aggregate".into());
+        }
+        let sensitive =
+            matches!(func, AggFn::Sum | AggFn::Avg) || (func == AggFn::Count && !distinct);
+        let mut grain_alias = grain.alias.clone();
+        if sensitive {
+            let mut aliases = BTreeSet::new();
+            if let Some(v) = &value {
+                v.aliases(&mut aliases);
+            }
+            // `f.sum()` of a dimension that reads a single join aggregates over that join
+            if field_form && receiver.len() == 1 && aliases.len() == 1 {
+                let only = aliases.iter().next().expect("one alias").clone();
+                if only != grain_alias && self.links.contains_key(&only) {
+                    grain_alias = only;
+                }
+            }
+            for a in &aliases {
+                if self.determined_by(&grain_alias, a) {
+                    continue;
+                }
+                let crossing = self
+                    .chain(a)
+                    .into_iter()
+                    .find(|(_, link)| link.kind != "one")
+                    .map(|(j, link)| (j, link.kind));
+                return Err(match crossing {
+                    Some((j, kind)) if !explicit || grain_alias == self.base.alias => format!(
+                        "cannot compute `{name}` across `join_{kind}` relationship `{j}`; use `{j}.<field>.{name}()` or `{j}.{name}(...)`"
+                    ),
+                    _ => format!(
+                        "`{name}` at the grain of {} reads {}, which one row of it does not determine",
+                        self.describe_grain(&grain_alias),
+                        self.describe_grain(a)
+                    ),
+                });
+            }
+        }
+        Ok(Ir::Agg {
+            func,
+            distinct,
+            arg: value.map(Box::new),
+            filter: None,
+            grain: sensitive.then_some(Grain {
+                alias: grain_alias,
+                key: None,
+            }),
+        })
+    }
+
+    /// Whether the joins of the run leave each row of `alias` once: no join repeats the
+    /// source's rows, or every join that fans out lies on the `join_many` path to `alias`.
+    fn rows_once(&self, alias: &str) -> bool {
+        let fanning: BTreeSet<&str> = self
+            .links
+            .iter()
+            .filter(|(_, l)| l.kind != "one")
+            .map(|(a, _)| a.as_str())
+            .collect();
+        if alias == self.base.alias {
+            return fanning.is_empty();
+        }
+        let chain = self.chain(alias);
+        chain.iter().all(|(_, l)| l.kind == "many")
+            && fanning.iter().all(|f| chain.iter().any(|(a, _)| a == f))
+    }
+
+    /// The primary key of the grain `alias`, compiled; `None` when the source declares none.
+    fn grain_key(&mut self, alias: &str) -> PResult<Option<Ir>> {
+        let scope = if alias == self.base.alias {
+            self.base.clone()
+        } else {
+            match self.scopes.get(alias) {
+                Some(s) => s.clone(),
+                None => return Ok(None),
+            }
+        };
+        let Some(pk) = scope.src.primary_key.clone() else {
+            return Ok(None);
+        };
+        let before = self.joins.len();
+        let key = self.path(&scope, std::slice::from_ref(&pk), 0)?;
+        if self.joins.len() != before {
+            return Err(format!(
+                "the primary_key of {} reads a join",
+                self.describe_grain(alias)
+            ));
+        }
+        if let Some(table) = &scope.src.table {
+            let keys = self.keys.entry(table.clone()).or_default();
+            if !keys.contains(&pk) {
+                keys.push(pk);
+            }
+        }
+        Ok(Some(key))
+    }
+
+    /// Once every join of the run is known: render each `sum`, `avg` and `count()` plainly when
+    /// the joins leave its rows once, else in the keyed (symmetric) form on the primary key.
+    fn settle(&mut self, ir: &mut Ir) -> PResult<()> {
+        match ir {
+            Ir::Agg {
+                func,
+                arg,
+                filter,
+                grain,
+                ..
+            } => {
+                if let Some(f) = filter {
+                    self.settle(f)?;
+                }
+                let Some(g) = grain.take() else {
+                    return Ok(());
+                };
+                let name = func.sql().to_ascii_lowercase();
+                if self.rows_once(&g.alias) {
+                    if *func == AggFn::Count && g.alias != self.base.alias {
+                        // count the joined rows that matched
+                        match self.grain_key(&g.alias)? {
+                            Some(k) => *arg = Some(Box::new(k)),
+                            None => {
+                                return Err(format!(
+                                    "`{}.count()` needs a primary_key on the joined source to count its rows",
+                                    g.alias
+                                ))
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
+                let fanning: Vec<String> = self
+                    .links
+                    .iter()
+                    .filter(|(_, l)| l.kind != "one")
+                    .map(|(a, l)| format!("join_{} `{a}`", l.kind))
+                    .collect();
+                let why = if fanning.is_empty() {
+                    "the join repeats its rows".to_string()
+                } else {
+                    format!("{} repeats its rows", fanning.join(" and "))
+                };
+                let Some(key) = self.grain_key(&g.alias)? else {
+                    let src = if g.alias == self.base.alias {
+                        self.base.src.name.clone()
+                    } else {
+                        self.scopes
+                            .get(&g.alias)
+                            .map(|s| s.src.name.clone())
+                            .unwrap_or_else(|| g.alias.clone())
+                    };
+                    return Err(format!(
+                        "`{name}` at the grain of {}: {why}, and counting each row once needs a primary_key on {src}",
+                        self.describe_grain(&g.alias)
+                    ));
+                };
+                if arg
+                    .as_ref()
+                    .is_some_and(|a| a.ty().as_deref() == Some("BIGNUMERIC"))
+                {
+                    return Err(format!(
+                        "`{name}` of a BIGNUMERIC value at the grain of {}: the keyed form keeps 9 decimal places",
+                        self.describe_grain(&g.alias)
+                    ));
+                }
+                self.symmetric = true;
+                *grain = Some(Grain {
+                    alias: g.alias,
+                    key: Some(Box::new(key)),
+                });
+                Ok(())
+            }
+            Ir::Col { .. } | Ir::Lit(..) | Ir::Null => Ok(()),
+            Ir::Neg(e) | Ir::Not(e) | Ir::IsNull(e, _) | Ir::Cast(e, _) => self.settle(e),
+            Ir::Bin(_, a, b) | Ir::Like(a, b, _) => {
+                self.settle(a)?;
+                self.settle(b)
+            }
+            Ir::In(e, items, _) => {
+                self.settle(e)?;
+                items.iter_mut().try_for_each(|i| self.settle(i))
+            }
+            Ir::Func(_, args) => args.iter_mut().try_for_each(|a| self.settle(a)),
+            Ir::Case(arms, e) => {
+                for (a, b) in arms {
+                    self.settle(a)?;
+                    self.settle(b)?;
+                }
+                match e {
+                    Some(e) => self.settle(e),
+                    None => Ok(()),
+                }
+            }
+        }
+    }
+
+    /// One pattern of `~` / `!~` applied to `l`.
+    fn pattern(&mut self, scope: &Scope, l: &Ir, pat: &MPattern, depth: usize) -> PResult<Ir> {
+        Ok(match pat {
+            MPattern::Like(p) => {
+                let r = self.expr(scope, p, depth + 1)?;
+                Ir::Like(Box::new(l.clone()), Box::new(r), false)
+            }
+            MPattern::Regex(re) => Ir::Func(
+                "REGEXP_CONTAINS".into(),
+                vec![
+                    l.clone(),
+                    Ir::Lit(sql_raw_string(re), Some("STRING".into())),
+                ],
+            ),
+            MPattern::Filter(text) => self.time_filter(l, text)?,
+        })
+    }
+
+    /// A temporal filter literal `f'...'` applied to `l`.
+    fn time_filter(&mut self, l: &Ir, text: &str) -> PResult<Ir> {
+        use crate::malloy_time_filter::{compile, Domain, TCond};
+        let domain = match l.ty().as_deref() {
+            Some("DATE") => Domain::Date,
+            Some("TIMESTAMP") => Domain::Timestamp,
+            Some(other) => {
+                return Err(format!(
+                    "a filter literal (`f'...'`) on a {other} value is not compiled; only DATE and TIMESTAMP values are"
+                ))
+            }
+            None => {
+                return Err(
+                    "a filter literal (`f'...'`) needs the matched value's type (DATE or TIMESTAMP); pass `--schema` or cast it".into(),
+                )
+            }
+        };
+        let ty = match domain {
+            Domain::Date => "DATE",
+            Domain::Timestamp => "TIMESTAMP",
+        };
+        let tz = self.non_utc_tz().map(str::to_string);
+        let cond = compile(text, domain, tz.as_deref())?;
+        let bound = |sql: String| Box::new(Ir::Lit(sql, Some(ty.into())));
+        fn build(c: TCond, l: &Ir, bound: &dyn Fn(String) -> Box<Ir>) -> Ir {
+            let cmp = |op: &str, b: String| Ir::Bin(op.into(), Box::new(l.clone()), bound(b));
+            let fold = |op: &str, items: Vec<TCond>| {
+                let mut iter = items.into_iter().map(|c| build(c, l, bound));
+                let first = iter
+                    .next()
+                    .unwrap_or(Ir::Lit("TRUE".into(), Some("BOOL".into())));
+                iter.fold(first, |acc, n| {
+                    Ir::Bin(op.into(), Box::new(acc), Box::new(n))
+                })
+            };
+            match c {
+                TCond::Range(b, e) => {
+                    Ir::Bin("AND".into(), Box::new(cmp(">=", b)), Box::new(cmp("<", e)))
+                }
+                TCond::Eq(b) => cmp("=", b),
+                TCond::Lt(b) => cmp("<", b),
+                TCond::Gt(b) => cmp(">", b),
+                TCond::Ge(b) => cmp(">=", b),
+                TCond::IsNull(negated) => Ir::IsNull(Box::new(l.clone()), negated),
+                TCond::Const(v) => {
+                    Ir::Lit(if v { "TRUE" } else { "FALSE" }.into(), Some("BOOL".into()))
+                }
+                TCond::And(items) => fold("AND", items),
+                TCond::Or(items) => fold("OR", items),
+            }
+        }
+        let out = build(cond, l, &bound);
+        if out.sql().contains("CURRENT_") {
+            self.assumptions.insert(
+                "relative times in filter literals are computed from BigQuery's current time when the query runs, in the query timezone (UTC when none is set), with weeks starting on Sunday".into(),
+            );
+        }
+        Ok(out)
+    }
+
+    /// A partial comparison of `?` applied to `l`.
+    fn partial(&mut self, scope: &Scope, l: &Ir, p: &Partial, depth: usize) -> PResult<Ir> {
+        if depth > MAX_DEPTH * 4 {
+            return Err("an expression nests too deeply".into());
+        }
+        Ok(match p {
+            Partial::Cmp(op, MExpr::Null) => match op.as_str() {
+                "=" => Ir::IsNull(Box::new(l.clone()), false),
+                "!=" => Ir::IsNull(Box::new(l.clone()), true),
+                _ => return Err(format!("`? {op} null` is not a comparison Malloy defines")),
+            },
+            Partial::Cmp(op, v) => {
+                let r = self.expr(scope, v, depth + 1)?;
+                Ir::Bin(op.clone(), Box::new(l.clone()), Box::new(r))
+            }
+            Partial::Match(pat, negated) => {
+                let m = self.pattern(scope, l, pat, depth)?;
+                match (m, negated) {
+                    (Ir::Like(a, b, false), true) => Ir::Like(a, b, true),
+                    (m, true) => Ir::Not(Box::new(m)),
+                    (m, false) => m,
+                }
+            }
+            Partial::And(items) | Partial::Or(items) => {
+                let op = if matches!(p, Partial::And(_)) {
+                    "AND"
+                } else {
+                    "OR"
+                };
+                // `? 'a' | 'b'` is `IN ('a', 'b')`
+                if op == "OR"
+                    && items.iter().all(|i| {
+                        matches!(i, Partial::Cmp(o, v) if o == "=" && !matches!(v, MExpr::Null))
+                    })
+                {
+                    let mut values = Vec::new();
+                    for i in items {
+                        if let Partial::Cmp(_, v) = i {
+                            values.push(self.expr(scope, v, depth + 1)?);
+                        }
+                    }
+                    return Ok(Ir::In(Box::new(l.clone()), values, false));
+                }
+                let mut out: Option<Ir> = None;
+                for i in items {
+                    let next = self.partial(scope, l, i, depth + 1)?;
+                    out = Some(match out {
+                        Some(acc) => Ir::Bin(op.into(), Box::new(acc), Box::new(next)),
+                        None => next,
+                    });
+                }
+                out.ok_or("an empty partial comparison")?
+            }
+        })
     }
 
     fn expr(&mut self, scope: &Scope, e: &MExpr, depth: usize) -> PResult<Ir> {
@@ -2410,53 +3160,60 @@ impl<'m> Compiler<'m> {
                 negated,
             } => {
                 let l = self.expr(scope, lhs, depth + 1)?;
-                if patterns.len() == 1 {
-                    match &patterns[0] {
-                        MPattern::Like(p) => {
-                            let r = self.expr(scope, p, depth + 1)?;
-                            Ir::Like(Box::new(l), Box::new(r), *negated)
-                        }
-                        MPattern::Regex(pat) => {
-                            let call = Ir::Func(
-                                "REGEXP_CONTAINS".into(),
-                                vec![l, Ir::Lit(sql_raw_string(pat), Some("STRING".into()))],
-                            );
-                            if *negated {
-                                Ir::Not(Box::new(call))
-                            } else {
-                                call
-                            }
-                        }
+                let mut atoms = Vec::with_capacity(patterns.len());
+                for pat in patterns {
+                    atoms.push(self.pattern(scope, &l, pat, depth)?);
+                }
+                let mut iter = atoms.into_iter();
+                let mut combined = iter.next().ok_or("a match without a pattern")?;
+                for next in iter {
+                    combined = Ir::Bin("OR".into(), Box::new(combined), Box::new(next));
+                }
+                if *negated {
+                    match combined {
+                        Ir::Like(a, b, false) => Ir::Like(a, b, true),
+                        other => Ir::Not(Box::new(other)),
                     }
                 } else {
-                    let mut atoms = Vec::with_capacity(patterns.len());
-                    for pat in patterns {
-                        let atom = match pat {
-                            MPattern::Like(p) => {
-                                let r = self.expr(scope, p, depth + 1)?;
-                                Ir::Like(Box::new(l.clone()), Box::new(r), false)
-                            }
-                            MPattern::Regex(re) => Ir::Func(
-                                "REGEXP_CONTAINS".into(),
-                                vec![
-                                    l.clone(),
-                                    Ir::Lit(sql_raw_string(re), Some("STRING".into())),
-                                ],
-                            ),
-                        };
-                        atoms.push(atom);
-                    }
-                    let mut iter = atoms.into_iter();
-                    let mut combined = iter.next().expect("non-empty patterns");
-                    for next in iter {
-                        combined = Ir::Bin("OR".into(), Box::new(combined), Box::new(next));
-                    }
-                    if *negated {
-                        Ir::Not(Box::new(combined))
-                    } else {
-                        combined
-                    }
+                    combined
                 }
+            }
+            MExpr::Apply(lhs, partial) => {
+                let l = self.expr(scope, lhs, depth + 1)?;
+                self.partial(scope, &l, partial, depth + 1)?
+            }
+            MExpr::ApplyPick(input, arms, otherwise) => {
+                let l = self.expr(scope, input, depth + 1)?;
+                let mut out = Vec::new();
+                for (value, cond) in arms {
+                    let c = self.partial(scope, &l, cond, depth + 1)?;
+                    let v = self.expr(scope, value, depth + 1)?;
+                    out.push((c, v));
+                }
+                // without `else`, a value no arm picks stays itself
+                let e = match otherwise {
+                    Some(e) => self.expr(scope, e, depth + 1)?,
+                    None => {
+                        let kept = l.ty();
+                        let picked = out.iter().find_map(|(_, v)| v.ty());
+                        if let (Some(kept), Some(picked)) = (kept, picked) {
+                            if kept != picked {
+                                return Err(format!(
+                                    "an applied `pick` without `else` keeps unmatched {kept} values, but picks {picked} values; add `else`"
+                                ));
+                            }
+                        }
+                        l
+                    }
+                };
+                Ir::Case(out, Some(Box::new(e)))
+            }
+            MExpr::Now => {
+                self.assumptions.insert(
+                    "`now` is compiled as BigQuery `CURRENT_TIMESTAMP()`: the time the query runs, so results change with it"
+                        .into(),
+                );
+                Ir::Func("CURRENT_TIMESTAMP".into(), Vec::new())
             }
             MExpr::IsNull(x, negated) => {
                 Ir::IsNull(Box::new(self.expr(scope, x, depth + 1)?), *negated)
@@ -2466,59 +3223,7 @@ impl<'m> Compiler<'m> {
                 arg,
                 distinct,
                 receiver,
-            } => {
-                let base = scope.alias == self.base.alias;
-                let mut distinct = *distinct;
-                // `source.count()` is `count()`; `join.count()` counts the join's rows;
-                // `field.count()` counts the field's distinct values.
-                let own_source = receiver.len() == 1 && receiver[0] == scope.src.name;
-                let arg_ir = match (arg, receiver.is_empty() || own_source) {
-                    (Some(a), _) => Some(self.expr(scope, a, depth + 1)?),
-                    (None, false) => {
-                        if *func == AggFn::Count {
-                            if receiver.len() == 1 && scope.src.joins.contains_key(&receiver[0]) {
-                                return Err(format!(
-                                    "`{}.count()` counts rows of a join, which is not compiled",
-                                    receiver[0]
-                                ));
-                            }
-                            distinct = true;
-                        }
-                        Some(self.path(scope, receiver, depth + 1)?)
-                    }
-                    (None, true) => None,
-                };
-                let receiver = if own_source { &[][..] } else { &receiver[..] };
-                if let Some(a) = &arg_ir {
-                    if a.has_agg() {
-                        return Err("an aggregate inside an aggregate".into());
-                    }
-                }
-                let receiver_is_join =
-                    !receiver.is_empty() && scope.src.joins.contains_key(&receiver[0]);
-                let local = match &arg_ir {
-                    Some(a) => {
-                        let mut aliases = BTreeSet::new();
-                        a.aliases(&mut aliases);
-                        aliases.iter().all(|x| *x == self.base.alias)
-                    }
-                    None => true,
-                };
-                let asymmetric =
-                    matches!(func, AggFn::Sum | AggFn::Avg) || (*func == AggFn::Count && !distinct);
-                if asymmetric && (!base || !local || receiver_is_join) {
-                    return Err(format!(
-                        "`{}` across a join: Malloy computes it at the joined source's grain, which is not compiled",
-                        func.sql().to_ascii_lowercase()
-                    ));
-                }
-                Ir::Agg {
-                    func: *func,
-                    distinct,
-                    arg: arg_ir.map(Box::new),
-                    filter: None,
-                }
-            }
+            } => self.aggregate(scope, *func, arg.as_deref(), *distinct, receiver, depth)?,
             MExpr::Filtered(inner, conditions) => {
                 let mut ir = self.expr(scope, inner, depth + 1)?;
                 if !ir.has_agg() {
@@ -3183,8 +3888,32 @@ fn compile_run(
     if limit.is_some() && order_by.is_empty() {
         problems.push("limit without order_by: Malloy's default ordering is not modelled".into());
     }
-    if compiler.many {
-        problems.push("a join_many: Malloy's fan-out-safe aggregates are not compiled".into());
+    // Every join is known now: settle plain or keyed (symmetric) aggregate forms.
+    for o in outputs.iter_mut() {
+        if let Some(ir) = o.ir.as_mut() {
+            if let Err(e) = compiler.settle(ir) {
+                problems.push(format!("`{}`: {e}", o.name));
+                o.ir = None;
+            }
+        }
+    }
+    for h in having.iter_mut() {
+        if let Err(e) = compiler.settle(h) {
+            problems.push(format!("having: {e}"));
+        }
+    }
+    if compiler.symmetric {
+        compiler.assumptions.insert(
+            "aggregates over rows that joins repeat use Malloy's keyed (symmetric) form: each primary key is counted once, identified by its 64-bit FARM_FINGERPRINT, and summed values are rounded to 9 decimal places".into(),
+        );
+    }
+    for (alias, link) in &compiler.links {
+        if link.kind != "one" {
+            compiler.assumptions.insert(format!(
+                "join_{} `{alias}` repeats the rows it matches; aggregates count each row of their grain once, as Malloy does",
+                link.kind
+            ));
+        }
     }
     if outputs.is_empty() && complete {
         problems.push("the run has no group_by: or aggregate: outputs".into());
@@ -4224,7 +4953,24 @@ mod tests {
         ));
         assert!(p("a + b * 2").is_ok());
         assert!(p("pick 'x' when a > 1 else 'y'").is_ok());
-        assert!(p("state ? 'CA' | 'NY'").unwrap_err().contains("`?`"));
+        assert!(matches!(
+            p("state ? 'CA' | 'NY'").unwrap(),
+            MExpr::Apply(..)
+        ));
+        assert!(matches!(
+            p("n ? pick 'a' when > 1 pick when 0").unwrap(),
+            MExpr::ApplyPick(_, arms, None) if arms.len() == 2
+        ));
+        assert!(matches!(
+            p("pick 'a' when x > 1").unwrap(),
+            MExpr::Pick(_, None)
+        ));
+        assert!(matches!(p("now").unwrap(), MExpr::Now));
+        assert!(p("now.day").unwrap_err().contains("time truncation"));
+        assert!(matches!(
+            p("ts ~ f'last 7 days'").unwrap(),
+            MExpr::Match { patterns, .. } if matches!(patterns[0], MPattern::Filter(_))
+        ));
         assert!(p("created_at.day").unwrap_err().contains("time truncation"));
         assert!(p("count() { where: x > 1 }").is_ok());
 
@@ -4244,7 +4990,11 @@ mod tests {
         assert!(
             matches!(p("name !~ 'foo%'").unwrap(), MExpr::Match { patterns, negated: true, .. } if patterns.len() == 1)
         );
-        assert!(p("name ~ f'foo%'").unwrap_err().contains("filter literal"));
+        // read here; refused when compiled unless the value is a DATE or TIMESTAMP
+        assert!(matches!(
+            p("name ~ f'foo%'").unwrap(),
+            MExpr::Match { patterns, .. } if matches!(&patterns[0], MPattern::Filter(f) if f == "foo%")
+        ));
         assert!(p("f'foo'").unwrap_err().contains("filter literal"));
         assert!(p("status = r'^a$'")
             .unwrap_err()
@@ -4274,12 +5024,14 @@ mod tests {
             distinct: false,
             arg: Some(Box::new(Ir::Null)),
             filter: None,
+            grain: None,
         };
         let cnt = Ir::Agg {
             func: AggFn::Count,
             distinct: false,
             arg: None,
             filter: None,
+            grain: None,
         };
         let ratio = Ir::Bin("/".into(), Box::new(sum.clone()), Box::new(cnt.clone()));
         assert_eq!(ratio.additivity(), Additivity::NonAdditive);

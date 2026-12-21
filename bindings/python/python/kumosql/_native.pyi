@@ -21,6 +21,7 @@ MAX_REQUEST_BYTES: int
 def request_json(request: str) -> str: ...
 def scan_tableau(path: _Path) -> tuple[int, str]: ...
 def scan_notebook(path: _Path) -> tuple[int, str]: ...
+def catalog_import(paths: list[_Path]) -> tuple[int, str]: ...
 def change_report(
     base: _Path,
     head: _Path,
@@ -539,7 +540,7 @@ def minimize(
 ) -> tuple[int, str]: ...
 def reduce(
     project_dir: _Path,
-    keep: list[str],
+    keep: list[str] | None = None,
     keep_assertions: bool = False,
     strict: bool = False,
     no_rewrite: bool = False,

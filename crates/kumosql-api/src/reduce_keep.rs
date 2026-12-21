@@ -164,7 +164,21 @@ pub(crate) fn usage_refs(path: &Path) -> Result<Vec<UsageRef>, CliError> {
         .collect())
 }
 
+/// The error of a reduction given no keep root at all.
+pub(crate) const NO_KEEP_ROOTS: &str = "give at least one keep root: a --keep output (or `--keep auto`), a --keep-file, a --usage export (or the `usage` config key), or a --protect-schema / --protect-name pattern (or the `protected` config key)";
+
 impl ReduceKeepArgs {
+    /// Whether these arguments name keep roots of their own (a keep file, a usage export or a
+    /// protected pattern), so that a reduction needs no `keep` list. The roots are only named
+    /// here: a usage export that matches no action, or a pattern that matches none, still leaves
+    /// the keep-set empty, which the reduction refuses.
+    pub fn has_keep_roots(&self) -> bool {
+        self.keep_file.is_some()
+            || !self.usage.is_empty()
+            || !self.protect_schemas.is_empty()
+            || !self.protect_names.is_empty()
+    }
+
     /// The stand-in contracts of [`ReduceKeepArgs::stand_ins`].
     pub(crate) fn stand_in_contracts(
         &self,

@@ -25,6 +25,7 @@ mod joinorder_to_sql;
 mod key_check;
 mod known_differences;
 mod malloy_serving;
+mod malloy_serving_constructs;
 mod metric_candidates;
 mod metric_consistency;
 mod metric_diff;

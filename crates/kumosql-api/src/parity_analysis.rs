@@ -3217,6 +3217,10 @@ pub struct ReduceLimits {
 }
 
 /// Dry-run project reduction proposal. Never calls `apply()` and never writes files.
+///
+/// `keep` may be empty when [`ReduceLimits::keep_args`] gives other keep roots: a keep file,
+/// usage exports or protected patterns (see [`crate::ReduceKeepArgs::has_keep_roots`]). With no
+/// root at all the call fails with a `bad_arguments` error.
 #[allow(clippy::too_many_arguments)]
 pub fn reduce(
     project_dir: &Path,
@@ -3294,10 +3298,8 @@ pub(crate) fn reduce_with_schema(
     if !project_dir.is_dir() {
         crate::require_dir(project_dir, "project folder")?;
     }
-    if keep.is_empty() && limits.keep_args.keep_file.is_none() {
-        return Err(bad_args(
-            "give at least one --keep output (or `--keep auto`, or a --keep-file)",
-        ));
+    if keep.is_empty() && !limits.keep_args.has_keep_roots() {
+        return Err(bad_args(crate::reduce_keep::NO_KEEP_ROOTS));
     }
     if !matches!(new_table_type, "view" | "table") {
         return Err(bad_args("--new-table-type must be 'view' or 'table'"));
@@ -3361,8 +3363,13 @@ pub(crate) fn reduce_with_schema(
         deadline: None,
     };
     // Dry-run only: never invoke `reduction.apply(...)`.
-    let reduction = reduce_project(project_dir, keep, &options)
-        .map_err(|_| bad_input("could not build a reduction proposal for this project"))?;
+    let reduction = reduce_project(project_dir, keep, &options).map_err(|e| {
+        if e.0 == kumosql_refactor::project_reduction::keep_set::EMPTY_KEEP_SET {
+            bad_args(kumosql_refactor::project_reduction::keep_set::EMPTY_KEEP_SET)
+        } else {
+            bad_input("could not build a reduction proposal for this project")
+        }
+    })?;
     let mut json = reduction.to_json();
     let timed_out = json.get("timed_out").and_then(Value::as_bool);
     Ok(Envelope::new(

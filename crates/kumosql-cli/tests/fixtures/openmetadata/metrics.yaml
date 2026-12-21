@@ -1,0 +1,18 @@
+type: metric
+name: revenue
+fullyQualifiedName: revenue
+displayName: Revenue
+description: Net order revenue.
+domains:
+  - {type: domain, name: commerce}
+owners:
+  - {type: team, name: finance-team}
+metricExpression:
+  language: SQL
+  code: SUM(amount) - SUM(refund_amount)
+metricType: SUM
+---
+type: metric
+name: order_count
+description: Orders placed.
+metricExpression: {code: COUNT(order_id)}

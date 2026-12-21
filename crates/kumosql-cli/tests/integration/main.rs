@@ -5,6 +5,7 @@ mod architectural_plans;
 mod assumption_policy;
 mod business_checks;
 mod business_checks_schema;
+mod catalog_import;
 mod ci_formats;
 mod command_map;
 mod compiled_input;

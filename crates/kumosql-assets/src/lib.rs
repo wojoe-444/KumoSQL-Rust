@@ -16,6 +16,8 @@
 //!   YAML or JSON, with deterministic directory merging, validation, and source cross-checks.
 //! * [`openmetadata_export`]: deterministic OpenMetadata JSON export from a validated
 //!   [`SemanticCatalog`], with round-trip support for [`asset_index::openmetadata::import_openmetadata`].
+//! * [`openmetadata_import`]: local OpenMetadata entity documents (JSON or YAML) into a
+//!   `kumosql/catalog/v1` [`SemanticCatalog`]; reads only the files given, never the network.
 //!
 //! Everything is pure Rust, offline and read-only unless a write is asked for explicitly.
 
@@ -27,6 +29,7 @@ pub mod fsutil;
 pub mod json;
 pub mod notebook_text;
 pub mod openmetadata_export;
+pub mod openmetadata_import;
 pub mod semantic_catalog;
 
 pub use asset_index::{
@@ -35,8 +38,14 @@ pub use asset_index::{
     AssetIndex,
 };
 pub use openmetadata_export::{deterministic_entity_id, export_openmetadata, OpenMetadataExport};
+pub use openmetadata_import::{
+    import_openmetadata_documents, import_openmetadata_paths, parse_openmetadata_text,
+    OpenMetadataDocument, OpenMetadataImport,
+};
 pub use semantic_catalog::{
     load_catalog_dir, load_catalog_file, parse_catalog_json, parse_catalog_yaml, CatalogDashboard,
-    CatalogDomain, CatalogError, CatalogFinding, CatalogFindingKind, CatalogMetric, CatalogTable,
-    CatalogTier, GlossaryTerm, SemanticCatalog, SEMANTIC_CATALOG_SCHEMA,
+    CatalogDataProduct, CatalogDomain, CatalogError, CatalogFinding, CatalogFindingKind,
+    CatalogMetric, CatalogMetricGroup, CatalogPipeline, CatalogTable, CatalogTier,
+    ColumnDescription, Extensions, GlossaryTerm, MeasureDescription, MetricExpression,
+    SemanticCatalog, SEMANTIC_CATALOG_SCHEMA,
 };

@@ -39,6 +39,7 @@ PROFILES = FIXTURES / "profiles.json"
 RUNS = FIXTURES / "serve" / "runs.malloy"
 WORKBOOK = FIXTURES / "to_sqlx" / "workbook.sql"
 LOCAL = FIXTURES / "local"
+OPENMETADATA = FIXTURES / "openmetadata"
 PROOFS = FIXTURES / "proofs"
 GROUPED = (PROOFS / "grouped.sql").read_text(encoding="utf-8").strip()
 REPRESENTATIVE = (PROOFS / "representative.sql").read_text(encoding="utf-8").strip()
@@ -584,6 +585,18 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         ["assets", "notebook", LOCAL],
     ),
     (
+        "catalog-import",
+        lambda: kumosql.catalog_import(OPENMETADATA),
+        ["catalog", "import", OPENMETADATA],
+    ),
+    (
+        "catalog-import-files",
+        lambda: kumosql.catalog_import(
+            [OPENMETADATA / "tables.json", OPENMETADATA / "metrics.yaml"]
+        ),
+        ["catalog", "import", OPENMETADATA / "tables.json", OPENMETADATA / "metrics.yaml"],
+    ),
+    (
         "change-report",
         lambda: kumosql.change_report(LOCAL / "base", LOCAL / "head", schema=SCHEMA),
         ["change-report", LOCAL / "base", LOCAL / "head", "--schema", SCHEMA],
@@ -1125,6 +1138,12 @@ def test_json_schema_equals_the_binary_output(kumosql_bin: Path, command: str) -
 # ---------------------------------------------------------------------------- errors
 
 ERROR_CASES: list[tuple[str, str, Call, list[Any]]] = [
+    (
+        "catalog-import-missing",
+        "not_found",
+        lambda: kumosql.catalog_import(OPENMETADATA / "missing.json"),
+        ["catalog", "import", OPENMETADATA / "missing.json"],
+    ),
     ("bad-contracts", "bad_input", lambda: kumosql.checks(SCHEMA), ["checks", SCHEMA]),
     (
         "prove-missing",
@@ -1549,6 +1568,7 @@ def test_json_schema_returns_dicts() -> None:
         "repeated-work",
         "replay",
         "cache-clear",
+        "catalog-import",
         "capabilities",
         "error",
     )
@@ -2246,6 +2266,30 @@ def test_stand_ins_move_readers_only_with_data_admission(kumosql_bin: Path, tmp_
     verified = kumosql.verify(project, head, ["mart_revenue"], admit="data", stand_ins=[contracts])
     assert verified["verified"] is True
     assert verified["outputs"][0]["label"] == "proven_with_assumptions"
+
+
+def test_reduce_takes_a_usage_export_as_its_only_keep_root(tmp_path: Path) -> None:
+    usage = tmp_path / "views.csv"
+    usage.write_text("table_name,query_count\ncore.sales_daily,3\n", encoding="utf-8")
+    reduced = kumosql.reduce(PARITY_PROJECT, usage=[usage], no_rewrite=True, schema=PARITY_SCHEMA)
+    assert reduced["keep_set"]["explicit"] == []
+    assert [k.split(".")[-1] for k in reduced["keep_set"]["auto_roots"]["usage_exports"]] == [
+        "sales_daily"
+    ]
+    assert any(r["model"].endswith("unused_copy") for r in reduced["removed"])
+
+    # no keep root at all is a typed error that names the inputs that would do
+    with pytest.raises(kumosql.KumoSQLError) as caught:
+        kumosql.reduce(PARITY_PROJECT)
+    assert caught.value.kind == "bad_arguments"
+    assert "--usage" in caught.value.message and "--keep-file" in caught.value.message
+
+    # a keep file of the wrong shape names the accepted fields
+    keep_file = tmp_path / "keep.json"
+    keep_file.write_text('{"keep": ["sales_daily"]}', encoding="utf-8")
+    with pytest.raises(kumosql.KumoSQLError) as caught:
+        kumosql.reduce(PARITY_PROJECT, keep_file=keep_file)
+    assert "`auto_roots.{no_readers,usage_exports,protected}`" in caught.value.message
 
 
 def test_sql_size_cap_is_reported_and_every_rejection_is_counted() -> None:

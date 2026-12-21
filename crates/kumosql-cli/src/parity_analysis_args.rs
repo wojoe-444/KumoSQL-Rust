@@ -577,16 +577,20 @@ pub enum ParityAnalysis {
         #[arg(long, visible_alias = "compiled-graph", value_name = "FILE")]
         compiled: Option<PathBuf>,
         /// Output model to keep (repeatable). `auto` also keeps every action that no action
-        /// reads (an assertion does not count as a reader). Give this or `--keep-file`.
-        #[arg(long = "keep", required_unless_present = "keep_file")]
+        /// reads (an assertion does not count as a reader). Give at least one keep root: this,
+        /// `--keep-file`, `--usage` (or the `usage` config key), or `--protect-schema` /
+        /// `--protect-name` (or the `protected` config key).
+        #[arg(long = "keep")]
         keep: Vec<String>,
         /// A keep-set saved from an earlier run (its `keep_set` member, or the whole reduce
-        /// document), used as given.
+        /// document), used as given: `{"explicit": [...], "auto_roots": {"no_readers": [...],
+        /// "usage_exports": [...], "protected": [...]}}`.
         #[arg(long, value_name = "FILE")]
         keep_file: Option<PathBuf>,
         /// A usage export (CSV or JSON as `untangle --usage` reads it, or a `kumosql assets`
         /// report; repeatable, also the `usage` config key). Every table it names stays: it is
-        /// never deleted or folded away unless `--allow-delete` says so.
+        /// never deleted or folded away unless `--allow-delete` says so. Enough on its own: no
+        /// `--keep` is needed.
         #[arg(long, value_name = "FILE")]
         usage: Vec<PathBuf>,
         /// Delete this action although a usage export or protected pattern names it (repeatable).

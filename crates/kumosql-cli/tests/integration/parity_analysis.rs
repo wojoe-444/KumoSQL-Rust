@@ -720,8 +720,75 @@ fn reduce_keeps_usage_export_tables_previews_and_reuses_the_keep_set() {
     assert_eq!(second["keep_set"], first["keep_set"]);
     assert_eq!(second["removed"], first["removed"]);
 
-    let (_, _, code) = cli(&["reduce", p]);
-    assert_ne!(code, Some(0), "a keep list or --keep-file is required");
+    // a usage export alone is a keep root: no --keep is needed
+    let usage_only = json_args(&["--usage", u]);
+    assert_eq!(usage_only["keep_set"]["explicit"], serde_json::json!([]));
+    assert_eq!(
+        usage_only["keep_set"]["auto_roots"]["usage_exports"],
+        serde_json::json!(["p.reporting.dash_feed"])
+    );
+    assert!(removed(&usage_only)
+        .iter()
+        .any(|m| m.ends_with("fct_sales")));
+    assert!(!removed(&usage_only)
+        .iter()
+        .any(|m| m.ends_with("dash_feed")));
+    // so is a protected pattern
+    let protected_only = json_args(&["--protect-schema", "reporting"]);
+    assert_eq!(
+        protected_only["keep_set"]["auto_roots"]["protected"],
+        serde_json::json!(["p.reporting.dash_feed"])
+    );
+
+    let error = |args: &[&str]| -> String {
+        let (out, err, code) = cli(args);
+        assert_eq!(code, Some(2), "{args:?}: {out}\n{err}");
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(doc["error"]["kind"], "bad_arguments", "{args:?}: {doc}");
+        doc["error"]["message"].as_str().unwrap().to_string()
+    };
+    // no keep root at all: the error names every input that would do
+    let none = error(&["reduce", p, "--no-config"]);
+    for named in [
+        "--keep",
+        "--keep-file",
+        "--usage",
+        "--protect-schema",
+        "--protect-name",
+    ] {
+        assert!(none.contains(named), "{named}: {none}");
+    }
+    // a usage export whose tables match no action leaves an empty keep-set
+    let elsewhere = dir.join("elsewhere.csv");
+    std::fs::write(&elsewhere, "table_name,query_count\nother.thing,1\n").unwrap();
+    let empty = error(&[
+        "reduce",
+        p,
+        "--no-config",
+        "--usage",
+        elsewhere.to_str().unwrap(),
+    ]);
+    assert!(empty.contains("keep-set is empty"), "{empty}");
+
+    // a keep file of the wrong shape names the accepted fields
+    let wrong = dir.join("wrong_keep.json");
+    std::fs::write(&wrong, r#"{"keep":["fct_sales"]}"#).unwrap();
+    let (out, err, code) = cli(&[
+        "reduce",
+        p,
+        "--no-config",
+        "--keep-file",
+        wrong.to_str().unwrap(),
+    ]);
+    assert_ne!(code, Some(0), "{out}\n{err}");
+    let doc: Value = serde_json::from_str(&out).unwrap();
+    let message = doc["error"]["message"].as_str().unwrap();
+    assert!(message.contains("wrong_keep.json"), "{message}");
+    assert!(
+        message.contains("`explicit`")
+            && message.contains("`auto_roots.{no_readers,usage_exports,protected}`"),
+        "{message}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -113,6 +113,63 @@ pub fn scan_assets(kind: AssetKind, path: &Path) -> Result<Envelope<AssetReferen
     ))
 }
 
+/// `kumosql catalog import`: a `kumosql/catalog/v1` catalog imported from local OpenMetadata
+/// entity documents, with what was not carried into it.
+#[derive(Debug, Serialize)]
+pub struct CatalogImport {
+    /// The format read: `openmetadata`.
+    pub source: &'static str,
+    #[serde(flatten)]
+    pub import: kumosql_assets::OpenMetadataImport,
+}
+
+/// Import OpenMetadata entity documents (JSON or YAML files, or folders of them) into a
+/// `kumosql/catalog/v1` catalog. Reads only the paths given; nothing is fetched over the network
+/// and nothing is written.
+pub fn catalog_import(paths: &[PathBuf]) -> Result<Envelope<CatalogImport>, CliError> {
+    use kumosql_assets::semantic_catalog::CatalogError;
+    if paths.is_empty() {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "give at least one OpenMetadata file or folder",
+        ));
+    }
+    for path in paths {
+        if !path.exists() {
+            return Err(CliError::new(
+                ErrorKind::NotFound,
+                format!(
+                    "the OpenMetadata input {} does not exist",
+                    super::display_name(path)
+                ),
+            ));
+        }
+    }
+    let import = kumosql_assets::import_openmetadata_paths(paths).map_err(|error| match error {
+        CatalogError::Io { path, .. } => CliError::new(
+            ErrorKind::NotReadable,
+            format!("the OpenMetadata input {path} could not be read"),
+        ),
+        CatalogError::UnsupportedExtension { path } => CliError::new(
+            ErrorKind::BadInput,
+            format!("the OpenMetadata input {path} is not a .json, .yaml or .yml file"),
+        ),
+        // The parser's message names the file and a line and column only.
+        CatalogError::Parse { message, .. } => CliError::new(ErrorKind::BadInput, message),
+        _ => CliError::new(
+            ErrorKind::BadInput,
+            "the OpenMetadata input could not be imported",
+        ),
+    })?;
+    Ok(Envelope::new(
+        Command::CatalogImport,
+        CatalogImport {
+            source: "openmetadata",
+            import,
+        },
+    ))
+}
+
 // Project the library report onto stable, structured evidence. Parser messages,
 // proof details and counterexamples can contain fragments of the input.
 #[derive(Debug, Serialize)]

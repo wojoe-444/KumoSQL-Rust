@@ -1,7 +1,8 @@
 //! Lossless, deterministic OpenMetadata JSON exporter for [`SemanticCatalog`].
 //!
 //! Emits wire-compatible OpenMetadata entity JSON objects (`domains`, `glossary_terms`, `metrics`,
-//! `tables`, `dashboards`, `data_models`, and `lineage`). Entity IDs are deterministic RFC 4122
+//! `tables`, `dashboards`, `data_models`, and `lineage`, plus `data_products` and `pipelines` when
+//! the catalog has them). Entity IDs are deterministic RFC 4122
 //! version-5-formatted UUIDs derived via SHA-256 from `(entity_type, fully_qualified_name)`, with
 //! no randomness and no wall-clock timestamps.
 
@@ -13,9 +14,12 @@ use sha2::{Digest, Sha256};
 
 use crate::asset_index::openmetadata::OpenMetadataRecords;
 use crate::semantic_catalog::{
-    CatalogDashboard, CatalogDomain, CatalogError, CatalogMetric, CatalogTable, GlossaryTerm,
-    SemanticCatalog,
+    CatalogDashboard, CatalogDataProduct, CatalogDomain, CatalogError, CatalogMetric,
+    CatalogPipeline, CatalogTable, Extensions, GlossaryTerm, SemanticCatalog,
 };
+
+/// Key of the OpenMetadata `extension` object that carries a catalog entity's `extensions`.
+pub const KUMOSQL_EXTENSIONS_KEY: &str = "kumosqlExtensions";
 
 /// Wire-valid OpenMetadata JSON bundle exported from a validated [`SemanticCatalog`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +31,12 @@ pub struct OpenMetadataExport {
     pub dashboards: Vec<Value>,
     pub data_models: Vec<Value>,
     pub lineage: Vec<Value>,
+    /// OpenMetadata `dataProduct` entities; absent from the JSON when the catalog has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub data_products: Vec<Value>,
+    /// OpenMetadata `pipeline` entities; absent from the JSON when the catalog has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pipelines: Vec<Value>,
 }
 
 impl OpenMetadataExport {
@@ -120,8 +130,22 @@ pub fn export_openmetadata(catalog: &SemanticCatalog) -> Result<OpenMetadataExpo
         .into_iter()
         .map(export_glossary_term)
         .collect();
-    let exported_metrics = metrics.into_iter().map(export_metric).collect();
-    let exported_tables = tables.into_iter().map(export_table).collect();
+    let exported_metrics = metrics
+        .into_iter()
+        .map(|metric| export_metric(metric, catalog.metric_description(metric)))
+        .collect();
+    let exported_tables = tables
+        .into_iter()
+        .map(|table| export_table(table, catalog))
+        .collect();
+
+    let mut data_products: Vec<&CatalogDataProduct> = catalog.data_products.iter().collect();
+    data_products.sort_by(|a, b| a.name.cmp(&b.name));
+    let exported_data_products = data_products.into_iter().map(export_data_product).collect();
+
+    let mut pipelines: Vec<&CatalogPipeline> = catalog.pipelines.iter().collect();
+    pipelines.sort_by(|a, b| a.name.cmp(&b.name));
+    let exported_pipelines = pipelines.into_iter().map(export_pipeline).collect();
 
     let mut exported_dashboards = Vec::with_capacity(dashboards.len());
     let mut exported_data_models = Vec::new();
@@ -133,7 +157,7 @@ pub fn export_openmetadata(catalog: &SemanticCatalog) -> Result<OpenMetadataExpo
             None
         } else {
             let model_fqn = format!("{}.data_model", dashboard.name);
-            let model_value = export_data_model(dashboard, &model_fqn, &metrics_by_name);
+            let model_value = export_data_model(dashboard, &model_fqn, &metrics_by_name, catalog);
             let model_id = deterministic_entity_id("dashboardDataModel", &model_fqn);
             let model_ref = entity_ref(
                 &model_id,
@@ -269,6 +293,8 @@ pub fn export_openmetadata(catalog: &SemanticCatalog) -> Result<OpenMetadataExpo
         dashboards: exported_dashboards,
         data_models: exported_data_models,
         lineage,
+        data_products: exported_data_products,
+        pipelines: exported_pipelines,
     })
 }
 
@@ -281,6 +307,8 @@ fn export_domain(domain: &CatalogDomain) -> Value {
         domain.owner.as_deref(),
         None,
     );
+    insert_certification(&mut obj, domain.certification.as_deref());
+    insert_extension(&mut obj, Map::new(), &domain.extensions);
     obj.insert("deleted".into(), Value::Bool(false));
     Value::Object(obj)
 }
@@ -312,16 +340,17 @@ fn export_glossary_term(term: &GlossaryTerm) -> Value {
             .collect();
         obj.insert("relatedTerms".into(), Value::Array(related));
     }
+    insert_extension(&mut obj, Map::new(), &term.extensions);
     obj.insert("deleted".into(), Value::Bool(false));
     Value::Object(obj)
 }
 
-fn export_metric(metric: &CatalogMetric) -> Value {
+fn export_metric(metric: &CatalogMetric, description: Option<&str>) -> Value {
     let mut obj = base_entity(
         "metric",
         &metric.name,
         metric.display_name.as_deref(),
-        metric.description.as_deref(),
+        description,
         metric.owner.as_deref(),
         metric.domain.as_deref(),
     );
@@ -329,8 +358,19 @@ fn export_metric(metric: &CatalogMetric) -> Value {
     if !tags.is_empty() {
         obj.insert("tags".into(), Value::Array(tags));
     }
+    if let Some(expression) = &metric.expression {
+        let mut expr = Map::new();
+        if let Some(language) = &expression.language {
+            expr.insert("language".into(), Value::String(language.clone()));
+        }
+        expr.insert("code".into(), Value::String(expression.code.clone()));
+        obj.insert("metricExpression".into(), Value::Object(expr));
+    }
+    insert_certification(&mut obj, metric.certification.as_deref());
     let mut ext = Map::new();
-    ext.insert("sourceRef".into(), Value::String(metric.source_ref.clone()));
+    if !metric.source_ref.is_empty() {
+        ext.insert("sourceRef".into(), Value::String(metric.source_ref.clone()));
+    }
     if let Some(tier) = metric.tier {
         ext.insert("tier".into(), Value::String(tier.as_str().into()));
     }
@@ -340,12 +380,20 @@ fn export_metric(metric: &CatalogMetric) -> Value {
     if !metric.synonyms.is_empty() {
         ext.insert("synonyms".into(), json!(sorted_unique(&metric.synonyms)));
     }
-    obj.insert("extension".into(), Value::Object(ext));
+    if !metric.extensions.is_empty() {
+        ext.insert(
+            KUMOSQL_EXTENSIONS_KEY.into(),
+            json!(metric.extensions.clone()),
+        );
+    }
+    if !ext.is_empty() {
+        obj.insert("extension".into(), Value::Object(ext));
+    }
     obj.insert("deleted".into(), Value::Bool(false));
     Value::Object(obj)
 }
 
-fn export_table(table: &CatalogTable) -> Value {
+fn export_table(table: &CatalogTable, catalog: &SemanticCatalog) -> Value {
     let mut obj = base_entity(
         "table",
         &table.name,
@@ -358,9 +406,31 @@ fn export_table(table: &CatalogTable) -> Value {
     if !tags.is_empty() {
         obj.insert("tags".into(), Value::Array(tags));
     }
-    if let Some(tier) = table.tier {
-        obj.insert("extension".into(), json!({ "tier": tier.as_str() }));
+    let mut columns: BTreeMap<&str, &str> = BTreeMap::new();
+    for entry in catalog.table_column_descriptions(&table.name) {
+        columns
+            .entry(entry.column.as_str())
+            .or_insert(entry.description.as_str());
     }
+    if !columns.is_empty() {
+        let columns: Vec<Value> = columns
+            .into_iter()
+            .map(|(column, description)| {
+                json!({
+                    "name": column,
+                    "dataType": "UNKNOWN",
+                    "description": description,
+                })
+            })
+            .collect();
+        obj.insert("columns".into(), Value::Array(columns));
+    }
+    insert_certification(&mut obj, table.certification.as_deref());
+    let mut ext = Map::new();
+    if let Some(tier) = table.tier {
+        ext.insert("tier".into(), Value::String(tier.as_str().into()));
+    }
+    insert_extension(&mut obj, ext, &table.extensions);
     obj.insert("deleted".into(), Value::Bool(false));
     Value::Object(obj)
 }
@@ -381,14 +451,127 @@ fn export_dashboard(dashboard: &CatalogDashboard, model_ref: Option<&Value>) -> 
     if let Some(model_ref) = model_ref {
         obj.insert("dataModels".into(), Value::Array(vec![model_ref.clone()]));
     }
+    insert_extension(&mut obj, Map::new(), &dashboard.extensions);
     obj.insert("deleted".into(), Value::Bool(false));
     Value::Object(obj)
+}
+
+fn export_data_product(product: &CatalogDataProduct) -> Value {
+    let mut obj = base_entity(
+        "dataProduct",
+        &product.name,
+        product.display_name.as_deref(),
+        product.description.as_deref(),
+        None,
+        product.domain.as_deref(),
+    );
+    let mut owners = Vec::new();
+    let mut seen = BTreeSet::new();
+    for owner in &product.owners {
+        if seen.insert(owner.as_str()) {
+            owners.push(team_ref(owner));
+        }
+    }
+    if !owners.is_empty() {
+        obj.insert("owners".into(), Value::Array(owners));
+    }
+    let tags = build_tags(&product.tags, &[]);
+    if !tags.is_empty() {
+        obj.insert("tags".into(), Value::Array(tags));
+    }
+    let mut assets = Vec::new();
+    for table in sorted_unique(&product.tables) {
+        assets.push(entity_ref(
+            &deterministic_entity_id("table", table),
+            "table",
+            &leaf_name(table),
+            None,
+            table,
+        ));
+    }
+    for metric in sorted_unique(&product.metrics) {
+        assets.push(entity_ref(
+            &deterministic_entity_id("metric", metric),
+            "metric",
+            &leaf_name(metric),
+            None,
+            metric,
+        ));
+    }
+    if !assets.is_empty() {
+        obj.insert("assets".into(), Value::Array(assets));
+    }
+    insert_certification(&mut obj, product.certification.as_deref());
+    let mut ext = Map::new();
+    if !product.output_specs.is_empty() {
+        ext.insert(
+            "outputSpecs".into(),
+            json!(sorted_unique(&product.output_specs)),
+        );
+    }
+    insert_extension(&mut obj, ext, &product.extensions);
+    obj.insert("deleted".into(), Value::Bool(false));
+    Value::Object(obj)
+}
+
+fn export_pipeline(pipeline: &CatalogPipeline) -> Value {
+    let mut obj = base_entity(
+        "pipeline",
+        &pipeline.name,
+        pipeline.display_name.as_deref(),
+        pipeline.description.as_deref(),
+        pipeline.owner.as_deref(),
+        pipeline.domain.as_deref(),
+    );
+    let mut ext = Map::new();
+    if let Some(schedule) = &pipeline.schedule {
+        ext.insert("schedule".into(), Value::String(schedule.clone()));
+    }
+    if !pipeline.produces.is_empty() {
+        ext.insert("produces".into(), json!(sorted_unique(&pipeline.produces)));
+    }
+    insert_extension(&mut obj, ext, &pipeline.extensions);
+    obj.insert("deleted".into(), Value::Bool(false));
+    Value::Object(obj)
+}
+
+/// Add an OpenMetadata `certification` object for the tag `certification`, if any.
+fn insert_certification(obj: &mut Map<String, Value>, certification: Option<&str>) {
+    if let Some(tag) = certification {
+        obj.insert(
+            "certification".into(),
+            json!({
+                "tagLabel": {
+                    "tagFQN": tag,
+                    "source": "Classification",
+                    "labelType": "Manual",
+                    "state": "Confirmed",
+                }
+            }),
+        );
+    }
+}
+
+/// Add the OpenMetadata `extension` object: `ext`, plus the entity's catalog `extensions` under
+/// [`KUMOSQL_EXTENSIONS_KEY`]. Nothing is added when both are empty.
+fn insert_extension(
+    obj: &mut Map<String, Value>,
+    mut ext: Map<String, Value>,
+    extensions: &Extensions,
+) {
+    if !extensions.is_empty() {
+        ext.insert(KUMOSQL_EXTENSIONS_KEY.into(), json!(extensions.clone()));
+    }
+    if !ext.is_empty() {
+        obj.insert("extension".into(), Value::Object(ext));
+    }
 }
 
 fn export_data_model(
     dashboard: &CatalogDashboard,
     model_fqn: &str,
     metrics_by_name: &BTreeMap<&str, &CatalogMetric>,
+    catalog: &SemanticCatalog,
 ) -> Value {
     let display_name = dashboard
         .display_name
@@ -415,8 +598,8 @@ fn export_data_model(
                 if let Some(dn) = &metric.display_name {
                     col.insert("displayName".into(), Value::String(dn.clone()));
                 }
-                if let Some(desc) = &metric.description {
-                    col.insert("description".into(), Value::String(desc.clone()));
+                if let Some(desc) = catalog.metric_description(metric) {
+                    col.insert("description".into(), Value::String(desc.into()));
                 }
                 let col_tags = build_tags(&metric.tags, &[]);
                 if !col_tags.is_empty() {
@@ -454,16 +637,7 @@ fn base_entity(
         obj.insert("description".into(), Value::String(description.into()));
     }
     if let Some(owner) = owner {
-        obj.insert(
-            "owners".into(),
-            Value::Array(vec![entity_ref(
-                &deterministic_entity_id("team", owner),
-                "team",
-                owner,
-                None,
-                owner,
-            )]),
-        );
+        obj.insert("owners".into(), Value::Array(vec![team_ref(owner)]));
     }
     if let Some(domain) = domain {
         obj.insert(
@@ -478,6 +652,16 @@ fn base_entity(
         );
     }
     obj
+}
+
+fn team_ref(owner: &str) -> Value {
+    entity_ref(
+        &deterministic_entity_id("team", owner),
+        "team",
+        owner,
+        None,
+        owner,
+    )
 }
 
 fn entity_ref(

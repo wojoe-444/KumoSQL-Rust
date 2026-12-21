@@ -65,6 +65,7 @@ Every command below is in the 0.4.3 CLI. The first table lists the commands of t
 | `kumosql infer-schema <project-dir>` | The columns of undeclared source tables, derived from how the project reads them: [labeled `inferred_from_usage`](pipeline-analysis.md#column-lists-from-a-snapshot-or-from-usage), never complete, with a read-only SQL existence check |
 | `kumosql capabilities` | The commands, schemas, input formats and optional features of this binary, as `kumosql/capabilities/v1` |
 | `kumosql cache clear [--cache-dir DIR]` | Empty the local [analysis cache](analysis-cache.md) folder created by `--cache` (`kumosql/cache-clear/v1`) |
+| `kumosql catalog import <path>...` | A [`kumosql/catalog/v1` catalog](semantic-catalog.md#importing-openmetadata) imported from local OpenMetadata entity files or folders (JSON or YAML), with validation `findings`, `skipped` entities and the server-managed `ignored_fields` (`kumosql/catalog-import/v1`). Reads local files only |
 
 ### Analysis, verification and refactor commands
 
@@ -391,7 +392,9 @@ A file whose header carries the generated-file marker (default `-- Generated fro
 - `--keep auto` keeps every action that no other action reads. A reader that is an assertion does not count: a table that only assertions read is still an output. A JavaScript file that mentions the table counts as a reader.
 - `--usage FILE` (repeatable; also the `usage` config key) takes the tables a usage export names: the CSV or JSON files `untangle --usage` reads, a `kumosql assets` report (its `references`), or any [consumer export](external-consumers.md) (every table a consumer reads). Every action a table name matches is a root. A name that fits several actions (`orders` against `shop.orders` and `ops.orders`) keeps all of them. Names that match no action are listed in `usage_exports.unmatched`.
 - `--protect-schema GLOB` and `--protect-name GLOB` (repeatable; also `protected` in the config file) make every action whose schema or name matches a root.
-- `--keep-file FILE` reads a keep-set saved from an earlier run: the `keep_set` member of a reduce document, or the whole document. Its entries are used as given, not recomputed.
+- `--keep-file FILE` reads a keep-set saved from an earlier run: the `keep_set` member of a reduce document, or the whole document. Its entries are used as given, not recomputed. The accepted fields are `explicit` and `auto_roots.{no_readers,usage_exports,protected}`, each a list of action names; a file with none of them, another member under `auto_roots`, or a member that is not a list of names is refused with an error that names the accepted fields.
+
+Any one of these inputs is enough: `kumosql reduce PROJECT --usage views.csv` (or a `usage` or `protected` key in `kumosql.yaml`) needs no `--keep`. With no root at all (no `--keep`, `--keep-file`, `--usage` or protected pattern) `reduce` fails with `bad_arguments`. When the roots given match no action (a usage export whose tables are not in the project, say), it fails with `bad_arguments` saying the keep-set is empty.
 
 A root is never deleted, rewritten away or folded into another action. If only a usage export or a protected pattern keeps an action, `keep_refusals.refused` lists it with the evidence and the flag that would release it. `--allow-delete ACTION` (repeatable) lets one such action go; it is then listed under `keep_refusals.allowed`, and still shows `in_usage_export: true` in its deletion entry. A name given to `--keep` is never released by `--allow-delete`.
 
@@ -581,11 +584,37 @@ kumosql check-malloy models/ --project . --schema schema.json
 
 ### `kumosql serve <run-file> [--target <TABLE>] [--target-sql <SQL>] [--project <dir>] [--models-root <dir>] [--equivalence] [--synthetic]`
 
-Compiles the file's `run:` statements (including inline `run: <source> extend { ... } -> { ... }` extensions) to BigQuery SQL, stacks them, and compares the result with the target table. Supported Malloy constructs include `timezone:` directives on sources, inline `extend` blocks, and queries (applying non-UTC timezones to naive `@YYYY-MM-DD HH:MM:SS` literals and typed `::date`/`::timestamp` casts, while refusing casts with unknown operand types), `|` alternations (`IN` / `COALESCE(NOT IN, TRUE)` for `=`/`!=` and `OR` for boolean conditions), `~`/`!~` pattern matches (`LIKE`, `r'...'` via `REGEXP_CONTAINS`, and `|` combinations), and `@YYYY-MM-DD` / `@YYYY-MM-DD HH:MM:SS` literals. The comparison covers columns, types, grain, additivity, and layout. Imports are resolved relative to the importing file and bounded by `--models-root` when given, else an enclosing `--project` directory, else the run file's own folder (never escaping that boundary). When `--target-sql` is given without `--target`, the target label defaults to `target_sql`. `--project` cannot be combined with `--target-sql` (use `--models-root` to anchor imports with `--target-sql`). With `--project`, the target is a model of that Dataform project, which supplies its SQL, output columns, and grain. With `--schema`, column types come from the schema file. `--equivalence` attempts a static proof, and `--synthetic` compares results on seeded synthetic data. Only the prover can report `proved`. The report includes the compiled SQL so you can check it.
+Compiles the file's `run:` statements (including inline `run: <source> extend { ... } -> { ... }` extensions) to BigQuery SQL, stacks them, and compares the result with the target table. Supported Malloy constructs include `timezone:` directives on sources, inline `extend` blocks, and queries (applying non-UTC timezones to naive `@YYYY-MM-DD HH:MM:SS` literals and typed `::date`/`::timestamp` casts, while refusing casts with unknown operand types), `|` alternations (`IN` / `COALESCE(NOT IN, TRUE)` for `=`/`!=` and `OR` for boolean conditions), `~`/`!~` pattern matches (`LIKE`, `r'...'` via `REGEXP_CONTAINS`, and `|` combinations), and `@YYYY-MM-DD` / `@YYYY-MM-DD HH:MM:SS` literals. See [supported Malloy constructs](#supported-malloy-constructs-in-serve) for `pick`, `?`, `now`, temporal filter literals, and aggregates over `join_many` and `join_cross`. The comparison covers columns, types, grain, additivity, and layout. Imports are resolved relative to the importing file and bounded by `--models-root` when given, else an enclosing `--project` directory, else the run file's own folder (never escaping that boundary). When `--target-sql` is given without `--target`, the target label defaults to `target_sql`. `--project` cannot be combined with `--target-sql` (use `--models-root` to anchor imports with `--target-sql`). With `--project`, the target is a model of that Dataform project, which supplies its SQL, output columns, and grain. With `--schema`, column types come from the schema file. `--equivalence` attempts a static proof, and `--synthetic` compares results on seeded synthetic data. Only the prover can report `proved`. The report includes the compiled SQL so you can check it.
 
 ```sh
 kumosql serve models/runs.malloy --target proj.core.summary --schema schema.json
 ```
+
+#### Supported Malloy constructs in `serve`
+
+- **`pick`.** `pick v when c ... else e`, chained. Without `else`, a value that no arm picks is NULL.
+- **`?` (apply).** `x ? 'a' | 'b'` compiles to `IN`. Partial comparisons such as `x ? > 5 & < 10` take `&` (and), `|` (or), and brackets. Also supported: `x ? 1 to 10` (`>= 1` and `< 10`), `x ? ~ 'a%'`, `x ? r'...'`, and `x ? null`. The applied pick is `x ? pick 'low' when < 5 pick when 'a' else 'other'`, where `pick when` picks `x` itself. Without `else`, an unmatched `x` stays itself. This form is refused when the type of `x` differs from the type of the picked values.
+- **`now`.** Compiles to `CURRENT_TIMESTAMP()`. Casts work too: `now::date` gives `DATE(CURRENT_TIMESTAMP(), tz)` under a non-UTC `timezone:`. The report lists an assumption that results depend on when the query runs.
+- **Temporal filter literals.** `x ~ f'...'` and `x !~ f'...'` work on DATE and TIMESTAMP values. Supported forms:
+  - Literals: `2024`, `2024-Q2`, `2024-03`, `2024-03-10-WK`, `2024-03-10`, `2024-03-10 09`, `2024-03-10 09:30`, and an exact `2024-03-10 09:30:15`.
+  - Relative times: `now`, `today`, `yesterday`, `tomorrow`, `this`/`last`/`next <unit>`, `last`/`next N <units>`, `N <units>`, `N <units> ago`, `N <units> from now`, and weekday names (`monday`, `next friday`).
+  - Ranges and comparisons: `X to Y`, `X for N <units>`, `before`, `after`, `starting`, and `through`.
+  - Other forms: `null`, `not null`, `none`, and `not`/`and`/`or` with brackets.
+
+  Ranges are half-open. `last 7 days` excludes today, `N <units>` includes the current unit, and weeks start on Sunday. Relative times use BigQuery's clock in the query timezone (UTC when none is set). Bounds are written as `DATETIME` arithmetic and converted with `TIMESTAMP(..., tz)`; DATE values use `DATE` functions. Filter literals on strings or numbers, on values of unknown type (pass `--schema`), and unknown forms are refused. The reason names the construct, never the literal's text.
+- **`join_many` and `join_cross`.** A cross join without `on` compiles to `LEFT JOIN ... ON TRUE`. Aggregates follow Malloy's locality:
+  - `sum(x)`, `avg(x)`, `count()`, and `source.sum(x)` are computed at the grain of the source they are written in.
+  - `j.sum(x)` and `j.count()` are computed at join `j`'s grain.
+  - `j.f.sum()` is computed at the grain of `f`'s source. A measure of a joined source is computed at that source's grain.
+
+  When the run's joins repeat the rows of that grain, the aggregate uses the keyed (symmetric) form on the grain's `primary_key`. Rows repeat after a `join_many` or `join_cross` anywhere in the run, or after a `join_one` above the grain. The keyed sum is `SUM(DISTINCT hash + value) - SUM(DISTINCT hash)`, where the hash is a 64-bit `FARM_FINGERPRINT` and values are rounded to 9 decimal places. The keyed count is `COUNT(DISTINCT key)`, and the keyed `avg` is their ratio. Otherwise the plain aggregate is used, for example at the leaf of the only `join_many` path.
+
+  These cases are refused with a reason:
+  - a grain without a `primary_key`;
+  - `sum(j.x)` across a `join_many` (Malloy's error; write `j.x.sum()`);
+  - a keyed sum of a BIGNUMERIC value.
+
+  `count(x)`, `min`, and `max` are the same at any grain.
 
 ```json
 {"schema":"kumosql/serve/v1","kumosql_version":"0.4.3","target":"proj.core.summary","target_model":null,"runs":[{"index":0,"source":"orders","line":3,"status":"compiled","reason":null,"compiled_sql":"SELECT ...","output_columns":[{"name":"region_name","type":"STRING","kind":"dimension","additivity":null},{"name":"revenue","type":"FLOAT64","kind":"measure","additivity":"additive"}],"outputs_complete":true,"group_by":["region_name"]}],"stacked_sql":"(...)","columns":{"target_columns":["region_name","revenue","order_count"],"missing_in_target":[],"missing_in_runs":[],"type_mismatches":[],"per_column":[...]},"grain":{"runs":[{"index":0,"keys":["region_name"]}],"union_keys":["region_name"],"target":null,"target_status":"unknown","target_reason":"no target SQL to read a grain from"},"layout":[],"equivalence":null,"assumptions":["join_one `regions` matches at most one row of proj.raw.regions per row, as Malloy assumes"],"unknown":[],"unread":[]}
@@ -701,6 +730,10 @@ Which input is read: `--outputs` (or, with no `REQUEST`, configured output specs
 ### `kumosql cache clear [--cache-dir DIR]`
 
 Empties the [analysis cache](analysis-cache.md) folder (`--cache-dir`, else the per-user default) and prints one `kumosql/cache-clear/v1` document (`existed`, `entries_removed`, `bytes_removed`). It removes only what the cache wrote and refuses a non-empty folder that is not a cache. It is the one command that deletes files.
+
+### `kumosql catalog import <path>...`
+
+Reads OpenMetadata entity documents (`.json`, `.yaml`, `.yml` files; folders are read recursively in sorted order) and prints one `kumosql/catalog-import/v1` document whose `catalog` member is a `kumosql/catalog/v1` catalog. Nothing is fetched over the network and nothing is written; save the catalog with, for example, `kumosql catalog import om/ | jq .catalog > catalog.json`. See [importing OpenMetadata](semantic-catalog.md#importing-openmetadata) for what is mapped.
 
 ### `kumosql config [--explain]`
 

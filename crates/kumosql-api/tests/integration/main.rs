@@ -20,6 +20,7 @@ mod model_reuse_shapes;
 mod parity_models;
 mod proof_records;
 mod reconcile_flags;
+mod reduce_keep_roots;
 mod refactor_admission;
 mod rewrite_inputs;
 mod schema_snapshots;

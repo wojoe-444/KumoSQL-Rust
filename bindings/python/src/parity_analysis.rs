@@ -564,12 +564,12 @@ fn minimize(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None, include_generated=false, keep_file=None, usage=None, allow_delete=None, protect_schemas=None, protect_names=None, preview=false, strict_assertions=false, exclude_moves=None, pin=None, work_budget=None, max_attempts=None, resume=None, proof_cache=None, max_sql_bytes=None, admit=None, migrate_assertions=false, data=None, contracts=None, assume_assertions=true, stand_ins=None))]
+#[pyo3(signature = (project_dir, keep=None, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None, include_generated=false, keep_file=None, usage=None, allow_delete=None, protect_schemas=None, protect_names=None, preview=false, strict_assertions=false, exclude_moves=None, pin=None, work_budget=None, max_attempts=None, resume=None, proof_cache=None, max_sql_bytes=None, admit=None, migrate_assertions=false, data=None, contracts=None, assume_assertions=true, stand_ins=None))]
 #[allow(clippy::too_many_arguments)]
 fn reduce(
     py: Python<'_>,
     project_dir: PathBuf,
-    keep: Vec<String>,
+    keep: Option<Vec<String>>,
     keep_assertions: bool,
     strict: bool,
     no_rewrite: bool,
@@ -619,7 +619,7 @@ fn reduce(
         Request::Reduce {
             project_dir,
             compiled,
-            keep,
+            keep: keep.unwrap_or_default(),
             keep_assertions,
             strict,
             no_rewrite,

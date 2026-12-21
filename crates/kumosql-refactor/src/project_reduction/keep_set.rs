@@ -15,6 +15,16 @@ use super::ReductionError;
 /// The word that asks for the keep-set to be inferred.
 pub const AUTO: &str = "auto";
 
+/// The lists of `auto_roots` a keep file may hold.
+const AUTO_ROOT_FIELDS: [&str; 3] = ["no_readers", "usage_exports", "protected"];
+
+/// The accepted shape of a keep file, as error messages spell it.
+pub const KEEP_FILE_FIELDS: &str = "the accepted fields are `explicit` (a list of action names) and `auto_roots.{no_readers,usage_exports,protected}` (lists of action names), optionally under `keep_set` (a whole reduce report)";
+
+/// The error of a keep-set whose roots match no action (a usage export or protected pattern
+/// that names nothing in the project). It names no table or path, so callers may show it as is.
+pub const EMPTY_KEEP_SET: &str = "the keep-set is empty: no --keep output was named and no usage export table or protected pattern matches an action of the project";
+
 /// One table named by a usage export, and the export it came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageRef {
@@ -49,29 +59,64 @@ impl KeepSet {
     }
 
     /// Read the shape [`KeepSet::to_json`] writes, or a whole reduce report holding it under
-    /// `keep_set`.
+    /// `keep_set`. An object that holds none of the accepted fields, an `auto_roots` that is not
+    /// an object or holds an unknown list, and a member that is not a list of names are errors
+    /// that name the accepted fields ([`KEEP_FILE_FIELDS`]).
     pub fn from_json(value: &Value) -> Result<KeepSet, String> {
         let value = value.get("keep_set").unwrap_or(value);
         let Some(object) = value.as_object() else {
-            return Err(
-                "a keep file must be a JSON object with `explicit` and `auto_roots`".into(),
-            );
+            return Err(format!(
+                "a keep file must be a JSON object; {KEEP_FILE_FIELDS}"
+            ));
         };
+        if !object.is_empty()
+            && !object.contains_key("explicit")
+            && !object.contains_key("auto_roots")
+        {
+            let mut found: Vec<&str> = object.keys().map(String::as_str).collect();
+            found.truncate(5);
+            return Err(format!(
+                "a keep file holds none of the accepted fields (found {}); {KEEP_FILE_FIELDS}",
+                found.join(", ")
+            ));
+        }
         let list = |v: Option<&Value>, what: &str| -> Result<Vec<String>, String> {
             match v {
                 None | Some(Value::Null) => Ok(Vec::new()),
                 Some(Value::Array(items)) => items
                     .iter()
                     .map(|i| {
-                        i.as_str()
-                            .map(str::to_string)
-                            .ok_or_else(|| format!("{what} must list action names"))
+                        i.as_str().map(str::to_string).ok_or_else(|| {
+                            format!(
+                                "`{what}` must list action names as strings; {KEEP_FILE_FIELDS}"
+                            )
+                        })
                     })
                     .collect(),
-                Some(_) => Err(format!("{what} must be a list of action names")),
+                Some(_) => Err(format!(
+                    "`{what}` must be a list of action names; {KEEP_FILE_FIELDS}"
+                )),
             }
         };
-        let roots = object.get("auto_roots");
+        let roots = match object.get("auto_roots") {
+            None | Some(Value::Null) => None,
+            Some(Value::Object(roots)) => {
+                if let Some(unknown) = roots
+                    .keys()
+                    .find(|k| !AUTO_ROOT_FIELDS.contains(&k.as_str()))
+                {
+                    return Err(format!(
+                        "`auto_roots.{unknown}` is not an accepted field; {KEEP_FILE_FIELDS}"
+                    ));
+                }
+                Some(roots)
+            }
+            Some(_) => {
+                return Err(format!(
+                    "`auto_roots` must be an object of lists; {KEEP_FILE_FIELDS}"
+                ))
+            }
+        };
         let root = |name: &str| {
             list(
                 roots.and_then(|r| r.get(name)),
@@ -84,13 +129,6 @@ impl KeepSet {
             usage_exports: root("usage_exports")?,
             protected: root("protected")?,
         })
-    }
-
-    fn is_empty(&self) -> bool {
-        self.explicit.is_empty()
-            && self.no_readers.is_empty()
-            && self.usage_exports.is_empty()
-            && self.protected.is_empty()
     }
 }
 
@@ -356,10 +394,17 @@ pub(crate) fn derive(
         push_all(&mut kept, list.iter().cloned());
     }
     if kept.is_empty() {
-        return Err(ReductionError(if set.is_empty() && !auto {
-            "name at least one output to keep".into()
+        // roots were asked for (`auto`, a usage export, a protected pattern, a keep file) but
+        // none of them matched an action
+        let asked = auto
+            || policy.keep_file.is_some()
+            || !policy.usage.is_empty()
+            || !policy.protect_schemas.is_empty()
+            || !policy.protect_names.is_empty();
+        return Err(ReductionError(if asked {
+            EMPTY_KEEP_SET.into()
         } else {
-            "the keep-set is empty: name an output, or configure usage exports or protected patterns".into()
+            "name at least one output to keep".into()
         }));
     }
     // roots the caller did not choose, that only the usage exports or protected patterns retain
@@ -507,4 +552,60 @@ pub(crate) fn report(
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_keep_file_round_trips_alone_or_inside_a_report() {
+        let set = KeepSet {
+            explicit: vec!["a".into()],
+            no_readers: vec!["b".into()],
+            usage_exports: vec!["c".into()],
+            protected: vec!["d".into()],
+        };
+        assert_eq!(KeepSet::from_json(&set.to_json()).unwrap(), set);
+        let report = json!({"schema": "kumosql/reduce/v1", "keep_set": set.to_json()});
+        assert_eq!(KeepSet::from_json(&report).unwrap(), set);
+        // missing lists are empty, as before
+        let partial = KeepSet::from_json(&json!({"explicit": ["a"]})).unwrap();
+        assert_eq!(partial.explicit, ["a"]);
+        assert!(partial.no_readers.is_empty());
+        assert_eq!(KeepSet::from_json(&json!({})).unwrap(), KeepSet::default());
+    }
+
+    #[test]
+    fn a_malformed_keep_file_names_the_accepted_fields() {
+        for (bad, says) in [
+            (json!(["a", "b"]), "must be a JSON object"),
+            (json!({"keep": ["a"]}), "found keep"),
+            (json!({"explicit": "a"}), "`explicit` must be a list"),
+            (
+                json!({"explicit": [1]}),
+                "`explicit` must list action names",
+            ),
+            (
+                json!({"auto_roots": ["a"]}),
+                "`auto_roots` must be an object",
+            ),
+            (
+                json!({"auto_roots": {"usage": ["a"]}}),
+                "`auto_roots.usage` is not an accepted field",
+            ),
+            (
+                json!({"auto_roots": {"protected": "a"}}),
+                "`auto_roots.protected` must be a list",
+            ),
+        ] {
+            let error = KeepSet::from_json(&bad).unwrap_err();
+            assert!(error.contains(says), "{bad}: {error}");
+            assert!(
+                error.contains("`explicit`")
+                    && error.contains("`auto_roots.{no_readers,usage_exports,protected}`"),
+                "{bad}: {error}"
+            );
+        }
+    }
 }
