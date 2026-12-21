@@ -40,6 +40,9 @@ pub use metric_source::{
 const QUERY_KEY: &str = "__proposed_query__";
 const MAX_DEPTH: usize = 12;
 const MAX_STACK: usize = 160;
+/// The meaning of the `NULL` a by-name set operation writes for a column an operand lacks, as a
+/// written `SELECT NULL` reads.
+const PADDED_NULL: &str = "const:NULL";
 
 /// How a source column meaning is written, for code that searches meanings for the columns they
 /// read. A table name may hold `[PLACEHOLDER]` parts; an array index such as `[0]` ends it.
@@ -627,6 +630,104 @@ fn is_by_name(op: &SetExpr) -> bool {
     )
 }
 
+/// The output names of a by-name set operation whose operands write `left` and `right`, as
+/// BigQuery lines them up. `by_name_set_operation` for one BigQuery rejects (or that has an
+/// unnamed or repeated column), `unexpanded_star` when an operand's names are not all known.
+fn by_name_columns(op: &SetExpr, left: &[String], right: &[String]) -> R<Vec<String>> {
+    let refused = || "by_name_set_operation".to_string();
+    let SetExpr::SetOperation {
+        mode,
+        corresponding: Some(matching),
+        ..
+    } = op
+    else {
+        return Err(refused());
+    };
+    // Without a mode, `BY NAME` and `STRICT CORRESPONDING` need the same columns on both sides,
+    // and a plain `CORRESPONDING` keeps the common ones, as `INNER ... BY NAME` does.
+    let (listed, mode) = match matching {
+        Corresponding::ByName(on) => (on, *mode),
+        Corresponding::Corresponding { strict: true, by } => {
+            if mode.is_some() {
+                return Err(refused());
+            }
+            (by, None)
+        }
+        Corresponding::Corresponding { strict: false, by } => {
+            (by, Some(mode.unwrap_or(SetOpMode::Inner)))
+        }
+    };
+    let lower = |names: &[String]| -> R<HashSet<String>> {
+        if names.iter().any(|n| n == "*") {
+            return Err("unexpanded_star".into());
+        }
+        let mut seen = HashSet::new();
+        for name in names {
+            if name.is_empty() || !seen.insert(name.to_lowercase()) {
+                return Err(refused());
+            }
+        }
+        Ok(seen)
+    };
+    let in_left = lower(left)?;
+    let in_right = lower(right)?;
+    let names: Vec<String> = if listed.is_empty() {
+        match mode {
+            None if in_left == in_right => left.to_vec(),
+            None => return Err(refused()),
+            Some(SetOpMode::Inner) => left
+                .iter()
+                .filter(|n| in_right.contains(&n.to_lowercase()))
+                .cloned()
+                .collect(),
+            Some(SetOpMode::Left) if !in_left.is_disjoint(&in_right) => left.to_vec(),
+            Some(SetOpMode::Left) => return Err(refused()),
+            Some(SetOpMode::Full) => left
+                .iter()
+                .chain(
+                    right
+                        .iter()
+                        .filter(|n| !in_left.contains(&n.to_lowercase())),
+                )
+                .cloned()
+                .collect(),
+        }
+    } else {
+        let mut out = Vec::new();
+        for column in listed {
+            let name = column.value.to_lowercase();
+            let (l, r) = (in_left.contains(&name), in_right.contains(&name));
+            let present = match mode {
+                Some(SetOpMode::Full) => l || r,
+                Some(SetOpMode::Left) => l,
+                Some(SetOpMode::Inner) | None => l && r,
+            };
+            if !present {
+                return Err(refused());
+            }
+            // the spelling of the first operand that has the column
+            let written = left.iter().chain(right).find(|n| n.to_lowercase() == name);
+            out.push(written.unwrap_or(&column.value).clone());
+        }
+        lower(&out)?;
+        out
+    };
+    if names.is_empty() {
+        return Err(refused());
+    }
+    Ok(names)
+}
+
+/// The item `#n` names: the one a positional set operation reads by its position, since it has no
+/// name.
+fn unnamed_item<'a>(ctx: &Ctx<'a>, name: &str) -> Option<&'a Expr> {
+    let position: usize = name.strip_prefix('#')?.parse().ok()?;
+    match ctx.projs.get(position)? {
+        (_, Proj::Expr(expr)) => Some(*expr),
+        _ => None,
+    }
+}
+
 fn is_distinct_set(op: &SetExpr) -> bool {
     matches!(op, SetExpr::SetOperation { quantifier, .. } if *quantifier != SetQuantifier::All)
 }
@@ -744,6 +845,13 @@ pub(crate) struct Profiler<'a> {
     grains: HashMap<CacheKey, Grain>,
     scopes: HashMap<CacheKey, RowScope>,
     attrs: HashMap<(String, String), Rc<AttributeMeaning>>,
+    /// The output names of each by-name set operation, by the address of its node.
+    set_columns: HashMap<usize, R<Rc<Vec<String>>>>,
+    /// Whether a query holds a set operation anywhere, by the address of its node.
+    set_queries: HashMap<usize, bool>,
+    /// The one branch a set operation is read as, by the address of its node. Metric
+    /// definitions choose them; table profiles read every branch.
+    chosen: HashMap<usize, usize>,
     trace_summaries: HashMap<ColumnRef, TraceSummary>,
     spellings: Spellings,
     active: HashSet<Guard>,
@@ -804,6 +912,9 @@ impl<'a> Profiler<'a> {
             grains: HashMap::new(),
             scopes: HashMap::new(),
             attrs: HashMap::new(),
+            set_columns: HashMap::new(),
+            set_queries: HashMap::new(),
+            chosen: HashMap::new(),
             trace_summaries: HashMap::new(),
             spellings: HashMap::new(),
             active: HashSet::new(),
@@ -1030,13 +1141,89 @@ impl<'a> Profiler<'a> {
     fn output_names(&mut self, q: QRef<'a>, env: &Rc<Scope<'a>>) -> Vec<String> {
         let (body, env, _) = unwrap(q, env);
         match body {
-            Body::SetOp(op) => match branches(op).first() {
-                Some(first) => self.output_names(*first, &env),
-                None => vec!["*".into()],
+            Body::SetOp(op) => match self.set_names(op, &env) {
+                Ok(names) => names.to_vec(),
+                Err(reason) if reason == "unexpanded_star" => vec!["*".into()],
+                // A by-name operation BigQuery rejects: the first branch's names, so that a
+                // column of it still leads to the reason.
+                Err(_) => match branches(op).first() {
+                    Some(first) => self.output_names(*first, &env),
+                    None => vec!["*".into()],
+                },
             },
             Body::Select(s) => self.ctx(s, &env).names.clone(),
             Body::Unsupported => vec!["*".into()],
         }
+    }
+
+    /// The output names of a set operation or of one of its operands: a positional operation
+    /// takes the left operand's, a by-name operation lines both up.
+    fn set_names(&mut self, e: &'a SetExpr, env: &Rc<Scope<'a>>) -> R<Rc<Vec<String>>> {
+        let SetExpr::SetOperation { left, right, .. } = e else {
+            return Ok(Rc::new(self.output_names(QRef::Set(e), env)));
+        };
+        if !is_by_name(e) {
+            return self.set_names(left, env);
+        }
+        let id = sqlutil::addr(e);
+        if let Some(names) = self.set_columns.get(&id) {
+            return names.clone();
+        }
+        let left = self.set_names(left, env);
+        let result = left.and_then(|left| {
+            let right = self.set_names(right, env)?;
+            by_name_columns(e, &left, &right).map(Rc::new)
+        });
+        self.set_columns.insert(id, result.clone());
+        result
+    }
+
+    /// Where each written branch of a set operation gets the output column `name` (lower case),
+    /// in written order: the branch and its own name for the column, or `None` when the branch
+    /// lacks it and a by-name operation writes `NULL` for it.
+    fn set_sources(
+        &mut self,
+        e: &'a SetExpr,
+        env: &Rc<Scope<'a>>,
+        name: &str,
+    ) -> R<Vec<(QRef<'a>, Option<String>)>> {
+        let SetExpr::SetOperation { left, right, .. } = e else {
+            return Ok(vec![(QRef::Set(e), Some(name.to_string()))]);
+        };
+        let names = self.set_names(e, env)?;
+        let by_name = is_by_name(e);
+        if !by_name && names.iter().any(|n| n == "*") {
+            return Err("unexpanded_star".into());
+        }
+        let Some(position) = names.iter().position(|n| n.to_lowercase() == name) else {
+            return Err("unknown_column".into());
+        };
+        if by_name {
+            let mut out = Vec::new();
+            for side in [left, right] {
+                if self
+                    .set_names(side, env)?
+                    .iter()
+                    .any(|n| n.to_lowercase() == name)
+                {
+                    out.extend(self.set_sources(side, env, name)?);
+                } else {
+                    out.extend(branches_of(side).into_iter().map(|b| (b, None)));
+                }
+            }
+            return Ok(out);
+        }
+        let own = self.set_names(right, env)?;
+        if own.iter().any(|n| n == "*") || position >= own.len() {
+            return Err("unexpanded_star".into());
+        }
+        let mut column = own[position].to_lowercase();
+        if column.is_empty() {
+            column = format!("#{position}");
+        }
+        let mut out = self.set_sources(left, env, name)?;
+        out.extend(self.set_sources(right, env, &column)?);
+        Ok(out)
     }
 
     // -------------------------------------------------------------- meaning
@@ -1272,7 +1459,17 @@ impl<'a> Profiler<'a> {
         let sources: Vec<String> = (*trace.sources).clone();
         let mut meaning: Option<String> = None;
         let mut problem: Option<String> = None;
-        if let Some(source) = single_copy_source {
+        // A set operation inside the query can give a column with one source column other
+        // branches without one (`NULL`, a constant), which only reading the query shows.
+        if single_copy_source.is_some() && self.has_set_operation(key) {
+            match self.model_column_meaning(key, column) {
+                Ok(m) if m.starts_with("union(") || !self.chosen.is_empty() => meaning = Some(m),
+                Err(reason) if reason == "by_name_set_operation" => problem = Some(reason),
+                _ => {}
+            }
+        }
+        if let Some(source) = single_copy_source.filter(|_| meaning.is_none() && problem.is_none())
+        {
             let upstream = self.ref_meaning(&source);
             if upstream.is_known() {
                 meaning = upstream.meaning;
@@ -1297,6 +1494,26 @@ impl<'a> Profiler<'a> {
         a.sources = sources;
         a.transform = transform;
         a
+    }
+
+    fn has_set_operation(&mut self, key: &str) -> bool {
+        struct Finder(bool);
+        impl Visitor for Finder {
+            fn visit_query(&mut self, query: &Query) {
+                self.0 |= matches!(query.body, SetExpr::SetOperation { .. });
+            }
+        }
+        let Some(query) = self.p.model_query(key) else {
+            return false;
+        };
+        *self
+            .set_queries
+            .entry(sqlutil::addr(query))
+            .or_insert_with(|| {
+                let mut finder = Finder(false);
+                walk_query(query, &mut finder);
+                finder.0
+            })
     }
 
     fn model_column_meaning(&mut self, key: &str, column: &str) -> R<String> {
@@ -1325,26 +1542,16 @@ impl<'a> Profiler<'a> {
                 self.select_out(&ctx, name)
             }
             Body::SetOp(op) => {
-                if is_by_name(op) {
-                    return Err("by_name_set_operation".into());
-                }
-                let parts = branches(op);
-                let first = self.output_names(parts[0], &env);
-                if first.iter().any(|n| n == "*") {
-                    return Err("unexpanded_star".into());
-                }
-                let lowered: Vec<String> = first.iter().map(|n| n.to_lowercase()).collect();
-                let Some(position) = lowered.iter().position(|n| n == name) else {
-                    return Err("unknown_column".into());
-                };
                 let mut found: BTreeSet<String> = BTreeSet::new();
-                for branch in parts {
-                    let names = self.output_names(branch, &env);
-                    if names.iter().any(|n| n == "*") || position >= names.len() {
-                        return Err("unexpanded_star".into());
-                    }
-                    let column = names[position].to_lowercase();
-                    found.insert(self.query_out(branch, &env, &column)?);
+                let mut parts = self.set_sources(op, &env, name)?;
+                if let Some(&branch) = self.chosen.get(&sqlutil::addr(op)) {
+                    parts = parts.into_iter().nth(branch).into_iter().collect();
+                }
+                for (branch, column) in parts {
+                    found.insert(match column {
+                        Some(column) => self.query_out(branch, &env, &column)?,
+                        None => PADDED_NULL.to_string(),
+                    });
                 }
                 if found.len() == 1 {
                     return Ok(found.into_iter().next().expect("one"));
@@ -1359,6 +1566,9 @@ impl<'a> Profiler<'a> {
     }
 
     fn select_out(&mut self, ctx: &Rc<Ctx<'a>>, name: &str) -> R<String> {
+        if let Some(expr) = unnamed_item(ctx, name) {
+            return self.render_meaning(expr, ctx, 0);
+        }
         for (outname, proj) in &ctx.projs {
             if outname == name {
                 if let Proj::Expr(expr) = proj {
@@ -1920,15 +2130,16 @@ impl<'a> Profiler<'a> {
                 self.select_grain(&ctx)
             }
             Body::SetOp(op) => {
-                let names = self.output_names(QRef::Set(op), &env);
-                if is_by_name(op) {
-                    Grain::unknown("by_name_set_operation")
-                } else if !is_distinct_set(op) {
+                if !is_distinct_set(op) {
                     Grain::unknown("union_mixed_grain")
-                } else if names.iter().any(|n| n == "*") {
-                    Grain::unknown("unexpanded_star")
                 } else {
-                    Grain::derived(names)
+                    match self.set_names(op, &env) {
+                        Ok(names) if names.iter().any(|n| n == "*") => {
+                            Grain::unknown("unexpanded_star")
+                        }
+                        Ok(names) => Grain::derived(names.to_vec()),
+                        Err(reason) => Grain::unknown(reason),
+                    }
                 }
             }
             Body::Unsupported => Grain::unknown("unsupported_query"),

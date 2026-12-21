@@ -807,3 +807,168 @@ fn the_json_form_round_trips() {
         serde_json::json!({"other": "STRING_AGG"})
     );
 }
+
+const ORDERS_AND_REFUNDS: &str = "\
+SELECT customer_id, SUM(amount) AS net FROM proj.raw.orders WHERE status = 'paid' GROUP BY customer_id
+UNION ALL BY NAME
+SELECT AVG(amount) AS Net, order_id AS CUSTOMER_ID FROM proj.raw.refunds WHERE reason = 'late' GROUP BY order_id";
+
+fn filters(d: &MetricDefinition) -> Vec<&str> {
+    d.row_scope.iter().map(|p| p.predicate.as_str()).collect()
+}
+
+fn expression(d: &MetricDefinition) -> &str {
+    d.measure.as_ref().map_or("", |m| m.expression.as_str())
+}
+
+fn assert_orders_then_refunds(found: &[MetricDefinition]) {
+    assert_eq!(found.len(), 2, "{found:#?}");
+    let (orders, refunds) = (&found[0], &found[1]);
+    assert_eq!(count(orders), Some((&AggregateFunction::Sum, false)));
+    assert_eq!(expression(orders), "col:proj.raw.orders.amount");
+    assert_eq!(filters(orders), ["col:proj.raw.orders.status = 'paid'"]);
+    assert_eq!(
+        orders.grain,
+        MetricGrain::Keys(vec!["col:proj.raw.orders.customer_id".into()])
+    );
+    assert_eq!(count(refunds), Some((&AggregateFunction::Avg, false)));
+    assert_eq!(expression(refunds), "col:proj.raw.refunds.amount");
+    assert_eq!(filters(refunds), ["col:proj.raw.refunds.reason = 'late'"]);
+    assert_eq!(
+        refunds.grain,
+        MetricGrain::Keys(vec!["col:proj.raw.refunds.order_id".into()])
+    );
+    assert!(found.iter().all(|d| d.unresolved.is_empty()), "{found:#?}");
+}
+
+#[test]
+fn a_union_by_name_column_reads_like_a_positional_one() {
+    let d = one(ORDERS_AND_REFUNDS, "net");
+    assert_eq!(
+        expression(&d),
+        "union(agg:AVG(col:proj.raw.refunds.amount)|agg:SUM(col:proj.raw.orders.amount))",
+        "{d:#?}"
+    );
+    assert!(d.unresolved.iter().any(|u| u.reason == "set_operation"));
+}
+
+#[test]
+fn each_union_branch_has_its_own_definition() {
+    let p = pipeline(&[
+        ("top", ORDERS_AND_REFUNDS),
+        (
+            "wrapped",
+            &format!("WITH u AS ({ORDERS_AND_REFUNDS}) SELECT customer_id, net FROM u"),
+        ),
+        (
+            "star",
+            &format!("WITH u AS ({ORDERS_AND_REFUNDS}) SELECT * FROM u"),
+        ),
+        (
+            "nested",
+            &format!("SELECT x.net AS value FROM (SELECT net FROM ({ORDERS_AND_REFUNDS})) AS x"),
+        ),
+        ("down", "SELECT net FROM proj.core.top"),
+    ]);
+    for (model, column) in [
+        ("top", "net"),
+        ("wrapped", "net"),
+        ("star", "NET"),
+        ("nested", "value"),
+        ("down", "net"),
+    ] {
+        let found = union_branch_metric_definitions(&p, model, column, &options());
+        assert_orders_then_refunds(&found);
+        assert!(found.iter().all(|d| d.column == column), "{found:#?}");
+    }
+}
+
+#[test]
+fn filters_and_scales_over_a_union_apply_to_every_branch() {
+    let p = pipeline(&[(
+        "m",
+        "WITH u AS (
+           SELECT id, amount FROM proj.raw.orders
+           UNION ALL
+           (SELECT refund_id, amount FROM proj.raw.refunds
+            UNION ALL
+            SELECT order_id, amount FROM proj.raw.refunds WHERE reason = 'late')
+         )
+         SELECT amount * 100 AS cents FROM u WHERE id > 0",
+    )]);
+    let found = union_branch_metric_definitions(&p, "m", "cents", &options());
+    assert_eq!(found.len(), 3, "{found:#?}");
+    assert!(found.iter().all(|d| d.scale.multiplier == "100"));
+    assert_eq!(expression(&found[0]), "col:proj.raw.orders.amount");
+    assert_eq!(expression(&found[1]), "col:proj.raw.refunds.amount");
+    assert_eq!(filters(&found[0]), ["col:proj.raw.orders.id > 0"]);
+    assert_eq!(filters(&found[1]), ["col:proj.raw.refunds.refund_id > 0"]);
+    assert_eq!(
+        filters(&found[2]),
+        [
+            "col:proj.raw.refunds.order_id > 0",
+            "col:proj.raw.refunds.reason = 'late'"
+        ]
+    );
+}
+
+#[test]
+fn a_branch_that_lacks_the_column_is_null() {
+    let p = pipeline(&[(
+        "m",
+        "WITH u AS (
+           SELECT id, amount FROM proj.raw.orders
+           FULL UNION ALL BY NAME
+           SELECT refund_id AS id, reason FROM proj.raw.refunds WHERE amount > 0
+         )
+         SELECT reason FROM u",
+    )]);
+    let found = union_branch_metric_definitions(&p, "m", "reason", &options());
+    assert_eq!(found.len(), 2, "{found:#?}");
+    assert_eq!(expression(&found[0]), "NULL");
+    assert!(found[0].location.is_none() && filters(&found[0]).is_empty());
+    assert_eq!(expression(&found[1]), "col:proj.raw.refunds.reason");
+    assert_eq!(filters(&found[1]), ["col:proj.raw.refunds.amount > 0"]);
+}
+
+#[test]
+fn a_column_without_union_branches_has_its_one_definition() {
+    let p = pipeline(&[
+        ("plain", "SELECT SUM(amount) AS n FROM proj.raw.orders"),
+        (
+            "rejected",
+            "SELECT id, amount FROM proj.raw.orders UNION ALL BY NAME SELECT refund_id AS id FROM proj.raw.refunds",
+        ),
+        (
+            "except_",
+            "SELECT amount FROM proj.raw.orders EXCEPT DISTINCT SELECT amount FROM proj.raw.refunds",
+        ),
+        (
+            "summed",
+            "WITH u AS (SELECT amount FROM proj.raw.orders UNION ALL SELECT amount FROM proj.raw.refunds)
+             SELECT SUM(amount) AS n FROM u",
+        ),
+    ]);
+    for (model, column) in [
+        ("plain", "n"),
+        ("plain", "missing"),
+        ("rejected", "amount"),
+        ("except_", "amount"),
+        ("summed", "n"),
+        ("no_model", "n"),
+    ] {
+        assert_eq!(
+            union_branch_metric_definitions(&p, model, column, &options()),
+            [metric_definition(&p, model, column, &options())],
+            "{model}.{column}"
+        );
+    }
+    let rejected = metric_definition(&p, "rejected", "amount", &options());
+    assert!(
+        rejected
+            .unresolved
+            .iter()
+            .any(|u| u.reason == "by_name_set_operation"),
+        "{rejected:#?}"
+    );
+}

@@ -9,7 +9,8 @@
 //! the rows it reads (every filter, tagged with the model that wrote it), the grain it is computed
 //! at, the joins that can repeat rows and how `NULL` is handled. Whatever cannot be resolved
 //! (templates, UDFs, missing schema, a `UNION`) is listed in `unresolved` with a reason, and the
-//! rest of the definition is still filled in.
+//! rest of the definition is still filled in. [`union_branch_metric_definitions`] reads a column
+//! of a `UNION` as one definition per branch.
 //!
 //! The definition is data, not a verdict: it reports a fan-out join without saying how bad it is
 //! and it never claims two columns are the same metric. [`MetricDefinition::semantic_eq`] is the
@@ -62,6 +63,27 @@ pub fn metric_definition(
         .unwrap_or_else(|| model.to_string());
     let mut deriver = Deriver::new(pipeline, options);
     deriver.describe(&key, column)
+}
+
+/// One definition of a column per branch of the `UNION` it comes from, in written order, whether
+/// the branches are matched by position or `BY NAME`. The `UNION` may be the model's whole query,
+/// or sit in a CTE, subquery or upstream model whose column the `SELECT`s above pass through (as
+/// is, or under rounding, a constant scale or a `COALESCE` default); the filters of a `SELECT`
+/// that names the column apply to every branch, those of a `SELECT *` over it do not (as for
+/// [`metric_definition`]). Nested unions are flattened. A branch that lacks the column (`FULL` or `LEFT ... BY
+/// NAME`) has the measure `NULL`. Any other column gives just [`metric_definition`], as does a
+/// column of an `INTERSECT`, an `EXCEPT` or a union BigQuery rejects, or with very many branches.
+pub fn union_branch_metric_definitions(
+    pipeline: &Pipeline,
+    model: &str,
+    column: &str,
+    options: &MetricDefinitionOptions,
+) -> Vec<MetricDefinition> {
+    let key = pipeline
+        .resolve(model)
+        .filter(|k| pipeline.models.contains_key(k))
+        .unwrap_or_else(|| model.to_string());
+    Deriver::new(pipeline, options).describe_branches(&key, column)
 }
 
 /// The definition of every output column of every model, sorted by `(model, column)`.

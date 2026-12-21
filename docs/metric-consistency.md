@@ -199,6 +199,8 @@ let def = metric_definition(&pipeline, "daily_refund_rate", "refund_rate_pct", &
 
 The CLI prints `kumosql/metric-definition/v1` JSON (schema: `crates/kumosql-api/schemas/v1/metric-definition.schema.json`, also printed by `kumosql schema metric-definition`). The library exposes `metric_definition`, `model_metric_definitions` and `metric_definitions`; the last returns every column of every model sorted by model and column, independent of the order the models were loaded in. In Python, `kumosql.metric_definition(project_dir, model=None, column=None)`.
 
+A column of a `UNION` has one definition per branch in `union_branch_metric_definitions(&pipeline, model, column, &options)`, whether the branches are matched by position or `BY NAME`, and whether the union is the model's whole query or a CTE, subquery or upstream model whose column is selected as is (or under rounding, a constant scale or a `COALESCE` default). A branch that lacks the column (`FULL` or `LEFT ... BY NAME`) has the measure `NULL`. As for any definition, the filters of a `SELECT *` over the union are not part of it; those of a `SELECT` that names the column are. Any other column gives just its one definition.
+
 ### What a definition holds
 
 | Field | Meaning |

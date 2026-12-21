@@ -11,6 +11,10 @@ use super::*;
 
 pub use kumosql_types::ratio_check::{meaning_text, meaning_tree, normal_meaning};
 
+/// The `NULL` a by-name set operation writes for a column a branch lacks. A `static`, so that
+/// [`MetricResolver::is_padding`] can tell it from a `NULL` somebody wrote.
+static PADDING: Expr = Expr::Literal(Literal::Null);
+
 /// One `SELECT` of a model (its final `SELECT`, one of its CTEs, or a subquery) and the model that
 /// wrote it.
 #[derive(Clone)]
@@ -119,6 +123,18 @@ pub struct JoinFact {
 /// The table profile's resolver, for describing one column at a time.
 pub struct MetricResolver<'a> {
     prof: Profiler<'a>,
+    /// The last `UNION` reached with no branch chosen, and how many branches it has.
+    pending: Option<(usize, usize)>,
+}
+
+/// Whether every operator of a set operation chain is `UNION`.
+fn union_only(e: &SetExpr) -> bool {
+    match e {
+        SetExpr::SetOperation {
+            op, left, right, ..
+        } => *op == SetOperator::Union && union_only(left) && union_only(right),
+        _ => true,
+    }
 }
 
 fn opaque<'a>(reason: &str) -> Resolved<'a> {
@@ -132,7 +148,30 @@ impl<'a> MetricResolver<'a> {
     pub fn new(pipeline: &'a Pipeline, declared: &DeclaredGrains) -> Self {
         let mut prof = Profiler::new(pipeline, declared);
         prof.allow_clock = true;
-        MetricResolver { prof }
+        MetricResolver {
+            prof,
+            pending: None,
+        }
+    }
+
+    /// Reads each `UNION` named by `choices` (`(union, branch)`, the union as
+    /// [`Self::pending_union`] names it) as that one branch from now on, and no other one.
+    pub fn choose_branches(&mut self, choices: &[(usize, usize)]) {
+        self.prof.chosen = choices.iter().copied().collect();
+        // meanings read through a union depend on the branch
+        self.prof.attrs.clear();
+        self.pending = None;
+    }
+
+    /// The last `UNION` a column led to (an [`Resolved::Opaque`] `set_operation`) with no branch
+    /// chosen since [`Self::choose_branches`]: its identity and number of written branches.
+    pub fn pending_union(&self) -> Option<(usize, usize)> {
+        self.pending
+    }
+
+    /// Whether `expr` is the `NULL` of a branch that lacks the column, not one written in SQL.
+    pub fn is_padding(expr: &Expr) -> bool {
+        std::ptr::eq(expr, &PADDING)
     }
 
     pub fn pipeline(&self) -> &'a Pipeline {
@@ -215,7 +254,28 @@ impl<'a> MetricResolver<'a> {
                 top,
                 limited,
             }),
-            Body::SetOp(_) => Err("set_operation".into()),
+            Body::SetOp(op) => {
+                let id = sqlutil::addr(op);
+                let parts = branches(op);
+                match self
+                    .prof
+                    .chosen
+                    .get(&id)
+                    .and_then(|&i| parts.get(i).copied())
+                {
+                    Some(branch) => {
+                        let mut select = self.select_of_query(branch, &env, model, false)?;
+                        select.limited |= limited;
+                        Ok(select)
+                    }
+                    None => {
+                        if union_only(op) {
+                            self.pending = Some((id, parts.len()));
+                        }
+                        Err("set_operation".into())
+                    }
+                }
+            }
             Body::Unsupported => Err("unsupported_query".into()),
         }
     }
@@ -228,21 +288,65 @@ impl<'a> MetricResolver<'a> {
         name: &str,
         top: bool,
     ) -> Resolved<'a> {
+        if let (Body::SetOp(op), inner, limited) = unwrap(q, env) {
+            let mut found = self.item_in_set(op, &inner, model, name);
+            match &mut found {
+                Resolved::Item { select, .. } => select.limited |= limited,
+                Resolved::Opaque { meaning, reason } if top && reason == "set_operation" => {
+                    *meaning = self.prof.column_meaning_of(model, name);
+                }
+                _ => {}
+            }
+            return found;
+        }
         match self.select_of_query(q, env, model, top) {
             Ok(select) => self.item_in_select(&select, name),
-            Err(reason) => {
-                let meaning = if reason == "set_operation" && top {
-                    self.prof.column_meaning_of(model, name)
-                } else {
-                    None
-                };
-                Resolved::Opaque { meaning, reason }
-            }
+            Err(reason) => opaque(&reason),
+        }
+    }
+
+    /// `name` in a set operation: the item of the chosen branch of a `UNION`, else why it is not
+    /// followed.
+    fn item_in_set(
+        &mut self,
+        op: &'a SetExpr,
+        env: &Rc<Scope<'a>>,
+        model: &str,
+        name: &str,
+    ) -> Resolved<'a> {
+        let sources = match self.prof.set_sources(op, env, name) {
+            Ok(sources) if union_only(op) => sources,
+            Err(reason) if reason == "by_name_set_operation" => return opaque(&reason),
+            _ => return opaque("set_operation"),
+        };
+        let id = sqlutil::addr(op);
+        let Some(&chosen) = self.prof.chosen.get(&id) else {
+            self.pending = Some((id, sources.len()));
+            return opaque("set_operation");
+        };
+        match sources.into_iter().nth(chosen) {
+            Some((branch, Some(column))) => self.item_in_query(branch, env, model, &column, false),
+            Some((branch, None)) => match self.select_of_query(branch, env, model, false) {
+                Ok(select) => Resolved::Item {
+                    select,
+                    expr: &PADDING,
+                    column: name.to_string(),
+                },
+                Err(reason) => opaque(&reason),
+            },
+            None => opaque("set_operation"),
         }
     }
 
     fn item_in_select(&mut self, select: &SelectRef<'a>, name: &str) -> Resolved<'a> {
         let ctx = select.ctx.clone();
+        if let Some(expr) = unnamed_item(&ctx, name) {
+            return Resolved::Item {
+                select: select.clone(),
+                expr,
+                column: name.to_string(),
+            };
+        }
         for (outname, proj) in &ctx.projs {
             if outname == name {
                 if let Proj::Expr(expr) = proj {
