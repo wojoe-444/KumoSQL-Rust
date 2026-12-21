@@ -146,7 +146,7 @@ fn normalize(name: &str) -> String {
 
 /// Every action a usage table name may mean. A name that fits several actions protects all of
 /// them: wrongly keeping an action costs less than wrongly deleting one.
-fn usage_matches(pipeline: &Pipeline, table: &str) -> Vec<String> {
+pub(crate) fn usage_matches(pipeline: &Pipeline, table: &str) -> Vec<String> {
     let name = normalize(table);
     let parts: Vec<&str> = name.split('.').filter(|p| !p.is_empty()).collect();
     if parts.is_empty() {

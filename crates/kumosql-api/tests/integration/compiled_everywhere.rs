@@ -285,6 +285,9 @@ fn consolidate(f: &Fixture, with: bool) -> (i32, Value) {
         include_generated: false,
         timeout_seconds: None,
         admission: Default::default(),
+        migrate_assertions: false,
+        usage: Vec::new(),
+        allow_delete: Vec::new(),
         schema: None,
     })
 }

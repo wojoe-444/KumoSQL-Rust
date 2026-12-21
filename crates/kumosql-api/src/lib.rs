@@ -1832,8 +1832,18 @@ pub enum Request {
         /// Allow folding generated files (see [`kumosql_pipeline::generated_files`]).
         include_generated: bool,
         timeout_seconds: Option<FloatArg>,
-        /// What the proof may rest on: by default, enabled assertions assumed to pass.
+        /// What the proof may rest on: by default, enabled assertions assumed to pass. Its
+        /// `admit` takes `universal`, `data` and `execution`.
         admission: RefactorAdmission,
+        /// Settle the inline assertions of the folded tables and rewrite the standalone
+        /// assertions that read them (see
+        /// [`kumosql_refactor::consolidate::ConsolidateOptions::migrate_assertions`]).
+        migrate_assertions: bool,
+        /// Usage exports (as `reduce --usage`): a folded table one of them names is refused
+        /// unless `allow_delete` names it.
+        usage: Vec<PathBuf>,
+        /// Folded tables that may go although a usage export names them.
+        allow_delete: Vec<String>,
         schema: Option<PathBuf>,
     },
     SharedModels {
@@ -3000,6 +3010,9 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             timeout_seconds,
             include_generated,
             admission,
+            migrate_assertions,
+            usage,
+            allow_delete,
             ..
         } => Output::document(
             parity_analysis::consolidate_with_schema(
@@ -3012,6 +3025,11 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *timeout_seconds,
                 schema,
                 admission,
+                &parity_analysis::ConsolidateFollowUpArgs {
+                    migrate_assertions: *migrate_assertions,
+                    usage: usage.clone(),
+                    allow_delete: allow_delete.clone(),
+                },
             ),
             pretty,
         ),

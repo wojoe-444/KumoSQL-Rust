@@ -41,7 +41,7 @@ mod architect;
 mod assertions;
 mod cube_step;
 pub mod keep_set;
-mod migration;
+pub(crate) mod migration;
 pub mod resume;
 pub mod stack;
 mod stand_in;

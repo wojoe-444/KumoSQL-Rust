@@ -119,7 +119,7 @@ pub(crate) fn read_text(path: &Path, role: &str) -> Result<String, CliError> {
 /// notebooks read or write; a consumer export (`kumosql/usage/v1`, job history, a workbook or
 /// notebook file) names every table a consumer reads; anything else is parsed as a flat usage
 /// table.
-fn usage_refs(path: &Path) -> Result<Vec<UsageRef>, CliError> {
+pub(crate) fn usage_refs(path: &Path) -> Result<Vec<UsageRef>, CliError> {
     let source = display_name(path);
     let direct = matches!(
         path.extension()

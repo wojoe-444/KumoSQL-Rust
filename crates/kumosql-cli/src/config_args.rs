@@ -331,6 +331,7 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
                     | "verify"
                     | "apply-plan"
                     | "plan-refactor"
+                    | "consolidate"
             )
             && id == "usage"
             && !settings.usage.is_empty()

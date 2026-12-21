@@ -166,7 +166,11 @@ fn strict_admission_and_its_alias_assume_nothing() {
     assert_eq!(code, Some(2));
     let (code, _, _) = consolidate(&s, &["--strict-admission", "--data", "authorize"]);
     assert_eq!(code, Some(2));
-    let (code, _, _) = consolidate(&s, &["--admit", "execution"]);
+    // consolidate admits execution like reduce; `user` never applies to a refactor
+    let (code, doc, err) = consolidate(&s, &["--admit", "execution"]);
+    assert_eq!(code, Some(0), "{err}");
+    valid(Command::Consolidate, &doc);
+    let (code, _, _) = consolidate(&s, &["--admit", "user"]);
     assert_eq!(code, Some(2));
 }
 
@@ -262,4 +266,172 @@ fn contracts_admit_and_prove_take_assume_assertions() {
     assert_eq!(doc["proof_outcome"], "conditional", "{doc:#}");
     let (code, _, _) = cli(&["prove", "--assume-assertions", left, right]);
     assert_eq!(code, Some(2), "--assume-assertions needs --contracts");
+}
+
+/// `stg_orders` states three inline checks and a standalone assertion reads it; `report` passes
+/// its rows through; `dated` stamps the rows of `stg_dates` with `CURRENT_DATE()`.
+fn orders() -> Scratch {
+    let s = Scratch::new();
+    s.write(
+        "workflow_settings.yaml",
+        "defaultProject: p\ndefaultDataset: shop\n",
+    );
+    s.write(
+        "definitions/orders.sqlx",
+        "config { type: \"declaration\", database: \"p\", schema: \"raw\", name: \"orders\" }\n",
+    );
+    s.write(
+        "definitions/stg_orders.sqlx",
+        "config {\n  type: \"view\",\n  assertions: {\n    uniqueKey: [\"order_id\"],\n    nonNull: [\"order_id\"],\n    rowConditions: [\"amount >= 0\"]\n  }\n}\nSELECT order_id, customer_id, amount FROM ${ref(\"orders\")} WHERE status = 'paid'\n",
+    );
+    s.write(
+        "definitions/report.sqlx",
+        "config { type: \"table\" }\nSELECT customer_id, SUM(amount) AS total FROM ${ref(\"stg_orders\")} GROUP BY customer_id\n",
+    );
+    s.write(
+        "definitions/paid_positive.sqlx",
+        "config { type: \"assertion\" }\nSELECT order_id FROM ${ref(\"stg_orders\")} WHERE amount < 0\n",
+    );
+    s.write(
+        "definitions/stg_dates.sqlx",
+        "config { type: \"view\" }\nSELECT order_id, amount FROM ${ref(\"orders\")} WHERE status = 'paid'\n",
+    );
+    s.write(
+        "definitions/dated.sqlx",
+        "config { type: \"table\" }\nSELECT order_id, amount, CURRENT_DATE() AS as_of FROM ${ref(\"stg_dates\")}\n",
+    );
+    s
+}
+
+fn fold(s: &Scratch, table: &str, target: &str, extra: &[&str]) -> (Option<i32>, Value, String) {
+    let dir = s.dir();
+    let mut args = vec![
+        "--no-config",
+        "consolidate",
+        dir.as_str(),
+        "--table",
+        table,
+        "--target",
+        target,
+        "--admit",
+    ];
+    args.extend_from_slice(extra);
+    cli(&args)
+}
+
+#[test]
+fn consolidate_admit_execution_lists_the_stable_query_premise() {
+    let s = orders();
+    let (code, refused, err) = fold(&s, "stg_dates", "dated", &["universal"]);
+    assert_eq!(code, Some(0), "{err}");
+    valid(Command::Consolidate, &refused);
+    assert_eq!(refused["status"], "unknown", "{refused:#}");
+    let (code, admitted, err) = fold(&s, "stg_dates", "dated", &["universal,execution"]);
+    assert_eq!(code, Some(0), "{err}");
+    valid(Command::Consolidate, &admitted);
+    assert_eq!(admitted["status"], "equivalent", "{admitted:#}");
+    assert!(
+        admitted["admission"]["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["code"] == "authorized_premise"
+                && r["detail"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("CURRENT_DATE/CURRENT_TIMESTAMP-style calls")),
+        "{admitted:#}"
+    );
+}
+
+#[test]
+fn consolidate_migrate_assertions_proposes_standalone_files_and_rewrites_readers() {
+    let s = orders();
+    let (code, plain, err) = fold(&s, "stg_orders", "report", &["universal"]);
+    assert_eq!(code, Some(0), "{err}");
+    valid(Command::Consolidate, &plain);
+    assert_eq!(plain["assertion_readers"][0]["status"], "dropped");
+    assert_eq!(plain["dropped_assertions"].as_array().unwrap().len(), 3);
+
+    let (code, doc, err) = fold(
+        &s,
+        "stg_orders",
+        "report",
+        &["universal", "--migrate-assertions"],
+    );
+    assert_eq!(code, Some(0), "{err}");
+    valid(Command::Consolidate, &doc);
+    assert_eq!(doc["migrate_assertions"], true);
+    assert_eq!(doc["assertion_readers"][0]["status"], "migrated", "{doc:#}");
+    let files = doc["assertion_files"].as_array().unwrap();
+    assert_eq!(files.len(), 2, "{doc:#}");
+    assert_eq!(
+        files[0]["path"],
+        "definitions/stg_orders_assertions_uniqueKey_0.sqlx"
+    );
+    assert!(doc["migrated_assertions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|e| e["target"]["kind"] == "standalone"));
+    // a proposal only: nothing was written
+    assert!(!s
+        .0
+        .join("definitions/stg_orders_assertions_uniqueKey_0.sqlx")
+        .exists());
+}
+
+#[test]
+fn consolidate_usage_refuses_a_consumed_table_and_allow_delete_lets_it_go() {
+    let s = orders();
+    let usage = s.write(
+        "exports/usage.csv",
+        "consumer,consumer_type,table,columns,last_seen,frequency\nWeekly board,bi_workbook,shop.stg_orders,amount,2026-11-12,42\n",
+    );
+    let (code, doc, _) = fold(
+        &s,
+        "stg_orders",
+        "report",
+        &["universal", "--usage", usage.as_str()],
+    );
+    assert_eq!(code, Some(2), "{doc:#}");
+    assert!(
+        doc["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("externally_consumed"),
+        "{doc:#}"
+    );
+    let (code, doc, err) = fold(
+        &s,
+        "stg_orders",
+        "report",
+        &[
+            "universal",
+            "--usage",
+            usage.as_str(),
+            "--allow-delete",
+            "stg_orders",
+        ],
+    );
+    assert_eq!(code, Some(0), "{err}");
+    valid(Command::Consolidate, &doc);
+    assert_eq!(doc["externally_consumed"][0]["model"], "p.shop.stg_orders");
+
+    // the `usage` key of kumosql.yaml applies too
+    let config = s.write("kumosql.yaml", "usage: [exports/usage.csv]\n");
+    let dir = s.dir();
+    let (code, doc, _) = cli(&[
+        "--config",
+        config.as_str(),
+        "consolidate",
+        dir.as_str(),
+        "--table",
+        "stg_orders",
+        "--target",
+        "report",
+        "--admit",
+        "universal",
+    ]);
+    assert_eq!(code, Some(2), "{doc:#}");
 }

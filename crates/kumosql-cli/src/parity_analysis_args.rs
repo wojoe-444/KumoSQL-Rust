@@ -447,13 +447,30 @@ pub enum ParityAnalysis {
         #[command(flatten)]
         compiled: CompiledArg,
         /// Assumption categories to admit, comma-separated: universal (accept a proof that holds
-        /// wherever both sides succeed) and data (authorize every declared key and NOT NULL
-        /// column). Enabled assertions are assumed to pass whatever this says, unless
-        /// --strict-admission.
+        /// wherever both sides succeed), data (authorize every declared key and NOT NULL column)
+        /// and execution (stable-per-query calls such as CURRENT_DATE() and float aggregation
+        /// order, as reduce admits them; the premise is listed in assumptions). Enabled assertions
+        /// are assumed to pass whatever this says, unless --strict-admission.
         #[arg(long, value_name = "CATEGORIES")]
         admit: Option<String>,
         #[command(flatten)]
         admission: crate::RefactorAdmissionArgs,
+        /// Settle the inline `assertions` (uniqueKey, nonNull, rowConditions) of each folded
+        /// table as `reduce --migrate-assertions` does: subsumed by the target, moved into its
+        /// config, or into a proposed standalone `type: "assertion"` file over the folded table's
+        /// own query (`assertion_files`); and rewrite each standalone assertion that reads a
+        /// folded table. Every move is proved; nothing is written. Without it the checks are
+        /// listed in `dropped_assertions`.
+        #[arg(long)]
+        migrate_assertions: bool,
+        /// A usage export (as `reduce --usage` reads it; repeatable, also the `usage` config
+        /// key). A folded table it names is read outside the project, so the fold is refused
+        /// unless `--allow-delete` names it.
+        #[arg(long, value_name = "FILE")]
+        usage: Vec<PathBuf>,
+        /// Fold this table away although a usage export names it (repeatable).
+        #[arg(long, value_name = "ACTION")]
+        allow_delete: Vec<String>,
         #[command(flatten)]
         common: Common,
     },
@@ -1555,6 +1572,9 @@ impl ParityAnalysis {
                 compiled,
                 admit,
                 admission,
+                migrate_assertions,
+                usage,
+                allow_delete,
                 common,
             } => (
                 Request::Consolidate {
@@ -1566,6 +1586,9 @@ impl ParityAnalysis {
                     include_generated,
                     timeout_seconds: parse_float(timeout_seconds)?,
                     admission: admission.admission(admit),
+                    migrate_assertions,
+                    usage,
+                    allow_delete,
                     schema: common.schema,
                 },
                 common.pretty,

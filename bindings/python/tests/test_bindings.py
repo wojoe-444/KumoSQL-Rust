@@ -2375,6 +2375,121 @@ def test_admit_execution_lets_minimize_rely_on_stable_calls_and_matches_the_bina
     assert_same_document(admitted, out.stdout)
 
 
+def _orders_project(root: Path) -> Path:
+    """`stg_orders` states three inline checks and a standalone assertion reads it; `report`
+    aggregates its rows; `dated` stamps the rows of `stg_dates` with CURRENT_DATE()."""
+    files = {
+        "workflow_settings.yaml": "defaultProject: p\ndefaultDataset: shop\n",
+        "definitions/orders.sqlx": (
+            'config { type: "declaration", database: "p", schema: "raw", name: "orders" }\n'
+        ),
+        "definitions/stg_orders.sqlx": (
+            'config {\n  type: "view",\n  assertions: {\n    uniqueKey: ["order_id"],\n'
+            '    nonNull: ["order_id"],\n    rowConditions: ["amount >= 0"]\n  }\n}\n'
+            "SELECT order_id, customer_id, amount FROM ${ref(\"orders\")} WHERE status = 'paid'\n"
+        ),
+        "definitions/report.sqlx": (
+            'config { type: "table" }\nSELECT customer_id, SUM(amount) AS total'
+            ' FROM ${ref("stg_orders")} GROUP BY customer_id\n'
+        ),
+        "definitions/paid_positive.sqlx": (
+            'config { type: "assertion" }\n'
+            'SELECT order_id FROM ${ref("stg_orders")} WHERE amount < 0\n'
+        ),
+        "definitions/stg_dates.sqlx": (
+            'config { type: "view" }\n'
+            "SELECT order_id, amount FROM ${ref(\"orders\")} WHERE status = 'paid'\n"
+        ),
+        "definitions/dated.sqlx": (
+            'config { type: "table" }\nSELECT order_id, amount, CURRENT_DATE() AS as_of'
+            ' FROM ${ref("stg_dates")}\n'
+        ),
+    }
+    for rel, text in files.items():
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return root
+
+
+def test_consolidate_admits_execution_and_migrates_assertions(
+    kumosql_bin: Path, tmp_path: Path
+) -> None:
+    project = _orders_project(tmp_path / "project")
+    refused = kumosql.consolidate(project, ["stg_dates"], "dated", admit="universal")
+    assert refused["status"] == "unknown"
+    admitted = kumosql.consolidate(
+        project, ["stg_dates"], "dated", admit="universal,execution"
+    )
+    assert admitted["status"] == "equivalent"
+    assert any(r["code"] == "authorized_premise" for r in admitted["admission"]["reasons"])
+    out = run_cli(
+        kumosql_bin,
+        ["--no-config", "consolidate", project, "--table", "stg_dates", "--target", "dated",
+         "--admit", "universal,execution"],
+    )
+    assert out.returncode == 0, out.stderr
+    assert_same_document(admitted, out.stdout)
+
+    plain = kumosql.consolidate(project, ["stg_orders"], "report", admit="universal")
+    assert plain["assertion_readers"][0]["status"] == "dropped"
+    assert len(plain["dropped_assertions"]) == 3
+    assert "migrate_assertions" not in plain
+    migrated = kumosql.consolidate(
+        project, ["stg_orders"], "report", admit="universal", migrate_assertions=True
+    )
+    assert migrated["migrate_assertions"] is True
+    assert migrated["assertion_readers"][0]["status"] == "migrated"
+    assert [f["path"] for f in migrated["assertion_files"]] == [
+        "definitions/stg_orders_assertions_uniqueKey_0.sqlx",
+        "definitions/stg_orders_assertions_rowConditions.sqlx",
+    ]
+    out = run_cli(
+        kumosql_bin,
+        ["--no-config", "consolidate", project, "--table", "stg_orders", "--target", "report",
+         "--admit", "universal", "--migrate-assertions"],
+    )
+    assert out.returncode == 0, out.stderr
+    assert_same_document(migrated, out.stdout)
+
+
+def test_consolidate_usage_guard(kumosql_bin: Path, tmp_path: Path) -> None:
+    project = _orders_project(tmp_path / "project")
+    usage = tmp_path / "usage.csv"
+    usage.write_text(
+        "consumer,consumer_type,table,columns,last_seen,frequency\n"
+        "Weekly board,bi_workbook,shop.stg_orders,amount,2026-11-12,42\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(kumosql.KumoSQLError) as caught:
+        kumosql.consolidate(project, ["stg_orders"], "report", admit="universal", usage=[usage])
+    assert caught.value.kind == "bad_input"
+    assert "externally_consumed" in str(caught.value)
+    allowed = kumosql.consolidate(
+        project,
+        ["stg_orders"],
+        "report",
+        admit="universal",
+        usage=[usage],
+        allow_delete=["stg_orders"],
+    )
+    assert allowed["externally_consumed"] == [
+        {"model": "p.shop.stg_orders", "usage_exports": ["usage.csv"]}
+    ]
+    out = run_cli(
+        kumosql_bin,
+        ["--no-config", "consolidate", project, "--table", "stg_orders", "--target", "report",
+         "--admit", "universal", "--usage", usage, "--allow-delete", "stg_orders"],
+    )
+    assert out.returncode == 0, out.stderr
+    assert_same_document(allowed, out.stdout)
+    loose: Any = kumosql.consolidate
+    with pytest.raises(TypeError):
+        loose(project, ["stg_orders"], "report", usage=str(usage))
+    with pytest.raises(TypeError):
+        loose(project, ["stg_orders"], "report", allow_delete="stg_orders")
+
+
 def test_shared_models_near_duplicates_is_opt_in() -> None:
     plain = kumosql.shared_models(PARITY_PROJECT, min_nodes=1, schema=PARITY_SCHEMA)
     assert "near_duplicate_groups" not in plain

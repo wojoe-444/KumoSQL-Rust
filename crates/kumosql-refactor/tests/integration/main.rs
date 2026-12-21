@@ -4,6 +4,7 @@ mod change_reports;
 mod column_origins;
 mod composed_proofs;
 mod congruence;
+mod consolidate_parity;
 mod costs_and_advisor;
 mod crosswalk_equivalence;
 mod cube_sqlx;
