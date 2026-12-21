@@ -55,12 +55,12 @@ tie_breaker:
             "facts": facts,
         }),
     );
-    assert_eq!(answer["contracts_checked"], 3);
-    assert_eq!(answer["valid"], 3);
-    assert_eq!(answer["invalid"], 0);
-    assert_eq!(answer["entity_ready"], 1);
-    assert_eq!(answer["pick_non_deterministic"], 1);
-    assert_eq!(answer["pick_deterministic"], 1);
+    assert_eq!(answer["counts"]["contracts_checked"], 3);
+    assert_eq!(answer["counts"]["valid"], 3);
+    assert_eq!(answer["counts"]["invalid"], 0);
+    assert_eq!(answer["counts"]["entity_ready"], 1);
+    assert_eq!(answer["counts"]["pick_non_deterministic"], 1);
+    assert_eq!(answer["counts"]["pick_deterministic"], 1);
 }
 
 #[test]
@@ -87,8 +87,8 @@ column_map:
             "source": "stand_in.yaml",
         }),
     );
-    assert_eq!(answer["contracts_checked"], 1);
-    assert_eq!(answer["invalid_contracts"], 0);
+    assert_eq!(answer["counts"]["contracts_checked"], 1);
+    assert_eq!(answer["counts"]["invalid_contracts"], 0);
     assert!(answer["answer"]
         .as_str()
         .unwrap()

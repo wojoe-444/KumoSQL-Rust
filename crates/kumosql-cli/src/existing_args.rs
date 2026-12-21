@@ -36,9 +36,10 @@ pub struct ExistingArgs {
     /// cluster_by). Default: `conventions` of kumosql.yaml.
     #[arg(long, value_name = "FILE", requires = "emit_sqlx")]
     pub conventions: Option<PathBuf>,
-    /// With --emit-sqlx: a table schema snapshot (column types of the source tables), used to
-    /// pick the partition and cluster columns. Default: `schema` of kumosql.yaml.
-    #[arg(long, value_name = "FILE", requires = "emit_sqlx")]
+    /// A table schema snapshot (column types of the source tables). With --outputs it tells
+    /// nested STRUCT.field paths from Malloy join aliases; with --emit-sqlx it picks the
+    /// partition and cluster columns. Needs neither flag. Default: `schema` of kumosql.yaml.
+    #[arg(long, value_name = "FILE")]
     pub schema: Option<PathBuf>,
     /// With --emit-sqlx: Markdown or YAML documentation pages (or folders) with documented keys
     /// and descriptions. Repeatable. Default: `documented_keys` of kumosql.yaml.
@@ -55,7 +56,7 @@ impl ExistingArgs {
         let emit_sqlx = self.emit_sqlx.then(|| SqlxEmitOptions {
             conventions: self.conventions,
             documented_keys: self.documented_keys,
-            schema: self.schema,
+            schema: self.schema.clone(),
             schedules: self
                 .schedule
                 .iter()
@@ -72,6 +73,7 @@ impl ExistingArgs {
             names: self.existing_name,
             tags: self.existing_tag,
             emit_sqlx,
+            schema: self.schema,
         }
     }
 }

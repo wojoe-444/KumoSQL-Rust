@@ -60,6 +60,11 @@ pub struct ExistingCubeOptions {
     pub tags: Vec<String>,
     /// Write the plan as SQLX (`--emit-sqlx`); needs `project`.
     pub emit_sqlx: Option<SqlxEmitOptions>,
+    /// A table schema snapshot (`--schema`) for the whole run: it tells nested `STRUCT.field`
+    /// column paths of output specs from Malloy join aliases, and gives `--emit-sqlx` the column
+    /// types of the source tables. Needs neither `project` nor `emit_sqlx`; when unset,
+    /// `emit_sqlx.schema` is used.
+    pub schema: Option<std::path::PathBuf>,
 }
 
 /// What `--emit-sqlx` follows: the convention file, the documentation pages, the schema
@@ -83,6 +88,15 @@ impl ExistingCubeOptions {
             && self.schemas.is_empty()
             && self.names.is_empty()
             && self.tags.is_empty()
+    }
+
+    /// The schema snapshot of the run: [`Self::schema`], else the one of `emit_sqlx`.
+    pub fn schema_path(&self) -> Option<&Path> {
+        self.schema.as_deref().or_else(|| {
+            self.emit_sqlx
+                .as_ref()
+                .and_then(|emit| emit.schema.as_deref())
+        })
     }
 
     fn selector(&self) -> ExistingSelector {
@@ -627,7 +641,7 @@ fn emit_sqlx_for(
         ));
     };
     require_dir(project, "project folder")?;
-    let schema = crate::load_schema(emit.schema.as_deref())?;
+    let schema = crate::load_schema(emit.schema.as_deref().or(existing.schema.as_deref()))?;
     let pipeline = crate::load_project(project, schema.as_ref())?;
     let conventions = emit
         .conventions
@@ -789,14 +803,146 @@ pub fn cube_plan_outputs_with_options(
     existing: &ExistingCubeOptions,
 ) -> Result<Envelope<CubePlan>, CliError> {
     let Some(model_dir) = model else {
-        return Err(CliError::new(
-            ErrorKind::BadArguments,
-            "an output spec needs --model, the folder of .malloy files its sources come from",
-        ));
+        return Err(missing_model());
     };
     require_file(outputs, "output spec file")?;
     require_dir(model_dir, "models folder")?;
     let spec = load_output_spec(outputs).map_err(|e| bad_input(e.0))?;
+    plan_output_specs_from_files(
+        request,
+        vec![spec],
+        model_dir,
+        &[],
+        contracts,
+        policy,
+        cost,
+        existing,
+    )
+}
+
+/// The `kumosql/output-spec/v1` files named by `paths`: each named file, and the files directly
+/// inside each named folder that declare `spec: kumosql/output-spec/v1` (other files in a folder,
+/// such as the split family files a spec includes, are skipped). Sorted by name within a folder.
+/// A folder with no output spec is an input error that names it.
+pub fn output_spec_files(
+    paths: &[std::path::PathBuf],
+) -> Result<Vec<std::path::PathBuf>, CliError> {
+    let mut out = Vec::new();
+    for path in paths {
+        if !kumosql_pipeline::fs_paths::is_dir(path) {
+            out.extend(crate::semantic_files(
+                std::slice::from_ref(path),
+                "output spec",
+            )?);
+            continue;
+        }
+        let before = out.len();
+        for file in crate::semantic_files(std::slice::from_ref(path), "output spec")? {
+            if declares_output_spec(&file) {
+                out.push(file);
+            }
+        }
+        if out.len() == before {
+            return Err(bad_input(format!(
+                "the output spec folder {} holds no {OUTPUT_SPEC_ID} document (a YAML or JSON file with `spec: {OUTPUT_SPEC_ID}`)",
+                display_name(path),
+            )));
+        }
+    }
+    Ok(out)
+}
+
+const OUTPUT_SPEC_ID: &str = kumosql_analysis::cube_semantic::OUTPUT_SPEC;
+
+fn declares_output_spec(path: &Path) -> bool {
+    let Ok(meta) = kumosql_pipeline::fs_paths::metadata(path) else {
+        return false;
+    };
+    if meta.len() > MAX_CUBE_PLAN_BYTES as u64 * 4 {
+        // too large to sniff here; `load_output_spec` reports its own limit
+        return true;
+    }
+    let Ok(text) = kumosql_pipeline::fs_paths::read_to_string(path) else {
+        return false;
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let value: Option<serde_json::Value> = if text.trim_start().starts_with('{') {
+        serde_json::from_str(text).ok()
+    } else {
+        serde_yaml::from_str::<serde_yaml::Value>(text)
+            .ok()
+            .and_then(|v| serde_json::to_value(v).ok())
+    };
+    value
+        .as_ref()
+        .and_then(|v| v.get("spec"))
+        .and_then(serde_json::Value::as_str)
+        == Some(OUTPUT_SPEC_ID)
+}
+
+fn missing_model() -> CliError {
+    CliError::new(
+        ErrorKind::BadArguments,
+        "an output spec needs --model, the folder of .malloy files its sources come from (or semantic.models in kumosql.yaml)",
+    )
+}
+
+/// [`cube_plan_outputs_with_options`] over several output specs planned together: `outputs`
+/// are output-spec files or folders ([`output_spec_files`]), for example the
+/// `semantic.output_specs` of `kumosql.yaml`. Their outputs share one plan, so a cube can serve
+/// outputs of different specs. Model files matching `ignore` (`malloy_ignore` and
+/// `semantic.ignore`) are left out of `model`.
+///
+/// With one spec the plan is the one [`cube_plan_outputs_with_options`] gives. With several, the
+/// `semantic` section sums their measures (`share_covered` over all of them) and lists the
+/// measures, joins, merges, outputs, invariants and exclusions of each spec in order; its
+/// `product` is set only when exactly one spec declares one. Output ids must be unique across the
+/// specs. Reads files only; nothing is run or written.
+#[allow(clippy::too_many_arguments)]
+pub fn cube_plan_output_specs_with_options(
+    request: Option<&Path>,
+    outputs: &[std::path::PathBuf],
+    model: Option<&Path>,
+    ignore: &[String],
+    contracts: Option<&Path>,
+    policy: Option<ContractPolicy>,
+    cost: &crate::CostOptions,
+    existing: &ExistingCubeOptions,
+) -> Result<Envelope<CubePlan>, CliError> {
+    if outputs.is_empty() {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "give an output spec file or folder (--outputs, or semantic.output_specs in kumosql.yaml)",
+        ));
+    }
+    let Some(model_dir) = model else {
+        return Err(missing_model());
+    };
+    let files = output_spec_files(outputs)?;
+    require_dir(model_dir, "models folder")?;
+    let mut specs = Vec::with_capacity(files.len());
+    for file in &files {
+        specs.push(
+            load_output_spec(file)
+                .map_err(|e| bad_input(format!("output spec {}: {}", display_name(file), e.0)))?,
+        );
+    }
+    plan_output_specs_from_files(
+        request, specs, model_dir, ignore, contracts, policy, cost, existing,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_output_specs_from_files(
+    request: Option<&Path>,
+    specs: Vec<OutputSpec>,
+    model_dir: &Path,
+    ignore: &[String],
+    contracts: Option<&Path>,
+    policy: Option<ContractPolicy>,
+    cost: &crate::CostOptions,
+    existing: &ExistingCubeOptions,
+) -> Result<Envelope<CubePlan>, CliError> {
     let base = match request {
         Some(path) => {
             require_file(path, "request file")?;
@@ -810,17 +956,13 @@ pub fn cube_plan_outputs_with_options(
         }
         None => None,
     };
-    let model = kumosql_pipeline::malloy_model::read_malloy_dir(model_dir);
-    let schema = match existing
-        .emit_sqlx
-        .as_ref()
-        .and_then(|e| e.schema.as_deref())
-    {
+    let model = kumosql_pipeline::malloy_model::read_malloy_dir_ignoring(model_dir, ignore);
+    let schema = match existing.schema_path() {
         Some(path) => crate::load_schema(Some(path))?,
         None => None,
     };
-    plan_parsed_output_spec_with_schema(
-        &spec,
+    plan_parsed_output_specs_with_schema(
+        &specs,
         &model,
         schema.as_ref(),
         base,
@@ -858,14 +1000,21 @@ pub fn cube_plan_outputs_text_with_schema(
     existing: &ExistingCubeOptions,
 ) -> Result<Envelope<CubePlan>, CliError> {
     let spec = parse_output_spec(spec).map_err(|e| bad_input(e.0))?;
-    plan_parsed_output_spec_with_schema(
-        &spec, model, schema, base, contracts, policy, cost, existing,
+    plan_parsed_output_specs_with_schema(
+        std::slice::from_ref(&spec),
+        model,
+        schema,
+        base,
+        contracts,
+        policy,
+        cost,
+        existing,
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn plan_parsed_output_spec_with_schema(
-    spec: &OutputSpec,
+fn plan_parsed_output_specs_with_schema(
+    specs: &[OutputSpec],
     model: &kumosql_pipeline::malloy_model::MalloyModel,
     schema: Option<&kumosql_pipeline::schema_file::SchemaFile>,
     base: Option<CubePlanRequest>,
@@ -874,8 +1023,12 @@ fn plan_parsed_output_spec_with_schema(
     cost: &crate::CostOptions,
     existing: &ExistingCubeOptions,
 ) -> Result<Envelope<CubePlan>, CliError> {
-    let translation =
-        translate_output_spec_with_schema(model, spec, schema).map_err(|e| bad_input(e.0))?;
+    let mut translations = Vec::with_capacity(specs.len());
+    for spec in specs {
+        translations.push(
+            translate_output_spec_with_schema(model, spec, schema).map_err(|e| bad_input(e.0))?,
+        );
+    }
     let mut request = match base {
         Some(r) => r,
         None => serde_json::from_value(serde_json::json!({
@@ -884,14 +1037,20 @@ fn plan_parsed_output_spec_with_schema(
         }))
         .map_err(|_| CliError::new(ErrorKind::Internal, "the empty request is invalid"))?,
     };
-    let known: BTreeSet<String> = request.tables.iter().map(|t| t.name.clone()).collect();
-    request.tables.extend(
-        translation
-            .tables
-            .into_iter()
-            .filter(|t| !known.contains(&t.name)),
-    );
-    request.outputs.extend(translation.outputs);
+    let mut known: BTreeSet<String> = request.tables.iter().map(|t| t.name.clone()).collect();
+    let mut reports = Vec::with_capacity(translations.len());
+    for translation in translations {
+        for table in translation.tables {
+            if known.insert(table.name.clone()) {
+                request.tables.push(table);
+            }
+        }
+        request.outputs.extend(translation.outputs);
+        reports.push(translation.report);
+    }
+    let translation = Merged {
+        report: merge_semantic_reports(reports),
+    };
     let envelope = if request.outputs.is_empty() {
         let mut env = Envelope::new(Command::CubePlan, CubePlan::empty(request.cost.clone()));
         env.report.semantic = Some(translation.report);
@@ -907,4 +1066,54 @@ fn plan_parsed_output_spec_with_schema(
         )?
     };
     Ok(envelope)
+}
+
+/// What the plan reports of the specs it translated.
+struct Merged {
+    report: kumosql_analysis::cube_semantic::SemanticReport,
+}
+
+/// One `semantic` section for several specs: one spec's report as it is; several summed and
+/// listed in spec order, with `product` only when exactly one spec declares one.
+fn merge_semantic_reports(
+    mut reports: Vec<kumosql_analysis::cube_semantic::SemanticReport>,
+) -> kumosql_analysis::cube_semantic::SemanticReport {
+    if reports.len() == 1 {
+        return reports.remove(0);
+    }
+    let mut merged = kumosql_analysis::cube_semantic::SemanticReport {
+        spec: OUTPUT_SPEC_ID.to_string(),
+        measures_total: 0,
+        measures_covered: 0,
+        share_covered: 1.0,
+        measures: Vec::new(),
+        join_plans: Vec::new(),
+        merges: Vec::new(),
+        product: None,
+        output_specs: Vec::new(),
+        invariants: Vec::new(),
+        non_semantic: Vec::new(),
+        gaps: Vec::new(),
+    };
+    let products = reports.iter().filter(|r| r.product.is_some()).count();
+    for report in reports {
+        merged.measures_total += report.measures_total;
+        merged.measures_covered += report.measures_covered;
+        merged.measures.extend(report.measures);
+        merged.join_plans.extend(report.join_plans);
+        merged.merges.extend(report.merges);
+        if products == 1 && report.product.is_some() {
+            merged.product = report.product;
+        }
+        merged.output_specs.extend(report.output_specs);
+        merged.invariants.extend(report.invariants);
+        merged.non_semantic.extend(report.non_semantic);
+        merged.gaps.extend(report.gaps);
+    }
+    if merged.measures_total > 0 {
+        merged.share_covered =
+            ((merged.measures_covered as f64 / merged.measures_total as f64) * 10_000.0).round()
+                / 10_000.0;
+    }
+    merged
 }

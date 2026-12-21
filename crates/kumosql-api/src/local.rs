@@ -445,9 +445,11 @@ impl ToolArguments {
     }
 }
 
-// A closed list shared by discovery and calls. Every tool here is closed-world and runs strictly
-// in memory on the loaded project or inline request arguments without reading external files,
-// starting a subprocess or consulting a local store.
+// A closed list shared by discovery and calls. Every tool here is closed-world: it runs on the
+// loaded project and the request arguments without starting a subprocess or consulting a local
+// store. Only the semantic tools (`check_fd_contracts`, `check_stand_ins`, `semantic_coverage`,
+// `cube_plan`) read files: the ones their path arguments name inside the project folder, and the
+// configured `semantic:` paths of `kumosql.yaml` (bounded in size; nothing is written).
 fn local_tools() -> impl Iterator<Item = Tool> {
     kumosql_mcp::tools::all().into_iter().filter(|tool| {
         !tool.open_world
@@ -473,6 +475,7 @@ fn local_tools() -> impl Iterator<Item = Tool> {
                     | "check_fd_contracts"
                     | "check_stand_ins"
                     | "semantic_coverage"
+                    | "cube_plan"
             )
     })
 }
@@ -560,6 +563,18 @@ fn sanitize_run_error(err: &kumosql_mcp::ToolError) -> String {
     if msg.starts_with("term must be one column name") {
         return "term must be a single column name".into();
     }
+    if msg == kumosql_mcp::tools::semantic_files::NO_FOLDERS
+        || msg == kumosql_mcp::tools::semantic_files::NOT_PERMITTED
+        || msg.starts_with("a file is larger than ")
+        || msg.ends_with(" is not valid JSON or YAML")
+        || msg.ends_with(" must be a list of dashboards, each {name, tables, metrics}")
+    {
+        return msg.to_string();
+    }
+    if let Some(rest) = msg.strip_prefix(CUBE_PLAN_ERROR) {
+        // the planner's messages name files by their last part and quote no file text
+        return format!("{CUBE_PLAN_ERROR}{rest}");
+    }
     if msg == "no Malloy model to check" {
         return "no Malloy source to check; pass text=...".into();
     }
@@ -600,6 +615,22 @@ fn sanitize_run_error(err: &kumosql_mcp::ToolError) -> String {
             | "coverage profile metrics must contain only finite numbers"
             | "at most 100 contracts may be checked in one call"
             | "text exceeds 262144 bytes"
+            | "pass text or paths, not both"
+            | "no output spec to plan"
+            | "no Malloy models folder to plan over"
+            | "project_dir is not a folder"
+            | "project_dir could not be read as a Dataform project"
+            | "bi_dashboards must name a file"
+            | "bi_dashboards_text exceeds 262144 bytes"
+            | "a configured semantic.contracts path does not exist"
+            | "a configured semantic.output_specs path does not exist"
+            | "the configured semantic.models path does not exist"
+            | "the configured semantic.catalog path does not exist"
+            | "the catalog is not a valid kumosql/catalog/v1 document"
+            | "a folder could not be read"
+            | "a file could not be read"
+            | "at most 1000 contracts may be checked in one call"
+            | "at most 1000 files may be read in one call"
             | "facts exceeds 262144 bytes"
             | "malloy_text exceeds 262144 bytes"
             | "catalog_text exceeds 262144 bytes"
@@ -635,7 +666,27 @@ pub fn mcp_call(
     arguments: &ToolArguments,
     schema: Option<&Path>,
 ) -> Result<Envelope<McpCall>, CliError> {
-    mcp_call_inner(project_dir, name, arguments, || {
+    mcp_call_with_semantic(
+        project_dir,
+        name,
+        arguments,
+        schema,
+        &crate::SemanticPaths::default(),
+    )
+}
+
+/// [`mcp_call`] with semantic-layer defaults ([`crate::resolve_semantic`], usually the
+/// `semantic:` key of `kumosql.yaml`): the semantic tools read them when a call names no input
+/// of its own. Path arguments of a call may name files inside `project_dir` or inside the
+/// configured paths.
+pub fn mcp_call_with_semantic(
+    project_dir: &Path,
+    name: &str,
+    arguments: &ToolArguments,
+    schema: Option<&Path>,
+    semantic: &crate::SemanticPaths,
+) -> Result<Envelope<McpCall>, CliError> {
+    mcp_call_inner(project_dir, name, arguments, semantic, || {
         Ok(load_schema(schema)?.map(Cow::Owned))
     })
 }
@@ -646,9 +697,70 @@ pub(crate) fn mcp_call_with_schema(
     arguments: &ToolArguments,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<McpCall>, CliError> {
-    mcp_call_inner(project_dir, name, arguments, || {
+    let semantic = crate::project_scan::configured_semantic();
+    mcp_call_inner(project_dir, name, arguments, &semantic, || {
         Ok(schema.map(Cow::Borrowed))
     })
+}
+
+/// The MCP inputs that carry `semantic` to the semantic tools, with `project_dir` as a folder
+/// their path arguments may name files in, and [`mcp_cube_planner`] for `cube_plan`.
+pub fn mcp_semantic_inputs(
+    project_dir: &Path,
+    semantic: &crate::SemanticPaths,
+) -> kumosql_mcp::Inputs {
+    kumosql_mcp::Inputs {
+        semantic: kumosql_mcp::SemanticInputs {
+            models: semantic.models.clone(),
+            output_specs: semantic.output_specs.clone(),
+            contracts: semantic.contracts.clone(),
+            catalog: semantic.catalog.clone(),
+            ignore: semantic.ignore.clone(),
+            roots: vec![project_dir.to_path_buf()],
+        },
+        cube_planner: Some(mcp_cube_planner),
+        ..kumosql_mcp::Inputs::default()
+    }
+}
+
+/// The prefix of a `cube_plan` planning error.
+const CUBE_PLAN_ERROR: &str = "the cube plan failed: ";
+
+/// The planner of the MCP `cube_plan` tool ([`kumosql_mcp::CubePlanner`]):
+/// [`crate::cube_plan_output_specs_with_options`] over the call's output specs and models
+/// folder, with no cost inputs and no existing cubes. Returns the `kumosql/cube-plan/v1` report,
+/// or the error message (which names files by their last part only).
+pub fn mcp_cube_planner(call: &kumosql_mcp::CubePlanCall) -> Result<Value, String> {
+    let policy = match call.policy.as_deref() {
+        None => None,
+        Some(name) => Some(
+            [
+                crate::ContractPolicy::Strict,
+                crate::ContractPolicy::Analysis,
+                crate::ContractPolicy::Contractual,
+                crate::ContractPolicy::Exploratory,
+            ]
+            .into_iter()
+            .find(|p| p.as_str() == name)
+            .ok_or_else(|| format!("{CUBE_PLAN_ERROR}unknown policy"))?,
+        ),
+    };
+    let existing = crate::ExistingCubeOptions {
+        schema: call.schema.clone(),
+        ..Default::default()
+    };
+    let envelope = crate::cube_plan_output_specs_with_options(
+        call.request.as_deref(),
+        &call.outputs,
+        Some(&call.model),
+        &call.ignore,
+        call.contracts.as_deref(),
+        policy,
+        &crate::CostOptions::default(),
+        &existing,
+    )
+    .map_err(|e| format!("{CUBE_PLAN_ERROR}{}", e.message))?;
+    serde_json::to_value(&envelope.report).map_err(|_| format!("{CUBE_PLAN_ERROR}internal error"))
 }
 
 /// Check the tool and its arguments before reading the project or a schema path.
@@ -656,6 +768,7 @@ fn mcp_call_inner<'a>(
     project_dir: &Path,
     name: &str,
     arguments: &ToolArguments,
+    semantic: &crate::SemanticPaths,
     schema: impl FnOnce() -> Result<Option<Cow<'a, SchemaFile>>, CliError>,
 ) -> Result<Envelope<McpCall>, CliError> {
     let tool = local_tools().find(|t| t.name == name).ok_or_else(|| {
@@ -669,7 +782,9 @@ fn mcp_call_inner<'a>(
         .map_err(|err| CliError::new(ErrorKind::BadArguments, sanitize_check_error(&tool, &err)))?;
     let schema = schema()?;
     let pipeline = load_project(project_dir, schema.as_deref())?;
-    let project = Project::without_saved_profiles_and_equivalences(pipeline);
+    let project = Project::without_saved_profiles_and_equivalences(pipeline).with_inputs(
+        std::sync::Arc::new(mcp_semantic_inputs(project_dir, semantic)),
+    );
     let result = match kumosql_mcp::registry::run_bounded(&tool, &project, &args) {
         Ok(body) => body,
         Err(Ok(err)) => {

@@ -4,33 +4,43 @@
 //!   tie-determinism checks on `pick` contracts.
 //! * `check_stand_ins`: validates `kumosql/stand-in/v1` YAML/JSON contracts against the loaded
 //!   project's pipeline models and reports compliant vs non-compliant downstream consumers.
-//! * `semantic_coverage`: reports offline coverage across SQLX models, optional inline Malloy
-//!   models, optional inline semantic catalog, and optional profile measurements.
+//! * `semantic_coverage`: reports offline coverage across SQLX models, Malloy models, output
+//!   specs, a semantic catalog, BI dashboards and optional profile measurements.
 //!
-//! All three tools are closed-world (`open_world: false`), byte-bounded, and strictly in-memory:
-//! they read no warehouse and write no files.
+//! Each input comes from inline text, from a path argument (a file or folder inside the permitted
+//! folders, see [`super::semantic_files`]), or from the configured semantic defaults
+//! ([`crate::SemanticInputs`], usually the `semantic:` key of `kumosql.yaml`), in that order. All
+//! three tools are closed-world (`open_world: false`) and byte-bounded: they read no warehouse
+//! and write no files.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
+use kumosql_analysis::cube_semantic::{load_output_spec, OutputSpec, SpecMeasure, OUTPUT_SPEC};
 use kumosql_analysis::semantic_contracts::{
     check_pick_fd_ties, check_stand_in_compliance, ConsumerComplianceStatus,
 };
 use kumosql_analysis::semantic_coverage::{
-    compute_semantic_coverage, load_coverage_profile_json, CatalogDashboardRef,
+    compute_semantic_coverage, load_coverage_profile_json, CatalogDashboardRef, OutputSpecRef,
     SemanticCatalogSnapshot, SemanticCoverageInput,
 };
-use kumosql_assets::semantic_catalog::{parse_catalog_json, parse_catalog_yaml, SemanticCatalog};
-use kumosql_contracts::fd::{FdContract, FdKind};
-use kumosql_contracts::stand_in::StandInContract;
-use kumosql_pipeline::malloy::read_malloy;
+use kumosql_assets::semantic_catalog::{
+    load_catalog_dir, parse_catalog_json, parse_catalog_yaml, SemanticCatalog,
+};
+use kumosql_contracts::fd::{FdContract, FdKind, FD_CONTRACT_SCHEMA};
+use kumosql_contracts::stand_in::{StandInContract, STAND_IN_SCHEMA};
+use kumosql_pipeline::malloy::{read_malloy, MalloyField, MalloySource, MalloySources};
+use kumosql_pipeline::Pipeline;
 use kumosql_prover::schema::ProverSchema;
 use kumosql_prover::tie_determinism::TieFacts;
 use serde_json::{json, Value};
 
+use super::semantic_files::{self as files, declared, Listed};
 use crate::answer::{plural, Answer, Listing, ToolError};
 use crate::json::J;
 use crate::project::Project;
-use crate::registry::{string, Args, Tool};
+use crate::registry::{string, strings, Args, Tool};
 use crate::tools::PAGE;
 
 /// Maximum inline YAML/JSON text accepted by these tools.
@@ -38,6 +48,9 @@ pub const MAX_INLINE_BYTES: usize = 256 * 1024;
 
 /// Maximum number of contracts evaluated from one inline call.
 pub const MAX_CONTRACTS: usize = 100;
+
+/// Maximum number of contracts read from files and folders in one call.
+pub const MAX_FILE_CONTRACTS: usize = 1000;
 
 /// Return the three offline semantic contract and coverage tools.
 pub fn tools() -> Vec<Tool> {
@@ -48,6 +61,9 @@ pub fn tools() -> Vec<Tool> {
     ]
 }
 
+const PATHS_ARG: &str = "Contract files or folders, relative to the project folder (or inside a configured semantic path). A folder's .json, .yaml and .yml files are read; documents that declare another schema are skipped. Default: the configured semantic.contracts.";
+const PROJECT_DIR_ARG: &str = "A Dataform project folder inside the project folder to read models from instead of the loaded project.";
+
 fn check_fd_contracts_tool() -> Tool {
     Tool {
         name: "check_fd_contracts",
@@ -55,7 +71,8 @@ fn check_fd_contracts_tool() -> Tool {
         description: "Validates one or more kumosql/fd-contract/v1 YAML or JSON documents strictly offline. \
 For `pick` contracts, builds the canonical deduplication QUALIFY ROW_NUMBER() query and checks \
 whether the tie_breaker is statically deterministic using project unique keys plus any caller-supplied \
-`facts`. For `entity` contracts, checks whether they lower cleanly to prover functional dependencies.",
+`facts`. For `entity` contracts, checks whether they lower cleanly to prover functional dependencies. \
+Contracts come from `text`, else the files or folders in `paths`, else the configured semantic.contracts.",
         properties: vec![
             (
                 "text",
@@ -65,6 +82,8 @@ whether the tie_breaker is statically deterministic using project unique keys pl
                 "source",
                 string("Optional format hint filename ending in .json, .yaml, or .yml."),
             ),
+            ("paths", strings(PATHS_ARG)),
+            ("project_dir", string(PROJECT_DIR_ARG)),
             (
                 "facts",
                 string("Optional JSON object mapping table names to {unique_keys, not_null, functional_dependencies} for pick tie-determinism checks."),
@@ -87,7 +106,8 @@ classifies every downstream model in the loaded project that reads the `stand_in
 preconditions and stand-in scope), `non_compliant` (reads unmapped columns or uses SELECT *), or \
 `unknown` (query could not be parsed). The model that builds the canonical table is listed under \
 `excluded_consumers`, not classified; a `stand_in_function` contract has no table consumers. \
-`column_issues` lists contract columns a model with known output columns does not output.",
+`column_issues` lists contract columns a model with known output columns does not output. \
+Contracts come from `text`, else the files or folders in `paths`, else the configured semantic.contracts.",
         properties: vec![
             (
                 "text",
@@ -97,6 +117,8 @@ preconditions and stand-in scope), `non_compliant` (reads unmapped columns or us
                 "source",
                 string("Optional format hint filename ending in .json, .yaml, or .yml."),
             ),
+            ("paths", strings(PATHS_ARG)),
+            ("project_dir", string(PROJECT_DIR_ARG)),
         ],
         required: &[],
         open_world: false,
@@ -109,19 +131,42 @@ fn semantic_coverage_tool() -> Tool {
     Tool {
         name: "semantic_coverage",
         title: "Compute offline semantic layer coverage",
-        description: "Computes offline coverage across the loaded project's SQLX models, optional \
-inline Malloy model text, optional inline kumosql/catalog/v1 document, and optional profile JSON \
-measurements. Reports per-layer counts, ratios, top uncovered tables and measures, and catalog \
-cross-check findings without reading a warehouse or editing specs.",
+        description: "Computes offline coverage across the loaded project's SQLX models, Malloy \
+models, kumosql/output-spec/v1 output specs, a kumosql/catalog/v1 catalog, BI dashboards and \
+optional profile JSON measurements. Each input is inline text, a path inside the project folder, \
+or the configured semantic default (semantic.models, semantic.output_specs, semantic.catalog). \
+Reports per-layer counts, ratios, top uncovered tables and measures, and catalog cross-check \
+findings without reading a warehouse or editing specs.",
         properties: vec![
             (
                 "malloy_text",
                 string("Optional inline Malloy semantic model text to measure coverage against."),
             ),
             (
+                "models",
+                string("A .malloy file or folder of Malloy models (default: the configured semantic.models)."),
+            ),
+            (
+                "output_specs",
+                strings("kumosql/output-spec/v1 files or folders whose output measures count as covered (default: the configured semantic.output_specs)."),
+            ),
+            (
                 "catalog_text",
                 string("Optional inline kumosql/catalog/v1 YAML or JSON governance catalog text."),
             ),
+            (
+                "catalog",
+                string("A kumosql/catalog/v1 file or folder (default: the configured semantic.catalog)."),
+            ),
+            (
+                "bi_dashboards_text",
+                string("Inline JSON or YAML list of BI dashboards, each {name, tables, metrics} (or {dashboards: [...]})."),
+            ),
+            (
+                "bi_dashboards",
+                string("A JSON or YAML file of BI dashboards in the bi_dashboards_text format."),
+            ),
+            ("project_dir", string(PROJECT_DIR_ARG)),
             (
                 "profile_text",
                 string("Optional inline coverage profile JSON object with measured table_counts and metrics."),
@@ -146,11 +191,16 @@ fn check_size(label: &str, text: &str) -> Result<(), ToolError> {
 /// Split inline text into individual contract documents:
 /// * JSON arrays become one JSON string per element.
 /// * YAML streams split on standalone `---` document separators.
-fn split_contract_docs(source: &str, text: &str) -> Result<Vec<String>, ToolError> {
+fn split_contract_docs(source: &str, text: &str, limit: usize) -> Result<Vec<String>, ToolError> {
     let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text).trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
+    let too_many = || {
+        ToolError::new(format!(
+            "at most {limit} contracts may be checked in one call"
+        ))
+    };
     let looks_json = source.to_ascii_lowercase().ends_with(".json")
         || trimmed.starts_with('[')
         || trimmed.starts_with('{');
@@ -158,10 +208,8 @@ fn split_contract_docs(source: &str, text: &str) -> Result<Vec<String>, ToolErro
         if trimmed.starts_with('[') {
             let items: Vec<Value> = serde_json::from_str(trimmed)
                 .map_err(|_| ToolError::new("contract text is not valid JSON"))?;
-            if items.len() > MAX_CONTRACTS {
-                return Err(ToolError::new(format!(
-                    "at most {MAX_CONTRACTS} contracts may be checked in one call"
-                )));
+            if items.len() > limit {
+                return Err(too_many());
             }
             return items
                 .into_iter()
@@ -191,20 +239,134 @@ fn split_contract_docs(source: &str, text: &str) -> Result<Vec<String>, ToolErro
     if !tail.trim().is_empty() {
         docs.push(tail);
     }
-    if docs.len() > MAX_CONTRACTS {
-        return Err(ToolError::new(format!(
-            "at most {MAX_CONTRACTS} contracts may be checked in one call"
-        )));
+    if docs.len() > limit {
+        return Err(too_many());
     }
     Ok(docs)
 }
 
-fn build_tie_facts_from_project(
+/// One contract document and where it came from.
+struct Doc {
+    /// The file it was read from (its last path part); `None` for inline text.
+    file: Option<String>,
+    /// The format hint (`.json`, `.yaml`).
+    source: String,
+    text: String,
+}
+
+/// Where a tool's contracts came from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Inline,
+    Paths,
+    Config,
+}
+
+impl Origin {
+    fn as_str(self) -> &'static str {
+        match self {
+            Origin::Inline => "text",
+            Origin::Paths => "paths",
+            Origin::Config => "semantic.contracts",
+        }
+    }
+}
+
+/// The contracts of a call: inline `text`, else the files of `paths`, else the configured
+/// `semantic.contracts`. File documents that declare a schema other than `schema_id` are skipped
+/// (counted); in a folder, documents that declare no schema are skipped too. `None`: no input.
+fn contract_docs(
     p: &Project,
+    args: &Args,
+    schema_id: &str,
+    default_source: &str,
+) -> Result<Option<(Vec<Doc>, Origin, usize)>, ToolError> {
+    let paths = args.strings("paths").unwrap_or_default();
+    if let Some(text) = args.str("text") {
+        if !paths.is_empty() {
+            return Err(ToolError::new("pass text or paths, not both"));
+        }
+        check_size("text", text)?;
+        let source = args.str("source").unwrap_or(default_source);
+        let docs = split_contract_docs(source, text, MAX_CONTRACTS)?
+            .into_iter()
+            .map(|text| Doc {
+                file: None,
+                source: source.to_string(),
+                text,
+            })
+            .collect();
+        return Ok(Some((docs, Origin::Inline, 0)));
+    }
+    let (resolved, origin) = if !paths.is_empty() {
+        (files::resolve_all(p, &paths)?, Origin::Paths)
+    } else {
+        let configured = &files::defaults(p).contracts;
+        if configured.is_empty() {
+            return Ok(None);
+        }
+        if configured.iter().any(|c| !c.exists()) {
+            return Err(
+                ToolError::new("a configured semantic.contracts path does not exist").with_next(
+                    "Fix semantic.contracts in kumosql.yaml, or pass paths=... or text=...",
+                ),
+            );
+        }
+        (configured.clone(), Origin::Config)
+    };
+    let mut docs = Vec::new();
+    let mut skipped = 0usize;
+    for Listed { path, in_folder } in files::list_documents(&resolved)? {
+        let name = files::name(&path);
+        let text = files::read_text(&path)?;
+        for doc in split_contract_docs(&name, &text, MAX_FILE_CONTRACTS)? {
+            match declared(&name, &doc, "schema") {
+                Some(schema) if schema == schema_id => {}
+                Some(_) => {
+                    skipped += 1;
+                    continue;
+                }
+                None if in_folder => {
+                    skipped += 1;
+                    continue;
+                }
+                None => {}
+            }
+            docs.push(Doc {
+                file: Some(name.clone()),
+                source: name.clone(),
+                text: doc,
+            });
+            if docs.len() > MAX_FILE_CONTRACTS {
+                return Err(ToolError::new(format!(
+                    "at most {MAX_FILE_CONTRACTS} contracts may be checked in one call"
+                )));
+            }
+        }
+    }
+    Ok(Some((docs, origin, skipped)))
+}
+
+/// The pipeline a call reads: the Dataform project of `project_dir`, else the loaded project.
+fn pipeline_for<'a>(p: &'a Project, args: &Args) -> Result<Cow<'a, Pipeline>, ToolError> {
+    let Some(dir) = args.str("project_dir") else {
+        return Ok(Cow::Borrowed(&p.pipeline));
+    };
+    let dir = files::resolve(p, dir)?;
+    if !dir.is_dir() {
+        return Err(ToolError::new("project_dir is not a folder"));
+    }
+    kumosql_pipeline::load_sqlx_project(&dir, None)
+        .map(Cow::Owned)
+        .map_err(|_| ToolError::new("project_dir could not be read as a Dataform project"))
+}
+
+fn build_tie_facts_from_project(
+    pipeline: &Pipeline,
     facts_json: Option<&str>,
 ) -> Result<(Option<ProverSchema>, TieFacts), ToolError> {
     let mut extra = TieFacts::default();
-    for (key, model) in &p.pipeline.models {
+    for (key, model) in &pipeline.models {
         let lower = key.to_ascii_lowercase();
         let mut keys = Vec::new();
         for uk in model
@@ -239,29 +401,37 @@ fn build_tie_facts_from_project(
     Ok((schema, extra))
 }
 
+fn add_origin(answer: &mut Answer, origin: Origin, skipped: usize) {
+    answer.field("contracts_from", origin.as_str());
+    if skipped > 0 {
+        answer.count("skipped_documents", skipped);
+    }
+}
+
 fn run_check_fd_contracts(p: &Project, args: &Args) -> Result<Answer, ToolError> {
-    let Some(text) = args.str("text") else {
+    let Some((docs, origin, skipped)) =
+        contract_docs(p, args, FD_CONTRACT_SCHEMA, "contracts.yaml")?
+    else {
         let mut answer = Answer::new(
-            "No FD contract text was supplied; pass text= with one or more kumosql/fd-contract/v1 YAML or JSON documents.",
+            "No FD contracts were supplied; pass text= with kumosql/fd-contract/v1 documents, or paths= with contract files or folders.",
         );
         answer.count("contracts_checked", 0);
         answer.unknown(
             "fd_contracts",
-            "no inline contract text was supplied (offline mode does not read contract files from disk)",
+            "no contract text, contract paths or configured semantic.contracts were given",
         );
         answer.next(
-            "Call check_fd_contracts with text=... containing a kumosql/fd-contract/v1 document.",
+            "Call check_fd_contracts with text=... or paths=[...], or set semantic.contracts in kumosql.yaml.",
         );
         return Ok(answer);
     };
-    check_size("text", text)?;
-    let source = args.str("source").unwrap_or("contracts.yaml");
-    let (schema, extra_facts) = build_tie_facts_from_project(p, args.str("facts"))?;
-    let docs = split_contract_docs(source, text)?;
+    let pipeline = pipeline_for(p, args)?;
+    let (schema, extra_facts) = build_tie_facts_from_project(&pipeline, args.str("facts"))?;
     if docs.is_empty() {
-        let mut answer = Answer::new("No FD contracts found in the supplied text.");
+        let mut answer = Answer::new("No FD contracts found in the supplied input.");
         answer.count("contracts_checked", 0);
-        answer.next("Pass at least one kumosql/fd-contract/v1 contract in text=.");
+        add_origin(&mut answer, origin, skipped);
+        answer.next("Pass at least one kumosql/fd-contract/v1 contract in text= or paths=.");
         return Ok(answer);
     }
 
@@ -273,7 +443,7 @@ fn run_check_fd_contracts(p: &Project, args: &Args) -> Result<Answer, ToolError>
     let mut results: Vec<J> = Vec::new();
 
     for (idx, doc) in docs.iter().enumerate() {
-        match FdContract::from_str_auto(source, doc) {
+        let mut result = match FdContract::from_str_auto(&doc.source, &doc.text) {
             Ok(contract) => {
                 valid += 1;
                 let mut tie_status: Option<&'static str> = None;
@@ -325,7 +495,7 @@ fn run_check_fd_contracts(p: &Project, args: &Args) -> Result<Answer, ToolError>
                     FdKind::Rollup | FdKind::AsOf => {}
                 }
 
-                results.push(J::from(json!({
+                json!({
                     "index": idx,
                     "id": contract.id,
                     "table": contract.table,
@@ -335,18 +505,22 @@ fn run_check_fd_contracts(p: &Project, args: &Args) -> Result<Answer, ToolError>
                     "tie_findings": tie_findings,
                     "prover_fd_ready": prover_ready,
                     "fact_ready": fact_ready,
-                })));
+                })
             }
             Err(err) => {
                 invalid += 1;
-                results.push(J::from(json!({
+                json!({
                     "index": idx,
                     "valid": false,
                     "field": err.field,
                     "error": err.message,
-                })));
+                })
             }
+        };
+        if let (Some(file), Some(obj)) = (&doc.file, result.as_object_mut()) {
+            obj.insert("file".into(), json!(file));
         }
+        results.push(J::from(result));
     }
 
     let total = docs.len();
@@ -360,6 +534,9 @@ fn run_check_fd_contracts(p: &Project, args: &Args) -> Result<Answer, ToolError>
     answer.count("pick_deterministic", pick_deterministic);
     answer.count("pick_non_deterministic", pick_non_deterministic);
     answer.count("entity_ready", entity_ready);
+    if origin != Origin::Inline {
+        add_origin(&mut answer, origin, skipped);
+    }
     answer.list(
         "results",
         Listing::page(&results, args.offset(), PAGE).primary(),
@@ -377,43 +554,50 @@ fn run_check_fd_contracts(p: &Project, args: &Args) -> Result<Answer, ToolError>
 }
 
 fn run_check_stand_ins(p: &Project, args: &Args) -> Result<Answer, ToolError> {
-    let Some(text) = args.str("text") else {
+    let Some((docs, origin, skipped)) = contract_docs(p, args, STAND_IN_SCHEMA, "stand_ins.yaml")?
+    else {
         let mut answer = Answer::new(
-            "No stand-in contract text was supplied; pass text= with one or more kumosql/stand-in/v1 YAML or JSON documents.",
+            "No stand-in contracts were supplied; pass text= with kumosql/stand-in/v1 documents, or paths= with contract files or folders.",
         );
         answer.count("contracts_checked", 0);
         answer.unknown(
             "stand_in_contracts",
-            "no inline contract text was supplied (offline mode does not read contract files from disk)",
+            "no contract text, contract paths or configured semantic.contracts were given",
         );
-        answer
-            .next("Call check_stand_ins with text=... containing a kumosql/stand-in/v1 document.");
+        answer.next(
+            "Call check_stand_ins with text=... or paths=[...], or set semantic.contracts in kumosql.yaml.",
+        );
         return Ok(answer);
     };
-    check_size("text", text)?;
-    let source = args.str("source").unwrap_or("stand_ins.yaml");
-    let docs = split_contract_docs(source, text)?;
+    let pipeline = pipeline_for(p, args)?;
     if docs.is_empty() {
-        let mut answer = Answer::new("No stand-in contracts found in the supplied text.");
+        let mut answer = Answer::new("No stand-in contracts found in the supplied input.");
         answer.count("contracts_checked", 0);
-        answer.next("Pass at least one kumosql/stand-in/v1 contract in text=.");
+        add_origin(&mut answer, origin, skipped);
+        answer.next("Pass at least one kumosql/stand-in/v1 contract in text= or paths=.");
         return Ok(answer);
     }
 
     let mut contracts = Vec::new();
     let mut parse_errors: Vec<J> = Vec::new();
     for (idx, doc) in docs.iter().enumerate() {
-        match StandInContract::from_str_auto(source, doc) {
+        match StandInContract::from_str_auto(&doc.source, &doc.text) {
             Ok(c) => contracts.push(c),
-            Err(err) => parse_errors.push(J::from(json!({
-                "index": idx,
-                "field": err.field,
-                "error": err.message,
-            }))),
+            Err(err) => {
+                let mut error = json!({
+                    "index": idx,
+                    "field": err.field,
+                    "error": err.message,
+                });
+                if let (Some(file), Some(obj)) = (&doc.file, error.as_object_mut()) {
+                    obj.insert("file".into(), json!(file));
+                }
+                parse_errors.push(J::from(error));
+            }
         }
     }
 
-    let report = check_stand_in_compliance(&contracts, &p.pipeline);
+    let report = check_stand_in_compliance(&contracts, &pipeline);
     let findings: Vec<J> = report
         .findings
         .iter()
@@ -455,6 +639,9 @@ fn run_check_stand_ins(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     answer.count("compliant_consumers", report.compliant_consumers);
     answer.count("non_compliant_consumers", report.non_compliant_consumers);
     answer.count("unknown_consumers", report.unknown_consumers);
+    if origin != Origin::Inline {
+        add_origin(&mut answer, origin, skipped);
+    }
     answer.list(
         "findings",
         Listing::page(&findings, args.offset(), PAGE).primary(),
@@ -527,30 +714,272 @@ fn catalog_to_snapshot(catalog: &SemanticCatalog) -> SemanticCatalogSnapshot {
     }
 }
 
-fn run_semantic_coverage(p: &Project, args: &Args) -> Result<Answer, ToolError> {
-    let malloy = match args.str("malloy_text") {
-        Some(text) => {
-            check_size("malloy_text", text)?;
-            Some(read_malloy(text, &BTreeMap::new()))
-        }
-        None => None,
-    };
-    let catalog_snapshot = match args.str("catalog_text") {
-        Some(text) => {
-            check_size("catalog_text", text)?;
-            let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text).trim_start();
-            let parsed = if trimmed.starts_with('{') {
-                parse_catalog_json(trimmed)
-            } else {
-                parse_catalog_yaml(trimmed)
+fn parse_catalog_text(text: &str, label: &str) -> Result<SemanticCatalog, ToolError> {
+    let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text).trim_start();
+    if trimmed.starts_with('{') {
+        parse_catalog_json(trimmed)
+    } else {
+        parse_catalog_yaml(trimmed)
+    }
+    .map_err(|_| {
+        ToolError::new(format!(
+            "{label} is not a valid kumosql/catalog/v1 document"
+        ))
+    })
+}
+
+/// The catalog of a call: `catalog_text`, else the `catalog` path, else `semantic.catalog`.
+fn coverage_catalog(
+    p: &Project,
+    args: &Args,
+) -> Result<(Option<SemanticCatalogSnapshot>, Option<&'static str>), ToolError> {
+    if let Some(text) = args.str("catalog_text") {
+        check_size("catalog_text", text)?;
+        let parsed = parse_catalog_text(text, "catalog_text")?;
+        return Ok((Some(catalog_to_snapshot(&parsed)), Some("catalog_text")));
+    }
+    let (path, origin) = match args.str("catalog") {
+        Some(given) => (files::resolve(p, given)?, "catalog"),
+        None => match &files::defaults(p).catalog {
+            Some(path) if path.exists() => (path.clone(), "semantic.catalog"),
+            Some(_) => {
+                return Err(ToolError::new(
+                    "the configured semantic.catalog path does not exist",
+                ))
             }
-            .map_err(|_| {
-                ToolError::new("catalog_text is not a valid kumosql/catalog/v1 document")
-            })?;
-            Some(catalog_to_snapshot(&parsed))
-        }
-        None => None,
+            None => return Ok((None, None)),
+        },
     };
+    let parsed = if path.is_dir() {
+        load_catalog_dir(&path)
+            .map_err(|_| ToolError::new("the catalog is not a valid kumosql/catalog/v1 document"))?
+    } else {
+        parse_catalog_text(&files::read_text(&path)?, "the catalog")?
+    };
+    Ok((Some(catalog_to_snapshot(&parsed)), Some(origin)))
+}
+
+/// Malloy sources of a models folder or file, in the shape coverage reads.
+fn malloy_sources_of(path: &Path, ignore: &[String]) -> MalloySources {
+    let model = if path.is_dir() {
+        kumosql_pipeline::malloy_model::read_malloy_dir_ignoring(path, ignore)
+    } else {
+        let text = files::read_text(path).unwrap_or_default();
+        kumosql_pipeline::malloy_model::read_malloy_files(&[(files::name(path), text)])
+    };
+    let field = |kind: &str, f: &kumosql_pipeline::malloy_model::MalloyFieldRecord| MalloyField {
+        kind: kind.to_string(),
+        name: f.name.clone(),
+        expression: f.expression.clone(),
+        line: f.line,
+        inherited_from: f.inherited_from.clone(),
+    };
+    MalloySources {
+        sources: model
+            .sources
+            .iter()
+            .map(|s| MalloySource {
+                name: s.name.clone(),
+                table: s.table.clone(),
+                extends: s.extends.clone(),
+                primary_key: s.primary_key.clone(),
+                fields: s
+                    .dimensions
+                    .iter()
+                    .map(|f| field("dimension", f))
+                    .chain(s.measures.iter().map(|f| field("measure", f)))
+                    .collect(),
+                filters: s.filters.clone(),
+                views: s.views.clone(),
+                ..MalloySource::default()
+            })
+            .collect(),
+        unknown: model
+            .unknown
+            .iter()
+            .map(|u| (u.what.clone(), u.reason.clone()))
+            .collect(),
+        imports: Vec::new(),
+        exports: Vec::new(),
+    }
+}
+
+/// The Malloy model of a call: `malloy_text`, else the `models` path, else `semantic.models`.
+fn coverage_malloy(
+    p: &Project,
+    args: &Args,
+) -> Result<(Option<MalloySources>, Option<&'static str>), ToolError> {
+    if let Some(text) = args.str("malloy_text") {
+        check_size("malloy_text", text)?;
+        return Ok((
+            Some(read_malloy(text, &BTreeMap::new())),
+            Some("malloy_text"),
+        ));
+    }
+    let ignore = &files::defaults(p).ignore;
+    match args.str("models") {
+        Some(given) => {
+            let path = files::resolve(p, given)?;
+            Ok((Some(malloy_sources_of(&path, ignore)), Some("models")))
+        }
+        None => match &files::defaults(p).models {
+            Some(path) if path.exists() => Ok((
+                Some(malloy_sources_of(path, ignore)),
+                Some("semantic.models"),
+            )),
+            Some(_) => Err(ToolError::new(
+                "the configured semantic.models path does not exist",
+            )),
+            None => Ok((None, None)),
+        },
+    }
+}
+
+/// One output spec as the outputs, sources and measures coverage counts.
+fn spec_refs(spec: &OutputSpec) -> Vec<OutputSpecRef> {
+    let measure_name = |m: &SpecMeasure| match m {
+        SpecMeasure::Name(name) => name.clone(),
+        SpecMeasure::Defined(defined) => defined.name.clone(),
+    };
+    spec.outputs
+        .iter()
+        .map(|output| {
+            let mut sources = Vec::new();
+            let mut metrics = Vec::new();
+            let mut add = |source: Option<&String>, measures: &[SpecMeasure]| {
+                if let Some(source) = source {
+                    if !sources.contains(source) {
+                        sources.push(source.clone());
+                    }
+                }
+                for m in measures {
+                    let name = measure_name(m);
+                    metrics.push(match source {
+                        Some(source) => format!("{source}.{name}"),
+                        None => name,
+                    });
+                }
+            };
+            add(output.source.as_ref(), &output.measures);
+            for family in &output.families {
+                add(Some(&family.source), &family.measures);
+            }
+            OutputSpecRef {
+                name: output.id.clone(),
+                sources,
+                metrics,
+            }
+        })
+        .collect()
+}
+
+/// The output specs `semantic_coverage` reads, and how it found them.
+#[derive(Default)]
+struct CoverageSpecs {
+    refs: Vec<OutputSpecRef>,
+    /// `output_specs` or `semantic.output_specs`; `None` when there were none.
+    from: Option<&'static str>,
+    /// Folder files that are not output specs.
+    skipped: usize,
+    /// Output-spec files that could not be read, one item each.
+    errors: Vec<J>,
+}
+
+/// The output specs of a call: the `output_specs` paths, else `semantic.output_specs`. In a
+/// folder, files that do not declare `spec: kumosql/output-spec/v1` are skipped (counted).
+fn coverage_output_specs(p: &Project, args: &Args) -> Result<CoverageSpecs, ToolError> {
+    let given = args.strings("output_specs").unwrap_or_default();
+    let (paths, origin): (Vec<PathBuf>, &'static str) = if !given.is_empty() {
+        (files::resolve_all(p, &given)?, "output_specs")
+    } else {
+        let configured = &files::defaults(p).output_specs;
+        if configured.is_empty() {
+            return Ok(CoverageSpecs::default());
+        }
+        if configured.iter().any(|c| !c.exists()) {
+            return Err(ToolError::new(
+                "a configured semantic.output_specs path does not exist",
+            ));
+        }
+        (configured.clone(), "semantic.output_specs")
+    };
+    let mut refs = Vec::new();
+    let mut skipped = 0usize;
+    let mut errors = Vec::new();
+    for Listed { path, in_folder } in files::list_documents(&paths)? {
+        let name = files::name(&path);
+        if in_folder {
+            let text = files::read_text(&path)?;
+            if declared(&name, &text, "spec").as_deref() != Some(OUTPUT_SPEC) {
+                skipped += 1;
+                continue;
+            }
+        }
+        match load_output_spec(&path) {
+            Ok(spec) => refs.extend(spec_refs(&spec)),
+            Err(e) => errors.push(J::from(json!({
+                "file": name,
+                "error": crate::answer::clip(&e.0, 200),
+            }))),
+        }
+    }
+    Ok(CoverageSpecs {
+        refs,
+        from: Some(origin),
+        skipped,
+        errors,
+    })
+}
+
+/// BI dashboards: a JSON or YAML list of `{name, tables, metrics}`, or `{dashboards: [...]}`.
+fn parse_dashboards(text: &str, label: &str) -> Result<Vec<CatalogDashboardRef>, ToolError> {
+    let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text).trim_start();
+    let value: Value = if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        serde_json::from_str(trimmed).ok()
+    } else {
+        serde_yaml::from_str::<serde_yaml::Value>(trimmed)
+            .ok()
+            .and_then(|v| serde_json::to_value(v).ok())
+    }
+    .ok_or_else(|| ToolError::new(format!("{label} is not valid JSON or YAML")))?;
+    let list = match value {
+        Value::Object(mut map) => map.remove("dashboards").unwrap_or(Value::Null),
+        other => other,
+    };
+    serde_json::from_value(list).map_err(|_| {
+        ToolError::new(format!(
+            "{label} must be a list of dashboards, each {{name, tables, metrics}}"
+        ))
+    })
+}
+
+fn coverage_dashboards(p: &Project, args: &Args) -> Result<Vec<CatalogDashboardRef>, ToolError> {
+    if let Some(text) = args.str("bi_dashboards_text") {
+        check_size("bi_dashboards_text", text)?;
+        return parse_dashboards(text, "bi_dashboards_text");
+    }
+    match args.str("bi_dashboards") {
+        Some(given) => {
+            let path = files::resolve(p, given)?;
+            if !path.is_file() {
+                return Err(ToolError::new("bi_dashboards must name a file"));
+            }
+            parse_dashboards(&files::read_text(&path)?, "bi_dashboards")
+        }
+        None => Ok(Vec::new()),
+    }
+}
+
+fn run_semantic_coverage(p: &Project, args: &Args) -> Result<Answer, ToolError> {
+    let (malloy, malloy_from) = coverage_malloy(p, args)?;
+    let (catalog_snapshot, catalog_from) = coverage_catalog(p, args)?;
+    let CoverageSpecs {
+        refs: output_specs,
+        from: specs_from,
+        skipped: specs_skipped,
+        errors: spec_errors,
+    } = coverage_output_specs(p, args)?;
+    let bi_dashboards = coverage_dashboards(p, args)?;
     let profile = match args.str("profile_text") {
         Some(text) => {
             check_size("profile_text", text)?;
@@ -558,15 +987,16 @@ fn run_semantic_coverage(p: &Project, args: &Args) -> Result<Answer, ToolError> 
         }
         None => None,
     };
+    let pipeline = pipeline_for(p, args)?;
 
     let input = SemanticCoverageInput {
         malloy: malloy.as_ref(),
-        output_specs: &[],
+        output_specs: &output_specs,
         catalog: catalog_snapshot.as_ref(),
-        bi_dashboards: &[],
+        bi_dashboards: &bi_dashboards,
         profile,
     };
-    let report = compute_semantic_coverage(&p.pipeline, &input);
+    let report = compute_semantic_coverage(&pipeline, &input);
 
     let layers: Vec<J> = report
         .layers
@@ -605,20 +1035,39 @@ fn run_semantic_coverage(p: &Project, args: &Args) -> Result<Answer, ToolError> 
         .collect();
 
     let mut answer = Answer::new(format!(
-        "Semantic coverage: {} SQLX model{}, {} Malloy source{}, {} Malloy measure{}, {} uncovered table{}.",
+        "Semantic coverage: {} SQLX model{}, {} Malloy source{}, {} Malloy measure{}, {} output spec output{}, {} uncovered table{}.",
         report.counts.sqlx_models,
         plural(report.counts.sqlx_models),
         report.counts.malloy_sources,
         plural(report.counts.malloy_sources),
         report.counts.malloy_measures,
         plural(report.counts.malloy_measures),
+        report.counts.output_specs,
+        plural(report.counts.output_specs),
         report.uncovered_tables.len(),
         plural(report.uncovered_tables.len()),
     ));
-    answer.field(
-        "counts",
-        serde_json::to_value(&report.counts).unwrap_or(Value::Null),
-    );
+    let mut counts = serde_json::to_value(&report.counts).unwrap_or(Value::Null);
+    if let (true, Some(counts)) = (specs_skipped > 0, counts.as_object_mut()) {
+        counts.insert("skipped_documents".into(), json!(specs_skipped));
+    }
+    answer.field("counts", counts);
+    let mut inputs = serde_json::Map::new();
+    for (key, from) in [
+        ("malloy", malloy_from),
+        ("output_specs", specs_from),
+        ("catalog", catalog_from),
+    ] {
+        if let Some(from) = from {
+            inputs.insert(key.into(), json!(from));
+        }
+    }
+    if !bi_dashboards.is_empty() {
+        inputs.insert("bi_dashboards".into(), json!(bi_dashboards.len()));
+    }
+    if !inputs.is_empty() {
+        answer.field("inputs", Value::Object(inputs));
+    }
     answer.list("layers", Listing::page(&layers, 0, PAGE).cut_first());
     answer.list(
         "uncovered_tables",
@@ -636,20 +1085,26 @@ fn run_semantic_coverage(p: &Project, args: &Args) -> Result<Answer, ToolError> 
             Listing::page(&catalog_findings, 0, PAGE).cut_first(),
         );
     }
+    if !spec_errors.is_empty() {
+        answer.list(
+            "output_spec_errors",
+            Listing::page(&spec_errors, 0, PAGE).cut_first(),
+        );
+    }
     if let Some(prof) = &report.profile {
         answer.field("profile", serde_json::to_value(prof).unwrap_or(Value::Null));
     }
     if malloy.is_none() {
         answer.unknown(
             "malloy_sources",
-            "no malloy_text was supplied (offline mode does not read .malloy files from disk)",
+            "no malloy_text, models path or configured semantic.models was given",
         );
     }
     if !report.catalog_findings.is_empty() {
         answer.next("Reconcile catalog_findings so every metric source_ref and table exists.");
     } else if !report.uncovered_tables.is_empty() {
         answer.next(
-            "Pass malloy_text= and catalog_text= or add Malloy sources for uncovered SQLX models.",
+            "Pass models= (or malloy_text=) and catalog= or add Malloy sources for uncovered SQLX models.",
         );
     } else {
         answer.next("All observed SQLX models and Malloy measures are covered.");

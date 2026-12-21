@@ -57,6 +57,53 @@ Configure a local project in `kumosql::mcp::Session` and call `Session::start` t
 
 Set `Options::no_cache` to disable the saved index, or provide a local cache directory outside the analyzed project. A session uses BigQuery only when the caller supplies a warehouse configuration and the tool request explicitly calls for it.
 
+## Semantic tools and kumosql.yaml
+
+`check_fd_contracts`, `check_stand_ins`, `semantic_coverage` and `cube_plan` read the semantic
+layer. Each input comes, in this order, from inline text (where the tool takes it), from a path
+argument, or from the configured default in `Inputs::semantic` (`kumosql::mcp::SemanticInputs`):
+
+| Tool | Inline | Path arguments | Configured default |
+| --- | --- | --- | --- |
+| `check_fd_contracts` | `text` | `paths` (contract files or folders), `project_dir` | `semantic.contracts` |
+| `check_stand_ins` | `text` | `paths`, `project_dir` | `semantic.contracts` |
+| `semantic_coverage` | `malloy_text`, `catalog_text`, `bi_dashboards_text`, `profile_text` | `models`, `output_specs`, `catalog`, `bi_dashboards`, `project_dir` | `semantic.models`, `semantic.output_specs`, `semantic.catalog` |
+| `cube_plan` | | `outputs`, `model`, `request`, `contracts`, `schema` | `semantic.output_specs`, `semantic.models` |
+
+Passing `text` and `paths` together is an error. A folder's `.json`, `.yaml` and `.yml` files are
+read, sorted by name and not recursively. Contract documents that declare another `schema` are
+skipped (`skipped_documents` counts them), so one folder can hold FD and stand-in contracts; in a
+folder a document that declares no schema is skipped too. Output-spec folders keep only files
+that declare `spec: kumosql/output-spec/v1`. `project_dir` reads another Dataform project folder
+instead of the loaded one. `semantic_coverage` counts the outputs of the output specs (their
+measures, qualified by source, cover Malloy measures) and takes BI dashboards as a JSON or YAML list
+of `{name, tables, metrics}` (or `{dashboards: [...]}`); `inputs` says where each input came from.
+Inline text stays limited to 256 KiB; a file is read up to 1 MiB, and one call reads at most 1,000
+files and 1,000 contracts.
+
+**Path safety.** A path argument is resolved against the project folder (`Settings::root`), the
+`--malloy` folders, `SemanticInputs::roots` and the configured semantic paths, and must sit inside
+one of them after symbolic links are resolved; anything else is refused without reading it. With
+none of these (an in-memory session with no project and no configured paths) path arguments are
+refused. Answers name files by their last path part. Nothing is written.
+
+**`cube_plan`** plans shared cubes for the outputs of the output specs over the Malloy models, as
+`kumosql cube-plan --outputs` does, and answers with the cubes, outputs, costs, the share of spec
+measures covered, the uncovered measures with their typed reasons and refused roll-ups (no SQL
+sketches; the CLI document has them). `policy` is `strict`, `analysis`, `contractual` (default) or
+`exploratory`. The planner lives in `kumosql_api`: set `Inputs::cube_planner` to
+`kumosql_api::mcp_cube_planner` (or build the inputs with `kumosql_api::mcp_semantic_inputs`);
+without a planner the tool answers that planning is not available.
+
+`kumosql mcp call DIR TOOL` and the Python `mcp_call` do this for you: they give the tools the
+`semantic:` paths of `kumosql.yaml` (discovered, or `--config FILE`; Python takes `config=`), allow
+path arguments inside `DIR`, and install the planner.
+
+```sh
+kumosql mcp call dataform check_fd_contracts               # semantic.contracts of kumosql.yaml
+kumosql mcp call dataform cube_plan --arguments plan.json  # {"outputs": ["semantic/specs/orders.yaml"]}
+```
+
 ## Profile inline data
 
 `profile_table` accepts a small sample even in a session with default settings and no project, snapshot or credentials. For example, pass these `tools/call` parameters to `Server::dispatch`.

@@ -81,7 +81,65 @@ pub struct Inputs {
     /// admitted `not_null`, `unique_keys` and `foreign_keys` besides what the project declares,
     /// and names the rest as not used. A library hook: no server flag reads a manifest yet.
     pub contracts: Option<Arc<kumosql_contracts::ProverBridge>>,
+    /// The semantic-layer defaults of the semantic tools (`check_fd_contracts`,
+    /// `check_stand_ins`, `semantic_coverage`, `cube_plan`): usually the `semantic:` key of the
+    /// project's `kumosql.yaml`, resolved by the host (`kumosql_api::resolve_semantic`). A path
+    /// argument of a call replaces the default; inline text replaces both.
+    pub semantic: SemanticInputs,
+    /// What the `cube_plan` tool plans with. The planner lives above this crate
+    /// (`kumosql_api::mcp_cube_planner`, which `kumosql mcp call` installs); without one the tool
+    /// answers that planning is not available.
+    pub cube_planner: Option<CubePlanner>,
 }
+
+/// Semantic-layer paths a host gives the semantic tools, and the folders their path arguments
+/// may name files in.
+///
+/// A path argument of a call is resolved against the project folder ([`Settings::root`]), the
+/// `--malloy` folders, [`SemanticInputs::roots`] and the configured paths below, and must sit
+/// inside one of them after symbolic links are resolved. The configured paths themselves come
+/// from the host and are read as given. Every file is read locally, bounded in size; nothing is
+/// written.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SemanticInputs {
+    /// The folder of Malloy models (`semantic.models`).
+    pub models: Option<PathBuf>,
+    /// Output-spec files or folders (`semantic.output_specs`).
+    pub output_specs: Vec<PathBuf>,
+    /// FD and stand-in contract files or folders (`semantic.contracts`).
+    pub contracts: Vec<PathBuf>,
+    /// The semantic catalog file or folder (`semantic.catalog`).
+    pub catalog: Option<PathBuf>,
+    /// Malloy file globs left out of model folders (`malloy_ignore` and `semantic.ignore`).
+    pub ignore: Vec<String>,
+    /// More folders path arguments may name files in (`kumosql mcp call` gives its project
+    /// folder here).
+    pub roots: Vec<PathBuf>,
+}
+
+/// One `cube_plan` call, as handed to the [`CubePlanner`]: every path is checked to sit inside
+/// the permitted folders before the planner sees it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CubePlanCall {
+    /// Output-spec files or folders (`kumosql/output-spec/v1`).
+    pub outputs: Vec<PathBuf>,
+    /// The folder of `.malloy` files the specs' sources come from.
+    pub model: PathBuf,
+    /// Malloy file globs left out of `model`.
+    pub ignore: Vec<String>,
+    /// An optional `kumosql/cube-plan-request/v1` file planned together with the specs.
+    pub request: Option<PathBuf>,
+    /// An optional contract manifest supplying column-agreement join shortcuts.
+    pub contracts: Option<PathBuf>,
+    /// `strict`, `analysis`, `contractual` (default) or `exploratory`.
+    pub policy: Option<String>,
+    /// An optional table schema snapshot telling nested `STRUCT.field` paths from join aliases.
+    pub schema: Option<PathBuf>,
+}
+
+/// Plans a [`CubePlanCall`]: the `kumosql/cube-plan/v1` report as JSON, or an error message that
+/// quotes no file text, SQL or data value.
+pub type CubePlanner = fn(&CubePlanCall) -> Result<Value, String>;
 
 impl Inputs {
     /// The data folder these inputs name.

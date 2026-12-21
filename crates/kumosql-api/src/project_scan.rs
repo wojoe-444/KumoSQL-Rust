@@ -65,6 +65,25 @@ pub struct RunOptions {
     /// ([`AnalysisCache::stats`](kumosql_pipeline::analysis_cache::AnalysisCache::stats)) after the
     /// run.
     pub cache: Option<std::sync::Arc<AnalysisCache>>,
+    /// The semantic-layer paths of the run (`semantic:` of `kumosql.yaml`, see
+    /// [`crate::resolve_semantic`]): the defaults of the semantic tools of `mcp call`.
+    pub semantic: crate::SemanticPaths,
+}
+
+impl RunOptions {
+    /// The settings of `config` that reach a run: `ignore`, `malloy_ignore` and
+    /// `semantic.ignore`, `generated_marker`, `generated_header_lines` and the `semantic:` paths.
+    /// No cache (pass one with [`RunOptions::cache`]).
+    pub fn from_config(config: &crate::LoadedConfig) -> RunOptions {
+        RunOptions {
+            ignore: config.settings.ignore.clone(),
+            malloy_ignore: config.settings.effective_malloy_ignore(),
+            generated_marker: config.settings.generated_marker.clone(),
+            generated_header_lines: config.settings.generated_header_lines,
+            cache: None,
+            semantic: config.semantic_paths(),
+        }
+    }
 }
 
 struct Scan {
@@ -73,6 +92,7 @@ struct Scan {
     generated_marker: Option<String>,
     generated_header_lines: Option<usize>,
     cache: Option<std::sync::Arc<AnalysisCache>>,
+    semantic: crate::SemanticPaths,
     loaded: Vec<ProjectLocation>,
 }
 
@@ -88,6 +108,7 @@ pub(crate) fn begin(options: &RunOptions) {
             generated_marker: options.generated_marker.clone(),
             generated_header_lines: options.generated_header_lines,
             cache: options.cache.clone(),
+            semantic: options.semantic.clone(),
             loaded: Vec::new(),
         });
     });
@@ -125,6 +146,16 @@ pub(crate) fn configured_ignore() -> Vec<String> {
         s.borrow()
             .as_ref()
             .map(|s| s.ignore.clone())
+            .unwrap_or_default()
+    })
+}
+
+/// The semantic-layer paths of this run (empty when it has none).
+pub(crate) fn configured_semantic() -> crate::SemanticPaths {
+    SCAN.with(|s| {
+        s.borrow()
+            .as_ref()
+            .map(|s| s.semantic.clone())
             .unwrap_or_default()
     })
 }

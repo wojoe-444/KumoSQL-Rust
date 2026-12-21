@@ -28,6 +28,7 @@ __all__ = [
     "business_checks",
     "CUBE_PLAN_REQUEST",
     "cube_plan",
+    "cube_plan_outputs",
     "check",
     "change_report",
     "mcp_call",
@@ -212,15 +213,21 @@ def load_actions(
 
 
 def read_malloy(
-    dir: StrPath, schema: Schema | None = None, *, schema_text: str | None = None
+    dir: StrPath | None = None,
+    schema: Schema | None = None,
+    *,
+    schema_text: str | None = None,
+    config: StrPath | None = None,
 ) -> dict[str, Any]:
     """One record per Malloy source in the models folder ``dir``, imports followed across files
     (``kumosql malloy``).
 
-    ``schema`` is validated but does not change the records. Returns a ``kumosql/malloy/v1``
-    document.
+    ``config`` is the path of a ``kumosql.yaml`` file (no file is discovered): without ``dir``
+    its ``semantic.models`` is read, and its ``malloy_ignore`` and ``semantic.ignore`` globs
+    leave files out. ``schema`` is validated but does not change the records. Returns a
+    ``kumosql/malloy/v1`` document.
     """
-    return _document(_native.malloy(dir, *_schema_args(schema, schema_text)))
+    return _document(_native.malloy(dir, *_schema_args(schema, schema_text), config))
 
 
 def resolve_fields(
@@ -607,6 +614,52 @@ def cube_plan(
     )
 
 
+def cube_plan_outputs(
+    outputs: Sequence[StrPath] | StrPath | None = None,
+    *,
+    model: StrPath | None = None,
+    request: StrPath | None = None,
+    contracts: StrPath | None = None,
+    policy: str | None = None,
+    schema: StrPath | None = None,
+    config: StrPath | None = None,
+    stats: Sequence[StrPath] | None = None,
+    dry_run_bytes: StrPath | None = None,
+    slot_ms_per_gb: float | None = None,
+    usd_per_tb: float | None = None,
+    usd_per_slot_hour: float | None = None,
+) -> dict[str, Any]:
+    """Plan shared cubes for the outputs of ``kumosql/output-spec/v1`` specs over a Malloy model
+    (``kumosql cube-plan --outputs``).
+
+    ``outputs`` are output-spec files or folders (in a folder, files that do not declare
+    ``spec: kumosql/output-spec/v1`` are skipped); they are planned together. ``model`` is the
+    folder of ``.malloy`` files their sources come from. ``config`` is the path of a
+    ``kumosql.yaml`` file (no file is discovered): ``semantic.output_specs``,
+    ``semantic.models`` and ``schema`` fill what is not passed, and its Malloy ignore globs leave
+    model files out. ``request`` is an optional ``kumosql/cube-plan-request/v1`` file planned
+    with the specs; ``schema`` a table schema snapshot telling nested ``STRUCT.field`` paths from
+    join aliases. ``contracts``, ``policy`` and the cost inputs are as for :func:`cube_plan`.
+    Returns a ``kumosql/cube-plan/v1`` document with a ``semantic`` section. Nothing is run.
+    """
+    if policy is not None and not isinstance(policy, str):
+        raise TypeError("policy must be a string or None")
+    if isinstance(outputs, (str, os.PathLike)):
+        outputs = [outputs]
+    return _document(
+        _native.cube_plan_outputs(
+            list(outputs) if outputs else None,
+            model,
+            request,
+            contracts,
+            policy,
+            schema,
+            config,
+            *_cost_args(stats, dry_run_bytes, slot_ms_per_gb, usd_per_tb, usd_per_slot_hour),
+        )
+    )
+
+
 def prove(
     left: str,
     right: str,
@@ -913,11 +966,18 @@ def mcp_call(
     schema: Schema | None = None,
     *,
     schema_text: str | None = None,
+    config: StrPath | None = None,
 ) -> dict[str, Any]:
-    """Run one supported MCP tool locally on a Dataform project, without a server."""
+    """Run one supported MCP tool locally on a Dataform project, without a server.
+
+    ``config`` is the path of a ``kumosql.yaml`` file (no file is discovered): the semantic
+    tools (``check_fd_contracts``, ``check_stand_ins``, ``semantic_coverage``, ``cube_plan``)
+    read its ``semantic:`` paths when a call names no input of its own. Path arguments may name
+    files inside ``project_dir`` or inside those configured paths.
+    """
     payload = json.dumps({} if arguments is None else arguments, allow_nan=False)
     return _document(
-        _native.mcp_call(project_dir, tool, payload, *_schema_args(schema, schema_text))
+        _native.mcp_call(project_dir, tool, payload, *_schema_args(schema, schema_text), config)
     )
 
 

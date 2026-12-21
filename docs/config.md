@@ -54,7 +54,7 @@ every command except `schema`, `--help` and `--version`; `--no-config` skips it.
 | `project_dir` | path | the `PROJECT_DIR` argument of every command whose last required argument it is (`actions`, `transforms`, `facts`, `untangle`, and the parity and refactor commands that take one project folder). Commands with another required argument after it, or where the folder is an alternative to another input, still need it on the command line. |
 | `ignore` | list of globs | the project scan of every command that loads a Dataform project: folders left out on top of `node_modules` and hidden folders (see [Repository roots](cli.md#repository-roots-and-project-discovery)). Globs are relative to the project folder the command is given. |
 | `malloy_ignore` | list of globs | `malloy`, `malloy resolve` and `check-malloy`: `.malloy` paths excluded during directory discovery (for example `["comparison/**", "scratch/*.malloy"]`). Globs with `/` match relative POSIX paths (and directory prefixes); globs without `/` match any path segment. Omitted from `kumosql config` when empty. |
-| `semantic` | `{models: path, output_specs: [paths], contracts: [paths], catalog: path, ignore: [globs]}` | Optional semantic layer paths: Malloy models directory, output-spec paths/directories, FD and stand-in contract files/directories, semantic catalog file/directory (`kumosql/catalog/v1`), and Malloy ignore globs merged with top-level `malloy_ignore`. `kumosql config` prints the key only when the file sets it. |
+| `semantic` | `{models: path, output_specs: [paths], contracts: [paths], catalog: path, ignore: [globs]}` | Optional semantic layer paths: Malloy models directory, output-spec paths/directories, FD and stand-in contract files/directories, semantic catalog file/directory (`kumosql/catalog/v1`), and Malloy ignore globs merged with top-level `malloy_ignore`. Read by `malloy`, `check-malloy`, `serve`, `cube-plan` and the semantic MCP tools of `mcp call` (see [semantic paths](#semantic-paths)). `kumosql config` prints the key only when the file sets it. |
 | `schema` | path | `--schema` of `actions`, `transforms`, `untangle`, `facts`, `serve` and `rewrite` |
 | `usage` | list of paths | `--usage` of `untangle` (the exports are read as one table), `reduce` (every table an export names stays), `change-report` and `impact` (the consumers a change reaches are listed); every export is read in the [consumer usage format](external-consumers.md) |
 | `compiled` | path | `--compiled` of `actions`, `transforms`, `untangle`, `reduce`, `shared-models`, `overlap`, `rollups`, `consolidate`, `view-candidates`, `repeated-work`, `advisor`, `table-profile`, `duplicate-drift`, `metric-candidates`, `metric-diff`, `incremental` and `change-report` (its head project), when the flag is absent: the flag wins. Also `lineage`, when it gets neither a query nor `--compiled-graph` (pass `-` to read a query from stdin) |
@@ -79,6 +79,31 @@ every command except `schema`, `--help` and `--version`; `--no-config` skips it.
 | `refactor_admission` | `active_assertions` or `strict` | `reduce`, `verify`, `apply-plan`, `consolidate` and `model-reuse`: `active_assertions` (the default) lets a proof rest on a declared key or NOT NULL column that an enabled, retained assertion states, assumed to pass, and reports it as conditional; `strict` accepts only unconditional proofs, as `--strict-admission` does. `--assume-assertions` wins over `strict`. See [refactor admission](cli.md#refactor-admission-assertions-assumed-to-pass). `kumosql config` prints the key only when the file sets it. |
 
 `--abbreviation` replaces the file's whole `metrics.abbreviations` map, as every flag replaces the whole value.
+
+## Semantic paths
+
+The `semantic:` key names the semantic layer once, for every command that reads it. One
+resolver, `kumosql_api::resolve_semantic`, combines it with the command's own arguments: an
+argument or request field beats the file, the file beats nothing, and a list argument replaces the
+file's whole list. Paths in the file are relative to the folder of the file.
+
+| Command | Reads | Used when |
+| --- | --- | --- |
+| `malloy` | `semantic.models` | `MODELS_DIR`, `--text` and `--stdin` are all absent. |
+| `check-malloy` | `semantic.models` | `PATH` is absent. `--models-root` defaults to `semantic.models` when it encloses `PATH`. |
+| `serve` | `semantic.models` | `--models-root` defaults to it when it encloses `RUN_FILE`. |
+| `cube-plan` | `semantic.output_specs`, `semantic.models` | `--outputs` and `--model` default to them. Without `REQUEST` and `--outputs`, configured output specs make the command plan them (project-driven mode); otherwise it reads a request. |
+| `mcp call` | every `semantic` path | `check_fd_contracts` and `check_stand_ins` read `semantic.contracts`, `semantic_coverage` reads `semantic.models`, `semantic.output_specs` and `semantic.catalog`, and `cube_plan` reads `semantic.output_specs` and `semantic.models`, each when the call names no input of its own (see [the MCP guide](mcp-server.md#semantic-tools-and-kumosqlyaml)). |
+| all of the above | `semantic.ignore` | Merged after `malloy_ignore`: `.malloy` files left out of every models folder. |
+
+`malloy resolve` still takes its models folder as an argument. `metrics` reads no semantic-layer
+input. A configured path that does not exist is an error of the command that reads it, never of
+the others.
+
+`cube-plan` without `REQUEST` never waits on an interactive terminal: with configured output specs
+it plans them, and otherwise it stops with a usage error when standard input is a terminal or when
+`--project`, `--existing-*` or `--emit-sqlx` is given on the command line. Pass `-` to read a
+request from standard input explicitly.
 
 ## Generated files
 
@@ -135,7 +160,9 @@ $ kumosql config --explain --schema other.json
 ## From Rust
 
 `kumosql_api::ProjectConfig` is the typed settings struct, `LoadedConfig::discover` and
-`LoadedConfig::load_file` read a file, `resolve` combines file and flags, and
+`LoadedConfig::load_file` read a file, `resolve` combines file and flags, `resolve_semantic`
+(and `LoadedConfig::semantic_paths`) gives the `semantic:` paths with overrides applied,
+`RunOptions::from_config` carries a file's run settings to `run_with_options`, and
 `Request::Config` runs `kumosql config`. `attach_config_ref` adds the `config` member to a printed
 document. New keys are added once, to `ProjectConfig` (see the module notes in
 `crates/kumosql-api/src/config.rs`).
