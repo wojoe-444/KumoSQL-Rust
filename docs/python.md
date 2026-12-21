@@ -165,7 +165,7 @@ The test suite in `bindings/python/tests` checks this. It runs every function an
 
 ## Errors
 
-Where the binary prints a `kumosql/error/v1` document, the function raises `kumosql.KumoSQLError`, a `ValueError` subclass. Its `kind` and message are the document's `error.kind` and `error.message`. A panic inside an analysis becomes `KumoSQLError` with kind `internal` and never crashes the interpreter. Messages name files by their last path part and never include file contents or SQL. Because the messages are the command's, a few of them name its flags, such as `--target`.
+Where the binary prints a `kumosql/error/v1` document, the function raises `kumosql.KumoSQLError`, a `ValueError` subclass. Its `kind` and message are the document's `error.kind` and `error.message`. A panic inside an analysis becomes `KumoSQLError` with kind `internal` and never crashes the interpreter. Its message is not printed unless `KUMOSQL_DEBUG_PANIC=1` is set when the module is imported; then Rust prints it to stderr, and it can quote SQL or data (see [debugging a panic](cli.md#debugging-a-panic)). Messages name files by their last path part and never include file contents or SQL. Because the messages are the command's, a few of them name its flags, such as `--target`.
 
 ## Develop
 

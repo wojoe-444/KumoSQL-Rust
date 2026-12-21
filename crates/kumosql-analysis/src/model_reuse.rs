@@ -1930,6 +1930,11 @@ fn lineage_candidates(
     let (Some(qs), Some(ms)) = (sqlutil::single_select(query), sqlutil::first_select(model)) else {
         return Vec::new();
     };
+    // a column is read by its name, so every output of the model needs a known name: an opaque
+    // model with a `*` or an unnamed expression has none to read
+    if names.len() != ms.projection.len() || names.iter().any(String::is_empty) {
+        return Vec::new();
+    }
     let model_keys: Vec<String> = ms
         .projection
         .iter()
@@ -1943,11 +1948,16 @@ fn lineage_candidates(
         let SelectItem::Expr { expr, alias } = i else {
             return Vec::new();
         };
-        let Some(position) = model_keys.iter().position(|k| *k == key(expr)) else {
+        let Some(name) = model_keys
+            .iter()
+            .position(|k| *k == key(expr))
+            .and_then(|position| names.get(position))
+            .filter(|n| !n.is_empty())
+        else {
             return Vec::new();
         };
         items.push(item(
-            column(model_name, &names[position]),
+            column(model_name, name),
             alias.as_ref().map(|a| a.value.clone()),
         ));
     }
@@ -2343,7 +2353,10 @@ fn rewrite_with(
     let explicit_width = sqlutil::single_select(&plain_query)
         .filter(|s| !s.projection.iter().any(SelectItem::is_star))
         .map(|s| s.projection.len());
-    if !names.is_empty() && explicit_width.is_none_or(|w| w == names.len()) {
+    if !names.is_empty()
+        && !names.iter().any(String::is_empty)
+        && explicit_width.is_none_or(|w| w == names.len())
+    {
         let items = names
             .iter()
             .map(|n| item(column(&model_name, n), None))

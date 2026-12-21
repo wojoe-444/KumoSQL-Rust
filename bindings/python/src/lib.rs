@@ -953,10 +953,13 @@ fn command_names() -> Vec<&'static str> {
 /// Native core of the `kumosql` package: runs the `kumosql` commands and returns their JSON text.
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    // As in the binary: a panic message could quote what was being read, so it is not printed.
-    // The panic itself becomes an `internal` error document (see `run`). The hook belongs to this
-    // extension module's copy of the Rust runtime only.
-    std::panic::set_hook(Box::new(|_| {}));
+    // As in the binary: a panic message could quote what was being read, so it is not printed
+    // unless `KUMOSQL_DEBUG_PANIC=1` keeps the default hook. The panic itself becomes an
+    // `internal` error document (see `run`). The hook belongs to this extension module's copy of
+    // the Rust runtime only.
+    if !kumosql_api::panic_report::debug_requested() {
+        std::panic::set_hook(Box::new(|_| {}));
+    }
     m.add("VERSION", kumosql_api::VERSION)?;
     m.add("MAX_SCHEMA_BYTES", kumosql_api::MAX_SCHEMA_BYTES)?;
     discovery::register(m)?;

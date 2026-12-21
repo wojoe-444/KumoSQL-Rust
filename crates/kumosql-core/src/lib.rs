@@ -9,6 +9,7 @@ pub mod glob;
 pub mod hash;
 pub mod identity;
 pub mod names;
+pub mod panic_report;
 pub mod paths;
 pub mod redact;
 pub mod state;

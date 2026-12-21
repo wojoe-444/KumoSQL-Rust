@@ -10,7 +10,9 @@
 //!
 //! [`guarded`] runs a closure and turns a panic into its place. The process-wide panic hook it
 //! installs records the place only inside a guarded call and leaves every other panic to the hook
-//! that was there before, so tests and embedding programs keep their own panic output.
+//! that was there before, so tests and embedding programs keep their own panic output. With
+//! `KUMOSQL_DEBUG_PANIC=1` that hook sees guarded panics as well, so Rust's default hook prints
+//! their message (which can hold SQL) to stderr: for debugging on the caller's own machine.
 
 use std::cell::{Cell, RefCell};
 use std::fs::OpenOptions;
@@ -40,14 +42,19 @@ static HOOK: Once = Once::new();
 fn install() {
     HOOK.call_once(|| {
         let previous = std::panic::take_hook();
+        // `KUMOSQL_DEBUG_PANIC=1` hands guarded panics to the hook that was there before too
+        let debug = kumosql_core::panic_report::debug_requested();
         std::panic::set_hook(Box::new(move |info| {
+            if debug {
+                previous(info);
+            }
             if GUARDED.with(Cell::get) > 0 {
                 let place = info
                     .location()
                     .map(|l| place_of(l.file(), l.line()))
                     .unwrap_or_else(|| UNKNOWN_PLACE.to_string());
                 PLACE.with(|p| *p.borrow_mut() = Some(place));
-            } else {
+            } else if !debug {
                 previous(info);
             }
         }));

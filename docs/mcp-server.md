@@ -51,6 +51,10 @@ Every tool answers within a hard size bound, enforced in one place for all of th
 
 The questions an agent asks most map to: `impact` (what does this change break), `trace_column` (where does this column come from), `describe_table` (model summary) and `find_existing` (reuse). Change classification and cube suggestions for a query have no tool yet.
 
+## Failures
+
+A tool that panics answers with an error that names the tool and `where`: the file and line in KumoSQL's source where the panic was raised, never the panic's message. The server keeps running, and the same place goes to `ui.log` in the KumoSQL data folder. Set `KUMOSQL_DEBUG_PANIC=1` before starting the server to also get Rust's panic message on stderr (stdout still carries only the protocol). That message can quote SQL or data, so use it only on your own machine (see [debugging a panic](cli.md#debugging-a-panic)).
+
 ## Add a project
 
 Configure a local project in `kumosql::mcp::Session` and call `Session::start` to build its index. Project tools such as `list_tables` and `clean_query` with `table` require this context. Draft checks and comparisons then resolve references against the loaded project.
