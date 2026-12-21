@@ -71,6 +71,7 @@ pub mod joinorder;
 pub mod key_check;
 pub mod known_differences;
 pub mod malloy_serving;
+mod malloy_time_filter;
 pub mod metrics;
 pub mod model_reuse;
 pub mod overlap;
