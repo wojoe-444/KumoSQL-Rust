@@ -877,7 +877,6 @@ fn compare_parity(request: &ParityRequest) -> ParityReport {
         mask_notes: mask_unknown.clone(),
         legacy_group_keys,
         legacy_cols: required_cols.clone(),
-        legacy_where: legacy_where.clone(),
         legacy_shape: Shape::of(&legacy_view),
         target_shape,
     };
@@ -1388,7 +1387,6 @@ struct Comparison {
     mask_notes: Vec<String>,
     legacy_group_keys: Vec<Expr>,
     legacy_cols: Vec<LegacyCol>,
-    legacy_where: Vec<Expr>,
     legacy_shape: Shape,
     target_shape: TargetShape,
 }
@@ -1526,40 +1524,30 @@ fn columns_read<'e>(exprs: impl IntoIterator<Item = &'e Expr>) -> BTreeSet<Strin
 /// Whether a structural finding establishes a difference by itself: the analysis sees everything
 /// it speaks about, and no other way of writing the same query would produce it.
 fn structurally_certain(brk: &ParityBreak, c: &Comparison, target: &TargetModel) -> bool {
-    let legacy_col = |name: &str| c.legacy_cols.iter().find(|col| col.name == name);
-    let plain = c.legacy_shape == Shape::Plain && c.target_shape.0 == Shape::Plain;
+    if c.legacy_shape == Shape::Nested || c.target_shape.0 == Shape::Nested {
+        return false;
+    }
+    let exposed = columns_read(
+        target
+            .cols
+            .iter()
+            .filter(|t| t.agg.is_none())
+            .map(|t| &t.norm_expr),
+    );
+    // The column reads data the replacement does not output in any form.
+    let absent = |col: &LegacyCol| !columns_read([&col.norm_expr]).is_subset(&exposed);
     match (brk.kind, brk.column.as_deref()) {
-        // The column reads data the replacement does not output in any form.
-        (ParityBreakKind::MissingColumn, Some(name)) => {
-            let exposed = columns_read(
-                target
-                    .cols
-                    .iter()
-                    .filter(|t| t.agg.is_none())
-                    .map(|t| &t.norm_expr),
-            );
-            c.legacy_shape != Shape::Nested
-                && c.target_shape.0 != Shape::Nested
-                && legacy_col(name).is_some_and(|col| {
-                    !columns_read([&col.norm_expr]).is_subset(&exposed)
-                        || (target.is_aggregated && contains_agg(&col.norm_expr))
-                })
-        }
-        (ParityBreakKind::LostGrain | ParityBreakKind::NonAdditiveMeasure, _) => plain,
-        // A filter on a column the other side does not filter at all. Two spellings of one
-        // condition read the same columns, so they are left to the prover.
-        (ParityBreakKind::LostRows | ParityBreakKind::MissingColumn, None) => {
-            plain && columns_read(&c.legacy_where) != columns_read(&target.where_conjuncts)
-        }
-        (ParityBreakKind::FormulaDrift, Some(name)) => {
-            plain
-                && legacy_col(name)
-                    .zip(target.col_by_name(name))
-                    .is_some_and(|(l, t)| {
-                        columns_read([&l.norm_expr]) != columns_read([&t.norm_expr])
-                    })
-        }
-        (ParityBreakKind::FormulaDrift, None) | (ParityBreakKind::LostRows, Some(_)) => false,
+        (ParityBreakKind::MissingColumn, Some(name)) => c.legacy_cols.iter().any(|col| {
+            col.name == name
+                && (absent(col) || (target.is_aggregated && contains_agg(&col.norm_expr)))
+        }),
+        // A grouping column of the legacy output that the replacement neither has nor can rebuild.
+        (ParityBreakKind::LostGrain, _) => c.legacy_cols.iter().any(|col| {
+            !contains_agg(&col.norm_expr) && absent(col) && target.col_by_name(&col.name).is_none()
+        }),
+        // Conditions, grains and formulas written differently can still be equal: only a
+        // counterexample settles those.
+        _ => false,
     }
 }
 
@@ -4874,6 +4862,28 @@ mod tests {
             assert_eq!(r.admission_permitted, Some(false));
             assert!(r.unknown_reason.is_some(), "{r:#?}");
             assert!(r.unknown.iter().any(|u| u.contains("unproven")), "{r:#?}");
+            assert!(r.reconciliation_sql.is_some(), "{legacy}: {r:#?}");
+        }
+    }
+
+    #[test]
+    fn equal_queries_that_read_other_columns_are_not_broken() {
+        for (legacy, replacement) in [
+            (
+                "SELECT order_id FROM orders WHERE LENGTH(status) >= 0 OR status IS NULL",
+                "SELECT order_id FROM orders",
+            ),
+            (
+                "SELECT customer_id, SUM(amount + 0 * LENGTH(COALESCE(status, ''))) AS total FROM orders GROUP BY customer_id",
+                TOTALS,
+            ),
+            (
+                "SELECT customer_id, SUM(amount) AS total FROM orders GROUP BY customer_id, 0 * LENGTH(COALESCE(status, ''))",
+                TOTALS,
+            ),
+        ] {
+            let r = parity(legacy, replacement);
+            assert_ne!(r.status, ParityStatus::Broken, "{legacy}: {r:#?}");
             assert!(r.reconciliation_sql.is_some(), "{legacy}: {r:#?}");
         }
     }
