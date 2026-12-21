@@ -119,7 +119,7 @@ schema (`kumosql schema error`) but no command line of its own.
 | `dataform-project` | A Dataform project folder of SQLX, SQL and JavaScript files |
 | `malloy-dir` | A folder of .malloy files |
 | `malloy-text` | Malloy source text passed inline or on stdin |
-| `table-schema` | Table schemas as CREATE TABLE DDL, JSON or YAML table metadata, or INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON, JSON lines); a table may carry `column_source` (`declared`, `snapshot`, `inferred_from_usage`) |
+| `table-schema` | Table schemas as CREATE TABLE DDL, JSON or YAML table metadata (field lists or column maps keyed by column name), or INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON, JSON lines); a table may carry `column_source` (`declared`, `snapshot`, `inferred_from_usage`) |
 | `contracts` | A contract manifest (JSON or YAML) or a saved kumosql/facts/v1 report |
 | `documented-keys` | Markdown files with YAML front matter, or YAML files, holding a keys mapping of table names to key columns, or a folder of them |
 | `proof-record` | A kumosql/proof-record/v1 file written by prove --record |

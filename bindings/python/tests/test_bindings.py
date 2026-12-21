@@ -1607,6 +1607,33 @@ def test_inline_schema_sources() -> None:
     assert kumosql.resolve_fields(*args)["results"][0]["status"] != "ok"
 
 
+def test_column_map_schema() -> None:
+    args = (MALLOY, "orders", ["customer.address.city", "customer.zip"])
+    column_map = {
+        "proj.raw.orders": {
+            "description": "One row per order.",
+            "columns": {
+                "id": {"type": "INTEGER", "description": "Order id"},
+                "customer": {
+                    "type": "RECORD",
+                    "fields": {
+                        "id": {"type": "INT64"},
+                        "address": {"type": "RECORD", "fields": {"city": "STRING"}},
+                    },
+                },
+            },
+        }
+    }
+    doc = kumosql.resolve_fields(*args, schema=column_map)
+    assert [r["status"] for r in doc["results"]] == ["ok", "missing"]
+    assert kumosql.resolve_fields(*args, schema_text=json.dumps(column_map)) == doc
+    bad = {"private_table": {"columns": {"c": {"mode": "private_marker"}}}}
+    with pytest.raises(kumosql.KumoSQLError) as exc:
+        kumosql.resolve_fields(*args, schema=bad)
+    assert exc.value.kind == "bad_schema_file"
+    assert "mode" in str(exc.value) and "private_" not in str(exc.value)
+
+
 def test_inline_schema_errors() -> None:
     for schema in [SCHEMA, {}]:
         with pytest.raises(kumosql.KumoSQLError) as exc:

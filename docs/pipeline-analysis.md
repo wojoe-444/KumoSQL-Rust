@@ -453,6 +453,32 @@ A table object in a schema file may name its kind with `"column_source"`; a snap
 
 Inference (`kumosql_pipeline::schema_infer::infer_source_schemas`) collects the columns of each source table from every model that reads it. `confidence` is `high` when every reading names its columns and each resolved, `low` when a `*` reads the table or a column did not resolve. The same call builds the existence check (`existence_check_sql`), a single read-only `SELECT` over the dataset's `INFORMATION_SCHEMA.COLUMNS` that lists the expected columns the table lacks. Identifiers are quoted and literals escaped; the text passes `validate_readonly_query`. Nothing is sent anywhere: the caller decides whether and where to run it.
 
+### Column maps
+
+Catalog and profiling tools often write a table's columns as a map keyed by column name rather than as a list. `--schema` (and `kumosql_api::load_schema`, `load_schema_input`, the Python `schema` and `schema_text` arguments, and `mcp call`) reads that shape too, in JSON or YAML:
+
+```json
+{
+  "project.dataset.orders": {
+    "description": "One row per order.",
+    "columns": {
+      "order_id": {"type": "STRING", "mode": "REQUIRED", "description": "..."},
+      "amount": {"type": "NUMERIC", "mode": "NULLABLE"},
+      "items": {"type": "RECORD", "mode": "REPEATED", "fields": {"sku": {"type": "STRING"}}},
+      "note": "STRING"
+    }
+  }
+}
+```
+
+- A column is an object or a type name. `type` is a BigQuery type; the legacy names `INTEGER`, `FLOAT` and `BOOLEAN` read as `INT64`, `FLOAT64` and `BOOL`, and `RECORD` as in BigQuery table metadata. `mode` is `NULLABLE`, `REQUIRED` (not null) or `REPEATED` (an array), in any case. A `RECORD` or `STRUCT` lists its `fields` as a map of the same kind or as a field list.
+- `description` and any other key, on a table or a column, is ignored. A table may still carry `column_source`.
+- Columns keep the order of the file, so a `SELECT *` over the table expands in that order.
+- One document may mix column maps with field lists. A table with both a `fields` list and a `columns` map reads its `fields` list, as before.
+- The shape is recognized only when a table's `columns` is an object, which no other shape allows, so every schema file that loaded before loads the same way.
+
+A malformed column map is a `bad_schema_file` error that says what is wrong (a column that is neither an object nor a type name, a `type` that is not a string, an unknown `mode`, `fields` that are neither a map nor a list, an empty or repeated column name, a table with no column list, records nested more than 15 levels). The CLI and API message names no table, column or value; `kumosql_pipeline::schema_file::SchemaFile::parse` also names the table and column path.
+
 ## Resolve columns against a warehouse schema snapshot
 
 Lineage built from loaded SQL knows the columns of the tables that SQL writes. It does not know the columns of other tables, such as raw tables or tables another team's jobs write. Then an unqualified column next to such a table stays `unresolved_column`, a `SELECT *` over it stays `unexpanded_star`, and an `INSERT` without a column list stays `insert_target_columns`.

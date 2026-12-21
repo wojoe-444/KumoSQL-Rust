@@ -654,14 +654,22 @@ pub fn load_schema(path: Option<&Path>) -> Result<Option<SchemaFile>, CliError> 
             format!("the schema file {} lists no tables", display_name(path)),
         )),
         Ok(schema) => Ok(Some(schema)),
-        Err(_) => Err(CliError::new(
+        Err(err) => Err(CliError::new(
             ErrorKind::BadSchemaFile,
             format!(
-                "the schema file {} cannot be read as a schema",
-                display_name(path)
+                "the schema file {} cannot be read as a schema{}",
+                display_name(path),
+                column_map_detail(&err)
             ),
         )),
     }
+}
+
+/// The fixed reason a column-map schema was refused (it names no table, column or value).
+fn column_map_detail(err: &kumosql_pipeline::PipelineError) -> String {
+    kumosql_pipeline::schema_file::column_map_reason(err)
+        .map(|reason| format!(": column map: {reason}"))
+        .unwrap_or_default()
 }
 
 /// Same limit as a schema read from disk, in UTF-8 bytes.
@@ -704,13 +712,15 @@ pub fn load_schema_input(
         ));
     }
     check_schema_size(text.len() as u64)?;
-    match SchemaFile::parse(text, "schema") {
-        Ok(schema) if !schema.is_empty() => Ok(Some(schema)),
-        _ => Err(CliError::new(
-            ErrorKind::BadSchemaFile,
-            "expected a nonempty schema as CREATE TABLE DDL, JSON/YAML table metadata, or a column snapshot",
-        )),
-    }
+    let detail = match SchemaFile::parse(text, "schema") {
+        Ok(schema) if !schema.is_empty() => return Ok(Some(schema)),
+        Ok(_) => String::new(),
+        Err(err) => column_map_detail(&err),
+    };
+    Err(CliError::new(
+        ErrorKind::BadSchemaFile,
+        format!("expected a nonempty schema as CREATE TABLE DDL, JSON/YAML table metadata, or a column snapshot{detail}"),
+    ))
 }
 
 /// The JSON of a `--compiled` file: a Dataform graph with an action list.

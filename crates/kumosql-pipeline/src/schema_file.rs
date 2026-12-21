@@ -10,6 +10,11 @@
 //! - BigQuery `bq show --format=prettyjson` / Tables API metadata: a single object with
 //!   `tableReference` (`projectId`, `datasetId`, `tableId`) and `schema.fields`, or an array of
 //!   such objects.
+//! - Column map: `{ "ds.orders": { "columns": { "order_id": {"type": "STRING", "mode":
+//!   "REQUIRED"}, ... } } }`, each column keyed by its name, holding an object (`type`, `mode`,
+//!   nested `fields` as a map or a list; other keys such as `description` are ignored) or a type
+//!   name. Columns keep the order of the file. Recognized only when no other shape reads the
+//!   document; see [`column_map_reason`] for its errors.
 //! - Wrapper object `{ "rows": [...] }` or `{ "columns": [...] }` containing flat
 //!   `INFORMATION_SCHEMA.COLUMNS` row objects.
 //! - `CREATE TABLE` DDL statements.
@@ -43,6 +48,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{PipelineError, Result};
+
+mod column_map;
+
+pub use column_map::column_map_reason;
 
 /// A schema file larger than this is refused, not read.
 pub const MAX_BYTES: u64 = 200_000_000;
@@ -259,6 +268,9 @@ impl SchemaFile {
             Err(snapshot_err) => {
                 if let Some(err) = ddl_err {
                     return Err(err);
+                }
+                if let Some(schema) = column_map::parse(trimmed, source)? {
+                    return Ok(schema);
                 }
                 match serde_yaml::from_str::<Value>(trimmed) {
                     Ok(value) => {
