@@ -458,6 +458,7 @@ struct Setup {
     rejection: std::cell::Cell<Option<RejectionCode>>,
     forms: RefCell<HashMap<String, Vec<String>>>,
     reads_cache: RefCell<HashMap<String, (BTreeSet<String>, BTreeSet<String>)>>,
+    parsed_cache: RefCell<HashMap<String, Option<std::rc::Rc<Query>>>>,
     volatile_cache: RefCell<HashMap<String, bool>>,
     original_columns: RefCell<Option<BTreeMap<String, Vec<String>>>>,
     new_tables: RefCell<BTreeMap<String, String>>,
@@ -471,13 +472,32 @@ struct Setup {
 }
 
 impl Setup {
+    fn parse_query(&self, sql: &str) -> Option<std::rc::Rc<Query>> {
+        if let Some(hit) = self.parsed_cache.borrow().get(sql) {
+            return hit.clone();
+        }
+        let parsed = single_query(sql).map(std::rc::Rc::new);
+        self.parsed_cache
+            .borrow_mut()
+            .insert(sql.to_string(), parsed.clone());
+        parsed
+    }
+
+    /// Whether a pre-parsed query stays out of edits.
+    fn volatile_query(&self, query: &Query) -> bool {
+        crate::sqltools::query_volatility(query).blocks(self.authority.admit_execution)
+    }
+
     /// Whether `sql` stays out of edits: nondeterministic (see [`crate::sqltools::volatile`]),
     /// except that stable-per-query calls do not count under an execution admission.
     fn volatile(&self, sql: &str) -> bool {
         if let Some(&hit) = self.volatile_cache.borrow().get(sql) {
             return hit;
         }
-        let value = crate::sqltools::volatile_under(sql, self.authority.admit_execution);
+        let value = match self.parse_query(sql) {
+            Some(q) => self.volatile_query(&q),
+            None => true,
+        };
         self.volatile_cache
             .borrow_mut()
             .insert(sql.to_string(), value);
@@ -488,10 +508,12 @@ impl Setup {
     /// or composition rely on.
     fn stable(&self, sql: &str) -> bool {
         self.authority.admit_execution
-            && matches!(
-                crate::sqltools::run_volatility(sql),
-                crate::sqltools::RunVolatility::StablePerQuery(_)
-            )
+            && self.parse_query(sql).is_some_and(|q| {
+                matches!(
+                    crate::sqltools::query_volatility(&q),
+                    crate::sqltools::RunVolatility::StablePerQuery(_)
+                )
+            })
     }
 
     /// A rejection of the candidate being checked, with its code and reason text.
@@ -629,7 +651,7 @@ impl Setup {
             return hit.clone();
         }
         let mut all = BTreeSet::new();
-        if let Some(q) = single_query(sql) {
+        if let Some(q) = self.parse_query(sql) {
             for name in crate::sqltools::physical_reads(&q) {
                 if let Some(key) = self.resolve(&name) {
                     all.insert(key);
@@ -699,173 +721,6 @@ impl Setup {
             todo.extend(self.reads(sql));
         }
         seen.into_iter().collect()
-    }
-}
-
-/// Thread-safe (`Send + Sync`) snapshot of `Setup` holding no `RefCell` or `Cell`.
-struct SetupSnapshot {
-    original: BTreeMap<String, String>,
-    protected: Vec<String>,
-    opaque: BTreeSet<String>,
-    pinned: BTreeSet<String>,
-    fixed: BTreeSet<String>,
-    tables: BTreeSet<String>,
-    known: BTreeSet<String>,
-    known_folded: HashMap<String, Option<String>>,
-    source_columns: BTreeMap<String, Vec<String>>,
-    facts: Vec<Facts>,
-    back: BTreeMap<String, Vec<String>>,
-    names: BTreeMap<Vec<String>, String>,
-    catalogs: (String, String),
-    ambiguous: BTreeSet<String>,
-    touching: BTreeSet<String>,
-    protected_opaque: Vec<String>,
-    checked: BTreeSet<String>,
-    keep_columns: BTreeMap<String, BTreeSet<String>>,
-    factor: bool,
-    opaque_text: BTreeMap<String, String>,
-    scores: HashMap<String, f64>,
-    proofs: BTreeMap<(String, String), Checked>,
-    authority: Authority,
-    timeout: Option<std::time::Duration>,
-    cache: Option<std::sync::Arc<ProofCache>>,
-    max_sql_bytes: usize,
-    forms: HashMap<String, Vec<String>>,
-    reads_cache: HashMap<String, (BTreeSet<String>, BTreeSet<String>)>,
-    volatile_cache: HashMap<String, bool>,
-    original_columns: Option<BTreeMap<String, Vec<String>>>,
-    new_tables: BTreeMap<String, String>,
-    reuse: HashMap<(String, String), Option<String>>,
-}
-
-impl SetupSnapshot {
-    fn to_setup(&self) -> Setup {
-        Setup {
-            original: self.original.clone(),
-            protected: self.protected.clone(),
-            opaque: self.opaque.clone(),
-            pinned: self.pinned.clone(),
-            fixed: self.fixed.clone(),
-            tables: RefCell::new(self.tables.clone()),
-            known: RefCell::new(self.known.clone()),
-            known_folded: RefCell::new(self.known_folded.clone()),
-            source_columns: self.source_columns.clone(),
-            facts: self.facts.clone(),
-            back: RefCell::new(self.back.clone()),
-            names: self.names.clone(),
-            catalogs: self.catalogs.clone(),
-            ambiguous: self.ambiguous.clone(),
-            touching: self.touching.clone(),
-            protected_opaque: self.protected_opaque.clone(),
-            checked: self.checked.clone(),
-            keep_columns: self.keep_columns.clone(),
-            factor: self.factor,
-            opaque_text: self.opaque_text.clone(),
-            unscored: RefCell::new(0),
-            scores: RefCell::new(self.scores.clone()),
-            proofs: RefCell::new(self.proofs.clone()),
-            authority: self.authority,
-            timeout: self.timeout,
-            cache: self.cache.clone(),
-            timed_out: std::cell::Cell::new(0),
-            max_sql_bytes: self.max_sql_bytes,
-            rejection: std::cell::Cell::new(None),
-            forms: RefCell::new(self.forms.clone()),
-            reads_cache: RefCell::new(self.reads_cache.clone()),
-            volatile_cache: RefCell::new(self.volatile_cache.clone()),
-            original_columns: RefCell::new(self.original_columns.clone()),
-            new_tables: RefCell::new(self.new_tables.clone()),
-            provenance: RefCell::new(BTreeMap::new()),
-            reuse: RefCell::new(self.reuse.clone()),
-            near: RefCell::new(HashMap::new()),
-        }
-    }
-}
-
-impl Setup {
-    fn snapshot(&self) -> SetupSnapshot {
-        SetupSnapshot {
-            original: self.original.clone(),
-            protected: self.protected.clone(),
-            opaque: self.opaque.clone(),
-            pinned: self.pinned.clone(),
-            fixed: self.fixed.clone(),
-            tables: self.tables.borrow().clone(),
-            known: self.known.borrow().clone(),
-            known_folded: self.known_folded.borrow().clone(),
-            source_columns: self.source_columns.clone(),
-            facts: self.facts.clone(),
-            back: self.back.borrow().clone(),
-            names: self.names.clone(),
-            catalogs: self.catalogs.clone(),
-            ambiguous: self.ambiguous.clone(),
-            touching: self.touching.clone(),
-            protected_opaque: self.protected_opaque.clone(),
-            checked: self.checked.clone(),
-            keep_columns: self.keep_columns.clone(),
-            factor: self.factor,
-            opaque_text: self.opaque_text.clone(),
-            scores: self.scores.borrow().clone(),
-            proofs: self.proofs.borrow().clone(),
-            authority: self.authority,
-            timeout: self.timeout,
-            cache: self.cache.clone(),
-            max_sql_bytes: self.max_sql_bytes,
-            forms: self.forms.borrow().clone(),
-            reads_cache: self.reads_cache.borrow().clone(),
-            volatile_cache: self.volatile_cache.borrow().clone(),
-            original_columns: self.original_columns.borrow().clone(),
-            new_tables: self.new_tables.borrow().clone(),
-            reuse: self.reuse.borrow().clone(),
-        }
-    }
-
-    fn merge_caches_from(&self, other: Setup) {
-        *self.unscored.borrow_mut() += *other.unscored.borrow();
-        self.timed_out
-            .set(self.timed_out.get() + other.timed_out.get());
-        {
-            let mut dst = self.scores.borrow_mut();
-            for (k, v) in other.scores.into_inner() {
-                dst.entry(k).or_insert(v);
-            }
-        }
-        {
-            let mut dst = self.proofs.borrow_mut();
-            for (k, v) in other.proofs.into_inner() {
-                dst.entry(k).or_insert(v);
-            }
-        }
-        {
-            let mut dst = self.forms.borrow_mut();
-            for (k, v) in other.forms.into_inner() {
-                dst.entry(k).or_insert(v);
-            }
-        }
-        {
-            let mut dst = self.reads_cache.borrow_mut();
-            for (k, v) in other.reads_cache.into_inner() {
-                dst.entry(k).or_insert(v);
-            }
-        }
-        {
-            let mut dst = self.volatile_cache.borrow_mut();
-            for (k, v) in other.volatile_cache.into_inner() {
-                dst.entry(k).or_insert(v);
-            }
-        }
-        {
-            let mut dst = self.provenance.borrow_mut();
-            for (k, v) in other.provenance.into_inner() {
-                dst.insert(k, v);
-            }
-        }
-        {
-            let mut dst = self.reuse.borrow_mut();
-            for (k, v) in other.reuse.into_inner() {
-                dst.entry(k).or_insert(v);
-            }
-        }
     }
 
     fn unchanged(&self, state: &BTreeMap<String, String>, key: &str) -> bool {
@@ -1120,6 +975,7 @@ fn prepare(
         rejection: std::cell::Cell::new(None),
         forms: RefCell::default(),
         reads_cache: RefCell::default(),
+        parsed_cache: RefCell::default(),
         volatile_cache: RefCell::default(),
         original_columns: RefCell::default(),
         new_tables: RefCell::default(),
@@ -1357,37 +1213,44 @@ fn output_names(
 
 fn state_columns(setup: &Setup, state: &BTreeMap<String, String>) -> BTreeMap<String, Vec<String>> {
     let mut columns = setup.source_columns.clone();
-    let mut pending: BTreeMap<&str, &str> = state
-        .iter()
-        .map(|(k, v)| (k.as_str(), v.as_str()))
-        .collect();
-    let resolve = |n: &str| setup.resolve(n);
-    for _ in 0..=pending.len() {
-        let ready: Vec<&str> = pending
-            .iter()
-            .filter(|(k, sql)| {
-                !setup
-                    .reads(sql)
-                    .iter()
-                    .any(|r| r.as_str() != **k && pending.contains_key(r.as_str()))
-            })
-            .map(|(k, _)| *k)
-            .collect();
-        if ready.is_empty() {
-            break;
-        }
-        for key in ready {
-            let sql = pending.remove(key).expect("pending");
-            if let Some(names) =
-                single_query(sql).and_then(|q| output_names(&q, &columns, &resolve))
-            {
-                if !names.is_empty() {
-                    columns.insert(key.to_string(), names);
+    let keys: Vec<&str> = state.keys().map(String::as_str).collect();
+    let n = keys.len();
+    let index: HashMap<&str, usize> = keys.iter().enumerate().map(|(i, &k)| (k, i)).collect();
+    let mut indeg = vec![0usize; n];
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (i, &key) in keys.iter().enumerate() {
+        for r in setup.reads(&state[key]) {
+            if let Some(&ri) = index.get(r.as_str()) {
+                if ri != i {
+                    indeg[i] += 1;
+                    dependents[ri].push(i);
                 }
             }
         }
-        if pending.is_empty() {
-            break;
+    }
+    let mut queue: std::collections::VecDeque<usize> = indeg
+        .iter()
+        .enumerate()
+        .filter(|(_, &d)| d == 0)
+        .map(|(i, _)| i)
+        .collect();
+    let resolve = |n: &str| setup.resolve(n);
+    while let Some(i) = queue.pop_front() {
+        let key = keys[i];
+        let sql = &state[key];
+        if let Some(names) = setup
+            .parse_query(sql)
+            .and_then(|q| output_names(&q, &columns, &resolve))
+        {
+            if !names.is_empty() {
+                columns.insert(key.to_string(), names);
+            }
+        }
+        for &dep in &dependents[i] {
+            indeg[dep] -= 1;
+            if indeg[dep] == 0 {
+                queue.push_back(dep);
+            }
         }
     }
     columns
@@ -1422,7 +1285,10 @@ fn state_columns_indexed(
     while let Some(i) = queue.pop_front() {
         let key = &round.keys[i];
         let sql = &state[key];
-        if let Some(names) = single_query(sql).and_then(|q| output_names(&q, &columns, &resolve)) {
+        if let Some(names) = setup
+            .parse_query(sql)
+            .and_then(|q| output_names(&q, &columns, &resolve))
+        {
             if !names.is_empty() {
                 columns.insert(key.clone(), names);
             }
@@ -1467,8 +1333,9 @@ fn columns_after_delta(
         }
         for key in ready {
             let (sql, _) = pending.remove(key).expect("pending");
-            if let Some(names) =
-                single_query(sql).and_then(|q| output_names(&q, &columns, &resolve))
+            if let Some(names) = setup
+                .parse_query(sql)
+                .and_then(|q| output_names(&q, &columns, &resolve))
             {
                 if !names.is_empty() {
                     columns.insert(key.to_string(), names);
@@ -1513,7 +1380,10 @@ fn expanded(
     stop: &BTreeSet<String>,
     trail: &[String],
 ) -> Result<Query, String> {
-    let mut query = crate::sqltools::query_or_error(&sqls[key])?;
+    let mut query = match setup.parse_query(&sqls[key]) {
+        Some(q) => (*q).clone(),
+        None => crate::sqltools::query_or_error(&sqls[key])?,
+    };
     let mut deeper = trail.to_vec();
     deeper.push(key.to_string());
     let resolve = |n: &str| setup.resolve(n);
@@ -1600,6 +1470,273 @@ fn effective_timeout(setup: &Setup, deadline: Option<Instant>) -> Option<std::ti
         (Some(a), None) => Some(a),
         (None, Some(b)) => Some(b),
         (None, None) => None,
+    }
+}
+
+/// Immutable, `Send + Sync` snapshot of proof inputs for parallel `compose` and `verify_tables`
+/// waves. Holds pre-parsed ASTs and a read-only copy of already-cached proof outcomes so worker
+/// threads run pure proof calls with zero shared mutable state.
+pub(super) struct ProveSnapshot {
+    pub(super) original: BTreeMap<String, String>,
+    pub(super) state: BTreeMap<String, String>,
+    pub(super) source_columns: BTreeMap<String, Vec<String>>,
+    pub(super) facts: Vec<Facts>,
+    pub(super) known: BTreeSet<String>,
+    pub(super) known_folded: HashMap<String, Option<String>>,
+    pub(super) authority: Authority,
+    pub(super) timeout: Option<std::time::Duration>,
+    pub(super) cache: Option<std::sync::Arc<ProofCache>>,
+    pub(super) max_sql_bytes: usize,
+    parsed: HashMap<String, Query>,
+    proofs: BTreeMap<(String, String), Checked>,
+}
+
+impl ProveSnapshot {
+    fn build(setup: &Setup, state: &BTreeMap<String, String>) -> Self {
+        let mut parsed: HashMap<String, Query> = HashMap::new();
+        for sql in setup.original.values().chain(state.values()) {
+            if !parsed.contains_key(sql) {
+                if let Some(q) = setup.parse_query(sql) {
+                    parsed.insert(sql.clone(), (*q).clone());
+                }
+            }
+        }
+        ProveSnapshot {
+            original: setup.original.clone(),
+            state: state.clone(),
+            source_columns: setup.source_columns.clone(),
+            facts: setup.facts.clone(),
+            known: setup.known.borrow().clone(),
+            known_folded: setup.known_folded.borrow().clone(),
+            authority: setup.authority,
+            timeout: setup.timeout,
+            cache: setup.cache.clone(),
+            max_sql_bytes: setup.max_sql_bytes,
+            parsed,
+            proofs: setup.proofs.borrow().clone(),
+        }
+    }
+
+    fn resolve(&self, name: &str) -> Option<String> {
+        if self.known.contains(name) {
+            return Some(name.to_string());
+        }
+        let folded = kumosql_core::names::fold(name);
+        self.known_folded.get(&folded).cloned().flatten()
+    }
+
+    fn expanded_from(
+        &self,
+        sqls: &BTreeMap<String, String>,
+        key: &str,
+        stop: &BTreeSet<String>,
+        trail: &[String],
+    ) -> Result<Query, String> {
+        let sql = &sqls[key];
+        let mut query = match self.parsed.get(sql) {
+            Some(q) => q.clone(),
+            None => crate::sqltools::query_or_error(sql)?,
+        };
+        let mut deeper = trail.to_vec();
+        deeper.push(key.to_string());
+        let resolve = |n: &str| self.resolve(n);
+        let mut failure: Option<String> = None;
+        let mut swap = |_: &ObjectName, alias: Option<&Ident>, found: &str| {
+            if stop.contains(found)
+                || !sqls.contains_key(found)
+                || deeper.iter().any(|t| t == found)
+            {
+                return Ok(None);
+            }
+            match self.expanded_from(sqls, found, stop, &deeper) {
+                Ok(body) => Ok(Some(TableFactor::Derived {
+                    subquery: Box::new(body),
+                    alias: Some(Ident::new(alias_of(alias, found))),
+                    sample: None,
+                })),
+                Err(e) => {
+                    failure = Some(e.clone());
+                    Err(ReplaceError::Parse(e))
+                }
+            }
+        };
+        crate::sqltools::replace_in_query(&mut query, &resolve, &mut swap)
+            .map_err(|e| failure.clone().unwrap_or_else(|| e.to_string()))?;
+        Ok(query)
+    }
+
+    fn schema_for_stop(
+        &self,
+        before: &BTreeMap<String, Vec<String>>,
+        stop: &BTreeSet<String>,
+    ) -> ProverSchema {
+        let mut schema = ProverSchema::new();
+        for (key, cols, not_null, keys, types) in &self.facts {
+            let fold = |c: &String| kumosql_core::names::fold(c);
+            let mut table = TableSchema::new(cols.iter().map(fold))
+                .with_types(types.iter().map(|(c, t)| (fold(c), t.to_uppercase())))
+                .with_not_null(not_null.iter().map(fold));
+            for k in keys {
+                table = table.with_unique_key(k.iter().map(fold));
+            }
+            schema.add_table(key, table);
+        }
+        for (k, cols) in before {
+            if stop.contains(k) || self.source_columns.contains_key(k) {
+                schema.add_table(k, TableSchema::new(cols.iter().cloned()));
+            }
+        }
+        schema
+    }
+
+    fn effective_timeout(&self, deadline: Option<Instant>) -> Option<std::time::Duration> {
+        let remaining = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+        match (self.timeout, remaining) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
+    }
+
+    pub(super) fn prove_expanded(
+        &self,
+        key: &str,
+        stop: &BTreeSet<String>,
+        schema: &ProverSchema,
+        narrowed: Option<&[String]>,
+        deadline: Option<Instant>,
+        local_proofs: &mut HashMap<(String, String), Checked>,
+    ) -> (Checked, Option<((String, String), Checked)>, bool) {
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            return (
+                (
+                    false,
+                    Vec::new(),
+                    format!("{key}: time limit reached"),
+                    not_proved("time limit reached"),
+                ),
+                None,
+                true,
+            );
+        }
+        let left = match self.expanded_from(&self.original, key, stop, &[]) {
+            Ok(q) => q,
+            Err(e) => {
+                return (
+                    (
+                        false,
+                        Vec::new(),
+                        format!("{key}: {e}"),
+                        not_proved(COULD_NOT_EXPAND),
+                    ),
+                    None,
+                    false,
+                )
+            }
+        };
+        let left = match narrowed {
+            Some(columns) => projected(left, columns),
+            None => left,
+        };
+        let right = match self.expanded_from(&self.state, key, stop, &[]) {
+            Ok(q) => q,
+            Err(e) => {
+                return (
+                    (
+                        false,
+                        Vec::new(),
+                        format!("{key}: {e}"),
+                        not_proved(COULD_NOT_EXPAND),
+                    ),
+                    None,
+                    false,
+                )
+            }
+        };
+        let (left, right) = (print(&left), print(&right));
+        if left.len().max(right.len()) > self.max_sql_bytes {
+            return (
+                (
+                    false,
+                    Vec::new(),
+                    format!("{key}: {GREW_TOO_LARGE}"),
+                    not_proved(GREW_TOO_LARGE),
+                ),
+                None,
+                false,
+            );
+        }
+        let signature = (left.clone(), right.clone());
+        if let Some(hit) = local_proofs
+            .get(&signature)
+            .or_else(|| self.proofs.get(&signature))
+        {
+            return (hit.clone(), None, false);
+        }
+        let timeout = self.effective_timeout(deadline);
+        let mut result =
+            prove_pair_cached(&left, &right, schema, false, timeout, self.cache.as_deref());
+        if !result.timed_out
+            && result.status != EquivalenceStatus::Proven
+            && self.authority.congruence
+            && deadline.is_none_or(|d| Instant::now() < d)
+        {
+            let congruent = kumosql_prover::prove_by_congruence(
+                &left,
+                &right,
+                &kumosql_prover::CongruenceOptions::new(kumosql_prover::ProveOptions {
+                    compare_names: true,
+                    ..pair_options(schema, false, self.effective_timeout(deadline))
+                })
+                .with_shared_choice(self.authority.shared_choice),
+            );
+            if congruent.congruence && congruent.result.status == EquivalenceStatus::Proven {
+                result = congruent.result;
+            }
+        }
+        let timed_out = result.timed_out;
+        let decision = decide_proof(
+            key,
+            &left,
+            &right,
+            &result,
+            &pair_options(schema, false, timeout),
+            self.authority,
+            true,
+        );
+        let proved = result.status == EquivalenceStatus::Proven;
+        let outcome = if proved && decision.admission.permitted {
+            let mut assumptions = schema.notes();
+            assumptions.extend(result.assumptions);
+            (
+                true,
+                crate::util::dedup_keep_order(assumptions),
+                format!("{key}: {}", result.reason),
+                decision.admission,
+            )
+        } else if proved {
+            (
+                false,
+                Vec::new(),
+                format!("{key}: {}", refusal_of(&decision.admission)),
+                decision.admission,
+            )
+        } else {
+            (
+                false,
+                Vec::new(),
+                format!("{key}: {}", result.reason),
+                decision.admission,
+            )
+        };
+        let cache_entry = if !(timed_out && deadline.is_some()) {
+            local_proofs.insert(signature.clone(), outcome.clone());
+            Some((signature, outcome.clone()))
+        } else {
+            None
+        };
+        (outcome, cache_entry, timed_out)
     }
 }
 
@@ -1758,7 +1895,10 @@ fn kept_in_order(kept: Option<&Vec<String>>, original: Option<&Vec<String>>) -> 
 }
 
 fn captured(setup: &Setup, sql: &str) -> Option<String> {
-    let query = single_query(sql)?;
+    if count_ascii_ci(sql, "with") == 0 {
+        return None;
+    }
+    let query = setup.parse_query(sql)?;
     let ctes = cte_names(&query);
     if ctes.is_empty() {
         return None;
@@ -1809,6 +1949,45 @@ fn default_keys(setup: &Setup, state: &BTreeMap<String, String>) -> Vec<String> 
 
 /// Every protected table (or `keys`) of `state` keeps its output names and is proved equal with
 /// an admitted proof; each decided proof's admission is pushed to `admissions`.
+/// Precomputed per-state facts shared across checking multiple protected keys of the same `state`.
+struct CheckContext {
+    before: BTreeMap<String, Vec<String>>,
+    after: BTreeMap<String, Vec<String>>,
+    unchanged_keys: BTreeSet<String>,
+    oversized: bool,
+    captured_err: Option<(String, String)>,
+}
+
+impl CheckContext {
+    fn build(setup: &Setup, state: &BTreeMap<String, String>) -> Self {
+        let oversized = state.values().any(|s| s.len() > setup.max_sql_bytes);
+        let before = {
+            let mut cached = setup.original_columns.borrow_mut();
+            cached
+                .get_or_insert_with(|| state_columns(setup, &setup.original))
+                .clone()
+        };
+        let after = state_columns(setup, state);
+        let unchanged_keys = shared(setup, state);
+        let mut captured_err = None;
+        for (key, sql) in state {
+            if setup.original.get(key) != Some(sql) {
+                if let Some(name) = captured(setup, sql) {
+                    captured_err = Some((key.clone(), name));
+                    break;
+                }
+            }
+        }
+        CheckContext {
+            before,
+            after,
+            unchanged_keys,
+            oversized,
+            captured_err,
+        }
+    }
+}
+
 fn check_proved(
     setup: &Setup,
     state: &BTreeMap<String, String>,
@@ -1888,8 +2067,43 @@ fn check_proved(
         }
     }
     let mut assumptions = Vec::new();
-    let composition = compose::compose(setup, state, &before, &after, &keys, deadline);
-    for key in &keys {
+    let composition = compose::compose_with_unchanged(
+        setup,
+        state,
+        &before,
+        &after,
+        &unchanged_keys,
+        &keys,
+        deadline,
+    );
+    finish_check_keys(
+        setup,
+        state,
+        &keys,
+        &before,
+        &after,
+        &unchanged_keys,
+        &composition,
+        &mut assumptions,
+        admissions,
+        deadline,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_check_keys(
+    setup: &Setup,
+    state: &BTreeMap<String, String>,
+    keys: &[String],
+    before: &BTreeMap<String, Vec<String>>,
+    after: &BTreeMap<String, Vec<String>>,
+    unchanged_keys: &BTreeSet<String>,
+    composition: &compose::Composition,
+    assumptions: &mut Vec<String>,
+    admissions: &mut Vec<Admission>,
+    deadline: Option<Instant>,
+) -> (bool, Vec<String>, String) {
+    for key in keys {
         if unchanged_keys.contains(key) {
             continue;
         }
@@ -1901,7 +2115,7 @@ fn check_proved(
             for (model, link) in composition.chain(setup, state, key) {
                 if let Some((local, admission)) = link.reliance() {
                     for a in local {
-                        crate::util::push_unique(&mut assumptions, a);
+                        crate::util::push_unique(assumptions, a);
                     }
                     admissions.push(admission);
                 }
@@ -1939,7 +2153,7 @@ fn check_proved(
                 setup,
                 state,
                 key,
-                &before,
+                before,
                 &stop,
                 narrowed.as_deref(),
                 deadline,
@@ -1973,7 +2187,7 @@ fn check_proved(
         for (model, link) in &used {
             if let Some((local, admission)) = link.reliance() {
                 for a in local {
-                    crate::util::push_unique(&mut assumptions, a);
+                    crate::util::push_unique(assumptions, a);
                 }
                 admissions.push(admission);
             }
@@ -1996,11 +2210,98 @@ fn check_proved(
             },
         );
         for a in outcome.1 {
-            crate::util::push_unique(&mut assumptions, a);
+            crate::util::push_unique(assumptions, a);
         }
         admissions.push(outcome.3);
     }
-    (true, assumptions, String::new())
+    (true, std::mem::take(assumptions), String::new())
+}
+
+fn check_single_ctx(
+    setup: &Setup,
+    state: &BTreeMap<String, String>,
+    ctx: &CheckContext,
+    composition: &compose::Composition,
+    key: &str,
+    deadline: Option<Instant>,
+) -> Checked {
+    let mut admissions: Vec<Admission> = Vec::new();
+    setup.rejection.set(None);
+    let (ok, assumptions, why) = (|| {
+        if ctx.oversized {
+            return setup.reject(RejectionCode::SqlTooLarge, GREW_TOO_LARGE.into());
+        }
+        if !state.contains_key(key) {
+            return setup.reject(
+                RejectionCode::TableMissing,
+                format!("{key} no longer exists"),
+            );
+        }
+        if let Some(missing) = dangling(setup, state, std::slice::from_ref(&key.to_string())) {
+            return setup.reject(
+                RejectionCode::ReadsMissingTable,
+                format!("{key} reads {missing}, which no longer exists"),
+            );
+        }
+        if !ctx.unchanged_keys.contains(key) {
+            if !setup.ambiguous.is_empty()
+                && [&setup.original, state].iter().any(|tables| {
+                    setup.closure(tables, key).iter().any(|(model, sql)| {
+                        setup.ambiguous.contains(model)
+                            || !setup.all_reads(sql).is_disjoint(&setup.ambiguous)
+                    })
+                })
+            {
+                let reason = format!("{key}: table names that differ only by case require an unverified name resolution assumption");
+                admissions.push(Admission::refuse(AdmissionReason::new(
+                    AdmissionCode::ExternalPremise,
+                    &reason,
+                )));
+                return setup.reject(RejectionCode::AmbiguousNames, reason);
+            }
+            if (ctx.after.get(key).is_none_or(Vec::is_empty)
+                || ctx.after.get(key) != ctx.before.get(key))
+                && !(setup.checked.contains(key)
+                    && kept_in_order(ctx.after.get(key), ctx.before.get(key)))
+            {
+                return setup.reject(
+                    RejectionCode::OutputColumnsChanged,
+                    format!("{key}: output columns are not known to be the same"),
+                );
+            }
+        }
+        if let Some((cap_key, name)) = &ctx.captured_err {
+            return setup.reject(
+                RejectionCode::NameCaptured,
+                format!("{cap_key}: a WITH table named {name} would hide the table of that name"),
+            );
+        }
+        let mut assumptions = Vec::new();
+        finish_check_keys(
+            setup,
+            state,
+            std::slice::from_ref(&key.to_string()),
+            &ctx.before,
+            &ctx.after,
+            &ctx.unchanged_keys,
+            composition,
+            &mut assumptions,
+            &mut admissions,
+            deadline,
+        )
+    })();
+    let admission = if ok {
+        all_of(
+            admissions,
+            Admission::permit(AdmissionReason::new(
+                AdmissionCode::Unchanged,
+                "no checked table changed",
+            )),
+        )
+    } else {
+        admissions.pop().unwrap_or_else(|| not_proved(&why))
+    };
+    (ok, assumptions, why, admission)
 }
 
 /// The marker [`refusal_of`] puts in a reason.
@@ -2033,19 +2334,161 @@ fn check(
 
 // ---------------------------------------------------------------------------------- moves
 
+pub(super) struct FormRequest {
+    signature: String,
+    sql: String,
+    known: kumosql_rewrite::sql_simplify::Columns,
+}
+
+fn form_signature(
+    reads: &BTreeSet<String>,
+    sql: &str,
+    columns: &BTreeMap<String, Vec<String>>,
+) -> String {
+    let mut sig = String::with_capacity(sql.len() + reads.len() * 24 + 1);
+    sig.push_str(sql);
+    sig.push('\u{1f}');
+    for (i, r) in reads.iter().enumerate() {
+        if i > 0 {
+            sig.push(';');
+        }
+        sig.push_str(r);
+        sig.push(':');
+        if let Some(cols) = columns.get(r) {
+            for (j, c) in cols.iter().enumerate() {
+                if j > 0 {
+                    sig.push(',');
+                }
+                sig.push_str(c);
+            }
+        }
+    }
+    sig
+}
+
+fn make_form_request(
+    setup: &Setup,
+    sql: &str,
+    columns: &BTreeMap<String, Vec<String>>,
+) -> Option<FormRequest> {
+    let reads = setup.all_reads(sql);
+    let signature = form_signature(&reads, sql, columns);
+    if setup.forms.borrow().contains_key(&signature) {
+        return None;
+    }
+    let known: kumosql_rewrite::sql_simplify::Columns = reads
+        .iter()
+        .filter_map(|r| columns.get(r).map(|c| (r.clone(), c.clone())))
+        .collect();
+    Some(FormRequest {
+        signature,
+        sql: sql.to_string(),
+        known,
+    })
+}
+
+/// Deterministic parallel map over independent pure tasks with cooperative deadline checking.
+/// Falls back to sequential execution when a thread-local prover work budget is active or the
+/// batch is small. Results are returned in exact input order.
+pub(super) fn par_map_deadline<T, R, F>(
+    items: &[T],
+    deadline: Option<Instant>,
+    f: F,
+) -> Option<Vec<R>>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(&T) -> R + Sync,
+{
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    if items.is_empty() {
+        return Some(Vec::new());
+    }
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .min(items.len());
+    if items.len() < 4 || workers <= 1 || kumosql_prover::work::remaining().is_some() {
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            if deadline_passed(deadline) {
+                return None;
+            }
+            out.push(f(item));
+        }
+        return Some(out);
+    }
+    let next = AtomicUsize::new(0);
+    let aborted = AtomicBool::new(false);
+    let outer_remaining = kumosql_prover::deadline::remaining();
+    let slots: Vec<std::sync::Mutex<Option<R>>> = (0..items.len())
+        .map(|_| std::sync::Mutex::new(None))
+        .collect();
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                let rem = match (
+                    deadline.map(|d| d.saturating_duration_since(Instant::now())),
+                    outer_remaining,
+                ) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+                let _dscope = kumosql_prover::deadline::scope(rem);
+                loop {
+                    if aborted.load(Ordering::Relaxed) || deadline_passed(deadline) {
+                        aborted.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    if idx >= items.len() {
+                        break;
+                    }
+                    let val = f(&items[idx]);
+                    *slots[idx].lock().expect("slot lock") = Some(val);
+                }
+            });
+        }
+    });
+    if aborted.load(Ordering::Relaxed) || deadline_passed(deadline) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for slot in slots {
+        out.push(slot.into_inner().expect("slot lock")?);
+    }
+    Some(out)
+}
+
+fn par_prefetch_forms(
+    setup: &Setup,
+    reqs: Vec<FormRequest>,
+    deadline: Option<Instant>,
+) -> Option<()> {
+    if reqs.is_empty() {
+        return Some(());
+    }
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let unique: Vec<FormRequest> = reqs
+        .into_iter()
+        .filter(|r| seen.insert(r.signature.clone()))
+        .collect();
+    if unique.is_empty() {
+        return Some(());
+    }
+    let results = par_map_deadline(&unique, deadline, |r| {
+        kumosql_rewrite::simpler_forms(&r.sql, Some(&r.known))
+    })?;
+    let mut cache = setup.forms.borrow_mut();
+    for (req, forms) in unique.into_iter().zip(results) {
+        cache.insert(req.signature, forms);
+    }
+    Some(())
+}
+
 fn simplified(setup: &Setup, sql: &str, columns: &BTreeMap<String, Vec<String>>) -> Vec<String> {
     let reads = setup.all_reads(sql);
-    let signature = format!(
-        "{sql}\u{1f}{}",
-        reads
-            .iter()
-            .map(|r| format!(
-                "{r}:{}",
-                columns.get(r).map(|c| c.join(",")).unwrap_or_default()
-            ))
-            .collect::<Vec<_>>()
-            .join(";")
-    );
+    let signature = form_signature(&reads, sql, columns);
     if let Some(hit) = setup.forms.borrow().get(&signature) {
         return hit.clone();
     }
@@ -2087,19 +2530,48 @@ fn readers(setup: &Setup, state: &BTreeMap<String, String>) -> BTreeMap<String, 
 }
 
 fn used_columns(setup: &Setup, sql: &str, table_key: &str) -> Option<BTreeSet<String>> {
-    let query = single_query(sql)?;
+    let query = setup.parse_query(sql)?;
     let mut aliases: BTreeSet<String> = BTreeSet::new();
-    let mut q = query.clone();
-    q.visit_tables_mut(&mut |factor, bound| {
-        if bound {
-            return;
+    let table_base = table_key.to_lowercase();
+    let maybe_shadowed = !table_key.contains('.')
+        && count_ascii_ci(sql, "with") > 0
+        && cte_names(&query).contains(&table_base);
+    if maybe_shadowed {
+        let mut q = (*query).clone();
+        q.visit_tables_mut(&mut |factor, bound| {
+            if bound {
+                return;
+            }
+            if let TableFactor::Table { name, alias, .. } = factor {
+                if setup.resolve(&name.dotted()).as_deref() == Some(table_key) {
+                    aliases.insert(alias_of(alias.as_ref(), &name.dotted()).to_lowercase());
+                }
+            }
+        });
+    } else {
+        struct Aliases<'a> {
+            setup: &'a Setup,
+            table_key: &'a str,
+            aliases: &'a mut BTreeSet<String>,
         }
-        if let TableFactor::Table { name, alias, .. } = factor {
-            if setup.resolve(&name.dotted()).as_deref() == Some(table_key) {
-                aliases.insert(alias_of(alias.as_ref(), &name.dotted()).to_lowercase());
+        impl Visitor for Aliases<'_> {
+            fn visit_table_factor(&mut self, factor: &TableFactor) {
+                if let TableFactor::Table { name, alias, .. } = factor {
+                    let dotted = name.dotted();
+                    if self.setup.resolve(&dotted).as_deref() == Some(self.table_key) {
+                        self.aliases
+                            .insert(alias_of(alias.as_ref(), &dotted).to_lowercase());
+                    }
+                }
             }
         }
-    });
+        let mut visitor = Aliases {
+            setup,
+            table_key,
+            aliases: &mut aliases,
+        };
+        walk_query(&query, &mut visitor);
+    }
     let mut star = false;
     query.walk_selects(|s| {
         for item in &s.projection {
@@ -2476,51 +2948,6 @@ fn prewarm_reads_and_scores(setup: &Setup, state: &BTreeMap<String, String>) {
     }
 }
 
-fn prewarm_forms(
-    setup: &Setup,
-    state: &BTreeMap<String, String>,
-    columns: &BTreeMap<String, Vec<String>>,
-) {
-    let mut todo: Vec<(String, &str, kumosql_rewrite::sql_simplify::Columns)> = Vec::new();
-    let cache = setup.forms.borrow();
-    let mut seen_sigs: BTreeSet<String> = BTreeSet::new();
-    for (key, sql) in state {
-        if setup.fixed.contains(key) {
-            continue;
-        }
-        let reads = setup.all_reads(sql);
-        let sig = format!(
-            "{sql}\u{1f}{}",
-            reads
-                .iter()
-                .map(|r| format!(
-                    "{r}:{}",
-                    columns.get(r).map(|c| c.join(",")).unwrap_or_default()
-                ))
-                .collect::<Vec<_>>()
-                .join(";")
-        );
-        if cache.contains_key(&sig) || !seen_sigs.insert(sig.clone()) {
-            continue;
-        }
-        let known: kumosql_rewrite::sql_simplify::Columns = reads
-            .iter()
-            .filter_map(|r| columns.get(r).map(|c| (r.clone(), c.clone())))
-            .collect();
-        todo.push((sig, sql.as_str(), known));
-    }
-    drop(cache);
-    if todo.len() >= 16 {
-        let results = kumosql_core::parallel::par_map_balanced(&todo, 16, |(_, sql, known)| {
-            kumosql_rewrite::simpler_forms(sql, Some(known))
-        });
-        let mut cache = setup.forms.borrow_mut();
-        for ((sig, _, _), forms) in todo.into_iter().zip(results) {
-            cache.insert(sig, forms);
-        }
-    }
-}
-
 fn moves(
     setup: &Setup,
     state: &BTreeMap<String, String>,
@@ -2529,7 +2956,6 @@ fn moves(
     deadline: Option<Instant>,
 ) -> Option<Vec<(String, MoveDelta)>> {
     prewarm_reads_and_scores(setup, state);
-    prewarm_forms(setup, state, columns);
     let resolve = |n: &str| setup.resolve(n);
     let readers = round.readers();
     let protected: BTreeSet<&String> = setup.protected.iter().chain(setup.pinned.iter()).collect();
@@ -2539,6 +2965,14 @@ fn moves(
         .filter(|k| !protected.contains(k))
         .collect();
     let mut out = Vec::new();
+    struct FoldPlan {
+        key: String,
+        users_text: String,
+        raw: BTreeMap<String, String>,
+        shared: Option<BTreeMap<String, String>>,
+    }
+    let mut fold_plans: Vec<FoldPlan> = Vec::new();
+    let mut form_reqs: Vec<FormRequest> = Vec::new();
     for key in &editable {
         if deadline_passed(deadline) {
             return None;
@@ -2598,33 +3032,97 @@ fn moves(
             } else {
                 None
             };
+        for sql in raw.values() {
+            if let Some(req) = make_form_request(setup, sql, columns) {
+                form_reqs.push(req);
+            }
+        }
+        if let Some(with) = &shared {
+            for (u, sql) in with {
+                if raw.get(u) != Some(sql) {
+                    if let Some(req) = make_form_request(setup, sql, columns) {
+                        form_reqs.push(req);
+                    }
+                }
+            }
+        }
         let users_text = users.iter().cloned().collect::<Vec<_>>().join(", ");
+        fold_plans.push(FoldPlan {
+            key: (*key).clone(),
+            users_text,
+            raw,
+            shared,
+        });
+    }
+    // Collect prune and simplify requests up front so fold, prune, and simplify share one
+    // parallel prefetch wave (fewer thread-pool spawns and better load balance).
+    let mut prune_plans: Vec<(String, String)> = Vec::new();
+    for key in &editable {
+        if deadline_passed(deadline) {
+            return None;
+        }
+        let users = &readers[*key];
+        if users.is_empty() || setup.fixed.contains(*key) {
+            continue;
+        }
+        let mut used: BTreeSet<String> = BTreeSet::new();
+        let mut known = true;
+        for user in users {
+            match used_columns(setup, &state[user], key) {
+                Some(found) => used.extend(found),
+                None => {
+                    known = false;
+                    break;
+                }
+            }
+        }
+        if !known || used.is_empty() {
+            continue;
+        }
+        used.extend(setup.keep_columns.get(*key).cloned().unwrap_or_default());
+        if let Some(pruned) = prune(&state[*key], &used) {
+            if let Some(req) = make_form_request(setup, &pruned, columns) {
+                form_reqs.push(req);
+            }
+            prune_plans.push(((*key).clone(), pruned));
+        }
+    }
+    for (key, sql) in state {
+        if setup.fixed.contains(key) {
+            continue;
+        }
+        if let Some(req) = make_form_request(setup, sql, columns) {
+            form_reqs.push(req);
+        }
+    }
+    par_prefetch_forms(setup, form_reqs, deadline)?;
+    for plan in fold_plans {
+        let FoldPlan {
+            key,
+            users_text,
+            raw,
+            shared,
+        } = plan;
         let mut simple: BTreeMap<String, String> = BTreeMap::new();
         for (u, sql) in &raw {
-            if deadline_passed(deadline) {
-                return None;
-            }
             simple.insert(u.clone(), best(setup, sql, columns).remove(0));
         }
         let differs = raw != simple;
         let simple_clone = shared.is_some().then(|| simple.clone());
         out.push((
             format!("fold {key} into {users_text}"),
-            MoveDelta::remove_and_change((*key).clone(), simple),
+            MoveDelta::remove_and_change(key.clone(), simple),
         ));
         if differs {
             out.push((
                 format!("fold {key} into {users_text} (unsimplified)"),
-                MoveDelta::remove_and_change((*key).clone(), raw.clone()),
+                MoveDelta::remove_and_change(key.clone(), raw.clone()),
             ));
         }
         if let Some(with) = shared {
             let simple_prev = simple_clone.expect("simple_clone");
             let mut sharing: BTreeMap<String, String> = BTreeMap::new();
             for (u, sql) in &with {
-                if deadline_passed(deadline) {
-                    return None;
-                }
                 if raw.get(u) == Some(sql) {
                     sharing.insert(u.clone(), simple_prev[u].clone());
                 } else {
@@ -2633,7 +3131,7 @@ fn moves(
             }
             out.push((
                 format!("fold {key} into {users_text}{SHARED_WITH}"),
-                MoveDelta::remove_and_change((*key).clone(), sharing),
+                MoveDelta::remove_and_change(key, sharing),
             ));
         }
     }
@@ -2689,38 +3187,14 @@ fn moves(
     out.extend(subsume::subsume_moves(
         setup, state, columns, &readers, round, deadline,
     )?);
-    // columns no reader uses
-    for key in &editable {
-        if deadline_passed(deadline) {
-            return None;
-        }
-        let users = &readers[*key];
-        if users.is_empty() || setup.fixed.contains(*key) {
-            continue;
-        }
-        let mut used: BTreeSet<String> = BTreeSet::new();
-        let mut known = true;
-        for user in users {
-            match used_columns(setup, &state[user], key) {
-                Some(found) => used.extend(found),
-                None => {
-                    known = false;
-                    break;
-                }
-            }
-        }
-        if !known || used.is_empty() {
-            continue;
-        }
-        used.extend(setup.keep_columns.get(*key).cloned().unwrap_or_default());
-        if let Some(pruned) = prune(&state[*key], &used) {
-            out.push((
-                format!("prune unused columns of {key}"),
-                MoveDelta::replace((*key).clone(), best(setup, &pruned, columns).remove(0)),
-            ));
-        }
+    // columns no reader uses (forms were prefetched above)
+    for (key, pruned) in prune_plans {
+        out.push((
+            format!("prune unused columns of {key}"),
+            MoveDelta::replace(key, best(setup, &pruned, columns).remove(0)),
+        ));
     }
-    // simpler SQL for one table
+    // simpler SQL for one table (forms were prefetched above)
     for (key, sql) in state {
         if deadline_passed(deadline) {
             return None;
@@ -2778,8 +3252,7 @@ fn standalone(
     body: &Query,
     outer_ctes: &BTreeSet<String>,
 ) -> Option<(String, String)> {
-    let sql = print(body);
-    if setup.volatile(&sql) || crate::sqltools::has_recursive_with(body) {
+    if setup.volatile_query(body) || crate::sqltools::has_recursive_with(body) {
         return None;
     }
     let own = cte_names(body);
@@ -2803,6 +3276,7 @@ fn standalone(
     if names.is_empty() || names.iter().collect::<BTreeSet<_>>().len() != names.len() {
         return None;
     }
+    let sql = print(body);
     let fingerprint = format!(
         "{}|{}",
         crate::util::short_digest(&sql, 16),
@@ -2819,7 +3293,7 @@ fn top_select_mut(query: &mut Query) -> Option<&mut Select> {
 }
 
 fn occurrences(setup: &Setup, key: &str, sql: &str) -> Vec<(String, Occurrence)> {
-    let Some(query) = single_query(sql) else {
+    let Some(query) = setup.parse_query(sql) else {
         return Vec::new();
     };
     let ctes = cte_names(&query);
@@ -2885,7 +3359,7 @@ fn replace_occurrences(
     fingerprint: &str,
     target: &str,
 ) -> Option<String> {
-    let mut query = single_query(sql)?;
+    let mut query = (*setup.parse_query(sql)?).clone();
     let ctes = cte_names(&query);
     let mut changed = false;
     if let Some(select) = top_select_mut(&mut query) {
@@ -3089,7 +3563,15 @@ fn factor_moves(
         cached_occurrences.insert(key.clone(), occs);
     }
     let protected: BTreeSet<&String> = setup.protected.iter().chain(setup.pinned.iter()).collect();
-    let mut out = Vec::new();
+    struct FactorPlan {
+        label: String,
+        raw_delta: MoveDelta,
+        raw_changed: BTreeMap<String, String>,
+        changed: BTreeMap<String, String>,
+        after: BTreeMap<String, Vec<String>>,
+    }
+    let mut plans: Vec<FactorPlan> = Vec::new();
+    let mut form_reqs: Vec<FormRequest> = Vec::new();
     for (fingerprint, members) in groups {
         if deadline_passed(deadline) {
             return None;
@@ -3144,18 +3626,31 @@ fn factor_moves(
             changed: raw_changed.clone(),
         };
         let after = columns_after_delta(setup, columns, &raw_delta);
-        let mut simple_changed = raw_changed.clone();
-        for (r, sql) in &changed {
-            if deadline_passed(deadline) {
-                return None;
+        for sql in changed.values() {
+            if let Some(req) = make_form_request(setup, sql, &after) {
+                form_reqs.push(req);
             }
-            simple_changed.insert(r.clone(), best(setup, sql, &after).remove(0));
         }
-        let differs = simple_changed != raw_changed;
-        out.push((format!("{label} {}", readers.join(", ")), raw_delta));
+        plans.push(FactorPlan {
+            label: format!("{label} {}", readers.join(", ")),
+            raw_delta,
+            raw_changed,
+            changed,
+            after,
+        });
+    }
+    par_prefetch_forms(setup, form_reqs, deadline)?;
+    let mut out = Vec::new();
+    for plan in plans {
+        let mut simple_changed = plan.raw_changed.clone();
+        for (r, sql) in &plan.changed {
+            simple_changed.insert(r.clone(), best(setup, sql, &plan.after).remove(0));
+        }
+        let differs = simple_changed != plan.raw_changed;
+        out.push((plan.label.clone(), plan.raw_delta));
         if differs {
             out.push((
-                format!("{label} {} (simplified)", readers.join(", ")),
+                format!("{} (simplified)", plan.label),
                 MoveDelta {
                     removed: Vec::new(),
                     changed: simple_changed,
@@ -3280,6 +3775,16 @@ fn render(
     tables: &BTreeMap<String, String>,
     order: &[String],
 ) -> (BTreeMap<String, String>, Vec<String>) {
+    render_inner(setup, state, tables, order, true)
+}
+
+fn render_inner(
+    setup: &Setup,
+    state: &BTreeMap<String, String>,
+    tables: &BTreeMap<String, String>,
+    order: &[String],
+    tidy: bool,
+) -> (BTreeMap<String, String>, Vec<String>) {
     let back = setup.back.borrow().clone();
     let mut out: BTreeMap<String, String> = BTreeMap::new();
     for (key, sql) in state {
@@ -3288,12 +3793,18 @@ fn render(
             out.insert(user.clone(), tables[&user].clone());
             continue;
         }
-        let text = match single_query(sql) {
-            Some(mut q) => {
+        let text = match setup.parse_query(sql) {
+            Some(q) => {
+                let mut q = (*q).clone();
                 rename_reads(&mut q, &|parts: &[String]| {
                     back.get(&key_of(parts)).cloned()
                 });
-                kumosql_rewrite::tidy(&print(&q), None)
+                let printed = print(&q);
+                if tidy {
+                    kumosql_rewrite::tidy(&printed, None)
+                } else {
+                    printed
+                }
             }
             None => sql.clone(),
         };
@@ -3336,7 +3847,7 @@ fn holds_together(
         if kept_as_given.contains(user) {
             continue;
         }
-        let Some(query) = single_query(sql) else {
+        let Some(query) = setup.parse_query(sql) else {
             continue;
         };
         for read in query.referenced_tables() {
@@ -3430,6 +3941,152 @@ fn proof_record(
         setup.original.get(key).map_or("", String::as_str),
         state.get(key).map_or("", String::as_str),
     )
+}
+
+/// Fast structural unwrap for `preview_plan` (no prover, no optimizer, no tidy).
+fn preview_fold_candidate(setup: &Setup, inlined: &str, _users_len: usize) -> Option<String> {
+    if inlined.len() > setup.max_sql_bytes {
+        return None;
+    }
+    if let Some(q) = setup.parse_query(inlined) {
+        if let Some(unwrapped) = fast_unwrap_single_derived(&q) {
+            let text = print(&unwrapped);
+            if text.len() <= setup.max_sql_bytes {
+                return Some(text);
+            }
+        }
+    }
+    Some(inlined.to_string())
+}
+
+/// Pure-AST single-derived-table unwrap for `preview_plan` (no prover, no optimizer, no tidy).
+fn fast_unwrap_single_derived(outer: &Query) -> Option<Query> {
+    if outer.with.is_some() || !outer.pipes.is_empty() {
+        return None;
+    }
+    let SetExpr::Select(o) = &outer.body else {
+        return None;
+    };
+    if o.from.len() != 1
+        || !o.from[0].joins.is_empty()
+        || o.group_by.is_some()
+        || o.having.is_some()
+        || o.qualify.is_some()
+    {
+        return None;
+    }
+    let TableFactor::Derived {
+        subquery,
+        alias: Some(alias),
+        sample: None,
+    } = &o.from[0].relation
+    else {
+        return None;
+    };
+    if subquery.with.is_some()
+        || !subquery.pipes.is_empty()
+        || subquery.limit.is_some()
+        || !subquery.order_by.is_empty()
+    {
+        return None;
+    }
+    let SetExpr::Select(inner) = &subquery.body else {
+        return None;
+    };
+    if inner.distinct
+        || inner.group_by.is_some()
+        || inner.having.is_some()
+        || inner.qualify.is_some()
+        || inner.from.is_empty()
+        || inner.projection.iter().any(SelectItem::is_star)
+    {
+        return None;
+    }
+    // Map inner output name (lowercase) -> inner expression (only simple column/expr mappings).
+    let mut map: BTreeMap<String, Expr> = BTreeMap::new();
+    for item in &inner.projection {
+        let SelectItem::Expr { expr, alias: a } = item else {
+            return None;
+        };
+        let name = a
+            .as_ref()
+            .map(|i| i.value.clone())
+            .or_else(|| expr.implicit_name())?;
+        if matches!(expr, Expr::Function(f) if f.over.is_some()) {
+            return None;
+        }
+        map.insert(name.to_lowercase(), expr.clone());
+    }
+    let alias_lower = alias.value.to_lowercase();
+    let rewrite_expr = |e: &Expr| -> Option<Expr> {
+        let mut cloned = e.clone();
+        let mut ok = true;
+        kumosql_sql::ast::walk_expr_mut(&mut cloned, false, &mut |sub| {
+            if !ok {
+                return;
+            }
+            match sub {
+                Expr::Identifier(ident) => {
+                    if let Some(repl) = map.get(&ident.value.to_lowercase()) {
+                        *sub = repl.clone();
+                    }
+                }
+                Expr::CompoundIdentifier(parts)
+                    if parts.len() == 2 && parts[0].value.to_lowercase() == alias_lower =>
+                {
+                    if let Some(repl) = map.get(&parts[1].value.to_lowercase()) {
+                        *sub = repl.clone();
+                    } else {
+                        ok = false;
+                    }
+                }
+                _ => {}
+            }
+        });
+        ok.then_some(cloned)
+    };
+    let mut merged = o.clone();
+    merged.from = inner.from.clone();
+    let mut new_proj = Vec::with_capacity(o.projection.len());
+    for item in &o.projection {
+        match item {
+            SelectItem::Expr { expr, alias: a } => {
+                let name = a
+                    .as_ref()
+                    .map(|i| i.value.clone())
+                    .or_else(|| expr.implicit_name());
+                let new_expr = rewrite_expr(expr)?;
+                let new_alias = a.clone().or_else(|| {
+                    (new_expr.implicit_name() != name)
+                        .then(|| name.map(Ident::new))
+                        .flatten()
+                });
+                new_proj.push(SelectItem::Expr {
+                    expr: new_expr,
+                    alias: new_alias,
+                });
+            }
+            _ => return None,
+        }
+    }
+    merged.projection = new_proj;
+    let outer_where = match &o.where_clause {
+        Some(w) => Some(rewrite_expr(w)?),
+        None => None,
+    };
+    merged.where_clause = match (inner.where_clause.clone(), outer_where) {
+        (Some(a), Some(b)) => Some(Expr::BinaryOp {
+            left: Box::new(a),
+            op: BinaryOperator::And,
+            right: Box::new(b),
+        }),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    let mut out = outer.clone();
+    out.body = SetExpr::Select(merged);
+    Some(out)
 }
 
 /// Fast, deterministic structural preview of drops and folds with **no** prover calls.
@@ -3530,7 +4187,11 @@ pub(crate) fn preview_plan(
             };
             match crate::sqltools::inline_into(user_sql, key, &body, &resolve) {
                 Ok(inlined) if inlined.len() <= setup.max_sql_bytes => {
-                    let candidate = best(&setup, &inlined, &columns).remove(0);
+                    let Some(candidate) = preview_fold_candidate(&setup, &inlined, users.len())
+                    else {
+                        ok = false;
+                        break;
+                    };
                     if candidate.len() > setup.max_sql_bytes
                         || captured(&setup, &candidate).is_some()
                     {
@@ -3602,10 +4263,11 @@ pub(crate) fn preview_plan(
         moves_taken.push(label);
     }
     let _ = &mut round;
-
-    let (out, out_order) = render(&setup, &state, &table_map, &order);
-    let (start_out, _) = render(&setup, &setup.original, &table_map, &order);
-    let original_score = pipeline_score(&start_out);
+    let (out, out_order) = render_inner(&setup, &state, &table_map, &order, false);
+    let original_score = crate::util::round_to(
+        table_map.values().map(|s| setup.score(s)).sum::<f64>() + table_map.len() as f64,
+        2,
+    );
     let mut removed: Vec<String> = setup
         .original
         .keys()
@@ -4248,6 +4910,7 @@ pub fn verify_tables(
     }
     let mut state: BTreeMap<String, String> = BTreeMap::new();
     let mut unreadable: BTreeSet<String> = BTreeSet::new();
+    let mut lookup: BTreeMap<Vec<String>, Vec<String>> = mapping.clone();
     for (parts, user) in &setup.names {
         let Some(sql) = by_parts.get(parts) else {
             continue;
@@ -4265,12 +4928,13 @@ pub fn verify_tables(
                 continue;
             }
         }
-        match single_query(sql) {
+        match setup.parse_query(sql) {
             None => {
                 state.insert(key.clone(), sql.clone());
                 unreadable.insert(key);
             }
-            Some(mut q) => {
+            Some(q) => {
+                let mut q = (*q).clone();
                 for read in q.referenced_tables() {
                     let ref_parts: Vec<String> = [
                         read.project.clone(),
@@ -4280,20 +4944,17 @@ pub fn verify_tables(
                     .into_iter()
                     .flatten()
                     .collect();
-                    if !back.values().any(|p| *p == ref_parts) && ref_parts.len() <= 3 {
+                    if !lookup.contains_key(&ref_parts) && ref_parts.len() <= 3 {
                         let internal = internal_name(&ref_parts, &setup.catalogs);
+                        let key_str = key_of(&internal);
                         setup
                             .back
                             .borrow_mut()
-                            .insert(key_of(&internal), ref_parts.clone());
-                        setup.add_known(key_of(&internal));
+                            .insert(key_str.clone(), ref_parts.clone());
+                        setup.add_known(key_str);
+                        lookup.insert(ref_parts, internal);
                     }
                 }
-                let map_now = setup.back.borrow().clone();
-                let lookup: BTreeMap<Vec<String>, Vec<String>> = map_now
-                    .iter()
-                    .map(|(k, p)| (p.clone(), k.split('.').map(str::to_string).collect()))
-                    .collect();
                 rename_reads(&mut q, &|parts: &[String]| lookup.get(parts).cloned());
                 state.insert(key, print(&q));
             }
@@ -4336,7 +4997,10 @@ pub fn verify_tables(
                 .get(m)
                 .is_some_and(|o| state.get(m) != Some(o))
         });
-    let mut need_proof: Vec<(String, String)> = Vec::new();
+    let unchanged_all = shared(&setup, &state);
+    let mut check_ctx: Option<CheckContext> = None;
+    let mut shared_comp: Option<compose::Composition> = None;
+    let mut to_check: Vec<(String, String)> = Vec::new();
     for key in keys {
         let user = setup.user_name(&key);
         if !state.contains_key(&key) {
@@ -4367,7 +5031,7 @@ pub fn verify_tables(
             results.insert(user.clone(), ProtectedProof::new(&user, "unknown", "table names that differ only by case may be one table, and one of them was changed", Vec::new()));
             continue;
         }
-        if setup.unchanged(&state, &key) {
+        if unchanged_all.contains(&key) {
             results.insert(
                 user.clone(),
                 ProtectedProof::new(
@@ -4379,97 +5043,262 @@ pub fn verify_tables(
             );
             continue;
         }
-        need_proof.push((key, user));
+        to_check.push((key, user));
     }
-    if need_proof.len() >= 2 && kumosql_prover::work::remaining().is_none() {
-        // Precompute original_columns once before forking workers.
-        {
-            let mut cached = setup.original_columns.borrow_mut();
-            cached.get_or_insert_with(|| state_columns(&setup, &setup.original));
-        }
-        let snap = setup.snapshot();
-        let remaining_deadline = kumosql_prover::deadline::remaining();
-        let outcomes = kumosql_core::parallel::par_map_balanced(&need_proof, 1, |(key, user)| {
-            let _d = kumosql_prover::deadline::scope(remaining_deadline);
-            if kumosql_prover::deadline::expired() {
-                return (
-                    user.clone(),
-                    ProtectedProof::new(
-                        user,
-                        "unknown",
-                        format!(
-                            "{}the time limit was reached before the table was checked",
-                            kumosql_prover::deadline::TIMED_OUT_PREFIX
-                        ),
+    if !to_check.is_empty() && !kumosql_prover::deadline::expired() {
+        let ctx = CheckContext::build(&setup, &state);
+        let comp_keys: Vec<String> = to_check
+            .iter()
+            .map(|(k, _)| k.clone())
+            .filter(|k| {
+                !ctx.oversized
+                    && ctx.captured_err.is_none()
+                    && ctx.after.get(k).is_some_and(|c| !c.is_empty())
+                    && (ctx.after.get(k) == ctx.before.get(k)
+                        || (setup.checked.contains(k)
+                            && kept_in_order(ctx.after.get(k), ctx.before.get(k))))
+                    && dangling(&setup, &state, std::slice::from_ref(k)).is_none()
+            })
+            .collect();
+        let comp = if comp_keys.is_empty() {
+            compose::compose_with_unchanged(
+                &setup,
+                &state,
+                &ctx.before,
+                &ctx.after,
+                &ctx.unchanged_keys,
+                &[],
+                None,
+            )
+        } else {
+            compose::compose_with_unchanged(
+                &setup,
+                &state,
+                &ctx.before,
+                &ctx.after,
+                &ctx.unchanged_keys,
+                &comp_keys,
+                None,
+            )
+        };
+        // Check if we can run all eligible `to_check` proofs in parallel across `ProveSnapshot`.
+        let can_parallel = !ctx.oversized
+            && ctx.captured_err.is_none()
+            && setup.ambiguous.is_empty()
+            && to_check.len() >= 2
+            && kumosql_prover::work::remaining().is_none()
+            && !kumosql_prover::deadline::expired();
+        if can_parallel {
+            let mut par_items: Vec<(String, String, Option<Vec<String>>)> = Vec::new();
+            let mut fallbacks: Vec<(String, String)> = Vec::new();
+            for (key, user) in &to_check {
+                let eligible = state.contains_key(key)
+                    && dangling(&setup, &state, std::slice::from_ref(key)).is_none()
+                    && ctx.after.get(key).is_some_and(|c| !c.is_empty())
+                    && (ctx.after.get(key) == ctx.before.get(key)
+                        || (setup.checked.contains(key)
+                            && kept_in_order(ctx.after.get(key), ctx.before.get(key))));
+                if !eligible {
+                    fallbacks.push((key.clone(), user.clone()));
+                    continue;
+                }
+                let narrowed =
+                    (ctx.after.get(key) != ctx.before.get(key)).then(|| ctx.after[key].clone());
+                if narrowed.is_none() && comp.composes(key) {
+                    fallbacks.push((key.clone(), user.clone()));
+                    continue;
+                }
+                par_items.push((key.clone(), user.clone(), narrowed));
+            }
+            if !par_items.is_empty() {
+                let snap = ProveSnapshot::build(&setup, &state);
+                let mut stop_list: Vec<BTreeSet<String>> = vec![comp.stop()];
+                for stop in [ctx.unchanged_keys.clone(), BTreeSet::new()] {
+                    if !stop_list.contains(&stop) {
+                        stop_list.push(stop);
+                    }
+                }
+                let stops_with_schema: Vec<(BTreeSet<String>, ProverSchema)> = stop_list
+                    .into_iter()
+                    .map(|stop| {
+                        let schema = snap.schema_for_stop(&ctx.before, &stop);
+                        (stop, schema)
+                    })
+                    .collect();
+                let outcomes = par_map_deadline(&par_items, None, |(key, _user, narrowed)| {
+                    let mut local_proofs = HashMap::new();
+                    let mut entries_to_cache = Vec::new();
+                    let mut any_timed_out = false;
+                    let mut outcome: Checked = (
+                        false,
                         Vec::new(),
-                    ),
-                    None,
-                );
+                        format!("{key}: not proved"),
+                        not_proved("not proved"),
+                    );
+                    let mut refused: Option<Checked> = None;
+                    let mut proved_stop: Option<usize> = None;
+                    for (si, (stop, schema)) in stops_with_schema.iter().enumerate() {
+                        let (res, entry, timed_out) = snap.prove_expanded(
+                            key,
+                            stop,
+                            schema,
+                            narrowed.as_deref(),
+                            None,
+                            &mut local_proofs,
+                        );
+                        any_timed_out |= timed_out;
+                        if let Some(e) = entry {
+                            entries_to_cache.push(e);
+                        }
+                        outcome = res;
+                        if outcome.0 {
+                            proved_stop = Some(si);
+                            break;
+                        }
+                        if refused.is_none() && outcome.2.contains(NOT_ADMITTED) {
+                            refused = Some(outcome.clone());
+                        }
+                    }
+                    let final_outcome = if outcome.0 {
+                        outcome
+                    } else {
+                        refused.unwrap_or(outcome)
+                    };
+                    (final_outcome, proved_stop, entries_to_cache, any_timed_out)
+                });
+                if let Some(outcomes) = outcomes {
+                    let mut cache = setup.proofs.borrow_mut();
+                    for ((key, user, _), (outcome, proved_stop, entries, any_to)) in
+                        par_items.into_iter().zip(outcomes)
+                    {
+                        if any_to {
+                            setup.timed_out.set(setup.timed_out.get() + 1);
+                        }
+                        for (sig, val) in entries {
+                            cache.insert(sig, val);
+                        }
+                        let proof = if outcome.0 {
+                            let mut assumptions = Vec::new();
+                            let mut chain_entries = Vec::new();
+                            let stop_set = proved_stop.map(|si| &stops_with_schema[si].0);
+                            let used: Vec<(String, &compose::Link)> = comp
+                                .chain(&setup, &state, &key)
+                                .into_iter()
+                                .filter(|(model, _)| {
+                                    model != &key && stop_set.is_some_and(|s| s.contains(model))
+                                })
+                                .collect();
+                            for (model, link) in &used {
+                                if let Some((local, _)) = link.reliance() {
+                                    for a in local {
+                                        crate::util::push_unique(&mut assumptions, a);
+                                    }
+                                }
+                                chain_entries.push(compose::chain_entry(&setup, model, link));
+                            }
+                            let method = if used.is_empty() {
+                                "direct"
+                            } else {
+                                chain_entries.push(json!({
+                                    "model": setup.user_name(&key), "link": "local_proof",
+                                    "reason": setup.label(&outcome.2),
+                                }));
+                                "composed"
+                            };
+                            for a in outcome.1 {
+                                crate::util::push_unique(&mut assumptions, a);
+                            }
+                            let provenance = Provenance {
+                                method: method.into(),
+                                chain: chain_entries,
+                            };
+                            let mut admissions = Vec::new();
+                            for (_, link) in &used {
+                                if let Some((_, adm)) = link.reliance() {
+                                    admissions.push(adm);
+                                }
+                            }
+                            admissions.push(outcome.3);
+                            let admission = all_of(
+                                admissions,
+                                Admission::permit(AdmissionReason::new(
+                                    AdmissionCode::Unchanged,
+                                    "no checked table changed",
+                                )),
+                            );
+                            let record =
+                                proof_record(&setup, &state, &key, &provenance, &assumptions);
+                            setup
+                                .provenance
+                                .borrow_mut()
+                                .insert(key.clone(), provenance.clone());
+                            ProtectedProof::new(
+                                &user,
+                                "proved",
+                                "proved equal to the original",
+                                assumptions,
+                            )
+                            .with_provenance(provenance)
+                            .with_record(record)
+                            .with_admission(admission)
+                        } else {
+                            ProtectedProof::new(
+                                &user,
+                                "unknown",
+                                setup.label(&outcome.2),
+                                Vec::new(),
+                            )
+                            .with_admission(outcome.3)
+                        };
+                        results.insert(user, proof);
+                    }
+                    drop(cache);
+                    to_check = fallbacks;
+                }
             }
-            let worker = snap.to_setup();
-            let (ok, assumptions, why, admission) =
-                check(&worker, &state, Some(std::slice::from_ref(key)), None);
-            let proof = if ok {
-                let provenance = worker
-                    .provenance
-                    .borrow()
-                    .get(key)
-                    .cloned()
-                    .unwrap_or_default();
-                let record = proof_record(&worker, &state, key, &provenance, &assumptions);
-                ProtectedProof::new(user, "proved", "proved equal to the original", assumptions)
-                    .with_provenance(provenance)
-                    .with_record(record)
-                    .with_admission(admission)
-            } else {
-                ProtectedProof::new(user, "unknown", worker.label(&why), Vec::new())
-                    .with_admission(admission)
-            };
-            (user.clone(), proof, Some(worker))
-        });
-        for (user, proof, worker_opt) in outcomes {
-            if let Some(worker) = worker_opt {
-                setup.merge_caches_from(worker);
-            }
-            results.insert(user, proof);
         }
-    } else {
-        for (key, user) in need_proof {
-            if kumosql_prover::deadline::expired() {
-                results.insert(
-                    user.clone(),
-                    ProtectedProof::new(
-                        &user,
-                        "unknown",
-                        format!(
-                            "{}the time limit was reached before the table was checked",
-                            kumosql_prover::deadline::TIMED_OUT_PREFIX
-                        ),
-                        Vec::new(),
+        check_ctx = Some(ctx);
+        shared_comp = Some(comp);
+    }
+    for (key, user) in to_check {
+        // a caller's deadline (kumosql_prover::deadline) that has passed stops the remaining
+        // checks before they build their queries: each is "not proved", never a proof
+        if kumosql_prover::deadline::expired() {
+            results.insert(
+                user.clone(),
+                ProtectedProof::new(
+                    &user,
+                    "unknown",
+                    format!(
+                        "{}the time limit was reached before the table was checked",
+                        kumosql_prover::deadline::TIMED_OUT_PREFIX
                     ),
-                );
-                continue;
-            }
-            let (ok, assumptions, why, admission) =
-                check(&setup, &state, Some(std::slice::from_ref(&key)), None);
-            let proof = if ok {
-                let provenance = setup
-                    .provenance
-                    .borrow()
-                    .get(&key)
-                    .cloned()
-                    .unwrap_or_default();
-                let record = proof_record(&setup, &state, &key, &provenance, &assumptions);
-                ProtectedProof::new(&user, "proved", "proved equal to the original", assumptions)
-                    .with_provenance(provenance)
-                    .with_record(record)
-                    .with_admission(admission)
-            } else {
-                ProtectedProof::new(&user, "unknown", setup.label(&why), Vec::new())
-                    .with_admission(admission)
-            };
-            results.insert(user, proof);
+                    Vec::new(),
+                ),
+            );
+            continue;
         }
+        let (ok, assumptions, why, admission) = match (&check_ctx, &shared_comp) {
+            (Some(ctx), Some(comp)) => check_single_ctx(&setup, &state, ctx, comp, &key, None),
+            _ => check(&setup, &state, Some(std::slice::from_ref(&key)), None),
+        };
+        let proof = if ok {
+            let provenance = setup
+                .provenance
+                .borrow()
+                .get(&key)
+                .cloned()
+                .unwrap_or_default();
+            let record = proof_record(&setup, &state, &key, &provenance, &assumptions);
+            ProtectedProof::new(&user, "proved", "proved equal to the original", assumptions)
+                .with_provenance(provenance)
+                .with_record(record)
+                .with_admission(admission)
+        } else {
+            ProtectedProof::new(&user, "unknown", setup.label(&why), Vec::new())
+                .with_admission(admission)
+        };
+        results.insert(user, proof);
     }
     Ok(results)
 }
