@@ -98,7 +98,7 @@
       }
     },
     "replace_stand_in_step": {
-      "description": "Move the compliant readers of a stand-in table onto its canonical table under a kumosql/stand-in/v1 contract: each reader reads (SELECT keys, canonical columns AS stand-in columns FROM canonical) instead. Applied only under --admit data, and only for a contract with mode equivalent, key_coverage exact, no tolerance and no preconditions, to readers that read nothing but its keys and mapped columns; a refused contract is reported with its read-only check SQL. The final proof rests on the contract, which every output reading a rewritten reader lists as an assumption.",
+      "description": "Move the compliant readers of a stand-in table onto its canonical table under a kumosql/stand-in/v1 contract: each reader reads (SELECT keys, canonical columns AS stand-in columns FROM canonical) instead (a derived table over the canonical table, filtered by its preconditions and canonical_scope, when the contract maps expressions, renames keys or has a canonical scope). Applied only under --admit data, and only for a contract with mode equivalent, key_coverage exact and no tolerance, to readers that read nothing but its keys and mapped columns and whose WHERE implies its preconditions and stand_in_scope; pivot, function and stand-in-grouped contracts are refused; a refused contract is reported with its read-only check SQL. The final proof rests on the contract, which every output reading a rewritten reader lists as an assumption.",
       "type": "object",
       "required": ["op"],
       "additionalProperties": false,

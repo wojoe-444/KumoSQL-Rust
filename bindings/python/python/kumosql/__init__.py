@@ -1862,11 +1862,13 @@ def reduce(
     ``stand_ins`` names ``kumosql/stand-in/v1`` contract files (JSON or YAML) or folders of them
     (other contract kinds in a folder are skipped). A reader of a contract's ``stand_in`` table
     that reads only its ``keys`` and ``column_map`` columns is rewritten onto its ``canonical``
-    table (mapped columns renamed, output names kept), so a stand-in nothing kept reads any more is
-    dropped with whatever only it reads. The rewrite rests on the contract, a data assumption: it
+    table (mapped columns renamed, output names kept; a contract with expression mappings, renamed
+    keys or a ``canonical_scope`` reads a derived table over the canonical table), so a stand-in
+    nothing kept reads any more is dropped with whatever only it reads. The rewrite rests on the contract, a data assumption: it
     is applied only with ``data`` in ``admit``, and listed in ``stand_in_rewrites`` and in the
     ``assumptions`` of the proofs that rest on it. Every refusal (without ``data``, a reader outside
-    the contract, ``subset``/``superset`` key coverage, a tolerance, unverified ``preconditions``) is
+    the contract, ``subset``/``superset`` key coverage, a tolerance, unverified ``preconditions`` or
+    ``stand_in_scope``, a ``pivot``, ``stand_in_function`` or stand-in-grouped contract) is
     listed in ``stand_in_checks`` with the contract's read-only check SQL.
     """
     if isinstance(keep, str):

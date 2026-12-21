@@ -28,14 +28,31 @@
 //! against the rewritten project as usual: a stand-in no output reads any more is dropped with
 //! everything only it reads.
 //!
+//! # Contracts beyond the basic shape
+//!
+//! A contract with renamed keys, expression column maps, one-sided scopes, a grouped canonical
+//! side, or preconditions over columns the rename cannot check, is applied by a **derived-table**
+//! rewrite instead: each read of the stand-in becomes
+//! `(SELECT <canonical expression> AS <stand-in column>, ... FROM canonical WHERE
+//! <preconditions> AND <canonical_scope> [GROUP BY <canonical keys>]) AS <alias>`, so the reader
+//! keeps every column name it reads. Each query block that reads the stand-in must filter it to
+//! the contract's `preconditions` and `stand_in_scope` (its `WHERE` implies them, proved with
+//! [`kumosql_prover::logic::implies`], with no outer join in the block). A column the canonical
+//! table does not provide (one only a scope or precondition reads) may appear only in `WHERE`
+//! conjuncts those predicates imply; they are dropped, since every row the contract covers meets
+//! them. Refused with a typed reason: a function stand-in (its calls are not table reads, and a
+//! crosswalk lookup differs outside the crosswalk), a pivot (an absent attribute row and a NULL
+//! canonical value look the same), and a stand-in grouped on its own side (the stand-in is finer
+//! than the canonical table).
+//!
 //! Nothing here reads or writes files.
 
 use std::ops::ControlFlow;
 
 use kumosql_analysis::semantic_contracts::{
-    check_stand_in_compliance, ConsumerComplianceStatus, StandInConsumerFinding,
+    canonical_owners, check_stand_in_compliance, ConsumerComplianceStatus, StandInConsumerFinding,
 };
-use kumosql_contracts::stand_in::{KeyCoverage, StandInContract, StandInMode};
+use kumosql_contracts::stand_in::{GroupedSide, KeyCoverage, StandInContract, StandInMode};
 use kumosql_prover::logic::{implies, PredicateFacts};
 use kumosql_sql::expr_walk::{visit_expr_mut_top_down, visit_queries_mut_cf, TopDown};
 
@@ -75,21 +92,42 @@ pub mod codes {
     pub const EXCLUDED: &str = "excluded";
     /// The contract is not valid.
     pub const INVALID_CONTRACT: &str = "invalid_contract";
+    /// The stand-in is a SQL function: it is checked against its crosswalk, never rewritten.
+    pub const FUNCTION_STAND_IN: &str = "function_stand_in";
+    /// The stand-in pivots attribute rows: its rows cannot be rebuilt from the canonical table.
+    pub const PIVOT_NOT_REWRITTEN: &str = "pivot_not_rewritten";
+    /// The contract aggregates the stand-in's own rows: the stand-in is finer than the canonical.
+    pub const GROUPED_STAND_IN_FINER: &str = "grouped_stand_in_finer";
+    /// The reader reads a column the canonical table does not provide outside a filter the
+    /// contract's scope implies.
+    pub const SCOPE_COLUMN_READ: &str = "scope_column_read";
 }
 
 /// The assumption a rewrite under `contract` rests on, as listed on proofs and verdicts.
 pub fn stand_in_assumption(contract: &StandInContract) -> String {
-    let scope = if contract.preconditions.is_empty() {
-        ""
+    let scoped = !contract.stand_in_scope.is_empty() || !contract.canonical_scope.is_empty();
+    let scope = match (contract.preconditions.is_empty(), scoped) {
+        (true, false) => "",
+        (false, false) => " within its preconditions",
+        (true, true) => " within its scopes",
+        (false, true) => " within its preconditions and scopes",
+    };
+    let grouped = if contract.grouped_on() == Some(GroupedSide::Canonical) {
+        ", canonical rows aggregated to the keys"
     } else {
-        " within its preconditions"
+        ""
     };
     format!(
-        "stand-in contract {}: {} returns the rows of {} on keys ({}) and column_map ({}, key_coverage {}){scope} (admitted data fact; its check SQL returns no rows)",
+        "stand-in contract {}: {} returns the rows of {} on keys ({}) and column_map ({}, key_coverage {}{grouped}){scope} (admitted data fact; its check SQL returns no rows)",
         contract.id,
         contract.canonical,
         contract.stand_in,
-        contract.keys.join(", "),
+        contract
+            .keys
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", "),
         contract.mode.as_str(),
         contract.key_coverage.as_str(),
     )
@@ -300,6 +338,16 @@ pub(super) fn run(
             ));
             continue;
         }
+        if contract.stand_in_function.is_some() {
+            pass.checks.push(entry(
+                &Refusal::refused(
+                    codes::FUNCTION_STAND_IN,
+                    "the stand-in is a SQL function: it is checked against the canonical crosswalk, but its calls are not rewritten (a crosswalk lookup returns no value for inputs outside the crosswalk, where the function still does); run the check SQL",
+                ),
+                None,
+            ));
+            continue;
+        }
         let Some(stand_in_key) = resolve_table(project, &contract.stand_in) else {
             pass.checks.push(entry(
                 &Refusal::not_applicable(
@@ -312,12 +360,16 @@ pub(super) fn run(
         };
         let canonical_key = resolve_table(project, &contract.canonical);
         let upstream = project.pipeline.upstream();
+        // the models that build the canonical table may read the stand-in: never readers
+        let owners = canonical_owners(contract, &project.pipeline);
         let mut readers: Vec<String> = project
             .pipeline
             .models
             .iter()
             .filter(|(key, model)| {
                 **key != stand_in_key
+                    && Some(key.as_str()) != canonical_key.as_deref()
+                    && !owners.contains(*key)
                     && model.kind != ModelKind::Assertion
                     && (project
                         .reads
@@ -363,7 +415,12 @@ pub(super) fn run(
                     .get(reader)
                     .cloned()
                     .unwrap_or_else(|| project.sql[reader].clone());
-                match rewrite_sql(&current, &stand_in_key, canonical, contract, &resolve) {
+                let rewritten_sql = if uses_rename_rewrite(contract) {
+                    rewrite_sql(&current, &stand_in_key, canonical, contract, &resolve)
+                } else {
+                    rewrite_sql_derived(&current, &stand_in_key, canonical, contract, &resolve)
+                };
+                match rewritten_sql {
                     Ok(text) => rewritten = Some(text),
                     Err(why) => refusal = Some(why),
                 }
@@ -470,6 +527,24 @@ fn contract_refusal(
         reasons.push((
             codes::CANONICAL_NOT_IN_PROJECT,
             "the canonical table is not an action or declaration of the project, so a reader cannot be pointed at it".into(),
+        ));
+    }
+    if contract.pivot.is_some() {
+        if status != "not_applicable" {
+            status = "refused";
+        }
+        reasons.push((
+            codes::PIVOT_NOT_REWRITTEN,
+            "pivot: the stand-in's attribute rows cannot be rebuilt from the canonical columns (an absent attribute row and a NULL canonical value look the same), so its readers are not rewritten; run the check SQL".into(),
+        ));
+    }
+    if contract.grouped_on() == Some(GroupedSide::StandIn) {
+        if status != "not_applicable" {
+            status = "refused";
+        }
+        reasons.push((
+            codes::GROUPED_STAND_IN_FINER,
+            "grouped on the stand-in side: the stand-in has several rows per key and the canonical table one, so the stand-in's rows cannot be read from the canonical table; run the check SQL".into(),
         ));
     }
     if contract.key_coverage != KeyCoverage::Exact {
@@ -603,7 +678,12 @@ fn reader_refusal(
         }
     }
     if contract.mode == StandInMode::Consistent {
-        let keys: BTreeSet<String> = contract.keys.iter().map(|k| k.to_lowercase()).collect();
+        let keys: BTreeSet<String> = contract
+            .keys
+            .iter()
+            .filter_map(|k| k.stand_in_column())
+            .map(str::to_lowercase)
+            .collect();
         if finding.columns_read.iter().any(|c| !keys.contains(c)) {
             return Some(Refusal::unverified(
                 codes::CONSISTENT_VALUES_UNVERIFIED,
@@ -656,7 +736,7 @@ fn rewrite_sql(
         let same_name: BTreeSet<String> = contract
             .keys
             .iter()
-            .map(|k| k.to_lowercase())
+            .map(|k| k.stand_in().to_lowercase())
             .chain(
                 contract
                     .column_map
@@ -1291,6 +1371,581 @@ fn fix_factor(factor: &mut TableFactor, ctx: &Ctx, scope: &Scope) -> Result<(), 
     }
 }
 
+// ------------------------------------------------------------------ the derived-table rewrite
+
+/// Whether `contract` is applied by the rename rewrite ([`rewrite_sql`]): a basic contract whose
+/// preconditions read only keys and columns of the same name on both sides. Every other contract
+/// is applied by [`rewrite_sql_derived`].
+fn uses_rename_rewrite(contract: &StandInContract) -> bool {
+    if !contract.is_basic() {
+        return false;
+    }
+    let same_name: BTreeSet<String> = contract
+        .keys
+        .iter()
+        .map(|k| k.stand_in().to_lowercase())
+        .chain(
+            contract
+                .column_map
+                .iter()
+                .filter(|m| m.stand_in.eq_ignore_ascii_case(&m.canonical))
+                .map(|m| m.stand_in.to_lowercase()),
+        )
+        .collect();
+    contract.preconditions.iter().all(|text| {
+        kumosql_sql::parse_expr(text)
+            .ok()
+            .and_then(|e| normalize_precondition(&e, &same_name))
+            .is_some()
+    })
+}
+
+const CANONICAL_MARKER: &str = "kumo_stand_in_canonical";
+
+/// The canonical side of a contract written as SQL: the bare column quoted, else the parsed
+/// expression as KumoSQL prints it.
+fn canonical_sql(text: &str, bare: Option<&str>) -> Result<String, Refusal> {
+    match bare {
+        Some(column) => Ok(format!("`{column}`")),
+        None => kumosql_sql::parse_expr(text)
+            .map(|e| format!("({})", kumosql_sql::expr_to_sql(&e)))
+            .map_err(|_| {
+                Refusal::unsupported("a mapped expression of the contract could not be read")
+            }),
+    }
+}
+
+/// The table a reader reads instead of the stand-in: the canonical rows within `preconditions`
+/// and `canonical_scope`, each stand-in column the contract names computed from them (and
+/// aggregated to the keys when the canonical side is grouped). With the lower-case stand-in
+/// columns it provides.
+fn derived_canonical(
+    contract: &StandInContract,
+    canonical: &str,
+) -> Result<(Query, BTreeSet<String>), Refusal> {
+    let grouped = contract.grouped_on() == Some(GroupedSide::Canonical);
+    let mut items = Vec::new();
+    let mut provided = BTreeSet::new();
+    for key in &contract.keys {
+        if let Some(column) = key.stand_in_column() {
+            if provided.insert(column.to_lowercase()) {
+                let value = canonical_sql(key.canonical(), key.canonical_column())?;
+                items.push(format!("{value} AS `{column}`"));
+            }
+        }
+    }
+    for m in &contract.column_map {
+        if let Some(column) = m.stand_in_column() {
+            if provided.insert(column.to_lowercase()) {
+                let value = canonical_sql(&m.canonical, m.canonical_column())?;
+                let value = match (grouped, m.aggregate) {
+                    (true, Some(aggregate)) => aggregate.apply(&value),
+                    _ => value,
+                };
+                items.push(format!("{value} AS `{column}`"));
+            }
+        }
+    }
+    if items.is_empty() {
+        return Err(Refusal::unsupported(
+            "the contract names no stand-in column as a bare column, so a reader cannot read one from the canonical table",
+        ));
+    }
+    let filters = contract
+        .preconditions
+        .iter()
+        .chain(&contract.canonical_scope)
+        .map(|p| kumosql_sql::parse_expr(p).map(|e| format!("({})", kumosql_sql::expr_to_sql(&e))))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| {
+            Refusal::unverified(
+                codes::PRECONDITIONS_UNVERIFIED,
+                "a precondition or canonical scope could not be read",
+            )
+        })?;
+    let mut sql = format!("SELECT {} FROM {CANONICAL_MARKER}", items.join(", "));
+    if !filters.is_empty() {
+        sql.push_str(&format!(" WHERE {}", filters.join(" AND ")));
+    }
+    if grouped {
+        let keys = contract
+            .keys
+            .iter()
+            .map(|k| canonical_sql(k.canonical(), k.canonical_column()))
+            .collect::<Result<Vec<_>, _>>()?;
+        sql.push_str(&format!(" GROUP BY {}", keys.join(", ")));
+    }
+    let mut query = crate::sqltools::query_or_error(&sql).map_err(|_| {
+        Refusal::unsupported("the canonical table's replacement query could not be built")
+    })?;
+    query.visit_tables_mut(&mut |factor, _| {
+        if let TableFactor::Table { name, .. } = factor {
+            if name.dotted() == CANONICAL_MARKER {
+                *name = crate::sqltools::object_name(canonical);
+            }
+        }
+    });
+    Ok((query, provided))
+}
+
+/// A predicate with every column unqualified and lower case, or `None` when it reads a qualified
+/// column or a subquery.
+fn normalize_any(expr: &Expr) -> Option<Expr> {
+    let mut out = expr.clone();
+    let mut ok = true;
+    let _ = visit_expr_mut_top_down(&mut out, true, &mut |e| match e {
+        Expr::Identifier(id) => {
+            *id = Ident::new(id.value.to_lowercase());
+            TopDown::Skip
+        }
+        Expr::CompoundIdentifier(_)
+        | Expr::Subquery(_)
+        | Expr::Exists(_)
+        | Expr::ArraySubquery(_)
+        | Expr::InSubquery { .. } => {
+            ok = false;
+            TopDown::Break(())
+        }
+        _ => TopDown::Descend,
+    });
+    ok.then_some(out)
+}
+
+/// The predicates every stand-in row a reader reads must meet: `preconditions` and
+/// `stand_in_scope`, normalized as [`stand_in_filter`] normalizes a reader's filter.
+fn required_predicates(contract: &StandInContract) -> Result<Vec<Expr>, Refusal> {
+    contract
+        .preconditions
+        .iter()
+        .chain(&contract.stand_in_scope)
+        .map(|text| {
+            let parsed = kumosql_sql::parse_expr(text).map_err(|_| {
+                Refusal::unverified(
+                    codes::PRECONDITIONS_UNVERIFIED,
+                    "a precondition or stand-in scope could not be read",
+                )
+            })?;
+            normalize_any(&parsed).ok_or_else(|| {
+                Refusal::unverified(
+                    codes::PRECONDITIONS_UNVERIFIED,
+                    "a precondition or stand-in scope reads a qualified column or a subquery, so it cannot be checked on the reader",
+                )
+            })
+        })
+        .collect()
+}
+
+struct DerivedCtx<'a> {
+    base: Ctx<'a>,
+    derived: Query,
+    /// `preconditions` and `stand_in_scope`, in that order.
+    required: Vec<Expr>,
+    required_all: Option<Expr>,
+    /// How many of `required` are `preconditions` (the rest are `stand_in_scope`).
+    preconditions_len: usize,
+    /// Lower-case stand-in columns the contract covers but the derived table does not provide.
+    scope_only: BTreeSet<String>,
+}
+
+/// `sql` (a reader's query) reading the derived canonical table of [`derived_canonical`]
+/// wherever it read `stand_in`. Refused (with the reason) when the query has a shape the rewrite
+/// does not handle, a block that reads the stand-in is not shown to keep only rows within the
+/// contract's preconditions and stand-in scope, or a column the canonical table does not provide
+/// is read outside a filter those imply.
+fn rewrite_sql_derived(
+    sql: &str,
+    stand_in: &str,
+    canonical: &str,
+    contract: &StandInContract,
+    resolve: &dyn Fn(&str) -> Option<String>,
+) -> Result<String, Refusal> {
+    let mut query = crate::sqltools::query_or_error(sql)
+        .map_err(|_| Refusal::unsupported("the reader is not one query the rewrite can read"))?;
+    let ctes = cte_names(&query);
+    let last = |key: &str| key.rsplit('.').next().unwrap_or(key).to_lowercase();
+    if ctes.contains(&last(stand_in)) || ctes.contains(&last(canonical)) {
+        return Err(Refusal::unsupported(
+            "a WITH table of the reader has the name of the stand-in or canonical table",
+        ));
+    }
+    let (derived, provided) = derived_canonical(contract, canonical)?;
+    let required = required_predicates(contract)?;
+    let scope_only: BTreeSet<String> = contract
+        .covered_stand_in_columns()
+        .into_iter()
+        .filter(|c| !provided.contains(c))
+        .collect();
+    let ctx = DerivedCtx {
+        base: Ctx {
+            stand_in,
+            canonical,
+            renamed: BTreeMap::new(),
+            resolve,
+            ctes,
+            preconditions: Vec::new(),
+        },
+        derived,
+        required_all: Expr::and_all(required.clone()),
+        preconditions_len: contract.preconditions.len(),
+        required,
+        scope_only,
+    };
+    let mut reads = 0usize;
+    let flow = visit_queries_mut_cf(
+        &mut query,
+        &mut |q: &mut Query| match derived_block(q, &ctx) {
+            Ok(n) => {
+                reads += n;
+                ControlFlow::Continue(())
+            }
+            Err(refusal) => ControlFlow::Break(refusal),
+        },
+    );
+    if let ControlFlow::Break(refusal) = flow {
+        return Err(refusal);
+    }
+    if reads == 0 {
+        return Err(Refusal::unsupported(
+            "no read of the stand-in table was found in the reader's query",
+        ));
+    }
+    let left = crate::sqltools::physical_reads(&query)
+        .iter()
+        .any(|t| resolve(t).as_deref() == Some(stand_in));
+    if left {
+        return Err(Refusal::unsupported(
+            "a read of the stand-in table is in a part of the query the rewrite does not reach",
+        ));
+    }
+    Ok(print(&query))
+}
+
+fn derived_block(query: &mut Query, ctx: &DerivedCtx) -> Result<usize, Refusal> {
+    let pipes = !query.pipes.is_empty();
+    let Query { body, order_by, .. } = query;
+    let n = match body {
+        SetExpr::Select(select) => derived_select(select, Some(order_by), ctx)?,
+        other => derived_set_expr(other, ctx)?,
+    };
+    if n > 0 && pipes {
+        return Err(Refusal::unsupported(
+            "the reader uses pipe syntax after a read of the stand-in table",
+        ));
+    }
+    Ok(n)
+}
+
+fn derived_set_expr(body: &mut SetExpr, ctx: &DerivedCtx) -> Result<usize, Refusal> {
+    match body {
+        SetExpr::Select(select) => derived_select(select, None, ctx),
+        SetExpr::SetOperation { left, right, .. } => {
+            Ok(derived_set_expr(left, ctx)? + derived_set_expr(right, ctx)?)
+        }
+        SetExpr::Query(_) => Ok(0),
+        SetExpr::From(from) => {
+            if from.iter().any(|twj| twj_reads(twj, &ctx.base)) {
+                Err(Refusal::unsupported(
+                    "the reader reads the stand-in table in pipe syntax",
+                ))
+            } else {
+                Ok(0)
+            }
+        }
+    }
+}
+
+/// Swap every read of the stand-in in the FROM tree for the derived canonical table, under the
+/// qualifier the read was known by.
+fn derive_factor(
+    factor: &mut TableFactor,
+    ctx: &DerivedCtx,
+    scope: &mut Scope,
+    count: &mut usize,
+) -> Result<(), Refusal> {
+    match factor {
+        TableFactor::NestedJoin { table, .. } => {
+            derive_factor(&mut table.relation, ctx, scope, count)?;
+            for j in &mut table.joins {
+                derive_factor(&mut j.relation, ctx, scope, count)?;
+            }
+            Ok(())
+        }
+        TableFactor::Table {
+            name,
+            alias,
+            system_time,
+            sample,
+        } => {
+            if !is_stand_in(name, &ctx.base) {
+                return Ok(());
+            }
+            if system_time.is_some() || sample.is_some() {
+                return Err(Refusal::unsupported(
+                    "the reader reads the stand-in table with FOR SYSTEM_TIME or TABLESAMPLE",
+                ));
+            }
+            let qualifier = alias.clone().unwrap_or_else(|| {
+                let dotted = name.dotted();
+                Ident::new(dotted.rsplit('.').next().unwrap_or(&dotted))
+            });
+            scope
+                .qualifiers
+                .insert(qualifier.value.to_lowercase(), None);
+            *factor = TableFactor::Derived {
+                subquery: Box::new(ctx.derived.clone()),
+                alias: Some(qualifier),
+                sample: None,
+            };
+            *count += 1;
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Whether any expression of `select` (or the `ORDER BY` of its query), subqueries included,
+/// satisfies `pred`.
+fn select_any(
+    select: &Select,
+    order_by: Option<&Vec<OrderByExpr>>,
+    pred: &mut dyn FnMut(&Expr) -> bool,
+) -> bool {
+    fn from_exprs<'a>(factor: &'a TableFactor, out: &mut Vec<&'a Expr>) {
+        match factor {
+            TableFactor::Unnest { array, .. } => out.push(array),
+            TableFactor::NestedJoin { table, .. } => {
+                from_exprs(&table.relation, out);
+                for j in &table.joins {
+                    from_exprs(&j.relation, out);
+                    if let JoinConstraint::On(on) = &j.constraint {
+                        out.push(on);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    fn group_exprs<'a>(item: &'a GroupByItem, out: &mut Vec<&'a Expr>) {
+        match item {
+            GroupByItem::Expr(e) => out.push(e),
+            GroupByItem::Rollup(es) | GroupByItem::Cube(es) => out.extend(es.iter()),
+            GroupByItem::GroupingSets(items) => {
+                for i in items {
+                    group_exprs(i, out);
+                }
+            }
+            GroupByItem::Empty => {}
+        }
+    }
+    let mut exprs: Vec<&Expr> = Vec::new();
+    for item in &select.projection {
+        if let SelectItem::Expr { expr, .. } = item {
+            exprs.push(expr);
+        }
+    }
+    exprs.extend(select.where_clause.iter());
+    for twj in &select.from {
+        from_exprs(&twj.relation, &mut exprs);
+        for j in &twj.joins {
+            from_exprs(&j.relation, &mut exprs);
+            if let JoinConstraint::On(on) = &j.constraint {
+                exprs.push(on);
+            }
+        }
+    }
+    if let Some(GroupBy::Items(items)) = &select.group_by {
+        for item in items {
+            group_exprs(item, &mut exprs);
+        }
+    }
+    exprs.extend(select.having.iter());
+    exprs.extend(select.qualify.iter());
+    for window in &select.window {
+        exprs.extend(window.spec.partition_by.iter());
+        exprs.extend(window.spec.order_by.iter().map(|o| &o.expr));
+    }
+    if let Some(order_by) = order_by {
+        exprs.extend(order_by.iter().map(|o| &o.expr));
+    }
+    exprs
+        .into_iter()
+        .any(|e| kumosql_sql::expr_walk::expr_any(e, true, |x| pred(x)))
+}
+
+/// Whether `expr` reads a stand-in column only a scope or precondition names (unqualified when
+/// the block reads several tables counts: it may be one).
+fn reads_scope_only(expr: &Expr, scope: &Scope, scope_only: &BTreeSet<String>) -> bool {
+    match expr {
+        Expr::Identifier(id) => scope_only.contains(&id.value.to_lowercase()),
+        Expr::CompoundIdentifier(parts) if parts.len() >= 2 => {
+            scope
+                .qualifiers
+                .contains_key(&parts[0].value.to_lowercase())
+                && scope_only.contains(&parts[1].value.to_lowercase())
+        }
+        _ => false,
+    }
+}
+
+fn derived_select(
+    select: &mut Select,
+    order_by: Option<&mut Vec<OrderByExpr>>,
+    ctx: &DerivedCtx,
+) -> Result<usize, Refusal> {
+    let base = &ctx.base;
+    if !select.from.iter().any(|twj| twj_reads(twj, base)) {
+        return Ok(0);
+    }
+    let single = select.from.len() == 1
+        && select.from[0].joins.is_empty()
+        && matches!(&select.from[0].relation, TableFactor::Table { name, .. } if is_stand_in(name, base));
+    let outer = select.from.iter().any(|twj| {
+        twj.joins
+            .iter()
+            .any(|j| !matches!(j.kind, JoinKind::Inner | JoinKind::Cross))
+    });
+    let mut scope = Scope {
+        qualifiers: BTreeMap::new(),
+        others: BTreeSet::new(),
+        single,
+        aliases: BTreeSet::new(),
+    };
+    // a column written with the stand-in's full path cannot follow it into a derived table
+    let full_path = select_any(select, order_by.as_deref(), &mut |e| {
+        if let Expr::CompoundIdentifier(parts) = e {
+            if parts.len() >= 3 {
+                let path: Vec<String> = parts[..parts.len() - 1]
+                    .iter()
+                    .map(|p| p.value.clone())
+                    .collect();
+                return (base.resolve)(&path.join(".")).as_deref() == Some(base.stand_in);
+            }
+        }
+        false
+    });
+    if full_path {
+        return Err(Refusal::unsupported(
+            "the reader qualifies a stand-in column with the table's full path",
+        ));
+    }
+    let mut count = 0usize;
+    for twj in &mut select.from {
+        derive_factor(&mut twj.relation, ctx, &mut scope, &mut count)?;
+        for j in &mut twj.joins {
+            derive_factor(&mut j.relation, ctx, &mut scope, &mut count)?;
+            if let JoinConstraint::Using(columns) = &j.constraint {
+                if columns
+                    .iter()
+                    .any(|c| ctx.scope_only.contains(&c.value.to_lowercase()))
+                {
+                    return Err(Refusal::unverified(
+                        codes::SCOPE_COLUMN_READ,
+                        "the reader joins the stand-in table USING a column the canonical table does not provide",
+                    ));
+                }
+            }
+        }
+    }
+    if count == 0 {
+        return Ok(0);
+    }
+    for item in &select.projection {
+        match item {
+            SelectItem::Wildcard(_) => {
+                return Err(Refusal::unsupported(
+                    "the reader selects * from a query block that reads the stand-in table",
+                ))
+            }
+            SelectItem::QualifiedWildcard { qualifier, .. } => {
+                let q = kumosql_sql::printer::expr_to_sql(qualifier)
+                    .replace('`', "")
+                    .to_lowercase();
+                if scope.qualifiers.contains_key(&q) {
+                    return Err(Refusal::unsupported(
+                        "the reader selects every column of the stand-in table",
+                    ));
+                }
+            }
+            SelectItem::Expr { .. } => {}
+        }
+    }
+    if !ctx.required.is_empty() {
+        if outer {
+            return Err(Refusal::unverified(
+                codes::PRECONDITIONS_UNVERIFIED,
+                "a query block that reads the stand-in table has an outer join, so its filter cannot be shown to keep only rows within the contract's preconditions and stand-in scope",
+            ));
+        }
+        let Some(filter) = stand_in_filter(select.where_clause.as_ref(), &scope) else {
+            return Err(Refusal::unverified(
+                codes::PRECONDITIONS_UNVERIFIED,
+                "a query block that reads the stand-in table does not filter it to the contract's preconditions and stand-in scope",
+            ));
+        };
+        let preconditions = ctx.preconditions_len;
+        for (i, required) in ctx.required.iter().enumerate() {
+            if !implies(&filter, required, &PredicateFacts::default()).holds() {
+                let which = if i < preconditions {
+                    format!("preconditions[{i}]")
+                } else {
+                    format!("stand_in_scope[{}]", i - preconditions)
+                };
+                return Err(Refusal::unverified(
+                    codes::PRECONDITIONS_UNVERIFIED,
+                    format!(
+                        "the filter of a query block that reads the stand-in table is not shown to imply {which}"
+                    ),
+                ));
+            }
+        }
+    }
+    if !ctx.scope_only.is_empty() {
+        // a conjunct on a column only the scope names holds on every row the contract covers:
+        // drop it when the scope implies it, refuse otherwise
+        if let Some(where_clause) = select.where_clause.take() {
+            let mut kept = Vec::new();
+            for conjunct in where_clause.split_conjuncts() {
+                let touches = kumosql_sql::expr_walk::expr_any(conjunct, true, |e| {
+                    reads_scope_only(e, &scope, &ctx.scope_only)
+                });
+                if !touches {
+                    kept.push(conjunct.clone());
+                    continue;
+                }
+                let implied = match (&ctx.required_all, stand_in_filter(Some(conjunct), &scope)) {
+                    (Some(all), Some(normal)) => {
+                        implies(all, &normal, &PredicateFacts::default()).holds()
+                    }
+                    _ => false,
+                };
+                if !implied {
+                    return Err(Refusal::unverified(
+                        codes::SCOPE_COLUMN_READ,
+                        format!(
+                            "the reader filters on a column the canonical table does not provide ({}) with a condition the contract's scope does not imply",
+                            ctx.scope_only.iter().cloned().collect::<Vec<_>>().join(", ")
+                        ),
+                    ));
+                }
+            }
+            select.where_clause = Expr::and_all(kept);
+        }
+        let scope_only = &ctx.scope_only;
+        if select_any(select, order_by.as_deref(), &mut |e| {
+            reads_scope_only(e, &scope, scope_only)
+        }) {
+            return Err(Refusal::unverified(
+                codes::SCOPE_COLUMN_READ,
+                format!(
+                    "the reader reads a column the canonical table does not provide ({}) outside a filter the contract's scope implies",
+                    ctx.scope_only.iter().cloned().collect::<Vec<_>>().join(", ")
+                ),
+            ));
+        }
+    }
+    Ok(count)
+}
+
 /// Per model of `project`: the assumptions of the stand-in rewrites it rests on (a rewritten
 /// reader, or a model that reads one, transitively).
 pub(super) fn assumptions_by_model(
@@ -1522,7 +2177,7 @@ pub(super) fn load_rewritten(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kumosql_contracts::stand_in::ColumnMapping;
+    use kumosql_contracts::stand_in::{ColumnMapping, KeyColumn, KeyMapping};
 
     fn contract() -> StandInContract {
         StandInContract {
@@ -1538,16 +2193,16 @@ mod tests {
                     stand_in: "ord_id".into(),
                     canonical: "order_id".into(),
                     tolerance: None,
+                    ..Default::default()
                 },
                 ColumnMapping {
                     stand_in: "gross_amt".into(),
                     canonical: "total_amount".into(),
                     tolerance: None,
+                    ..Default::default()
                 },
             ],
-            preconditions: vec![],
-            owner: None,
-            description: None,
+            ..Default::default()
         }
     }
 
@@ -1674,5 +2329,162 @@ mod tests {
             "{out}"
         );
         assert!(out.ends_with("SELECT ord_id, gross_amt FROM base"), "{out}");
+    }
+    fn rewrite_derived(sql: &str, contract: &StandInContract) -> Result<String, String> {
+        let resolve = |name: &str| -> Option<String> {
+            match name.to_lowercase().as_str() {
+                "d.legacy_orders_mart" | "legacy_orders_mart" => {
+                    Some("d.legacy_orders_mart".into())
+                }
+                "d.canonical_orders" | "canonical_orders" => Some("d.canonical_orders".into()),
+                "d.other" | "other" => Some("d.other".into()),
+                _ => None,
+            }
+        };
+        assert!(!uses_rename_rewrite(contract));
+        rewrite_sql_derived(
+            sql,
+            "d.legacy_orders_mart",
+            "d.canonical_orders",
+            contract,
+            &resolve,
+        )
+        .map(|s| {
+            s.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .replace("( ", "(")
+                .replace(" )", ")")
+        })
+        .map_err(|r| format!("{}: {}", r.reasons[0].0, r.reasons[0].1))
+    }
+
+    fn extended() -> StandInContract {
+        let mut c = contract();
+        c.keys = vec![KeyColumn::Mapped(KeyMapping {
+            stand_in: "region".into(),
+            canonical: "region_code".into(),
+        })];
+        c.column_map[1].canonical = "CAST(total_amount AS NUMERIC)".into();
+        c
+    }
+
+    #[test]
+    fn basic_contracts_keep_the_rename_rewrite() {
+        let c = contract();
+        assert!(uses_rename_rewrite(&c));
+        let mut pre = contract();
+        pre.preconditions = vec!["region = 'eu'".into()];
+        assert!(uses_rename_rewrite(&pre));
+        // a precondition over a renamed column moves the contract to the derived rewrite
+        pre.preconditions = vec!["gross_amt > 0".into()];
+        assert!(!uses_rename_rewrite(&pre));
+    }
+
+    #[test]
+    fn renamed_keys_and_expressions_read_a_derived_canonical_table() {
+        let c = extended();
+        let out = rewrite_derived(
+            "SELECT region, SUM(gross_amt) AS revenue FROM d.legacy_orders_mart GROUP BY region",
+            &c,
+        )
+        .unwrap();
+        assert_eq!(
+            out,
+            "SELECT region, SUM(gross_amt) AS revenue FROM (SELECT `region_code` AS `region`, `order_id` AS `ord_id`, (CAST(total_amount AS NUMERIC)) AS `gross_amt` FROM d.canonical_orders) AS legacy_orders_mart GROUP BY region"
+        );
+        let out = rewrite_derived(
+            "SELECT l.ord_id, o.x FROM d.legacy_orders_mart AS l JOIN d.other AS o ON o.id = l.ord_id",
+            &c,
+        )
+        .unwrap();
+        assert!(
+            out.contains("FROM d.canonical_orders) AS l JOIN d.other AS o ON o.id = l.ord_id"),
+            "{out}"
+        );
+        let err = rewrite_derived(
+            "SELECT d.legacy_orders_mart.ord_id FROM d.legacy_orders_mart",
+            &c,
+        )
+        .unwrap_err();
+        assert!(err.starts_with(codes::REWRITE_NOT_SUPPORTED), "{err}");
+        let err = rewrite_derived("SELECT * FROM d.legacy_orders_mart", &c).unwrap_err();
+        assert!(err.starts_with(codes::REWRITE_NOT_SUPPORTED), "{err}");
+    }
+
+    #[test]
+    fn preconditions_over_renamed_columns_are_proved_on_the_reader() {
+        let mut c = contract();
+        c.preconditions = vec!["gross_amt > 0".into()];
+        let out = rewrite_derived(
+            "SELECT ord_id FROM d.legacy_orders_mart WHERE gross_amt > 10",
+            &c,
+        )
+        .unwrap();
+        assert!(
+            out.contains("FROM d.canonical_orders WHERE (gross_amt > 0)) AS legacy_orders_mart WHERE gross_amt > 10"),
+            "{out}"
+        );
+        let err = rewrite_derived(
+            "SELECT ord_id FROM d.legacy_orders_mart WHERE gross_amt > -5",
+            &c,
+        )
+        .unwrap_err();
+        assert!(err.starts_with(codes::PRECONDITIONS_UNVERIFIED), "{err}");
+        assert!(err.contains("preconditions[0]"), "{err}");
+    }
+
+    #[test]
+    fn scopes_are_checked_per_side_and_scope_only_filters_are_dropped() {
+        let mut c = extended();
+        c.stand_in_scope = vec!["status = 'active'".into()];
+        c.canonical_scope = vec!["is_current".into()];
+        let out = rewrite_derived(
+            "SELECT region, ord_id FROM d.legacy_orders_mart WHERE status = 'active' AND gross_amt > 0",
+            &c,
+        )
+        .unwrap();
+        assert!(
+            out.contains("FROM d.canonical_orders WHERE (is_current)) AS legacy_orders_mart WHERE gross_amt > 0"),
+            "{out}"
+        );
+        assert!(!out.contains("status"), "{out}");
+        // the reader does not keep to the stand-in scope
+        let err = rewrite_derived(
+            "SELECT region FROM d.legacy_orders_mart WHERE gross_amt > 0",
+            &c,
+        )
+        .unwrap_err();
+        assert!(err.starts_with(codes::PRECONDITIONS_UNVERIFIED), "{err}");
+        assert!(err.contains("stand_in_scope[0]"), "{err}");
+        // the scope-only column is read outside the filter
+        let err = rewrite_derived(
+            "SELECT region, status FROM d.legacy_orders_mart WHERE status = 'active'",
+            &c,
+        )
+        .unwrap_err();
+        assert!(err.starts_with(codes::SCOPE_COLUMN_READ), "{err}");
+        // an outer join keeps rows the filter does not reach
+        let err = rewrite_derived(
+            "SELECT l.region FROM d.legacy_orders_mart AS l LEFT JOIN d.other AS o ON o.id = l.ord_id WHERE l.status = 'active'",
+            &c,
+        )
+        .unwrap_err();
+        assert!(err.starts_with(codes::PRECONDITIONS_UNVERIFIED), "{err}");
+    }
+
+    #[test]
+    fn a_grouped_canonical_side_is_aggregated_in_the_derived_table() {
+        let mut c = extended();
+        c.grouped = true;
+        c.grouped_side = Some(GroupedSide::Canonical);
+        c.column_map[0].aggregate = Some(kumosql_contracts::stand_in::Aggregate::Max);
+        c.column_map[1].aggregate = Some(kumosql_contracts::stand_in::Aggregate::Sum);
+        let out =
+            rewrite_derived("SELECT region, gross_amt FROM d.legacy_orders_mart", &c).unwrap();
+        assert!(
+            out.contains("SELECT `region_code` AS `region`, MAX(`order_id`) AS `ord_id`, SUM((CAST(total_amount AS NUMERIC))) AS `gross_amt` FROM d.canonical_orders GROUP BY `region_code`"),
+            "{out}"
+        );
     }
 }

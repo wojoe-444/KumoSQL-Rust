@@ -83,8 +83,11 @@ fn check_stand_ins_tool() -> Tool {
         title: "Check stand-in contract consumer compliance",
         description: "Validates one or more kumosql/stand-in/v1 YAML or JSON documents offline and \
 classifies every downstream model in the loaded project that reads the `stand_in` table as \
-`compliant` (only reads columns in `keys` or `column_map`), `non_compliant` (reads unmapped \
-columns or uses SELECT *), or `unknown` (query could not be parsed).",
+`compliant` (only reads columns in `keys`, `column_map`, a `pivot`, or the contract's \
+preconditions and stand-in scope), `non_compliant` (reads unmapped columns or uses SELECT *), or \
+`unknown` (query could not be parsed). The model that builds the canonical table is listed under \
+`excluded_consumers`, not classified; a `stand_in_function` contract has no table consumers. \
+`column_issues` lists contract columns a model with known output columns does not output.",
         properties: vec![
             (
                 "text",
@@ -456,6 +459,35 @@ fn run_check_stand_ins(p: &Project, args: &Args) -> Result<Answer, ToolError> {
         "findings",
         Listing::page(&findings, args.offset(), PAGE).primary(),
     );
+    if !report.excluded_consumers.is_empty() {
+        let excluded: Vec<J> = report
+            .excluded_consumers
+            .iter()
+            .map(|e| {
+                J::from(json!({
+                    "contract_id": e.contract_id,
+                    "model": e.model,
+                    "reason": e.reason,
+                }))
+            })
+            .collect();
+        answer.list("excluded_consumers", Listing::page(&excluded, 0, PAGE));
+    }
+    if !report.column_issues.is_empty() {
+        let issues: Vec<J> = report
+            .column_issues
+            .iter()
+            .map(|i| {
+                J::from(json!({
+                    "contract_id": i.contract_id,
+                    "side": i.side,
+                    "model": i.model,
+                    "column": i.column,
+                }))
+            })
+            .collect();
+        answer.list("column_issues", Listing::page(&issues, 0, PAGE));
+    }
     if !parse_errors.is_empty() {
         answer.list("errors", Listing::page(&parse_errors, 0, PAGE).cut_first());
     }

@@ -13,22 +13,25 @@ fn equiv_contract() -> StandInContract {
         canonical: "shop.orders".to_owned(),
         mode: StandInMode::Equivalent,
         key_coverage: KeyCoverage::Exact,
-        keys: vec!["order_id".to_owned()],
+        keys: vec!["order_id".into()],
         column_map: vec![
             ColumnMapping {
                 stand_in: "customer_id".to_owned(),
                 canonical: "customer_id".to_owned(),
                 tolerance: None,
+                ..Default::default()
             },
             ColumnMapping {
                 stand_in: "net_revenue".to_owned(),
                 canonical: "revenue".to_owned(),
                 tolerance: Some(0.01),
+                ..Default::default()
             },
         ],
         preconditions: vec!["order_date >= DATE '2025-01-01'".to_owned()],
         owner: Some("platform".to_owned()),
         description: Some("Daily stand-in matches canonical orders".to_owned()),
+        ..Default::default()
     }
 }
 
@@ -109,7 +112,7 @@ fn rejects_invalid_stand_in_contracts_without_leaking_values() {
 
     // duplicate keys
     let mut dup_key = equiv_contract();
-    dup_key.keys.push("ORDER_ID".to_owned());
+    dup_key.keys.push("ORDER_ID".into());
     assert_eq!(dup_key.validate().unwrap_err().field, "keys[1]");
 
     // empty keys / column_map
@@ -127,6 +130,7 @@ fn rejects_invalid_stand_in_contracts_without_leaking_values() {
         stand_in: "customer_id".to_owned(),
         canonical: "other_id".to_owned(),
         tolerance: None,
+        ..Default::default()
     });
     assert_eq!(
         dup_src.validate().unwrap_err().field,
@@ -138,6 +142,7 @@ fn rejects_invalid_stand_in_contracts_without_leaking_values() {
         stand_in: "other_id".to_owned(),
         canonical: "customer_id".to_owned(),
         tolerance: None,
+        ..Default::default()
     });
     assert_eq!(
         dup_dst.validate().unwrap_err().field,
@@ -161,7 +166,7 @@ fn rejects_invalid_stand_in_contracts_without_leaking_values() {
 
     // SQL injection in identifier / precondition
     let mut bad_ident = equiv_contract();
-    bad_ident.keys[0] = "order_id` OR 1=1--".to_owned();
+    bad_ident.keys[0] = "order_id` OR 1=1--".into();
     let err = bad_ident.validate().unwrap_err();
     assert_eq!(err.field, "keys[0]");
     assert!(!err.to_string().contains("order_id"));

@@ -11,7 +11,8 @@
 //! * **Stand-in contracts → consumer compliance** ([`check_stand_in_compliance`]): inspects every
 //!   downstream model reading a `stand_in` table and classifies it as `compliant` (only reads
 //!   columns covered by `keys` or `column_map`), `non_compliant` (reads unmapped columns or uses
-//!   `SELECT *`), or `unknown` (query could not be parsed).
+//!   `SELECT *`), or `unknown` (query could not be parsed). The models that build the canonical
+//!   table are not judged as consumers ([`canonical_owners`]).
 //!
 //! All checks run strictly offline on in-memory inputs.
 
@@ -378,10 +379,105 @@ pub struct StandInComplianceReport {
     pub findings: Vec<StandInConsumerFinding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub invalid_contracts: Vec<String>,
+    /// Models that read the stand-in but build the canonical table itself: they legitimately read
+    /// the stand-in and are not judged as consumers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_consumers: Vec<ExcludedStandInConsumer>,
+    /// Columns a contract names that the project's model does not output.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub column_issues: Vec<StandInColumnIssue>,
+}
+
+/// A model left out of a contract's consumers, with the reason.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExcludedStandInConsumer {
+    pub contract_id: String,
+    pub model: String,
+    pub reason: String,
+}
+
+/// A column a stand-in contract reads that the model it names does not output (only reported
+/// when the model's output columns are fully known).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StandInColumnIssue {
+    pub contract_id: String,
+    /// `stand_in` or `canonical`.
+    pub side: String,
+    pub model: String,
+    pub column: String,
+}
+
+/// The models of `pipeline` that build the canonical table of `contract`: the model whose key is
+/// the canonical table, and every action whose statements write it. They may read the stand-in
+/// while the canonical table is built, so they are not consumers of it.
+pub fn canonical_owners(contract: &StandInContract, pipeline: &Pipeline) -> BTreeSet<String> {
+    let canonical_key = resolve_pipeline_table(&contract.canonical, pipeline);
+    let mut owners: BTreeSet<String> = pipeline
+        .models
+        .keys()
+        .filter(|k| k.eq_ignore_ascii_case(&canonical_key))
+        .cloned()
+        .collect();
+    for (model, tables) in pipeline.table_writes() {
+        if tables.iter().any(|t| {
+            table_names_match(t, &canonical_key) || table_names_match(t, &contract.canonical)
+        }) {
+            owners.insert(model);
+        }
+    }
+    owners
+}
+
+/// Contract columns the stand-in or canonical model does not output, when its outputs are known.
+fn contract_column_issues(
+    contract: &StandInContract,
+    pipeline: &Pipeline,
+) -> Vec<StandInColumnIssue> {
+    let mut issues = Vec::new();
+    let sides = [
+        ("stand_in", &contract.stand_in, contract.stand_in_columns()),
+        (
+            "canonical",
+            &contract.canonical,
+            contract.canonical_columns(),
+        ),
+    ];
+    for (side, table, columns) in sides {
+        let key = resolve_pipeline_table(table, pipeline);
+        let Some(model) = pipeline
+            .models
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(&key))
+        else {
+            continue;
+        };
+        let outputs = pipeline.output_columns(model);
+        if outputs.is_empty() || outputs.iter().any(|c| c == "*") {
+            continue;
+        }
+        let known: BTreeSet<String> = outputs.iter().map(|c| c.to_ascii_lowercase()).collect();
+        for column in columns {
+            if !known.contains(&column) {
+                issues.push(StandInColumnIssue {
+                    contract_id: contract.id.clone(),
+                    side: side.to_string(),
+                    model: model.clone(),
+                    column,
+                });
+            }
+        }
+    }
+    issues
 }
 
 /// Classify every downstream query model in `pipeline` reading a `stand_in` table declared by
 /// `contracts` as compliant, non-compliant, or unknown.
+///
+/// A reader is compliant when it reads only the columns the contract covers
+/// ([`StandInContract::covered_stand_in_columns`]: bare keys and mapped columns, pivot columns
+/// and the columns of `preconditions` and `stand_in_scope`). The models that build the canonical
+/// table ([`canonical_owners`]) are listed in `excluded_consumers`, not judged. A function
+/// stand-in (`stand_in_function`) has no table readers and is only validated.
 pub fn check_stand_in_compliance(
     contracts: &[StandInContract],
     pipeline: &Pipeline,
@@ -395,15 +491,22 @@ pub fn check_stand_in_compliance(
             continue;
         }
         report.contracts_checked += 1;
+        if contract.stand_in_function.is_some() {
+            continue;
+        }
+        report
+            .column_issues
+            .extend(contract_column_issues(contract, pipeline));
 
-        let allowed: BTreeSet<String> = contract
-            .keys
-            .iter()
-            .chain(contract.column_map.iter().map(|m| &m.stand_in))
-            .map(|c| c.replace('`', "").trim().to_ascii_lowercase())
+        let allowed: BTreeSet<String> = contract.covered_stand_in_columns().into_iter().collect();
+        let expression_only: BTreeSet<String> = contract
+            .stand_in_columns()
+            .into_iter()
+            .filter(|c| !allowed.contains(c))
             .collect();
 
         let stand_in_key = resolve_pipeline_table(&contract.stand_in, pipeline);
+        let owners = canonical_owners(contract, pipeline);
 
         for (model_key, model) in &pipeline.models {
             if !model.is_query() {
@@ -436,6 +539,14 @@ pub fn check_stand_in_compliance(
             if !depends_on_stand_in && read_cols.is_empty() && !sql_refs_stand_in {
                 continue;
             }
+            if owners.contains(model_key) {
+                report.excluded_consumers.push(ExcludedStandInConsumer {
+                    contract_id: contract.id.clone(),
+                    model: model_key.clone(),
+                    reason: "builds the canonical table, so it may read the stand-in".to_string(),
+                });
+                continue;
+            }
 
             let columns_read: Vec<String> = read_cols.iter().cloned().collect();
             let unmapped_columns: Vec<String> = read_cols
@@ -450,12 +561,20 @@ pub fn check_stand_in_compliance(
                     Some("reads stand_in with SELECT * (or qualified wildcard)".to_string()),
                 )
             } else if !unmapped_columns.is_empty() {
-                (
-                    ConsumerComplianceStatus::NonCompliant,
-                    Some(
-                        "reads column(s) outside the stand-in contract column_map/keys".to_string(),
-                    ),
-                )
+                let inside: Vec<&str> = unmapped_columns
+                    .iter()
+                    .filter(|c| expression_only.contains(c.as_str()))
+                    .map(String::as_str)
+                    .collect();
+                let reason = if inside.is_empty() {
+                    "reads column(s) outside the stand-in contract column_map/keys".to_string()
+                } else {
+                    format!(
+                        "reads column(s) outside the stand-in contract column_map/keys; {} appear only inside a mapped expression, whose raw value the contract does not state",
+                        inside.join(", ")
+                    )
+                };
+                (ConsumerComplianceStatus::NonCompliant, Some(reason))
             } else if parse_failed {
                 (
                     ConsumerComplianceStatus::Unknown,
@@ -494,6 +613,9 @@ pub fn check_stand_in_compliance(
     report.findings.sort_by(|a, b| {
         (&a.contract_id, &a.consumer_model).cmp(&(&b.contract_id, &b.consumer_model))
     });
+    report
+        .excluded_consumers
+        .sort_by(|a, b| (&a.contract_id, &a.model).cmp(&(&b.contract_id, &b.model)));
     report
 }
 

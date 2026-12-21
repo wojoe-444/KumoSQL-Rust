@@ -12,7 +12,8 @@
 //! * [`fd`]: typed functional dependency contracts (`kumosql/fd-contract/v1`) covering `entity`,
 //!   `rollup`, `pick` (requiring deterministic `tie_breaker`), and `as_of` (requiring temporal
 //!   `as_of` rules), with read-only BigQuery violation SQL and Dataform assertion SQLX emission.
-//! * [`stand_in`]: typed stand-in equivalence/consistency contracts (`kumosql/stand-in/v1`), with
+//! * [`stand_in`]: typed stand-in equivalence/consistency contracts (`kumosql/stand-in/v1`): renamed
+//!   keys, expression column maps, one-sided scopes, grouped sides, pivots and function stand-ins, with
 //!   read-only BigQuery reconciliation SQL and Dataform assertion SQLX emission.
 //! * [`withdrawal`]: [`compare_withdrawal`] proves a bounded list of caller-supplied query pairs
 //!   with and without one contract under the same policy, and reports which verdicts change.
@@ -55,7 +56,8 @@ pub use sql_emit::{
     MAX_OWNER_CHARS, MAX_PREDICATE_BYTES,
 };
 pub use stand_in::{
-    ColumnMapping, KeyCoverage, StandInContract, StandInContractError, StandInMode,
+    Aggregate, ColumnMapping, GroupedSide, KeyColumn, KeyCoverage, KeyMapping, PivotAttribute,
+    PivotSpec, StandInContract, StandInContractError, StandInFunction, StandInMode,
     STAND_IN_JSON_SCHEMA, STAND_IN_SCHEMA,
 };
 pub use withdrawal::{
