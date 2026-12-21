@@ -10,8 +10,12 @@
 //!   `foreign_keys` of a [`kumosql_prover::ProverSchema`]. Facts the schema cannot express are
 //!   carried with their conditions; everything else is reported as excluded, with the reason.
 //! * [`fd`]: typed functional dependency contracts (`kumosql/fd-contract/v1`) covering `entity`,
-//!   `rollup`, `pick` (requiring deterministic `tie_breaker`), and `as_of` (requiring temporal
-//!   `as_of` rules), with read-only BigQuery violation SQL and Dataform assertion SQLX emission.
+//!   `rollup`, `pick` (a deterministic `tie_breaker` or a `pick_predicate`), and `as_of`
+//!   (requiring temporal `as_of` rules), optionally derived from a `source_table`, with
+//!   per-dependent null semantics, column aliases and related owners, and with read-only BigQuery
+//!   violation SQL and Dataform assertion SQLX emission.
+//! * [`contract_files`]: reading FD and stand-in documents in every accepted shape, including the
+//!   header-less functional dependency spec and equivalence-file shapes.
 //! * [`stand_in`]: typed stand-in equivalence/consistency contracts (`kumosql/stand-in/v1`): renamed
 //!   keys, expression column maps, one-sided scopes, grouped sides, pivots and function stand-ins, with
 //!   read-only BigQuery reconciliation SQL and Dataform assertion SQLX emission.
@@ -25,6 +29,7 @@
 pub mod attribution;
 pub mod authorization;
 pub mod bridge;
+pub mod contract_files;
 pub mod fd;
 pub mod join_shortcut;
 pub mod manifest;
@@ -40,9 +45,14 @@ pub use bridge::{
     AppliedFact, ApplyReport, CarriedFact, CarryReason, ContractNotes, ConvertedFact, ExcludedFact,
     ProverBridge, ProverFact, Support, UnresolvedFact,
 };
+pub use contract_files::{
+    document_shape, read_fd_document, read_stand_in_document, DocumentShape, LoadedFdContract,
+    LoadedStandIn,
+};
 pub use fd::{
-    AsOfRule, FdContract, FdContractError, FdKind, NullSemantics, SortDirection, TieBreakerKey,
-    FD_CONTRACT_JSON_SCHEMA, FD_CONTRACT_SCHEMA,
+    AsOfRule, ColumnAlias, DependentNulls, DerivationMethod, DerivationRule, FdContract,
+    FdContractError, FdKind, NullSemantics, RelatedOwner, RelatedOwnerSpec, ScopedAlias,
+    SortDirection, TieBreakerKey, FD_CONTRACT_JSON_SCHEMA, FD_CONTRACT_SCHEMA,
 };
 pub use join_shortcut::{
     prove_equivalent_with_bridge, AppliedShortcut, ShortcutProofResult, SkippedShortcut,

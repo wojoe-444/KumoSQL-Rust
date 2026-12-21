@@ -1,9 +1,11 @@
 //! Offline semantic contract and coverage tools:
 //!
-//! * `check_fd_contracts`: validates `kumosql/fd-contract/v1` YAML/JSON contracts and runs static
+//! * `check_fd_contracts`: validates `kumosql/fd-contract/v1` YAML/JSON contracts (and header-less
+//!   FD specs), resolves their tables, returns check SQL and consumers, and runs static
 //!   tie-determinism checks on `pick` contracts.
-//! * `check_stand_ins`: validates `kumosql/stand-in/v1` YAML/JSON contracts against the loaded
-//!   project's pipeline models and reports compliant vs non-compliant downstream consumers.
+//! * `check_stand_ins`: validates `kumosql/stand-in/v1` YAML/JSON contracts (and header-less
+//!   equivalence files) against the loaded project's pipeline models and reports compliant vs
+//!   non-compliant downstream consumers.
 //! * `semantic_coverage`: reports offline coverage across SQLX models, Malloy models, output
 //!   specs, a semantic catalog, BI dashboards and optional profile measurements.
 //!
@@ -17,9 +19,13 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use kumosql_analysis::contract_tables::{
+    logical_names_from_documents, ContractTableResolver, TableResolution,
+};
 use kumosql_analysis::cube_semantic::{load_output_spec, OutputSpec, SpecMeasure, OUTPUT_SPEC};
 use kumosql_analysis::semantic_contracts::{
-    check_pick_fd_ties, check_stand_in_compliance, ConsumerComplianceStatus,
+    check_pick_fd_ties, check_stand_in_compliance, fd_contract_consumers, resolve_stand_in_tables,
+    ConsumerComplianceStatus,
 };
 use kumosql_analysis::semantic_coverage::{
     compute_semantic_coverage, load_coverage_profile_json, CatalogDashboardRef, OutputSpecRef,
@@ -28,8 +34,10 @@ use kumosql_analysis::semantic_coverage::{
 use kumosql_assets::semantic_catalog::{
     load_catalog_dir, parse_catalog_json, parse_catalog_yaml, SemanticCatalog,
 };
-use kumosql_contracts::fd::{FdContract, FdKind, FD_CONTRACT_SCHEMA};
-use kumosql_contracts::stand_in::{StandInContract, STAND_IN_SCHEMA};
+use kumosql_contracts::contract_files::{
+    document_shape, read_fd_document, read_stand_in_document, DocumentShape,
+};
+use kumosql_contracts::fd::FdKind;
 use kumosql_pipeline::malloy::{read_malloy, MalloyField, MalloySource, MalloySources};
 use kumosql_pipeline::Pipeline;
 use kumosql_prover::schema::ProverSchema;
@@ -63,12 +71,18 @@ pub fn tools() -> Vec<Tool> {
 
 const PATHS_ARG: &str = "Contract files or folders, relative to the project folder (or inside a configured semantic path). A folder's .json, .yaml and .yml files are read; documents that declare another schema are skipped. Default: the configured semantic.contracts.";
 const PROJECT_DIR_ARG: &str = "A Dataform project folder inside the project folder to read models from instead of the loaded project.";
+const LOGICAL_TABLES_ARG: &str = "Files or folders of logical table names (relative to the project folder): semantic source documents with `source` (the name contracts use) and `table`, or a mapping of name to table. Contract tables named this way resolve to that table.";
+const LOGICAL_TABLES_TEXT_ARG: &str = "Inline logical table names: `---`-separated YAML or JSON documents, each {source, table} or a mapping of name to table.";
 
 fn check_fd_contracts_tool() -> Tool {
     Tool {
         name: "check_fd_contracts",
         title: "Validate FD contracts and pick tie-breakers",
-        description: "Validates one or more kumosql/fd-contract/v1 YAML or JSON documents strictly offline. \
+        description: "Validates one or more kumosql/fd-contract/v1 YAML or JSON documents (or \
+header-less functional dependency specs with version, source, determinant and dependent) strictly \
+offline. Resolves each contract's tables in the project (through its Dataform naming settings and \
+optional logical_tables), returns the read-only check SQL against the resolved names, and lists the \
+models that read a dependent (by name or alias). \
 For `pick` contracts, builds the canonical deduplication QUALIFY ROW_NUMBER() query and checks \
 whether the tie_breaker is statically deterministic using project unique keys plus any caller-supplied \
 `facts`. For `entity` contracts, checks whether they lower cleanly to prover functional dependencies. \
@@ -84,6 +98,8 @@ Contracts come from `text`, else the files or folders in `paths`, else the confi
             ),
             ("paths", strings(PATHS_ARG)),
             ("project_dir", string(PROJECT_DIR_ARG)),
+            ("logical_tables", strings(LOGICAL_TABLES_ARG)),
+            ("logical_tables_text", string(LOGICAL_TABLES_TEXT_ARG)),
             (
                 "facts",
                 string("Optional JSON object mapping table names to {unique_keys, not_null, functional_dependencies} for pick tie-determinism checks."),
@@ -100,7 +116,9 @@ fn check_stand_ins_tool() -> Tool {
     Tool {
         name: "check_stand_ins",
         title: "Check stand-in contract consumer compliance",
-        description: "Validates one or more kumosql/stand-in/v1 YAML or JSON documents offline and \
+        description: "Validates one or more kumosql/stand-in/v1 YAML or JSON documents (or header-less \
+equivalence files with version and contracts) offline, resolves each contract's tables in the project \
+(through its Dataform naming settings and optional logical_tables), and \
 classifies every downstream model in the loaded project that reads the `stand_in` table as \
 `compliant` (only reads columns in `keys`, `column_map`, a `pivot`, or the contract's \
 preconditions and stand-in scope), `non_compliant` (reads unmapped columns or uses SELECT *), or \
@@ -119,6 +137,8 @@ Contracts come from `text`, else the files or folders in `paths`, else the confi
             ),
             ("paths", strings(PATHS_ARG)),
             ("project_dir", string(PROJECT_DIR_ARG)),
+            ("logical_tables", strings(LOGICAL_TABLES_ARG)),
+            ("logical_tables_text", string(LOGICAL_TABLES_TEXT_ARG)),
         ],
         required: &[],
         open_world: false,
@@ -273,12 +293,13 @@ impl Origin {
 }
 
 /// The contracts of a call: inline `text`, else the files of `paths`, else the configured
-/// `semantic.contracts`. File documents that declare a schema other than `schema_id` are skipped
-/// (counted); in a folder, documents that declare no schema are skipped too. `None`: no input.
+/// `semantic.contracts`. File documents whose shape ([`document_shape`]) `accept` refuses are
+/// skipped (counted): those that declare another schema or are the other contract family, and,
+/// in a folder, documents of no known shape. `None`: no input.
 fn contract_docs(
     p: &Project,
     args: &Args,
-    schema_id: &str,
+    accept: fn(&DocumentShape) -> bool,
     default_source: &str,
 ) -> Result<Option<(Vec<Doc>, Origin, usize)>, ToolError> {
     let paths = args.strings("paths").unwrap_or_default();
@@ -320,17 +341,11 @@ fn contract_docs(
         let name = files::name(&path);
         let text = files::read_text(&path)?;
         for doc in split_contract_docs(&name, &text, MAX_FILE_CONTRACTS)? {
-            match declared(&name, &doc, "schema") {
-                Some(schema) if schema == schema_id => {}
-                Some(_) => {
-                    skipped += 1;
-                    continue;
-                }
-                None if in_folder => {
-                    skipped += 1;
-                    continue;
-                }
-                None => {}
+            let shape = document_shape(&name, &doc);
+            let keep = accept(&shape) || (shape == DocumentShape::Unknown && !in_folder);
+            if !keep {
+                skipped += 1;
+                continue;
             }
             docs.push(Doc {
                 file: Some(name.clone()),
@@ -345,6 +360,34 @@ fn contract_docs(
         }
     }
     Ok(Some((docs, origin, skipped)))
+}
+
+/// Logical table names of a call: `logical_tables_text` plus the documents of the
+/// `logical_tables` files and folders, read with [`logical_names_from_documents`].
+fn logical_tables(p: &Project, args: &Args) -> Result<Vec<(String, String)>, ToolError> {
+    let mut documents = Vec::new();
+    if let Some(text) = args.str("logical_tables_text") {
+        check_size("logical_tables_text", text)?;
+        documents.extend(split_contract_docs(
+            "logical_tables.yaml",
+            text,
+            MAX_FILE_CONTRACTS,
+        )?);
+    }
+    let paths = args.strings("logical_tables").unwrap_or_default();
+    if !paths.is_empty() {
+        let resolved = files::resolve_all(p, &paths)?;
+        for Listed { path, .. } in files::list_documents(&resolved)? {
+            let name = files::name(&path);
+            let text = files::read_text(&path)?;
+            documents.extend(split_contract_docs(&name, &text, MAX_FILE_CONTRACTS)?);
+        }
+    }
+    Ok(logical_names_from_documents(&documents))
+}
+
+fn resolution_json(r: &TableResolution) -> Value {
+    serde_json::to_value(r).unwrap_or(Value::Null)
 }
 
 /// The pipeline a call reads: the Dataform project of `project_dir`, else the loaded project.
@@ -410,7 +453,7 @@ fn add_origin(answer: &mut Answer, origin: Origin, skipped: usize) {
 
 fn run_check_fd_contracts(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     let Some((docs, origin, skipped)) =
-        contract_docs(p, args, FD_CONTRACT_SCHEMA, "contracts.yaml")?
+        contract_docs(p, args, DocumentShape::is_fd, "contracts.yaml")?
     else {
         let mut answer = Answer::new(
             "No FD contracts were supplied; pass text= with kumosql/fd-contract/v1 documents, or paths= with contract files or folders.",
@@ -426,6 +469,8 @@ fn run_check_fd_contracts(p: &Project, args: &Args) -> Result<Answer, ToolError>
         return Ok(answer);
     };
     let pipeline = pipeline_for(p, args)?;
+    let logical = logical_tables(p, args)?;
+    let resolver = ContractTableResolver::new(&pipeline).with_logical_names(logical);
     let (schema, extra_facts) = build_tie_facts_from_project(&pipeline, args.str("facts"))?;
     if docs.is_empty() {
         let mut answer = Answer::new("No FD contracts found in the supplied input.");
@@ -439,12 +484,20 @@ fn run_check_fd_contracts(p: &Project, args: &Args) -> Result<Answer, ToolError>
     let mut invalid = 0usize;
     let mut pick_deterministic = 0usize;
     let mut pick_non_deterministic = 0usize;
+    let mut pick_predicate = 0usize;
     let mut entity_ready = 0usize;
+    let mut resolved_count = 0usize;
+    let mut unresolved_count = 0usize;
+    let mut with_consumers = 0usize;
+    let mut consumer_count = 0usize;
     let mut results: Vec<J> = Vec::new();
+    let mut sql_items: Vec<J> = Vec::new();
+    let mut consumer_items: Vec<J> = Vec::new();
 
     for (idx, doc) in docs.iter().enumerate() {
-        let mut result = match FdContract::from_str_auto(&doc.source, &doc.text) {
-            Ok(contract) => {
+        let mut result = match read_fd_document(&doc.source, &doc.text) {
+            Ok(loaded) => {
+                let contract = loaded.contract;
                 valid += 1;
                 let mut tie_status: Option<&'static str> = None;
                 let mut tie_findings: Vec<Value> = Vec::new();
@@ -454,6 +507,14 @@ fn run_check_fd_contracts(p: &Project, args: &Args) -> Result<Answer, ToolError>
                 match contract.kind {
                     FdKind::Pick => {
                         match check_pick_fd_ties(&contract, schema.as_ref(), Some(&extra_facts)) {
+                            Ok(res) if res.unsupported.is_some() => {
+                                pick_predicate += 1;
+                                tie_status = Some("predicate");
+                                tie_findings.push(json!({
+                                    "kind": "predicate_pick",
+                                    "detail": res.unsupported,
+                                }));
+                            }
                             Ok(res) => {
                                 if res.deterministic {
                                     pick_deterministic += 1;
@@ -495,23 +556,102 @@ fn run_check_fd_contracts(p: &Project, args: &Args) -> Result<Answer, ToolError>
                     FdKind::Rollup | FdKind::AsOf => {}
                 }
 
-                json!({
+                let report = fd_contract_consumers(&contract, &pipeline, &resolver);
+                let resolved = report.owner.key.is_some()
+                    && report.source.as_ref().is_none_or(|s| s.key.is_some());
+                if resolved {
+                    resolved_count += 1;
+                } else {
+                    unresolved_count += 1;
+                }
+                if !report.consumers.is_empty() {
+                    with_consumers += 1;
+                    consumer_count += report.consumers.len();
+                }
+                let checked = report.resolved_contract(&contract);
+                let check_sql = checked.violation_sql().ok();
+                let related_checks: Vec<Value> = checked
+                    .related_owner_checks()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(table, sql)| json!({"table": table, "sql": sql}))
+                    .collect();
+                let mut resolution = serde_json::Map::new();
+                resolution.insert("owner".into(), resolution_json(&report.owner));
+                if let Some(source) = &report.source {
+                    resolution.insert("source".into(), resolution_json(source));
+                }
+                if !report.related_owners.is_empty() {
+                    resolution.insert(
+                        "related_owners".into(),
+                        report.related_owners.iter().map(resolution_json).collect(),
+                    );
+                }
+                if !report.alias_tables.is_empty() {
+                    resolution.insert(
+                        "alias_tables".into(),
+                        report.alias_tables.iter().map(resolution_json).collect(),
+                    );
+                }
+                for c in &report.consumers {
+                    let mut v = json!({
+                        "contract_id": c.contract_id,
+                        "model": c.model,
+                        "role": c.role,
+                        "table": c.table,
+                        "columns": c.columns,
+                    });
+                    if let Some(obj) = v.as_object_mut() {
+                        if let Some(file) = &c.file {
+                            obj.insert("file".into(), json!(file));
+                        }
+                        if !c.via_alias.is_empty() {
+                            obj.insert("via_alias".into(), json!(c.via_alias));
+                        }
+                    }
+                    consumer_items.push(J::from(v));
+                }
+                let consumer_models: Vec<&str> =
+                    report.consumers.iter().map(|c| c.model.as_str()).collect();
+                if let Some(sql) = &check_sql {
+                    let mut v = json!({"index": idx, "id": contract.id, "sql": sql});
+                    if let (false, Some(obj)) = (related_checks.is_empty(), v.as_object_mut()) {
+                        obj.insert("related_owner_checks".into(), json!(related_checks));
+                    }
+                    sql_items.push(J::from(v));
+                }
+                let mut v = json!({
                     "index": idx,
                     "id": contract.id,
                     "table": contract.table,
                     "kind": contract.kind.as_str(),
                     "valid": true,
+                    "shape": loaded.shape.as_str(),
+                    "resolved": resolved,
+                    "resolution": Value::Object(resolution),
+                    "check_sql_emitted": check_sql.is_some(),
+                    "consumers": consumer_models,
                     "tie_status": tie_status,
                     "tie_findings": tie_findings,
                     "prover_fd_ready": prover_ready,
                     "fact_ready": fact_ready,
-                })
+                });
+                if let Some(obj) = v.as_object_mut() {
+                    if !report.builders.is_empty() {
+                        obj.insert("builders".into(), json!(report.builders));
+                    }
+                    if !loaded.notes.is_empty() {
+                        obj.insert("notes".into(), json!(loaded.notes));
+                    }
+                }
+                v
             }
             Err(err) => {
                 invalid += 1;
                 json!({
                     "index": idx,
                     "valid": false,
+                    "shape": document_shape(&doc.source, &doc.text).as_str(),
                     "field": err.field,
                     "error": err.message,
                 })
@@ -525,7 +665,7 @@ fn run_check_fd_contracts(p: &Project, args: &Args) -> Result<Answer, ToolError>
 
     let total = docs.len();
     let mut answer = Answer::new(format!(
-        "Checked {total} FD contract{}: {valid} valid, {invalid} invalid ({pick_deterministic} deterministic pick, {pick_non_deterministic} non-deterministic pick, {entity_ready} entity ready for prover).",
+        "Checked {total} FD contract{}: {valid} valid, {invalid} invalid ({pick_deterministic} deterministic pick, {pick_non_deterministic} non-deterministic pick, {entity_ready} entity ready for prover); {resolved_count} resolved in the project, {with_consumers} with consumers.",
         plural(total)
     ));
     answer.count("contracts_checked", total);
@@ -533,7 +673,14 @@ fn run_check_fd_contracts(p: &Project, args: &Args) -> Result<Answer, ToolError>
     answer.count("invalid", invalid);
     answer.count("pick_deterministic", pick_deterministic);
     answer.count("pick_non_deterministic", pick_non_deterministic);
+    if pick_predicate > 0 {
+        answer.count("pick_predicate", pick_predicate);
+    }
     answer.count("entity_ready", entity_ready);
+    answer.count("resolved", resolved_count);
+    answer.count("unresolved", unresolved_count);
+    answer.count("with_consumers", with_consumers);
+    answer.count("consumers", consumer_count);
     if origin != Origin::Inline {
         add_origin(&mut answer, origin, skipped);
     }
@@ -541,12 +688,25 @@ fn run_check_fd_contracts(p: &Project, args: &Args) -> Result<Answer, ToolError>
         "results",
         Listing::page(&results, args.offset(), PAGE).primary(),
     );
+    if !consumer_items.is_empty() {
+        answer.list(
+            "consumers",
+            Listing::page(&consumer_items, 0, PAGE).cut_first(),
+        );
+    }
+    if !sql_items.is_empty() {
+        answer.list("check_sql", Listing::page(&sql_items, 0, PAGE).cut_first());
+    }
     if pick_non_deterministic > 0 {
         answer.next(
             "Add a unique key column to each non-deterministic pick tie_breaker or supply table unique_keys via facts=.",
         );
     } else if invalid > 0 {
         answer.next("Fix the reported validation field errors and re-run check_fd_contracts.");
+    } else if unresolved_count > 0 {
+        answer.next(
+            "Fix the unresolved or ambiguous table names (see resolution), or pass logical_tables= for logical source names.",
+        );
     } else {
         answer.next("Use valid entity FD contracts as prover facts for simplify-fd and prove.");
     }
@@ -554,7 +714,8 @@ fn run_check_fd_contracts(p: &Project, args: &Args) -> Result<Answer, ToolError>
 }
 
 fn run_check_stand_ins(p: &Project, args: &Args) -> Result<Answer, ToolError> {
-    let Some((docs, origin, skipped)) = contract_docs(p, args, STAND_IN_SCHEMA, "stand_ins.yaml")?
+    let Some((docs, origin, skipped)) =
+        contract_docs(p, args, DocumentShape::is_stand_in, "stand_ins.yaml")?
     else {
         let mut answer = Answer::new(
             "No stand-in contracts were supplied; pass text= with kumosql/stand-in/v1 documents, or paths= with contract files or folders.",
@@ -570,6 +731,8 @@ fn run_check_stand_ins(p: &Project, args: &Args) -> Result<Answer, ToolError> {
         return Ok(answer);
     };
     let pipeline = pipeline_for(p, args)?;
+    let logical = logical_tables(p, args)?;
+    let resolver = ContractTableResolver::new(&pipeline).with_logical_names(logical);
     if docs.is_empty() {
         let mut answer = Answer::new("No stand-in contracts found in the supplied input.");
         answer.count("contracts_checked", 0);
@@ -580,9 +743,21 @@ fn run_check_stand_ins(p: &Project, args: &Args) -> Result<Answer, ToolError> {
 
     let mut contracts = Vec::new();
     let mut parse_errors: Vec<J> = Vec::new();
+    let mut notes: Vec<J> = Vec::new();
     for (idx, doc) in docs.iter().enumerate() {
-        match StandInContract::from_str_auto(&doc.source, &doc.text) {
-            Ok(c) => contracts.push(c),
+        match read_stand_in_document(&doc.source, &doc.text) {
+            Ok(loaded) => {
+                for l in loaded {
+                    for note in &l.notes {
+                        notes.push(J::from(json!({
+                            "contract_id": l.contract.id,
+                            "shape": l.shape.as_str(),
+                            "note": note,
+                        })));
+                    }
+                    contracts.push(l.contract);
+                }
+            }
             Err(err) => {
                 let mut error = json!({
                     "index": idx,
@@ -597,6 +772,22 @@ fn run_check_stand_ins(p: &Project, args: &Args) -> Result<Answer, ToolError> {
         }
     }
 
+    let resolutions = resolve_stand_in_tables(&mut contracts, &resolver);
+    let unresolved_tables = resolutions
+        .iter()
+        .filter(|(_, _, r)| r.key.is_none())
+        .count();
+    let resolution_items: Vec<J> = resolutions
+        .iter()
+        .map(|(id, side, r)| {
+            let mut v = resolution_json(r);
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert("contract_id".into(), json!(id));
+                obj.insert("side".into(), json!(side));
+            }
+            J::from(v)
+        })
+        .collect();
     let report = check_stand_in_compliance(&contracts, &pipeline);
     let findings: Vec<J> = report
         .findings
@@ -639,6 +830,7 @@ fn run_check_stand_ins(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     answer.count("compliant_consumers", report.compliant_consumers);
     answer.count("non_compliant_consumers", report.non_compliant_consumers);
     answer.count("unknown_consumers", report.unknown_consumers);
+    answer.count("unresolved_tables", unresolved_tables);
     if origin != Origin::Inline {
         add_origin(&mut answer, origin, skipped);
     }
@@ -674,6 +866,15 @@ fn run_check_stand_ins(p: &Project, args: &Args) -> Result<Answer, ToolError> {
             })
             .collect();
         answer.list("column_issues", Listing::page(&issues, 0, PAGE));
+    }
+    if !resolution_items.is_empty() {
+        answer.list(
+            "resolutions",
+            Listing::page(&resolution_items, 0, PAGE).cut_first(),
+        );
+    }
+    if !notes.is_empty() {
+        answer.list("notes", Listing::page(&notes, 0, PAGE).cut_first());
     }
     if !parse_errors.is_empty() {
         answer.list("errors", Listing::page(&parse_errors, 0, PAGE).cut_first());

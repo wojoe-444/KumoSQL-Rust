@@ -448,9 +448,10 @@ pub(crate) fn apply_plan_with_schema(
 
 // ------------------------------------------------------------------------------- stand-ins
 
-/// Read `kumosql/stand-in/v1` contracts (JSON or YAML, one per file) from files and folders (the
-/// `.json`, `.yaml` and `.yml` files directly inside; a file in a folder that declares another
-/// `schema`, or none, is skipped). An invalid contract is refused with the field that failed,
+/// Read `kumosql/stand-in/v1` contracts (JSON or YAML, one per file) and header-less equivalence
+/// files (`version: 1` and a `contracts` list) from files and folders (the `.json`, `.yaml` and
+/// `.yml` files directly inside; a file in a folder that declares another `schema`, or none, or
+/// holds a header-less FD spec, is skipped). An invalid contract is refused with the field that failed,
 /// never a value from it. Two different contracts with one id are refused. Reads local files
 /// only.
 pub fn load_stand_in_contracts(paths: &[PathBuf]) -> Result<Vec<StandInContract>, CliError> {

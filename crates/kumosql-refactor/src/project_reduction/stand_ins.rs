@@ -110,27 +110,30 @@ pub(super) struct StandInOutcome {
     pub notes: Vec<String>,
 }
 
-/// The key of the table `name` names in `pipeline`: an exact key, or the one model or source
-/// whose key ends with it.
+/// The key of the table `name` names in `pipeline`: the project's own resolution, else the
+/// project's Dataform naming settings (see [`kumosql_analysis::contract_tables`]; a qualified
+/// name never resolves to a table in another dataset).
 fn resolve(pipeline: &Pipeline, name: &str) -> Option<String> {
-    let cleaned = name.replace('`', "").trim().to_string();
-    if let Some(key) = pipeline.resolve(&cleaned) {
-        return Some(key);
+    kumosql_analysis::contract_tables::ContractTableResolver::new(pipeline)
+        .strict()
+        .resolve(name)
+        .key
+}
+
+/// Why a contract's tables are not found, naming the side and what matched.
+fn not_found_detail(pipeline: &Pipeline, contract: &StandInContract) -> String {
+    let resolver = kumosql_analysis::contract_tables::ContractTableResolver::new(pipeline).strict();
+    let mut parts = Vec::new();
+    for (side, name) in [
+        ("stand_in", &contract.stand_in),
+        ("canonical", &contract.canonical),
+    ] {
+        let r = resolver.resolve(name);
+        if r.key.is_none() {
+            parts.push(format!("{side} {}", r.describe()));
+        }
     }
-    let lower = cleaned.to_lowercase();
-    let suffix = format!(".{lower}");
-    let mut hits = pipeline
-        .models
-        .keys()
-        .chain(pipeline.sources.keys())
-        .filter(|k| {
-            let k = k.to_lowercase();
-            k == lower || k.ends_with(&suffix)
-        });
-    match (hits.next(), hits.next()) {
-        (Some(found), None) => Some(found.clone()),
-        _ => None,
-    }
+    parts.join("; ")
 }
 
 fn quote(ident: &str) -> String {
@@ -356,10 +359,18 @@ pub(super) fn replace_stand_ins(
                 entry["reasons"] = json!(codes);
             }
             if not_found {
-                out.notes.push(format!(
-                    "stand-in contract {}: the stand-in or the canonical table is not in the project",
-                    short_id(&contract.id)
-                ));
+                let detail = not_found_detail(&project.pipeline, contract);
+                out.notes.push(if detail.is_empty() {
+                    format!(
+                        "stand-in contract {}: the stand-in or the canonical table is not in the project",
+                        short_id(&contract.id)
+                    )
+                } else {
+                    format!(
+                        "stand-in contract {}: the stand-in or the canonical table is not in the project ({detail})",
+                        short_id(&contract.id)
+                    )
+                });
             }
             out.contracts.push(entry);
             continue;

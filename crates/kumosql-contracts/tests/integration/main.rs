@@ -4,6 +4,7 @@ mod column_agreement;
 mod example;
 mod exploratory;
 mod fd;
+mod fd_shapes;
 mod manifest;
 mod provenance;
 mod scoped_unique;

@@ -5,6 +5,7 @@ mod assertion_audit;
 mod assertion_facts;
 mod audit_columns;
 mod column_agreement;
+mod contract_tables;
 mod crosswalk;
 mod cube_delta;
 mod cube_plan;

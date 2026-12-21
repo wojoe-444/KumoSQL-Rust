@@ -121,7 +121,10 @@ fn check_fd_contracts_reads_a_folder_and_skips_other_documents() {
     assert_eq!(answer["counts"]["skipped_documents"], 1);
     assert_eq!(answer["contracts_from"], "paths");
     let shown = text(&answer);
-    assert!(shown.contains("entity.yaml") && shown.contains("pick.yml"));
+    assert!(
+        shown.contains("entity.yaml") && shown.contains("pick.yml"),
+        "{shown}"
+    );
     // Only the last path part is shown, never the folder the project sits in.
     assert!(!shown.contains(&f.root().display().to_string().replace('\\', "\\\\")));
 
@@ -380,4 +383,119 @@ fn cube_plan_explains_missing_inputs_and_planner() {
     }));
     let shown = refused(&failing, "cube_plan", json!({}));
     assert!(shown.contains("names no source"), "{shown}");
+}
+
+const FD_SPEC: &str = "version: 1
+id: order_status
+kind: entity
+source: fact_orders
+determinant: [order_id]
+dependent: [status]
+description: One status per order.
+";
+
+const EQUIVALENCES: &str = "version: 1
+contracts:
+  - id: enriched_to_staged
+    stand_in: orders_enriched
+    canonical: core.stg_orders
+    mode: consistent
+    key_coverage: stand_in_in_canonical
+    keys: [order_id]
+    column_map:
+      order_id: order_id
+      amount: amount
+    grouped: true
+    rationale: The enriched table keeps one row per staged order.
+";
+
+#[test]
+fn header_less_contract_files_are_read_and_resolved() {
+    let f = fixture();
+    let root = f.root();
+    write(root, "semantic/real/order_status.yaml", FD_SPEC);
+    write(root, "semantic/real/equivalences.yaml", EQUIVALENCES);
+    write(
+        root,
+        "semantic/sources/fact_orders.yaml",
+        "source: fact_orders\ntable: core.stg_orders\n",
+    );
+    let p = project(&f, true);
+
+    // Without logical names the spec parses but its source names no table.
+    let bare = ask(
+        &p,
+        "check_fd_contracts",
+        json!({"paths": ["semantic/real"]}),
+    );
+    assert_eq!(bare["counts"]["contracts_checked"], 1, "{bare}");
+    assert_eq!(bare["counts"]["valid"], 1, "{bare}");
+    assert_eq!(bare["counts"]["skipped_documents"], 1, "{bare}");
+    assert_eq!(bare["counts"]["unresolved"], 1, "{bare}");
+    let shown = text(&bare);
+    assert!(
+        shown.contains("fd_spec") && shown.contains("unresolved"),
+        "{shown}"
+    );
+    assert!(shown.contains("logical_tables"), "{shown}");
+
+    for logical in [
+        json!({"paths": ["semantic/real"], "logical_tables": ["semantic/sources"], "max_bytes": 20000}),
+        json!({"paths": ["semantic/real"], "logical_tables_text": "source: fact_orders\ntable: core.stg_orders\n", "max_bytes": 20000}),
+    ] {
+        let answer = ask(&p, "check_fd_contracts", logical.clone());
+        assert_eq!(answer["counts"]["resolved"], 1, "{logical}: {answer}");
+        assert_eq!(answer["counts"]["unresolved"], 0, "{answer}");
+        assert!(
+            answer["counts"]["consumers"].as_u64().unwrap() >= 1,
+            "{answer}"
+        );
+        let shown = text(&answer);
+        assert!(shown.contains("acme.core.stg_orders"), "{shown}");
+        assert!(shown.contains("logical_table"), "{shown}");
+        assert!(shown.contains("acme.core.orders_enriched"), "{shown}");
+        assert_eq!(answer["results"][0]["shape"], "fd_spec");
+        assert_eq!(answer["results"][0]["check_sql_emitted"], true);
+        // The check SQL reads the resolved table, not the logical name.
+        let sql = answer["check_sql"][0]["sql"].as_str().unwrap();
+        assert!(sql.contains("acme.core.stg_orders"), "{sql}");
+        assert!(!sql.contains("fact_orders"), "{sql}");
+        // The model that builds the owner is not a consumer.
+        assert_eq!(answer["results"][0]["builders"][0], "acme.core.stg_orders");
+    }
+
+    // The stand-in tool reads the equivalence file and skips the FD spec.
+    let stand_ins = ask(&p, "check_stand_ins", json!({"paths": ["semantic/real"]}));
+    assert_eq!(stand_ins["counts"]["contracts_checked"], 1, "{stand_ins}");
+    assert_eq!(stand_ins["counts"]["invalid_contracts"], 0, "{stand_ins}");
+    assert_eq!(stand_ins["counts"]["skipped_documents"], 1, "{stand_ins}");
+    assert_eq!(stand_ins["counts"]["unresolved_tables"], 0, "{stand_ins}");
+    let shown = text(&stand_ins);
+    assert!(
+        shown.contains("resolutions") && shown.contains("acme.core.orders_enriched"),
+        "{shown}"
+    );
+    assert!(shown.contains("grouped"), "{shown}");
+}
+
+#[test]
+fn contract_table_names_that_do_not_resolve_are_reported() {
+    let f = fixture();
+    let p = project(&f, true);
+    let answer = ask(
+        &p,
+        "check_stand_ins",
+        json!({"text": EQUIVALENCES.replace("orders_enriched", "nowhere.missing_table")}),
+    );
+    assert_eq!(answer["counts"]["contracts_checked"], 1, "{answer}");
+    assert_eq!(answer["counts"]["unresolved_tables"], 1, "{answer}");
+    assert!(text(&answer).contains("unresolved"), "{answer}");
+
+    // A v1 document with an unknown member is still refused.
+    let strict = ask(
+        &p,
+        "check_fd_contracts",
+        json!({"text": format!("{ENTITY}where: region_id IS NOT NULL\n")}),
+    );
+    assert_eq!(strict["counts"]["invalid"], 1, "{strict}");
 }

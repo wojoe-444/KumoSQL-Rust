@@ -69,15 +69,33 @@ argument, or from the configured default in `Inputs::semantic` (`kumosql::mcp::S
 
 | Tool | Inline | Path arguments | Configured default |
 | --- | --- | --- | --- |
-| `check_fd_contracts` | `text` | `paths` (contract files or folders), `project_dir` | `semantic.contracts` |
-| `check_stand_ins` | `text` | `paths`, `project_dir` | `semantic.contracts` |
+| `check_fd_contracts` | `text`, `logical_tables_text` | `paths` (contract files or folders), `project_dir`, `logical_tables` | `semantic.contracts` |
+| `check_stand_ins` | `text`, `logical_tables_text` | `paths`, `project_dir`, `logical_tables` | `semantic.contracts` |
 | `semantic_coverage` | `malloy_text`, `catalog_text`, `bi_dashboards_text`, `profile_text` | `models`, `output_specs`, `catalog`, `bi_dashboards`, `project_dir` | `semantic.models`, `semantic.output_specs`, `semantic.catalog` |
 | `cube_plan` | | `outputs`, `model`, `request`, `contracts`, `schema` | `semantic.output_specs`, `semantic.models` |
 
 Passing `text` and `paths` together is an error. A folder's `.json`, `.yaml` and `.yml` files are
 read, sorted by name and not recursively. Contract documents that declare another `schema` are
 skipped (`skipped_documents` counts them), so one folder can hold FD and stand-in contracts; in a
-folder a document that declares no schema is skipped too. Output-spec folders keep only files
+folder a document that declares no schema is skipped too, except the [header-less contract
+files](contracts.md#header-less-contract-files): `check_fd_contracts` reads header-less FD specs and
+`check_stand_ins` reads equivalence files, each skipping the other's.
+
+**Table names.** Both contract tools resolve each contract table in the project: the exact key
+first, then the target a model had before the project's Dataform naming settings
+(`datasetSuffix`, `namePrefix`, so `core.orders` finds `core_dev.orders`), then the one model or
+declared source with that table name (reported as `method: unqualified`). An ambiguous name lists
+its `candidates`; a name that matches nothing is `unresolved`. `logical_tables` (files or folders)
+and `logical_tables_text` map logical names, such as a semantic layer's source names, to tables:
+each document is `{source, table}` or a mapping of name to table. `check_fd_contracts` reports per
+contract its `shape`, `resolution` (owner, source table, related owners, alias tables),
+`check_sql_emitted`, `consumers` (query models that read a dependent of a resolved table, by name or
+alias; models that build the table are listed under `builders`) and conversion `notes`; the
+secondary lists `consumers` and `check_sql` (read-only check SQL against the resolved keys, with
+any `related_owner_checks`) are cut first when the answer is over its byte budget. A `pick`
+contract chosen by `pick_predicate` has `tie_status: predicate`: its check SQL decides it.
+`check_stand_ins` lists `resolutions` per contract side, `unresolved_tables`, and conversion
+`notes`. Output-spec folders keep only files
 that declare `spec: kumosql/output-spec/v1`. `project_dir` reads another Dataform project folder
 instead of the loaded one. `semantic_coverage` counts the outputs of the output specs (their
 measures, qualified by source, cover Malloy measures) and takes BI dashboards as a JSON or YAML list
