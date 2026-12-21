@@ -193,6 +193,8 @@ fn a_stand_in_and_a_joined_rollup_stay_in_the_cluster() {
         "with_totals",
         sql("SELECT s.shipment_id, t.total_kg, {late} AS delivery_state {joins} LEFT JOIN (SELECT order_id, SUM(weight_kg) AS total_kg FROM p.raw.shipments GROUP BY order_id) AS t ON t.order_id = o.order_id"),
     ));
+    let constant = "SELECT DISTINCT 1 AS any_late {joins} WHERE {late} = 'late'";
+    models.push(("rpt", "constant", sql(constant)));
     let pairs = [("p.old.shipments".to_string(), "p.raw.shipments".to_string())];
     let report = find_shared_cores(
         &pipeline(models),
@@ -209,5 +211,6 @@ fn a_stand_in_and_a_joined_rollup_stay_in_the_cluster() {
     assert!(legacy.rewrite_sql.is_some());
     assert!(legacy.notes.iter().any(|n| n.contains("p.old.shipments")));
     let totals = consumer("p.rpt.with_totals").rewrite_sql.unwrap();
+    assert_eq!(consumer("p.rpt.constant").rewrite_sql, None);
     assert!(totals.contains("LEFT JOIN (") && totals.contains("p.mart.shipment_core"));
 }

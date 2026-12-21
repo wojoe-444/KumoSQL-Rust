@@ -1164,6 +1164,11 @@ impl<'a> Tracer<'a> {
                 rel.group = Some(rel.columns.iter().map(|(_, e)| e.clone()).collect());
             }
         }
+        // a rewrite leaves constant keys out, so one with no other key would lose its grouping
+        let keys = rel.group.as_deref().unwrap_or_default();
+        if !keys.is_empty() && keys.iter().all(|k| nodes_of(k).is_empty()) {
+            rel.blockers.insert("groups by constants only".into());
+        }
         rel
     }
 
