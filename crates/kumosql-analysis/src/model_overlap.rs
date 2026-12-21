@@ -136,12 +136,12 @@ pub struct ModelOverlapReport {
 // --------------------------------------------------------------------------- equivalence map
 
 /// Deterministic union-find over table keys using lexicographically smallest representative.
-struct EquivalenceMap {
+pub(crate) struct EquivalenceMap {
     parent: BTreeMap<String, String>,
 }
 
 impl EquivalenceMap {
-    fn new(pairs: &[(String, String)], pipeline: &Pipeline) -> Self {
+    pub(crate) fn new(pairs: &[(String, String)], pipeline: &Pipeline) -> Self {
         let mut eq = EquivalenceMap {
             parent: BTreeMap::new(),
         };
@@ -188,13 +188,13 @@ impl EquivalenceMap {
     }
 }
 
-fn resolve_key(pipeline: &Pipeline, name: &str) -> String {
+pub(crate) fn resolve_key(pipeline: &Pipeline, name: &str) -> String {
     pipeline
         .resolve(name)
         .unwrap_or_else(|| name.to_lowercase())
 }
 
-fn canonicalize_source(
+pub(crate) fn canonicalize_source(
     key: &str,
     wrappers: &BTreeMap<String, WrapperInfo>,
     eq: &EquivalenceMap,
@@ -658,7 +658,7 @@ fn overlap_id(a: &str, b: &str) -> String {
     format!("mo-{}", &hex::encode(digest)[..16])
 }
 
-fn deadline_passed(deadline: Option<Instant>) -> bool {
+pub(crate) fn deadline_passed(deadline: Option<Instant>) -> bool {
     deadline.is_some_and(|d| Instant::now() >= d)
 }
 
