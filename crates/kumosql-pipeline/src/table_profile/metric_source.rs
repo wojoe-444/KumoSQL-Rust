@@ -206,18 +206,13 @@ impl<'a> MetricResolver<'a> {
     /// The declared type of a source column meaning (`col:<table>.<column>`), when the schema has
     /// it.
     pub fn column_type(&self, meaning: &str) -> Option<String> {
-        for (table, columns) in &self.prof.p.source_schema {
-            let prefix = format!("col:{table}.");
-            if let Some(rest) = meaning.strip_prefix(&prefix) {
-                if let Some((_, kind)) = columns
-                    .iter()
-                    .find(|(name, _)| name.eq_ignore_ascii_case(rest))
-                {
-                    return Some(kind.to_ascii_uppercase());
-                }
-            }
-        }
-        None
+        let (table, column) = meaning.strip_prefix("col:")?.rsplit_once('.')?;
+        self.prof
+            .p
+            .schema_columns(table)?
+            .iter()
+            .find(|(name, kind)| name.eq_ignore_ascii_case(column) && !kind.is_empty())
+            .map(|(_, kind)| kind.to_ascii_uppercase())
     }
 
     // ------------------------------------------------------------ locating
@@ -229,6 +224,11 @@ impl<'a> MetricResolver<'a> {
         let Some(m) = pipeline.models.get(model) else {
             return opaque("unknown_model");
         };
+        if pipeline.analysis().ends_at(model, &name) {
+            return Resolved::Source {
+                meaning: format!("col:{model}.{name}"),
+            };
+        }
         if !m.is_query() {
             return opaque("not_a_query");
         }

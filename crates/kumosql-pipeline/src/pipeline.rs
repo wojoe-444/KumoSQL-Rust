@@ -118,6 +118,8 @@ pub struct Pipeline {
     pub(crate) resolver: OnceLock<Arc<TargetResolver>>,
     #[serde(skip)]
     pub(crate) cycle_report: OnceLock<Arc<crate::cycles::CycleReport>>,
+    #[serde(skip)]
+    pub(crate) schema_names: OnceLock<Arc<crate::schema_names::SchemaNames>>,
 }
 
 impl Clone for Pipeline {
@@ -152,6 +154,7 @@ impl Clone for Pipeline {
             analysis: self.analysis.clone(),
             resolver: self.resolver.clone(),
             cycle_report: self.cycle_report.clone(),
+            schema_names: self.schema_names.clone(),
         }
     }
 }
@@ -791,6 +794,7 @@ impl Pipeline {
         self.analysis = OnceLock::new();
         self.resolver = OnceLock::new();
         self.cycle_report = OnceLock::new();
+        self.schema_names = OnceLock::new();
     }
 
     pub(crate) fn analysis(&self) -> &Analysis {

@@ -453,6 +453,8 @@ A table object in a schema file may name its kind with `"column_source"`; a snap
 
 Inference (`kumosql_pipeline::schema_infer::infer_source_schemas`) collects the columns of each source table from every model that reads it. `confidence` is `high` when every reading names its columns and each resolved, `low` when a `*` reads the table or a column did not resolve. The same call builds the existence check (`existence_check_sql`), a single read-only `SELECT` over the dataset's `INFORMATION_SCHEMA.COLUMNS` that lists the expected columns the table lacks. Identifiers are quoted and literals escaped; the text passes `validate_readonly_query`. Nothing is sent anywhere: the caller decides whether and where to run it.
 
+A complete list may also name a model. When the model's own query leaves its columns unknown (a `*` over a table nobody lists, templated or unreadable SQL), column lineage ends at the model, as at a base table: table profiles and metric definitions read its columns as `col:project.dataset.model.column`. A column the query computes keeps its own formula, and a column the list does not name stays unknown. A list and a reference that differ only by the project (`raw.orders` and `proj.raw.orders`) name the same table when the project is the default one or none is set.
+
 ### Column maps
 
 Catalog and profiling tools often write a table's columns as a map keyed by column name rather than as a list. `--schema` (and `kumosql_api::load_schema`, `load_schema_input`, the Python `schema` and `schema_text` arguments, and `mcp call`) reads that shape too, in JSON or YAML:

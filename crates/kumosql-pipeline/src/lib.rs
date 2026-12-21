@@ -98,6 +98,7 @@ pub mod ratios;
 pub mod schema_change;
 pub mod schema_file;
 pub mod schema_infer;
+mod schema_names;
 mod script_models;
 pub mod session;
 pub mod sqlutil;

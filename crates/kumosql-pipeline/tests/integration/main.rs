@@ -28,6 +28,7 @@ mod lineage_goldens;
 mod lineage_scale;
 mod lineage_status;
 mod lineage_table;
+mod listed_model_columns;
 mod malloy_check;
 mod malloy_model;
 mod policy_tags;

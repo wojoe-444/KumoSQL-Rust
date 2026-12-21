@@ -972,7 +972,11 @@ impl<'a> Profiler<'a> {
                     }
                 }
                 let written = parts.join(".");
-                let key = self.p.resolve(&written).unwrap_or(written);
+                let key = self
+                    .p
+                    .resolve(&written)
+                    .or_else(|| self.p.schema_table(&written).map(|t| t.name))
+                    .unwrap_or(written);
                 let kind = if self.p.models.contains_key(&key) {
                     SrcKind::Model
                 } else {
@@ -1151,7 +1155,14 @@ impl<'a> Profiler<'a> {
                     None => vec!["*".into()],
                 },
             },
-            Body::Select(s) => self.ctx(s, &env).names.clone(),
+            Body::Select(s) => {
+                let ctx = self.ctx(s, &env);
+                if !ctx.names.iter().any(|n| n == "*") {
+                    return ctx.names.clone();
+                }
+                self.expanded_names(&ctx)
+                    .unwrap_or_else(|| ctx.names.clone())
+            }
             Body::Unsupported => vec!["*".into()],
         }
     }
@@ -1224,6 +1235,51 @@ impl<'a> Profiler<'a> {
         let mut out = self.set_sources(left, env, name)?;
         out.extend(self.set_sources(right, env, &column)?);
         Ok(out)
+    }
+
+    /// The output names of a `SELECT` with each `*` replaced by the columns it stands for, in
+    /// order. `None` when a `*` covers several sources or one whose columns are not all known.
+    fn expanded_names(&mut self, ctx: &Rc<Ctx<'a>>) -> Option<Vec<String>> {
+        let mut out = Vec::new();
+        for (index, (_, proj)) in ctx.projs.iter().enumerate() {
+            let Proj::Star { qualifier, options } = proj else {
+                out.push(ctx.names[index].clone());
+                continue;
+            };
+            let src = if !qualifier.is_empty() {
+                ctx.by_alias(qualifier)?.clone()
+            } else if ctx.srcs.len() == 1 {
+                ctx.srcs[0].clone()
+            } else {
+                return None;
+            };
+            let columns: Vec<String> = match src.kind {
+                SrcKind::Model => self.p.output_columns_ref(&src.key).to_vec(),
+                SrcKind::Table => self.p.schema_columns(&src.key)?.keys().cloned().collect(),
+                SrcKind::Query => {
+                    // a recursive CTE reads itself
+                    if !self.enter() {
+                        self.leave();
+                        return None;
+                    }
+                    let env = src.env.clone().unwrap_or_default();
+                    let names = self.output_names(QRef::Query(src.query?), &env);
+                    self.leave();
+                    names
+                }
+                SrcKind::Opaque => return None,
+            };
+            if columns.is_empty() || columns.iter().any(|c| c == "*") {
+                return None;
+            }
+            out.extend(columns.into_iter().filter(|column| {
+                !options
+                    .except
+                    .iter()
+                    .any(|e| e.value.eq_ignore_ascii_case(column))
+            }));
+        }
+        Some(out)
     }
 
     // -------------------------------------------------------------- meaning
@@ -1415,6 +1471,13 @@ impl<'a> Profiler<'a> {
         let asked = ColumnRef::new(key, column);
         let r = respell(self.p, &mut self.spellings, &asked);
         let column = r.column.as_str();
+        if self.p.analysis().ends_at(key, column) {
+            let mut a =
+                AttributeMeaning::known(column, format!("col:{key}.{}", column.to_lowercase()));
+            a.sources = vec![r.to_string()];
+            a.transform = Some(Transform::Passthrough.as_str().to_string());
+            return a;
+        }
         let (transform_enum, is_unknown, record_reason, single_copy_source) = {
             let Some(record) = self.p.explain_lineage().get(&r) else {
                 let reason = self
@@ -1619,7 +1682,7 @@ impl<'a> Profiler<'a> {
                 None
             }
             SrcKind::Table => {
-                let schema = self.p.source_schema.get(&src.key)?;
+                let schema = self.p.schema_columns(&src.key)?;
                 if schema.is_empty() {
                     return None;
                 }

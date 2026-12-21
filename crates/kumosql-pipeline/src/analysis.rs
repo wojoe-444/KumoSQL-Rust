@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::Instant;
 
 use indexmap::IndexMap;
-use kumosql_sql::ast::{CopyKind, InsertSource, Query, Statement, TableName};
+use kumosql_sql::ast::{CopyKind, InsertSource, Query, SelectItem, SetExpr, Statement, TableName};
 use kumosql_sql::scripts::{
     analyse_script_with, collect_procedures, collect_table_functions, column_words, Disposition,
     Procedure, ScriptAnalysis, TableFunction,
@@ -95,6 +95,9 @@ pub(crate) struct Analysis {
     pub schema_expansions: BTreeMap<String, Vec<SchemaExpansion>>,
     /// Per model: tables it reads that the warehouse schema shows do not exist.
     pub missing_tables: BTreeMap<String, BTreeSet<String>>,
+    /// Models whose own query leaves columns unknown but whose columns the schema lists, with
+    /// those columns (lower case): lineage ends at them, as at the columns of a base table.
+    pub listed_columns: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Analysis {
@@ -104,6 +107,9 @@ impl Analysis {
         column: &ColumnRef,
         models: &BTreeMap<String, Model>,
     ) -> Option<String> {
+        if self.ends_at(&column.table, &column.column) {
+            return None;
+        }
         if let Some(outputs) = self.outputs.get(&column.table) {
             return Some(if outputs.iter().any(|o| o == "*") {
                 // a star the model could not expand may say why (a missing table, a temporary
@@ -121,6 +127,13 @@ impl Analysis {
             return Some("unparsed_model".to_string());
         }
         None
+    }
+
+    /// Whether lineage ends at this column of a model because only the schema lists it.
+    pub(crate) fn ends_at(&self, model: &str, column: &str) -> bool {
+        self.listed_columns
+            .get(model)
+            .is_some_and(|columns| columns.contains(&column.to_lowercase()))
     }
 }
 
@@ -261,7 +274,9 @@ impl Catalog for SchemaCatalog<'_> {
         if is_template_token(&table.name) {
             return None;
         }
-        self.pipeline.resolve(&name)
+        self.pipeline
+            .resolve(&name)
+            .or_else(|| self.pipeline.schema_table(&name).map(|t| t.name))
     }
 
     /// Known columns (loaded SQL, declared sources), then the warehouse schema snapshot.
@@ -272,6 +287,10 @@ impl Catalog for SchemaCatalog<'_> {
             self.schema.get(key)
         };
         hit.cloned()
+            .or_else(|| {
+                let found = self.pipeline.schema_table(key)?;
+                self.schema.get(&found.key.to_lowercase()).cloned()
+            })
             .or_else(|| warehouse_columns(self.pipeline, key))
     }
 
@@ -631,6 +650,7 @@ pub(crate) fn merge(parts: &[std::sync::Arc<Analysis>]) -> Analysis {
             writer_scope,
             schema_expansions,
             missing_tables,
+            listed_columns,
         } = part.as_ref();
         out.writer_records
             .extend(writer_records.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -687,6 +707,7 @@ pub(crate) fn merge(parts: &[std::sync::Arc<Analysis>]) -> Analysis {
                 .map(|(k, v)| (k.clone(), v.clone())),
         );
         union(&mut out.missing_tables, missing_tables);
+        union(&mut out.listed_columns, listed_columns);
     }
     out.order = ordered(&out.upstream).0;
     out.diagnostics
@@ -1028,6 +1049,159 @@ fn apply_manual_lineage(
         }
         a.outputs.insert(key.to_string(), outputs);
     }
+}
+
+/// The columns the schema lists for each model, by model key.
+fn listed_model_columns(pipeline: &Pipeline) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (name, columns) in &pipeline.source_schema {
+        // the name must be the model's up to its project: a suffix match is not enough
+        let Some(key) = pipeline.resolve(name).filter(|key| {
+            pipeline.models.contains_key(key)
+                && crate::schema_names::same_table(pipeline, name, key)
+        }) else {
+            continue;
+        };
+        let listed = out.entry(key).or_default();
+        for column in columns.keys() {
+            if !listed.iter().any(|c| c.eq_ignore_ascii_case(column)) {
+                listed.push(column.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Columns every `*` of the query drops by `EXCEPT`: the model does not output them, whatever the
+/// schema says.
+fn excepted_columns(query: Option<&Query>, listed: &[String]) -> BTreeSet<String> {
+    let Some(select) = query.and_then(crate::sqlutil::first_select) else {
+        return BTreeSet::new();
+    };
+    let stars: Vec<_> = select
+        .projection
+        .iter()
+        .filter_map(|item| match item {
+            SelectItem::Wildcard(options) | SelectItem::QualifiedWildcard { options, .. } => {
+                Some(options)
+            }
+            SelectItem::Expr { .. } => None,
+        })
+        .collect();
+    listed
+        .iter()
+        .filter(|column| {
+            !stars.is_empty()
+                && stars.iter().all(|o| {
+                    o.except
+                        .iter()
+                        .any(|e| e.value.eq_ignore_ascii_case(column))
+                })
+        })
+        .map(|column| column.to_lowercase())
+        .collect()
+}
+
+/// The columns some `SELECT` of the query (any branch of a set operation) names itself.
+fn written_columns(query: Option<&Query>) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut pending: Vec<&SetExpr> = query.iter().map(|q| &q.body).collect();
+    while let Some(body) = pending.pop() {
+        match body {
+            SetExpr::Select(select) => {
+                out.extend(select.projection.iter().filter_map(|item| match item {
+                    SelectItem::Expr { .. } => item.output_name().map(|n| n.to_lowercase()),
+                    _ => None,
+                }))
+            }
+            SetExpr::Query(inner) => pending.push(&inner.body),
+            SetExpr::SetOperation { left, right, .. } => pending.extend([&**left, &**right]),
+            SetExpr::From(_) => {}
+        }
+    }
+    out
+}
+
+/// A model whose own query leaves columns unknown (a `*` that cannot be expanded, or SQL that
+/// cannot be read) but whose columns the schema lists is a base table for those columns: lineage
+/// ends at it. A column the query computes keeps its own record; one the schema does not list
+/// stays unknown.
+fn end_at_listed_columns(
+    a: &mut Analysis,
+    schema: &mut HashMap<String, Vec<String>>,
+    key: &str,
+    listed: &[String],
+) {
+    if a.skipped.contains(key) {
+        // a time limit, not the query: its columns have formulas that were not traced
+        return;
+    }
+    let outputs = a.outputs.get(key).cloned().unwrap_or_default();
+    let written_here = written_columns(a.queries.get(key));
+    // a record the unexpanded star left unknown says no more than the schema does, unless the
+    // query names the column itself
+    let left_by_star = |column: &str| {
+        !written_here.contains(&column.to_lowercase())
+            && a.records
+                .get(&ColumnRef::new(key.to_string(), column.to_string()))
+                .is_some_and(|r| {
+                    r.status == LineageStatus::Unknown
+                        && r.reason.as_deref() == Some("unexpanded_star")
+                })
+    };
+    if !outputs.is_empty()
+        && !outputs.iter().any(|o| o == "*")
+        && !outputs.iter().any(|o| left_by_star(o))
+    {
+        return;
+    }
+    let unexplained: BTreeSet<String> = listed
+        .iter()
+        .map(|column| {
+            outputs
+                .iter()
+                .find(|o| o.eq_ignore_ascii_case(column))
+                .unwrap_or(column)
+        })
+        .filter(|name| {
+            let record = ColumnRef::new(key.to_string(), (*name).clone());
+            !a.records.contains_key(&record) || left_by_star(name)
+        })
+        .map(|name| name.to_lowercase())
+        .collect();
+    let excepted = excepted_columns(a.queries.get(key), listed);
+    let mut names: Vec<String> = Vec::new();
+    let mut ended: BTreeSet<String> = BTreeSet::new();
+    for column in listed {
+        let written = outputs.iter().find(|o| o.eq_ignore_ascii_case(column));
+        if written.is_none() && excepted.contains(&column.to_lowercase()) {
+            continue;
+        }
+        let name = written.unwrap_or(column).clone();
+        let record = ColumnRef::new(key.to_string(), name.clone());
+        if unexplained.contains(&name.to_lowercase()) {
+            a.records.remove(&record);
+            a.lineage.remove(&record);
+            ended.insert(name.to_lowercase());
+        }
+        names.push(name);
+    }
+    for output in outputs {
+        if output != "*" && !names.iter().any(|n| n.eq_ignore_ascii_case(&output)) {
+            names.push(output);
+        }
+    }
+    let star = ColumnRef::new(key.to_string(), "*");
+    a.records.remove(&star);
+    a.lineage.remove(&star);
+    for diagnostic in &mut a.diagnostics {
+        if diagnostic.model == key && diagnostic.code == "unexpanded_star" {
+            diagnostic.message = "SELECT * over a table with unknown columns; the schema lists this model's columns, so column lineage ends at this model".to_string();
+        }
+    }
+    schema.insert(key.to_lowercase(), names.clone());
+    a.outputs.insert(key.to_string(), names);
+    a.listed_columns.insert(key.to_string(), ended);
 }
 
 /// Run the analysis of `pipeline`.
@@ -1696,6 +1870,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
         }
     }
 
+    let listed = listed_model_columns(pipeline);
     let limits: LineageLimits = pipeline.limits;
     let total_deadline = LineageLimits::duration(limits.total_secs).map(|d| Instant::now() + d);
     for (key, writers) in &pipeline.job_writers {
@@ -1831,6 +2006,10 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             a.opaque_readers_of.extend(parents);
             if let Some(columns) = &shape {
                 apply_declared(&mut a, &mut schema, &key, columns);
+            } else if let Some(columns) = listed.get(&key) {
+                if !pipeline.job_writers.contains_key(&key) {
+                    end_at_listed_columns(&mut a, &mut schema, &key, columns);
+                }
             }
             continue;
         }
@@ -2292,6 +2471,10 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
         if let Some(records) = manual_records {
             apply_manual_lineage(&mut a, &mut schema, pipeline, &key, records);
             origins.insert(key.to_lowercase(), SchemaOrigin::Declared);
+        } else if let Some(columns) = listed.get(&key) {
+            if shape.is_none() && !pipeline.job_writers.contains_key(&key) {
+                end_at_listed_columns(&mut a, &mut schema, &key, columns);
+            }
         }
     }
 
@@ -2324,6 +2507,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
         let unknown: Vec<&String> = tables
             .iter()
             .filter(|t| !schema.contains_key(&t.to_lowercase()))
+            .filter(|t| pipeline.schema_table(t).is_none())
             .filter(|t| !missing.is_some_and(|m| m.contains(*t)))
             .collect();
         let is_template = |t: &str| t.contains("__sqlx_token_") || t.contains("${");
