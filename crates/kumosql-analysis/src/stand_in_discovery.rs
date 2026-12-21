@@ -17,18 +17,29 @@
 //! unverified, and nothing here admits it into a proof or a plan. Nothing reads a file, runs a
 //! query or opens a connection; equal inputs give equal output.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Instant;
 
 use kumosql_contracts::stand_in::{
     ColumnMapping, KeyColumn, KeyCoverage, StandInContract, StandInMode, STAND_IN_SCHEMA,
 };
+use kumosql_core::parallel::{par_map_balanced, par_map_ordered};
 use kumosql_pipeline::{ModelKind, Pipeline, SchemaFile};
 use kumosql_sql::ast::{Ident, ObjectName, Query, TableFactor};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::duplicates::{find_duplicates, find_near_duplicates, NearOptions};
+use crate::duplicates::{
+    build_raw_near_variant, collect_query_sites, filtered_unwrapped, jaccard as shingle_jaccard,
+    Fingerprinted, ShingleInterner,
+};
+
+/// Bounded batch size for parallel per-root preprocessing chunks so deadlines are honored promptly.
+const ROOT_CHUNK: usize = 64;
+/// Bounded batch size for parallel candidate-pair evaluation chunks so deadlines are honored promptly.
+const PAIR_CHUNK: usize = 64;
+/// Minimum items per parallel chunk passed to `kumosql_core::parallel`.
+const MIN_PAR_CHUNK: usize = 4;
 
 /// The sentence every draft contract's description starts with.
 pub const UNVERIFIED_NOTE: &str =
@@ -491,40 +502,76 @@ impl ColumnWeights {
 }
 
 /// `(score, matched, type conflicts, inferred)` of the columns of `a` and `b`.
+///
+/// Both `a.columns` and `b.columns` must be sorted by `name` (guaranteed by [`root_tables`]).
 fn column_similarity(
     a: &RootTable,
     b: &RootTable,
     weights: &ColumnWeights,
 ) -> (f64, usize, Vec<String>, bool) {
-    let names_a: BTreeSet<&str> = a.columns.iter().map(|c| c.name.as_str()).collect();
-    let names_b: BTreeSet<&str> = b.columns.iter().map(|c| c.name.as_str()).collect();
     let mut matched = 0usize;
     let mut conflicts = Vec::new();
     let mut gained = 0.0;
-    for name in names_a.intersection(&names_b) {
-        let w = weights.weight(name);
-        let ta = a.column(name).and_then(|c| c.data_type.as_deref());
-        let tb = b.column(name).and_then(|c| c.data_type.as_deref());
-        matched += 1;
-        if compatible(ta, tb) {
-            gained += w;
-        } else {
-            gained += 0.5 * w;
-            conflicts.push((*name).to_string());
+    let mut total_union = 0.0;
+    let mut total_a = 0.0;
+    let mut total_b = 0.0;
+    let (mut ia, mut ib) = (0usize, 0usize);
+    while ia < a.columns.len() && ib < b.columns.len() {
+        let ca = &a.columns[ia];
+        let cb = &b.columns[ib];
+        match ca.name.cmp(&cb.name) {
+            std::cmp::Ordering::Less => {
+                let w = weights.weight(&ca.name);
+                total_a += w;
+                total_union += w;
+                ia += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                let w = weights.weight(&cb.name);
+                total_b += w;
+                total_union += w;
+                ib += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                let w = weights.weight(&ca.name);
+                total_a += w;
+                total_b += w;
+                total_union += w;
+                matched += 1;
+                if compatible(ca.data_type.as_deref(), cb.data_type.as_deref()) {
+                    gained += w;
+                } else {
+                    gained += 0.5 * w;
+                    conflicts.push(ca.name.clone());
+                }
+                ia += 1;
+                ib += 1;
+            }
         }
+    }
+    while ia < a.columns.len() {
+        let w = weights.weight(&a.columns[ia].name);
+        total_a += w;
+        total_union += w;
+        ia += 1;
+    }
+    while ib < b.columns.len() {
+        let w = weights.weight(&b.columns[ib].name);
+        total_b += w;
+        total_union += w;
+        ib += 1;
     }
     let inferred = a.all_inferred() || b.all_inferred();
     let total: f64 = if inferred {
         // containment over the side known only from its readers (the smaller when both are)
-        let side = match (a.all_inferred(), b.all_inferred()) {
-            (true, false) => &names_a,
-            (false, true) => &names_b,
-            _ if names_a.len() <= names_b.len() => &names_a,
-            _ => &names_b,
-        };
-        side.iter().map(|n| weights.weight(n)).sum()
+        match (a.all_inferred(), b.all_inferred()) {
+            (true, false) => total_a,
+            (false, true) => total_b,
+            _ if a.columns.len() <= b.columns.len() => total_a,
+            _ => total_b,
+        }
     } else {
-        names_a.union(&names_b).map(|n| weights.weight(n)).sum()
+        total_union
     };
     let score = if total > 0.0 { gained / total } else { 0.0 };
     (round3(score.min(1.0)), matched, conflicts, inferred)
@@ -560,17 +607,21 @@ fn swapped(pipeline: &Pipeline, query: &Query, root: &str) -> Option<Query> {
     hit.then_some(out)
 }
 
-/// The deterministic readers of `root` rewritten to read the placeholder, by model.
+/// The readers of `root` eligible for modulo-swap twin comparison, rewritten to read the
+/// placeholder, by model.
+///
+/// Stable-per-query clock calls (`CURRENT_DATE`, `CURRENT_TIMESTAMP`, `CURRENT_DATETIME`,
+/// `CURRENT_TIME`, etc.) are allowed so reporting models that filter on today's date stay
+/// eligible for structural twin comparison. Only per-row volatile and sampling calls (`RAND`,
+/// `GENERATE_UUID`, `TABLESAMPLE`, etc.) are skipped here; prover soundness checks are unchanged.
 fn swapped_readers(pipeline: &Pipeline, root: &RootTable, limit: usize) -> BTreeMap<String, Query> {
     let mut out = BTreeMap::new();
     for reader in root.readers.iter().take(limit) {
         let Some(query) = pipeline.model_query(reader) else {
             continue;
         };
-        if !kumosql_prover::volatile::scan_query(query)
-            .blocking()
-            .is_empty()
-        {
+        let nondet = kumosql_prover::volatile::scan_query(query);
+        if !nondet.per_row.is_empty() || nondet.sampling {
             continue;
         }
         if let Some(q) = swapped(pipeline, query, &root.key) {
@@ -580,111 +631,215 @@ fn swapped_readers(pipeline: &Pipeline, root: &RootTable, limit: usize) -> BTree
     out
 }
 
-/// The twins of `stand_in`'s and `canonical`'s readers, each reader once at its best match.
-fn twins(
-    stand_in: &BTreeMap<String, Query>,
-    canonical: &BTreeMap<String, Query>,
-    options: &DiscoveryOptions<'_>,
+/// A precomputed exact SELECT site for one reader of a root table.
+struct ExactSite {
+    model: String,
+    location: String,
+    fp_id: u32,
+    /// Sorted, deduplicated fingerprint IDs of enclosing SELECT sites in the same reader.
+    ancestor_fp_ids: Vec<u32>,
+}
+
+/// A precomputed near-duplicate SELECT site referencing a deduplicated [`InternedVariant`].
+struct NearSite {
+    model: String,
+    location: String,
+    fp_id: u32,
+    variant_idx: usize,
+}
+
+/// A unique SELECT fingerprint's canonicalized, interned near-duplicate signature.
+struct InternedVariant {
+    layer_id: u32,
+    shingles: Vec<u32>,
+}
+
+/// Precomputed exact and near-duplicate reader signatures for one root table.
+#[derive(Default)]
+struct RootSignature {
+    models: BTreeSet<String>,
+    exact_sites: Vec<ExactSite>,
+    /// Indices into `exact_sites`, grouped and sorted by `fp_id`.
+    exact_by_fp: Vec<(u32, Vec<usize>)>,
+    /// Near-duplicate sites grouped and sorted by `source_id`.
+    near_by_source: Vec<(u32, Vec<NearSite>)>,
+    /// Distinct `fp_id`s seen on this root (for fast blocking).
+    blocking_fps: Vec<u32>,
+}
+
+/// Compare two precomputed root signatures directly without AST cloning or re-fingerprinting,
+/// keeping each stand-in reader once at its best 1-to-1 match (`congruent`, `exact_cte`, `near`).
+fn twins_precomputed(
+    stand_in: &RootSignature,
+    canonical: &RootSignature,
+    variants: &[InternedVariant],
+    threshold: f64,
 ) -> Vec<TwinPair> {
+    if stand_in.models.is_empty() || canonical.models.is_empty() {
+        return Vec::new();
+    }
     // a reader of both tables is not a twin of anything
-    let both: BTreeSet<&String> = stand_in
-        .keys()
-        .filter(|k| canonical.contains_key(*k))
+    let shared_models: BTreeSet<&str> = stand_in
+        .models
+        .iter()
+        .filter(|m| canonical.models.contains(*m))
+        .map(String::as_str)
         .collect();
-    let mut parsed: BTreeMap<String, Query> = BTreeMap::new();
-    for (model, query) in stand_in {
-        if !both.contains(model) {
-            parsed.insert(format!("A::{model}"), query.clone());
-        }
-    }
-    for (model, query) in canonical {
-        if !both.contains(model) {
-            parsed.insert(format!("B::{model}"), query.clone());
-        }
-    }
-    let side = |key: &str| -> Option<(bool, String)> {
-        key.strip_prefix("A::")
-            .map(|m| (true, m.to_string()))
-            .or_else(|| key.strip_prefix("B::").map(|m| (false, m.to_string())))
-    };
+    let is_excluded = |m: &str| !shared_models.is_empty() && shared_models.contains(m);
+
     let mut found: Vec<TwinPair> = Vec::new();
-    let mut push = |a: (String, String), b: (String, String), kind: &'static str, sim: f64| {
-        let location = if a.1 == b.1 {
-            a.1.clone()
+    let push = |out: &mut Vec<TwinPair>,
+                a_model: &str,
+                a_loc: &str,
+                b_model: &str,
+                b_loc: &str,
+                kind: &'static str,
+                sim: f64| {
+        let location = if a_loc == b_loc {
+            a_loc.to_string()
         } else {
-            format!("{} / {}", a.1, b.1)
+            format!("{a_loc} / {b_loc}")
         };
-        found.push(TwinPair {
-            stand_in_model: a.0,
-            canonical_model: b.0,
+        out.push(TwinPair {
+            stand_in_model: a_model.to_string(),
+            canonical_model: b_model.to_string(),
             location,
             kind,
             similarity: round3(sim),
         });
     };
-    for group in find_duplicates(&parsed, options.min_nodes, &BTreeMap::new()) {
-        let mut left = Vec::new();
-        let mut right = Vec::new();
-        for occurrence in &group.occurrences {
-            if let Some((is_a, model)) = side(&occurrence.model) {
-                let site = (model, occurrence.location.clone());
-                if is_a {
-                    left.push(site);
-                } else {
-                    right.push(site);
-                }
-            }
-        }
-        for a in &left {
-            for b in &right {
-                let kind = if a.1 == "query" && b.1 == "query" {
-                    "congruent"
-                } else {
-                    "exact_cte"
-                };
-                push(a.clone(), b.clone(), kind, 1.0);
-            }
-        }
-    }
-    let near = find_near_duplicates(
-        &parsed,
-        &NearOptions {
-            min_nodes: options.min_nodes,
-            threshold: options.near_threshold,
-            exhaustive_limit: 200,
-            seed: 1,
-            ..NearOptions::default()
-        },
-    );
-    for cluster in near {
-        let mut left = Vec::new();
-        let mut right = Vec::new();
-        for variant in &cluster.variants {
-            for (model, location) in &variant.occurrences {
-                if let Some((is_a, model)) = side(model) {
-                    let site = (model, location.clone(), variant.similarity);
-                    if is_a {
-                        left.push(site);
-                    } else {
-                        right.push(site);
+
+    // 1. Exact matches via sorted two-pointer merge on `fp_id`.
+    let (mut ia, mut ib) = (0usize, 0usize);
+    let mut fp_counts_cache: Option<HashMap<u32, usize>> = None;
+    while ia < stand_in.exact_by_fp.len() && ib < canonical.exact_by_fp.len() {
+        let (fpa, ref idxs_a) = stand_in.exact_by_fp[ia];
+        let (fpb, ref idxs_b) = canonical.exact_by_fp[ib];
+        match fpa.cmp(&fpb) {
+            std::cmp::Ordering::Less => ia += 1,
+            std::cmp::Ordering::Greater => ib += 1,
+            std::cmp::Ordering::Equal => {
+                let left: Vec<&ExactSite> = idxs_a
+                    .iter()
+                    .map(|&idx| &stand_in.exact_sites[idx])
+                    .filter(|s| !is_excluded(&s.model))
+                    .collect();
+                let right: Vec<&ExactSite> = idxs_b
+                    .iter()
+                    .map(|&idx| &canonical.exact_sites[idx])
+                    .filter(|s| !is_excluded(&s.model))
+                    .collect();
+                if !left.is_empty() && !right.is_empty() {
+                    let mut maximal = true;
+                    let first_anc = &left[0].ancestor_fp_ids;
+                    if !first_anc.is_empty() {
+                        let counts = fp_counts_cache.get_or_insert_with(|| {
+                            let mut counts: HashMap<u32, usize> = HashMap::new();
+                            for s in &stand_in.exact_sites {
+                                if !is_excluded(&s.model) {
+                                    *counts.entry(s.fp_id).or_default() += 1;
+                                }
+                            }
+                            for s in &canonical.exact_sites {
+                                if !is_excluded(&s.model) {
+                                    *counts.entry(s.fp_id).or_default() += 1;
+                                }
+                            }
+                            counts
+                        });
+                        if first_anc.iter().any(|anc| {
+                            counts.get(anc).copied().unwrap_or(0) > 1
+                                && left
+                                    .iter()
+                                    .chain(right.iter())
+                                    .all(|m| m.ancestor_fp_ids.binary_search(anc).is_ok())
+                        }) {
+                            maximal = false;
+                        }
+                    }
+                    if maximal {
+                        for a in &left {
+                            for b in &right {
+                                let kind = if a.location == "query" && b.location == "query" {
+                                    "congruent"
+                                } else {
+                                    "exact_cte"
+                                };
+                                push(
+                                    &mut found,
+                                    &a.model,
+                                    &a.location,
+                                    &b.model,
+                                    &b.location,
+                                    kind,
+                                    1.0,
+                                );
+                            }
+                        }
                     }
                 }
-            }
-        }
-        for a in &left {
-            for b in &right {
-                // the similarity of two members is at least that of the weaker one to the
-                // representative's cluster; report the weaker
-                let sim = a.2.min(b.2);
-                push(
-                    (a.0.clone(), a.1.clone()),
-                    (b.0.clone(), b.1.clone()),
-                    "near",
-                    sim,
-                );
+                ia += 1;
+                ib += 1;
             }
         }
     }
+
+    // 2. Near matches via sorted two-pointer merge on `source_id` and direct shingle Jaccard.
+    // Because models in `shared_models` are excluded, every cross-side pair comes from distinct
+    // models, so neither site can be nested inside the other.
+    let (mut sa, mut sb) = (0usize, 0usize);
+    while sa < stand_in.near_by_source.len() && sb < canonical.near_by_source.len() {
+        let (src_a, ref list_a) = stand_in.near_by_source[sa];
+        let (src_b, ref list_b) = canonical.near_by_source[sb];
+        match src_a.cmp(&src_b) {
+            std::cmp::Ordering::Less => sa += 1,
+            std::cmp::Ordering::Greater => sb += 1,
+            std::cmp::Ordering::Equal => {
+                for a in list_a {
+                    if is_excluded(&a.model) {
+                        continue;
+                    }
+                    let va = &variants[a.variant_idx];
+                    for b in list_b {
+                        if is_excluded(&b.model) || a.fp_id == b.fp_id {
+                            continue;
+                        }
+                        let vb = &variants[b.variant_idx];
+                        if va.layer_id == vb.layer_id {
+                            continue;
+                        }
+                        let (small, large) = if va.shingles.len() <= vb.shingles.len() {
+                            (va.shingles.len(), vb.shingles.len())
+                        } else {
+                            (vb.shingles.len(), va.shingles.len())
+                        };
+                        if (small as f64) < threshold * large as f64 {
+                            continue;
+                        }
+                        let sim = shingle_jaccard(&va.shingles, &vb.shingles);
+                        if sim >= threshold {
+                            push(
+                                &mut found,
+                                &a.model,
+                                &a.location,
+                                &b.model,
+                                &b.location,
+                                "near",
+                                sim,
+                            );
+                        }
+                    }
+                }
+                sa += 1;
+                sb += 1;
+            }
+        }
+    }
+
+    select_best_twins(found)
+}
+
+fn select_best_twins(mut found: Vec<TwinPair>) -> Vec<TwinPair> {
     // each stand-in reader once, at its best match (congruent, then exact, then near)
     let rank = |t: &TwinPair| match t.kind {
         "congruent" => 0,
@@ -832,6 +987,28 @@ fn deadline_passed(options: &DiscoveryOptions<'_>) -> bool {
     options.deadline.is_some_and(|d| Instant::now() >= d)
 }
 
+struct ScoredPair {
+    i: usize,
+    j: usize,
+    shared_count: usize,
+    priority: f64,
+    s_name: f64,
+    s_cols: f64,
+    matched: usize,
+    conflicts: Vec<String>,
+    inferred: bool,
+}
+
+enum PairOutcome {
+    Candidate(Box<StandInCandidate>),
+    Skipped(&'static str),
+}
+
+struct RootSites<'a> {
+    readers: Vec<(&'a String, Vec<Fingerprinted<'a>>)>,
+    text_cache: HashMap<String, (String, Option<String>)>,
+}
+
 /// Propose stand-in pairs among the root tables of `pipeline`. See the module documentation.
 pub fn discover_stand_ins(pipeline: &Pipeline, options: &DiscoveryOptions<'_>) -> DiscoveryReport {
     let roots = root_tables(pipeline, options.schema);
@@ -846,156 +1023,370 @@ pub fn discover_stand_ins(pipeline: &Pipeline, options: &DiscoveryOptions<'_>) -
         }
     };
 
-    // swapped readers, once per root
-    let mut readers: Vec<BTreeMap<String, Query>> = Vec::with_capacity(roots.len());
-    for root in &roots {
-        if deadline_passed(options) {
-            report.timed_out = true;
-            break;
-        }
-        readers.push(swapped_readers(
-            pipeline,
-            root,
-            options.max_readers_per_root,
-        ));
-    }
-    if report.timed_out {
-        skip("deadline", roots.len(), &mut report);
+    if roots.is_empty() {
         return report;
     }
 
-    // blocking: shared name tokens, rarer shared columns, shared reader fingerprints
-    let mut index: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    // Phase 1: swapped readers, once per root, in bounded parallel chunks.
+    let mut swapped_by_root: Vec<BTreeMap<String, Query>> = Vec::with_capacity(roots.len());
+    for chunk in roots.chunks(ROOT_CHUNK) {
+        if deadline_passed(options) {
+            report.timed_out = true;
+            skip("deadline", roots.len() - swapped_by_root.len(), &mut report);
+            return report;
+        }
+        let part = par_map_balanced(chunk, MIN_PAR_CHUNK, |root| {
+            swapped_readers(pipeline, root, options.max_readers_per_root)
+        });
+        swapped_by_root.extend(part);
+    }
+
+    // Phase 2: extract fingerprinted SELECT sites once per root in bounded parallel chunks.
+    let mut sites_by_root: Vec<RootSites<'_>> = Vec::with_capacity(roots.len());
+    for chunk in swapped_by_root.chunks(ROOT_CHUNK) {
+        if deadline_passed(options) {
+            report.timed_out = true;
+            skip("deadline", roots.len() - sites_by_root.len(), &mut report);
+            return report;
+        }
+        let chunk_refs: Vec<&BTreeMap<String, Query>> = chunk.iter().collect();
+        let part = par_map_balanced(&chunk_refs, MIN_PAR_CHUNK, |reader_map| {
+            let mut cte_plain_cache: HashMap<usize, String> = HashMap::new();
+            let mut text_cache: HashMap<String, (String, Option<String>)> = HashMap::new();
+            let readers: Vec<(&String, Vec<Fingerprinted<'_>>)> = reader_map
+                .iter()
+                .map(|(model, query)| {
+                    let found = collect_query_sites(
+                        query,
+                        options.min_nodes,
+                        &mut cte_plain_cache,
+                        &mut text_cache,
+                    );
+                    (model, found)
+                })
+                .collect();
+            RootSites {
+                readers,
+                text_cache,
+            }
+        });
+        sites_by_root.extend(part);
+    }
+
+    // Phase 3: collect unique fingerprints in deterministic order and assign `fp_id`.
+    let mut fp_meta: BTreeMap<&str, (usize, usize, usize)> = BTreeMap::new();
+    for (ri, root_sites) in sites_by_root.iter().enumerate() {
+        for (mi, (_, raw_sites)) in root_sites.readers.iter().enumerate() {
+            for (si, f) in raw_sites.iter().enumerate() {
+                if f.size >= options.min_nodes {
+                    fp_meta
+                        .entry(f.fingerprint.as_str())
+                        .or_insert((ri, mi, si));
+                }
+            }
+        }
+    }
+    let mut fp_to_id: HashMap<&str, u32> = HashMap::with_capacity(fp_meta.len());
+    let mut unique_sites: Vec<(
+        &Fingerprinted<'_>,
+        &HashMap<String, (String, Option<String>)>,
+    )> = Vec::with_capacity(fp_meta.len());
+    for (id, (fp, (ri, mi, si))) in fp_meta.into_iter().enumerate() {
+        fp_to_id.insert(fp, id as u32);
+        let rs = &sites_by_root[ri];
+        unique_sites.push((&rs.readers[mi].1[si], &rs.text_cache));
+    }
+
+    // Compute raw near-duplicate variants once per unique fingerprint in bounded parallel chunks.
+    let mut raw_variants = Vec::with_capacity(unique_sites.len());
+    for chunk in unique_sites.chunks(ROOT_CHUNK) {
+        if deadline_passed(options) {
+            report.timed_out = true;
+            skip("deadline", roots.len(), &mut report);
+            return report;
+        }
+        let part = par_map_balanced(chunk, MIN_PAR_CHUNK, |(f, text_cache)| {
+            let mut local_fp_cache: HashMap<String, String> = HashMap::new();
+            build_raw_near_variant(f, text_cache, &mut local_fp_cache, options.min_nodes)
+        });
+        raw_variants.extend(part);
+    }
+
+    // Phase 4: intern shingles, sources, and layer keys sequentially in deterministic `fp_id` order.
+    let mut interner = ShingleInterner::new();
+    let mut source_ids: HashMap<(BTreeSet<String>, String), u32> = HashMap::new();
+    let mut layer_ids: HashMap<String, u32> = HashMap::new();
+    let mut variants: Vec<InternedVariant> = Vec::new();
+    let mut fp_to_near: Vec<Option<(u32, usize)>> = Vec::with_capacity(raw_variants.len());
+    for raw_opt in raw_variants {
+        let Some(raw) = raw_opt else {
+            fp_to_near.push(None);
+            continue;
+        };
+        let next_src = source_ids.len() as u32;
+        let source_id = *source_ids.entry(raw.sources).or_insert(next_src);
+        let next_layer = layer_ids.len() as u32;
+        let layer_id = *layer_ids.entry(raw.layer_key).or_insert(next_layer);
+        let shingles = interner.intern_sorted(raw.raw_shingles);
+        let variant_idx = variants.len();
+        variants.push(InternedVariant { layer_id, shingles });
+        fp_to_near.push(Some((source_id, variant_idx)));
+    }
+
+    // Build per-root precomputed signatures.
+    let mut root_sigs: Vec<RootSignature> = Vec::with_capacity(roots.len());
+    for (ri, root_sites) in sites_by_root.iter().enumerate() {
+        let mut sig = RootSignature::default();
+        let mut exact_map: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
+        let mut near_map: BTreeMap<u32, Vec<NearSite>> = BTreeMap::new();
+        let mut block_set: BTreeSet<u32> = BTreeSet::new();
+        for model in swapped_by_root[ri].keys() {
+            sig.models.insert(model.clone());
+        }
+        for (model, raw_sites) in &root_sites.readers {
+            let active = filtered_unwrapped(raw_sites, options.min_nodes);
+            let fp_of_addr: HashMap<usize, u32> = active
+                .iter()
+                .map(|f| {
+                    (
+                        f.site.select as *const _ as usize,
+                        fp_to_id[f.fingerprint.as_str()],
+                    )
+                })
+                .collect();
+            for f in active {
+                let fp_id = fp_to_id[f.fingerprint.as_str()];
+                block_set.insert(fp_id);
+                let mut ancestor_fp_ids: Vec<u32> = f
+                    .site
+                    .ancestors
+                    .iter()
+                    .filter_map(|anc| fp_of_addr.get(anc).copied())
+                    .collect();
+                ancestor_fp_ids.sort_unstable();
+                ancestor_fp_ids.dedup();
+                let site_idx = sig.exact_sites.len();
+                sig.exact_sites.push(ExactSite {
+                    model: (*model).clone(),
+                    location: f.site.location.clone(),
+                    fp_id,
+                    ancestor_fp_ids,
+                });
+                exact_map.entry(fp_id).or_default().push(site_idx);
+                if let Some((source_id, variant_idx)) = fp_to_near[fp_id as usize] {
+                    near_map.entry(source_id).or_default().push(NearSite {
+                        model: (*model).clone(),
+                        location: f.site.location.clone(),
+                        fp_id,
+                        variant_idx,
+                    });
+                }
+            }
+        }
+        sig.exact_by_fp = exact_map.into_iter().collect();
+        sig.near_by_source = near_map.into_iter().collect();
+        sig.blocking_fps = block_set.into_iter().collect();
+        root_sigs.push(sig);
+    }
+
+    // Phase 5: blocking by shared name tokens, rarer shared columns, and canonical reader fingerprints.
+    let mut index: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    let push_block = |index: &mut BTreeMap<String, Vec<usize>>, key: String, root_idx: usize| {
+        let list = index.entry(key).or_default();
+        if list.last() != Some(&root_idx) {
+            list.push(root_idx);
+        }
+    };
     for (i, root) in roots.iter().enumerate() {
         let core = core_tokens(&root.key);
         for token in &core {
-            index.entry(format!("n:{token}")).or_default().insert(i);
+            push_block(&mut index, format!("n:{token}"), i);
         }
         if !core.is_empty() {
             let joined = core.iter().cloned().collect::<Vec<_>>().join("_");
-            index.entry(format!("j:{joined}")).or_default().insert(i);
+            push_block(&mut index, format!("j:{joined}"), i);
         }
         for column in &root.columns {
             if !weights.common(&column.name) {
-                index
-                    .entry(format!("c:{}", column.name))
-                    .or_default()
-                    .insert(i);
+                push_block(&mut index, format!("c:{}", column.name), i);
             }
         }
-        for query in readers[i].values() {
-            let digest = Sha256::digest(format!("{query:?}").as_bytes());
-            index
-                .entry(format!("f:{}", hex::encode(&digest[..8])))
-                .or_default()
-                .insert(i);
+        for &fp_id in &root_sigs[i].blocking_fps {
+            push_block(&mut index, format!("f:{fp_id}"), i);
         }
     }
-    let mut shared: BTreeMap<(usize, usize), usize> = BTreeMap::new();
-    for members in index.values() {
-        let members: Vec<usize> = members.iter().copied().collect();
+    let mut shared: BTreeMap<(usize, usize), (usize, bool)> = BTreeMap::new();
+    for (block_key, members) in &index {
+        let is_fp = block_key.starts_with("f:");
         for x in 0..members.len() {
             for y in x + 1..members.len() {
-                *shared.entry((members[x], members[y])).or_default() += 1;
+                let entry = shared.entry((members[x], members[y])).or_default();
+                entry.0 += 1;
+                entry.1 |= is_fp;
             }
         }
     }
-    // each root keeps its best partners
-    let mut partners: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
-    for (&(a, b), &n) in &shared {
-        partners.entry(a).or_default().push((n, b));
-        partners.entry(b).or_default().push((n, a));
+
+    // Score all blocked pairs BEFORE capping so high table-name / rare-column matches are never
+    // dropped behind weak generic-column pairs.
+    let blocked: Vec<((usize, usize), (usize, bool))> = shared.into_iter().collect();
+    let scored_pairs: Vec<ScoredPair> =
+        par_map_ordered(&blocked, 64, |&((i, j), (shared_count, has_shared_fp))| {
+            let (a, b) = (&roots[i], &roots[j]);
+            let s_name = name_similarity(&a.key, &b.key);
+            let (s_cols, matched, conflicts, inferred) = column_similarity(a, b, &weights);
+            let priority = round3(s_name + s_cols + if has_shared_fp { 0.5 } else { 0.0 });
+            ScoredPair {
+                i,
+                j,
+                shared_count,
+                priority,
+                s_name,
+                s_cols,
+                matched,
+                conflicts,
+                inferred,
+            }
+        });
+
+    // Apply `max_partners_per_root` after priority ordering.
+    let mut partners: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (idx, sp) in scored_pairs.iter().enumerate() {
+        partners.entry(sp.i).or_default().push(idx);
+        partners.entry(sp.j).or_default().push(idx);
     }
-    let mut pairs: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut kept_indices: BTreeSet<usize> = BTreeSet::new();
     let mut capped = 0usize;
     for (root, mut list) in partners {
-        list.sort_by(|x, y| y.0.cmp(&x.0).then(roots[x.1].key.cmp(&roots[y.1].key)));
+        list.sort_by(|&ix, &iy| {
+            let sx = &scored_pairs[ix];
+            let sy = &scored_pairs[iy];
+            let other_x = if sx.i == root { sx.j } else { sx.i };
+            let other_y = if sy.i == root { sy.j } else { sy.i };
+            sy.priority
+                .total_cmp(&sx.priority)
+                .then(sy.shared_count.cmp(&sx.shared_count))
+                .then(sy.s_name.total_cmp(&sx.s_name))
+                .then(sy.s_cols.total_cmp(&sx.s_cols))
+                .then(roots[other_x].key.cmp(&roots[other_y].key))
+        });
         capped += list.len().saturating_sub(options.max_partners_per_root);
-        for (_, other) in list.into_iter().take(options.max_partners_per_root) {
-            pairs.insert((root.min(other), root.max(other)));
+        for idx in list.into_iter().take(options.max_partners_per_root) {
+            kept_indices.insert(idx);
         }
     }
     skip("partner_cap", capped, &mut report);
-    if pairs.len() > options.max_pairs {
-        skip("pair_cap", pairs.len() - options.max_pairs, &mut report);
-    }
-    let pairs: Vec<(usize, usize)> = pairs.into_iter().take(options.max_pairs).collect();
 
-    let total = pairs.len();
-    for (done, (i, j)) in pairs.into_iter().enumerate() {
+    // Globally sort surviving pairs by priority descending BEFORE applying `max_pairs`.
+    let mut candidate_order: Vec<usize> = kept_indices.into_iter().collect();
+    candidate_order.sort_by(|&ix, &iy| {
+        let sx = &scored_pairs[ix];
+        let sy = &scored_pairs[iy];
+        sy.priority
+            .total_cmp(&sx.priority)
+            .then(sy.s_name.total_cmp(&sx.s_name))
+            .then(sy.s_cols.total_cmp(&sx.s_cols))
+            .then(roots[sx.i].key.cmp(&roots[sy.i].key))
+            .then(roots[sx.j].key.cmp(&roots[sy.j].key))
+    });
+    if candidate_order.len() > options.max_pairs {
+        skip(
+            "pair_cap",
+            candidate_order.len() - options.max_pairs,
+            &mut report,
+        );
+        candidate_order.truncate(options.max_pairs);
+    }
+
+    // Phase 6: evaluate candidate pairs in bounded parallel chunks, folding results in input order.
+    let total = candidate_order.len();
+    let mut done = 0usize;
+    for chunk in candidate_order.chunks(PAIR_CHUNK) {
         if deadline_passed(options) {
             report.timed_out = true;
             skip("deadline", total - done, &mut report);
             break;
         }
-        report.pairs_compared += 1;
-        let (a, b) = (&roots[i], &roots[j]);
-        if a.columns.is_empty() || b.columns.is_empty() {
-            skip("no_columns", 1, &mut report);
-            continue;
-        }
-        let s_name = name_similarity(&a.key, &b.key);
-        let (s_cols, matched, conflicts, inferred) = column_similarity(a, b, &weights);
-        let (stand_in, canonical, basis) = direction(a, b);
-        let (rs, rc) = if stand_in.key == a.key {
-            (&readers[i], &readers[j])
-        } else {
-            (&readers[j], &readers[i])
-        };
-        let twin_pairs = twins(rs, rc, options);
-        let denominator = stand_in.readers.len().min(canonical.readers.len()).max(1);
-        let s_twin =
-            round3((twin_pairs.iter().map(twin_weight).sum::<f64>() / denominator as f64).min(1.0));
-        // a name alone never makes a candidate
-        if s_cols < 0.5 && s_twin <= 0.0 {
-            skip("weak_evidence", 1, &mut report);
-            continue;
-        }
-        let confidence =
-            round3(1.0 - (1.0 - 0.35 * s_name) * (1.0 - 0.5 * s_cols) * (1.0 - 0.7 * s_twin));
-        if confidence < options.min_confidence {
-            skip("below_min_confidence", 1, &mut report);
-            continue;
-        }
-        let keys = key_choice(stand_in, canonical);
-        let key_columns: BTreeSet<&String> = keys.iter().flat_map(|k| &k.columns).collect();
-        let column_map: Vec<ColumnPair> = stand_in
-            .columns
-            .iter()
-            .filter(|c| !key_columns.contains(&c.name))
-            .filter_map(|c| {
-                let other = canonical.column(&c.name)?;
-                Some(ColumnPair {
-                    stand_in: c.name.clone(),
-                    canonical: other.name.clone(),
-                    type_stand_in: c.data_type.clone(),
-                    type_canonical: other.data_type.clone(),
-                    compatible: compatible(c.data_type.as_deref(), other.data_type.as_deref()),
+        let outcomes = par_map_ordered(chunk, MIN_PAR_CHUNK, |&idx| {
+            let sp = &scored_pairs[idx];
+            let (a, b) = (&roots[sp.i], &roots[sp.j]);
+            if a.columns.is_empty() || b.columns.is_empty() {
+                return PairOutcome::Skipped("no_columns");
+            }
+            let (stand_in, canonical, basis) = direction(a, b);
+            let (rs, rc) = if stand_in.key == a.key {
+                (&root_sigs[sp.i], &root_sigs[sp.j])
+            } else {
+                (&root_sigs[sp.j], &root_sigs[sp.i])
+            };
+            let twin_pairs = twins_precomputed(rs, rc, &variants, options.near_threshold);
+            let denominator = stand_in.readers.len().min(canonical.readers.len()).max(1);
+            let s_twin = round3(
+                (twin_pairs.iter().map(twin_weight).sum::<f64>() / denominator as f64).min(1.0),
+            );
+            // a name alone never makes a candidate
+            if sp.s_cols < 0.5 && s_twin <= 0.0 {
+                return PairOutcome::Skipped("weak_evidence");
+            }
+            // a single inferred column alone (without corroborating name or twin evidence) is
+            // too weak to pass on column overlap alone
+            if sp.inferred && sp.matched < 2 && sp.s_name <= 0.0 && s_twin <= 0.0 {
+                return PairOutcome::Skipped("weak_evidence");
+            }
+            let confidence = round3(
+                1.0 - (1.0 - 0.35 * sp.s_name) * (1.0 - 0.5 * sp.s_cols) * (1.0 - 0.7 * s_twin),
+            );
+            if confidence < options.min_confidence {
+                return PairOutcome::Skipped("below_min_confidence");
+            }
+            let keys = key_choice(stand_in, canonical);
+            let key_columns: BTreeSet<&String> = keys.iter().flat_map(|k| &k.columns).collect();
+            let column_map: Vec<ColumnPair> = stand_in
+                .columns
+                .iter()
+                .filter(|c| !key_columns.contains(&c.name))
+                .filter_map(|c| {
+                    let other = canonical.column(&c.name)?;
+                    Some(ColumnPair {
+                        stand_in: c.name.clone(),
+                        canonical: other.name.clone(),
+                        type_stand_in: c.data_type.clone(),
+                        type_canonical: other.data_type.clone(),
+                        compatible: compatible(c.data_type.as_deref(), other.data_type.as_deref()),
+                    })
                 })
-            })
-            .collect();
-        report.candidates.push(StandInCandidate {
-            id: pair_id(&stand_in.key, &canonical.key),
-            stand_in: stand_in.key.clone(),
-            canonical: canonical.key.clone(),
-            direction_basis: basis,
-            confidence,
-            evidence: StandInEvidence {
-                name: s_name,
-                columns: s_cols,
-                twins: s_twin,
-                matched_columns: matched,
-                type_conflicts: conflicts,
-                columns_inferred: inferred,
-            },
-            keys,
-            column_map,
-            twins: twin_pairs,
-            stand_in_readers: stand_in.readers.clone(),
-            already_declared: options
-                .known_pairs
-                .contains(&ordered(&stand_in.key, &canonical.key)),
+                .collect();
+            PairOutcome::Candidate(Box::new(StandInCandidate {
+                id: pair_id(&stand_in.key, &canonical.key),
+                stand_in: stand_in.key.clone(),
+                canonical: canonical.key.clone(),
+                direction_basis: basis,
+                confidence,
+                evidence: StandInEvidence {
+                    name: sp.s_name,
+                    columns: sp.s_cols,
+                    twins: s_twin,
+                    matched_columns: sp.matched,
+                    type_conflicts: sp.conflicts.clone(),
+                    columns_inferred: sp.inferred,
+                },
+                keys,
+                column_map,
+                twins: twin_pairs,
+                stand_in_readers: stand_in.readers.clone(),
+                already_declared: options
+                    .known_pairs
+                    .contains(&ordered(&stand_in.key, &canonical.key)),
+            }))
         });
+        for outcome in outcomes {
+            report.pairs_compared += 1;
+            match outcome {
+                PairOutcome::Candidate(candidate) => report.candidates.push(*candidate),
+                PairOutcome::Skipped(reason) => skip(reason, 1, &mut report),
+            }
+        }
+        done += chunk.len();
     }
     report
         .candidates
@@ -1125,16 +1516,18 @@ mod tests {
     use super::*;
 
     fn root(key: &str, cols: &[(&str, &str)], readers: usize) -> RootTable {
+        let mut columns: Vec<RootColumn> = cols
+            .iter()
+            .map(|(n, t)| RootColumn {
+                name: n.to_string(),
+                data_type: (!t.is_empty()).then(|| t.to_string()),
+                inferred: t.is_empty(),
+            })
+            .collect();
+        columns.sort_by(|a, b| a.name.cmp(&b.name));
         RootTable {
             key: key.into(),
-            columns: cols
-                .iter()
-                .map(|(n, t)| RootColumn {
-                    name: n.to_string(),
-                    data_type: (!t.is_empty()).then(|| t.to_string()),
-                    inferred: t.is_empty(),
-                })
-                .collect(),
+            columns,
             readers: (0..readers).map(|i| format!("m{i}")).collect(),
             unique_keys: Vec::new(),
         }
@@ -1279,5 +1672,456 @@ mod tests {
         let sql = symmetric_difference_sql(&candidate).unwrap();
         assert!(sql.contains("EXCEPT DISTINCT"));
         assert!(kumosql_sql::validate_generated_readonly_query(&sql).is_ok());
+    }
+
+    fn reference_twins(
+        stand_in: &BTreeMap<String, Query>,
+        canonical: &BTreeMap<String, Query>,
+        options: &DiscoveryOptions<'_>,
+    ) -> Vec<TwinPair> {
+        use crate::duplicates::{find_duplicates, find_near_duplicates, NearOptions};
+
+        let both: BTreeSet<&String> = stand_in
+            .keys()
+            .filter(|k| canonical.contains_key(*k))
+            .collect();
+        let mut parsed: BTreeMap<String, Query> = BTreeMap::new();
+        for (model, query) in stand_in {
+            if !both.contains(model) {
+                parsed.insert(format!("A::{model}"), query.clone());
+            }
+        }
+        for (model, query) in canonical {
+            if !both.contains(model) {
+                parsed.insert(format!("B::{model}"), query.clone());
+            }
+        }
+        let side = |key: &str| -> Option<(bool, String)> {
+            key.strip_prefix("A::")
+                .map(|m| (true, m.to_string()))
+                .or_else(|| key.strip_prefix("B::").map(|m| (false, m.to_string())))
+        };
+        let mut found: Vec<TwinPair> = Vec::new();
+        let mut push = |a: (String, String), b: (String, String), kind: &'static str, sim: f64| {
+            let location = if a.1 == b.1 {
+                a.1.clone()
+            } else {
+                format!("{} / {}", a.1, b.1)
+            };
+            found.push(TwinPair {
+                stand_in_model: a.0,
+                canonical_model: b.0,
+                location,
+                kind,
+                similarity: round3(sim),
+            });
+        };
+        for group in find_duplicates(&parsed, options.min_nodes, &BTreeMap::new()) {
+            let mut left = Vec::new();
+            let mut right = Vec::new();
+            for occurrence in &group.occurrences {
+                if let Some((is_a, model)) = side(&occurrence.model) {
+                    let site = (model, occurrence.location.clone());
+                    if is_a {
+                        left.push(site);
+                    } else {
+                        right.push(site);
+                    }
+                }
+            }
+            for a in &left {
+                for b in &right {
+                    let kind = if a.1 == "query" && b.1 == "query" {
+                        "congruent"
+                    } else {
+                        "exact_cte"
+                    };
+                    push(a.clone(), b.clone(), kind, 1.0);
+                }
+            }
+        }
+        let near = find_near_duplicates(
+            &parsed,
+            &NearOptions {
+                min_nodes: options.min_nodes,
+                threshold: options.near_threshold,
+                exhaustive_limit: 200,
+                seed: 1,
+                ..NearOptions::default()
+            },
+        );
+        for cluster in near {
+            let mut left = Vec::new();
+            let mut right = Vec::new();
+            for variant in &cluster.variants {
+                for (model, location) in &variant.occurrences {
+                    if let Some((is_a, model)) = side(model) {
+                        let site = (model, location.clone(), variant.similarity);
+                        if is_a {
+                            left.push(site);
+                        } else {
+                            right.push(site);
+                        }
+                    }
+                }
+            }
+            for a in &left {
+                for b in &right {
+                    let sim = a.2.min(b.2);
+                    push(
+                        (a.0.clone(), a.1.clone()),
+                        (b.0.clone(), b.1.clone()),
+                        "near",
+                        sim,
+                    );
+                }
+            }
+        }
+        select_best_twins(found)
+    }
+
+    #[test]
+    fn precomputed_twins_match_reference_classification() {
+        let models = vec![
+            (
+                "m_a_exact",
+                "SELECT a.item_id, a.region, a.amount FROM p.legacy.items AS a WHERE a.active = TRUE",
+            ),
+            (
+                "m_b_exact",
+                "SELECT b.item_id, b.region, b.amount FROM p.curated.items AS b WHERE b.active = TRUE",
+            ),
+            (
+                "m_a_cte",
+                "WITH shared_part AS (SELECT x.item_id, x.region, x.amount FROM p.legacy.items AS x WHERE x.status = 'open') SELECT item_id, region FROM shared_part",
+            ),
+            (
+                "m_b_cte",
+                "WITH shared_part AS (SELECT y.item_id, y.region, y.amount FROM p.curated.items AS y WHERE y.status = 'open') SELECT item_id, amount FROM shared_part",
+            ),
+            (
+                "m_a_near",
+                "SELECT a.item_id, a.region, a.amount, a.created_at FROM p.legacy.items AS a WHERE a.amount > 10 AND a.active = TRUE",
+            ),
+            (
+                "m_b_near",
+                "SELECT b.item_id, b.region, b.amount, b.created_at FROM p.curated.items AS b WHERE b.amount > 10 AND b.active = TRUE AND b.region = 'west'",
+            ),
+            (
+                "m_shared",
+                "SELECT l.item_id FROM p.legacy.items AS l JOIN p.curated.items AS c ON l.item_id = c.item_id",
+            ),
+        ];
+        let pipeline = Pipeline::from_queries(models, None);
+        let options = DiscoveryOptions {
+            min_nodes: 4,
+            min_confidence: 0.0,
+            ..DiscoveryOptions::default()
+        };
+        let roots = root_tables(&pipeline, None);
+        assert_eq!(roots.len(), 2);
+        let (stand_in, canonical, _) = direction(&roots[0], &roots[1]);
+        let rs = swapped_readers(&pipeline, stand_in, options.max_readers_per_root);
+        let rc = swapped_readers(&pipeline, canonical, options.max_readers_per_root);
+        let expected = reference_twins(&rs, &rc, &options);
+
+        let report = discover_stand_ins(&pipeline, &options);
+        assert_eq!(report.candidates.len(), 1);
+        let got = &report.candidates[0].twins;
+        assert_eq!(got, &expected);
+        let kinds: Vec<&str> = got.iter().map(|t| t.kind).collect();
+        assert!(kinds.contains(&"congruent"), "{got:?}");
+        assert!(kinds.contains(&"exact_cte"), "{got:?}");
+        assert!(kinds.contains(&"near"), "{got:?}");
+        assert!(
+            got.iter()
+                .all(|t| t.stand_in_model != "m_shared" && t.canonical_model != "m_shared"),
+            "shared reader must be excluded: {got:?}"
+        );
+    }
+
+    #[test]
+    fn priority_sorting_preserves_exact_name_match_under_max_pairs() {
+        // Put many weak generic-column pairs alphabetically before a zzz exact name match.
+        let mut models: Vec<(String, String)> = Vec::new();
+        for i in 0..10 {
+            models.push((
+                format!("read_aa_{i}"),
+                format!(
+                    "SELECT t.shared_col, t.uniq_a_{i} FROM p.alpha.table_{i} AS t WHERE t.shared_col IS NOT NULL"
+                ),
+            ));
+        }
+        models.push((
+            "read_zz_1".into(),
+            "SELECT t.record_id, t.metric_val FROM p.zz_legacy.accounts AS t WHERE t.metric_val > 0"
+                .into(),
+        ));
+        models.push((
+            "read_zz_2".into(),
+            "SELECT t.record_id, t.metric_val FROM p.zz_curated.accounts AS t WHERE t.metric_val > 0"
+                .into(),
+        ));
+        let pipeline = Pipeline::from_queries(models, None);
+        let options = DiscoveryOptions {
+            min_nodes: 4,
+            max_pairs: 1,
+            max_partners_per_root: 1,
+            ..DiscoveryOptions::default()
+        };
+        let report = discover_stand_ins(&pipeline, &options);
+        assert_eq!(report.pairs_compared, 1);
+        assert!(report.skipped.get("pair_cap").copied().unwrap_or(0) > 0);
+        assert_eq!(report.candidates.len(), 1);
+        assert_eq!(report.candidates[0].stand_in, "p.zz_legacy.accounts");
+        assert_eq!(report.candidates[0].canonical, "p.zz_curated.accounts");
+    }
+
+    #[test]
+    fn parallel_discovery_is_deterministic_and_respects_deadline() {
+        let mut models: Vec<(String, String)> = Vec::new();
+        for i in 0..24 {
+            let group = i / 2;
+            let ds = if i % 2 == 0 { "legacy" } else { "curated" };
+            models.push((
+                format!("reader_{i:02}"),
+                format!(
+                    "SELECT t.entity_id, t.event_date, t.status, t.amount_{group} FROM p.{ds}.entity_{group:02} AS t WHERE t.status = 'ok'"
+                ),
+            ));
+        }
+        let pipeline = Pipeline::from_queries(models, None);
+        let options = DiscoveryOptions {
+            min_nodes: 4,
+            ..DiscoveryOptions::default()
+        };
+        let run_a = serde_json::to_string(&discover_stand_ins(&pipeline, &options)).unwrap();
+        let run_b = serde_json::to_string(&discover_stand_ins(&pipeline, &options)).unwrap();
+        let run_c = serde_json::to_string(&discover_stand_ins(&pipeline, &options)).unwrap();
+        assert_eq!(run_a, run_b);
+        assert_eq!(run_b, run_c);
+
+        let report: DiscoveryReport = discover_stand_ins(&pipeline, &options);
+        assert!(
+            report.pairs_compared > PAIR_CHUNK,
+            "exercise multiple parallel chunks"
+        );
+        assert!(report.candidates.len() >= 12);
+        // The 12 exact legacy/curated pairs must rank at the top.
+        let top_12_exact = report.candidates.iter().take(12).all(|c| {
+            c.evidence.name == 1.0
+                && c.stand_in.contains("legacy")
+                && c.canonical.contains("curated")
+        });
+        assert!(
+            top_12_exact,
+            "top 12 should be exact legacy/curated pairs: {:?}",
+            &report.candidates[..12]
+        );
+
+        let expired = DiscoveryOptions {
+            deadline: Some(Instant::now() - std::time::Duration::from_secs(1)),
+            ..options
+        };
+        let timed_out = discover_stand_ins(&pipeline, &expired);
+        assert!(timed_out.timed_out);
+        assert_eq!(timed_out.pairs_compared, 0);
+        assert_eq!(timed_out.skipped.get("deadline"), Some(&report.roots));
+    }
+
+    #[test]
+    fn single_inferred_column_requires_name_or_twin_corroboration() {
+        // 1. Single inferred column, unrelated names, different reader queries -> suppressed.
+        let unrelated = Pipeline::from_queries(
+            vec![
+                (
+                    "m_left",
+                    "SELECT a.account_id FROM p.ds1.invoices AS a WHERE a.account_id IS NOT NULL",
+                ),
+                (
+                    "m_right",
+                    "SELECT b.account_id, COUNT(*) AS n FROM p.ds2.shipments AS b GROUP BY b.account_id",
+                ),
+            ],
+            None,
+        );
+        let report = discover_stand_ins(
+            &unrelated,
+            &DiscoveryOptions {
+                min_nodes: 4,
+                ..DiscoveryOptions::default()
+            },
+        );
+        assert!(
+            report.candidates.is_empty(),
+            "single inferred column alone should not pass: {:?}",
+            report.candidates
+        );
+        assert_eq!(report.skipped.get("weak_evidence"), Some(&1));
+
+        // 2. Same single inferred column WITH matching table name -> preserved.
+        let same_name = Pipeline::from_queries(
+            vec![
+                (
+                    "m_left",
+                    "SELECT a.account_id FROM p.legacy.invoices AS a WHERE a.account_id IS NOT NULL",
+                ),
+                (
+                    "m_right",
+                    "SELECT b.account_id, COUNT(*) AS n FROM p.curated.invoices AS b GROUP BY b.account_id",
+                ),
+            ],
+            None,
+        );
+        let report = discover_stand_ins(
+            &same_name,
+            &DiscoveryOptions {
+                min_nodes: 4,
+                ..DiscoveryOptions::default()
+            },
+        );
+        assert_eq!(report.candidates.len(), 1);
+        assert_eq!(report.candidates[0].evidence.matched_columns, 1);
+        assert!(report.candidates[0].evidence.columns_inferred);
+
+        // 3. Single inferred column WITH congruent twin reader -> preserved.
+        let twin_corroborated = Pipeline::from_queries(
+            vec![
+                (
+                    "m_left",
+                    "SELECT a.account_id FROM p.ds1.alpha_feed AS a WHERE a.account_id IS NOT NULL",
+                ),
+                (
+                    "m_right",
+                    "SELECT b.account_id FROM p.ds2.beta_mirror AS b WHERE b.account_id IS NOT NULL",
+                ),
+            ],
+            None,
+        );
+        let report = discover_stand_ins(
+            &twin_corroborated,
+            &DiscoveryOptions {
+                min_nodes: 4,
+                ..DiscoveryOptions::default()
+            },
+        );
+        assert_eq!(report.candidates.len(), 1);
+        assert!(report.candidates[0].evidence.twins > 0.0);
+
+        // 4. Two inferred columns with unrelated names -> preserved.
+        let two_inferred = Pipeline::from_queries(
+            vec![
+                (
+                    "m_left",
+                    "SELECT a.account_id, a.invoice_code FROM p.ds1.alpha_feed AS a WHERE a.account_id IS NOT NULL",
+                ),
+                (
+                    "m_right",
+                    "SELECT b.account_id, b.invoice_code, COUNT(*) AS n FROM p.ds2.beta_mirror AS b GROUP BY b.account_id, b.invoice_code",
+                ),
+            ],
+            None,
+        );
+        let report = discover_stand_ins(
+            &two_inferred,
+            &DiscoveryOptions {
+                min_nodes: 4,
+                ..DiscoveryOptions::default()
+            },
+        );
+        assert_eq!(report.candidates.len(), 1);
+        assert_eq!(report.candidates[0].evidence.matched_columns, 2);
+
+        // 5. Declared schema with 1 matched column -> preserved.
+        let mut declared = Pipeline::from_queries(
+            vec![
+                (
+                    "m_left",
+                    "SELECT a.account_id FROM p.ds1.alpha_feed AS a WHERE a.account_id IS NOT NULL",
+                ),
+                (
+                    "m_right",
+                    "SELECT b.account_id, COUNT(*) AS n FROM p.ds2.beta_mirror AS b GROUP BY b.account_id",
+                ),
+            ],
+            None,
+        );
+        declared.source_schema.insert(
+            "p.ds1.alpha_feed".into(),
+            indexmap::IndexMap::from([("account_id".into(), "INT64".into())]),
+        );
+        declared.source_schema.insert(
+            "p.ds2.beta_mirror".into(),
+            indexmap::IndexMap::from([("account_id".into(), "INT64".into())]),
+        );
+        let report = discover_stand_ins(
+            &declared,
+            &DiscoveryOptions {
+                min_nodes: 4,
+                ..DiscoveryOptions::default()
+            },
+        );
+        assert_eq!(report.candidates.len(), 1);
+        assert!(!report.candidates[0].evidence.columns_inferred);
+        assert_eq!(report.candidates[0].evidence.matched_columns, 1);
+    }
+
+    #[test]
+    fn swapped_readers_allow_stable_clock_calls_and_skip_volatile_or_sampling() {
+        let pipeline = Pipeline::from_queries(
+            vec![
+                (
+                    "r_current_date",
+                    "SELECT a.id, a.dt FROM p.src.events AS a WHERE a.dt >= CURRENT_DATE()",
+                ),
+                (
+                    "r_current_timestamp",
+                    "SELECT a.id, a.ts FROM p.src.events AS a WHERE a.ts >= CURRENT_TIMESTAMP()",
+                ),
+                (
+                    "r_current_datetime",
+                    "SELECT a.id, a.dtm FROM p.src.events AS a WHERE a.dtm >= CURRENT_DATETIME()",
+                ),
+                (
+                    "r_current_time",
+                    "SELECT a.id, a.tm FROM p.src.events AS a WHERE a.tm >= CURRENT_TIME()",
+                ),
+                (
+                    "r_rand",
+                    "SELECT a.id, RAND() AS r FROM p.src.events AS a WHERE a.id > 0",
+                ),
+                (
+                    "r_uuid",
+                    "SELECT a.id, GENERATE_UUID() AS u FROM p.src.events AS a WHERE a.id > 0",
+                ),
+                (
+                    "r_sample",
+                    "SELECT a.id FROM p.src.events AS a TABLESAMPLE SYSTEM (10 PERCENT)",
+                ),
+            ],
+            None,
+        );
+        let roots = root_tables(&pipeline, None);
+        assert_eq!(roots.len(), 1);
+        let eligible = swapped_readers(&pipeline, &roots[0], 50);
+        let names: Vec<&str> = eligible.keys().map(String::as_str).collect();
+        assert_eq!(
+            names,
+            vec![
+                "r_current_date",
+                "r_current_datetime",
+                "r_current_time",
+                "r_current_timestamp",
+            ]
+        );
+        // Prover volatility classification remains strict and unchanged.
+        let rand_q = pipeline.model_query("r_rand").unwrap();
+        assert!(!kumosql_prover::volatile::scan_query(rand_q)
+            .blocking()
+            .is_empty());
+        let date_q = pipeline.model_query("r_current_date").unwrap();
+        assert!(!kumosql_prover::volatile::scan_query(date_q)
+            .stable
+            .is_empty());
     }
 }

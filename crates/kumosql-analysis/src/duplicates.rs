@@ -605,8 +605,35 @@ fn remove_wrappers(found: &mut Vec<Fingerprinted<'_>>) {
 /// Precomputed fingerprinted SELECT sites across a pipeline, reusable between exact and
 /// near-duplicate passes so `canonicalize_query` only runs once per distinct SELECT shape.
 pub(crate) struct PrecomputedSites<'a> {
-    by_model: Vec<(&'a String, Vec<Fingerprinted<'a>>)>,
-    text_cache: HashMap<String, (String, Option<String>)>,
+    pub(crate) by_model: Vec<(&'a String, Vec<Fingerprinted<'a>>)>,
+    pub(crate) text_cache: HashMap<String, (String, Option<String>)>,
+}
+
+/// Collect fingerprinted SELECT sites (at least `min_nodes` large) for a single query, reusing
+/// caller-owned caches. Call [`filtered_unwrapped`] on the result to drop thin wrappers.
+pub(crate) fn collect_query_sites<'a>(
+    query: &'a Query,
+    min_nodes: usize,
+    cte_plain_cache: &mut HashMap<usize, String>,
+    text_cache: &mut HashMap<String, (String, Option<String>)>,
+) -> Vec<Fingerprinted<'a>> {
+    let mut found = Vec::new();
+    for site in select_sites(query) {
+        let size = site_nodes(&site);
+        if size < min_nodes {
+            continue;
+        }
+        let (fingerprint, sql, scope_key) =
+            fingerprint_with_caches(&site, cte_plain_cache, text_cache);
+        found.push(Fingerprinted {
+            site,
+            size,
+            fingerprint,
+            sql,
+            scope_key,
+        });
+    }
+    found
 }
 
 pub(crate) fn precompute_sites<'a>(
@@ -617,22 +644,12 @@ pub(crate) fn precompute_sites<'a>(
     let results = kumosql_core::parallel::par_map_balanced(&entries, 16, |(_, query)| {
         let mut cte_plain_cache: HashMap<usize, String> = HashMap::new();
         let mut local_text_cache: HashMap<String, (String, Option<String>)> = HashMap::new();
-        let mut found = Vec::new();
-        for site in select_sites(query) {
-            let size = site_nodes(&site);
-            if size < min_nodes {
-                continue;
-            }
-            let (fingerprint, sql, scope_key) =
-                fingerprint_with_caches(&site, &mut cte_plain_cache, &mut local_text_cache);
-            found.push(Fingerprinted {
-                site,
-                size,
-                fingerprint,
-                sql,
-                scope_key,
-            });
-        }
+        let found = collect_query_sites(
+            query,
+            min_nodes,
+            &mut cte_plain_cache,
+            &mut local_text_cache,
+        );
         (found, local_text_cache)
     });
     let mut text_cache: HashMap<String, (String, Option<String>)> = HashMap::new();
@@ -649,7 +666,7 @@ pub(crate) fn precompute_sites<'a>(
     }
 }
 
-fn filtered_unwrapped<'a>(
+pub(crate) fn filtered_unwrapped<'a>(
     sites: &'a [Fingerprinted<'a>],
     min_nodes: usize,
 ) -> Vec<&'a Fingerprinted<'a>> {
@@ -853,7 +870,7 @@ struct Variant {
     sources: (BTreeSet<String>, String),
 }
 
-struct ShingleInterner {
+pub(crate) struct ShingleInterner {
     base_id: HashMap<String, u32>,
     pair_id: HashMap<(u32, usize), u32>,
     entries: Vec<(u32, usize)>,
@@ -861,7 +878,7 @@ struct ShingleInterner {
 }
 
 impl ShingleInterner {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         ShingleInterner {
             base_id: HashMap::new(),
             pair_id: HashMap::new(),
@@ -870,7 +887,7 @@ impl ShingleInterner {
         }
     }
 
-    fn base(&mut self, label: &str) -> u32 {
+    pub(crate) fn base(&mut self, label: &str) -> u32 {
         if let Some(&id) = self.base_id.get(label) {
             return id;
         }
@@ -881,7 +898,7 @@ impl ShingleInterner {
         id
     }
 
-    fn intern_pair(&mut self, base: u32, occ: usize) -> u32 {
+    pub(crate) fn intern_pair(&mut self, base: u32, occ: usize) -> u32 {
         let key = (base, occ);
         if let Some(&id) = self.pair_id.get(&key) {
             return id;
@@ -891,6 +908,58 @@ impl ShingleInterner {
         self.pair_id.insert(key, id);
         id
     }
+
+    /// Deterministically intern a shingle multiset and return its sorted ID vector.
+    pub(crate) fn intern_sorted(&mut self, raw_shingles: HashMap<String, usize>) -> Vec<u32> {
+        let mut items: Vec<(String, usize)> = raw_shingles.into_iter().collect();
+        items.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let mut shingle_ids = Vec::new();
+        for (k, n) in items {
+            let base = self.base(&k);
+            for i in 0..n {
+                shingle_ids.push(self.intern_pair(base, i));
+            }
+        }
+        shingle_ids.sort_unstable();
+        shingle_ids
+    }
+}
+
+/// Pre-interned near-duplicate representation of one SELECT site, safe to compute in parallel
+/// before sequentially interning shingles into a shared [`ShingleInterner`].
+pub(crate) struct RawNearVariant {
+    pub(crate) raw_shingles: HashMap<String, usize>,
+    pub(crate) sources: (BTreeSet<String>, String),
+    pub(crate) layer_key: String,
+}
+
+/// Build a [`RawNearVariant`] from a fingerprinted site, reusing `text_cache` for nested
+/// subquery fingerprints. Returns `None` if the flattened query layer has fewer than `min_nodes`.
+pub(crate) fn build_raw_near_variant(
+    f: &Fingerprinted<'_>,
+    text_cache: &HashMap<String, (String, Option<String>)>,
+    local_fp_cache: &mut HashMap<String, String>,
+    min_nodes: usize,
+) -> Option<RawNearVariant> {
+    let unit = Unit::of(&f.site);
+    let layer = layer_of(&unit, text_cache, local_fp_cache);
+    if unit_nodes(&layer) < min_nodes {
+        return None;
+    }
+    let canonical_layer = canonical_unit_owned(layer);
+    let raw_shingles = raw_shingles_buf(&canonical_layer);
+    let tables = layer_tables(&canonical_layer);
+    let text = render_unit(&canonical_layer);
+    let layer_key = if text.contains("__query_") {
+        query_token_re().replace_all(&text, "<query>").into_owned()
+    } else {
+        text
+    };
+    Some(RawNearVariant {
+        raw_shingles,
+        sources: (tables, f.scope_key.clone()),
+        layer_key,
+    })
 }
 
 /// Cluster SELECT subtrees whose normalized shingle multisets are similar.
@@ -1701,7 +1770,7 @@ enum BandKey {
     Other(Vec<u64>),
 }
 
-fn jaccard(a: &[u32], b: &[u32]) -> f64 {
+pub(crate) fn jaccard(a: &[u32], b: &[u32]) -> f64 {
     let (mut i, mut j, mut inter) = (0usize, 0usize, 0usize);
     while i < a.len() && j < b.len() {
         match a[i].cmp(&b[j]) {
