@@ -3013,24 +3013,20 @@ fn collect_column_names(expr: &Expr, out: &mut HashSet<String>) {
 }
 
 fn walk_exprs_shallow(expr: &Expr, f: &mut dyn FnMut(&Expr)) {
-    let statement = Statement::Query(Box::new(Query::from_select(Select::new(vec![
-        SelectItem::Expr {
-            expr: expr.clone(),
-            alias: None,
-        },
-    ]))));
-    statement.walk_exprs(|e| f(e));
+    expr.walk_shallow(&mut |e| {
+        f(e);
+        true
+    });
 }
 
 /// Whether `query` reads the name `name` (a recursive CTE reading itself).
 fn references_name(query: &Query, name: &str) -> bool {
     let mut found = false;
-    let statement = Statement::Query(Box::new(query.clone()));
     let mut visitor = NameFinder {
         name,
         found: &mut found,
     };
-    walk_statement(&statement, &mut visitor);
+    walk_query(query, &mut visitor);
     found
 }
 

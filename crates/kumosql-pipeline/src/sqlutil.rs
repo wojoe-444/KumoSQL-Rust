@@ -4,11 +4,10 @@
 //! expression and print as itself.
 
 use std::collections::BTreeSet;
-use std::sync::OnceLock;
+use std::ops::ControlFlow;
 
 use kumosql_sql::ast::*;
 use kumosql_sql::printer::{expr_to_sql, query_to_sql_compact};
-use regex::Regex;
 use sha2::{Digest, Sha256};
 
 /// The first 16 hex characters of the SHA-256 of `text`: a short stable digest.
@@ -114,7 +113,20 @@ pub fn base_function_name(f: &Function) -> String {
 
 /// Whether a call is an aggregate (and not a window call).
 pub fn is_aggregate_call(f: &Function) -> bool {
-    f.over.is_none() && AGGREGATES.contains(&base_function_name(f).as_str())
+    if f.over.is_some() {
+        return false;
+    }
+    match f.name.0.as_slice() {
+        [only] => {
+            let name = only.value.as_str();
+            AGGREGATES.iter().any(|agg| agg.eq_ignore_ascii_case(name))
+        }
+        [first, second] if first.value.eq_ignore_ascii_case("SAFE") => {
+            let name = second.value.as_str();
+            AGGREGATES.iter().any(|agg| agg.eq_ignore_ascii_case(name))
+        }
+        _ => AGGREGATES.contains(&base_function_name(f).as_str()),
+    }
 }
 
 /// Whether a call is a window call (`... OVER (...)`).
@@ -127,7 +139,15 @@ pub fn has_aggregate(e: &Expr) -> bool {
     match e {
         Expr::Function(f) if f.over.is_some() => false,
         Expr::Function(f) if is_aggregate_call(f) => true,
-        _ => children(e).into_iter().any(has_aggregate),
+        _ => e
+            .visit_children_cf(&mut |child| {
+                if has_aggregate(child) {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .is_break(),
     }
 }
 
@@ -135,7 +155,15 @@ pub fn has_aggregate(e: &Expr) -> bool {
 pub fn has_window(e: &Expr) -> bool {
     match e {
         Expr::Function(f) if f.over.is_some() => true,
-        _ => children(e).into_iter().any(has_window),
+        _ => e
+            .visit_children_cf(&mut |child| {
+                if has_window(child) {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .is_break(),
     }
 }
 
@@ -158,14 +186,20 @@ pub fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
 /// Every node of an expression, pre-order, not entering subqueries.
 pub fn walk<'e>(e: &'e Expr, f: &mut dyn FnMut(&'e Expr)) {
     f(e);
-    for child in children(e) {
+    let _ = e.visit_children_cf::<()>(&mut |child| {
         walk(child, f);
-    }
+        ControlFlow::Continue(())
+    });
 }
 
 /// Number of nodes of an expression (not entering subqueries).
 pub fn node_count(e: &Expr) -> usize {
-    1 + children(e).into_iter().map(node_count).sum::<usize>()
+    let mut count = 1usize;
+    let _ = e.visit_children_cf::<()>(&mut |child| {
+        count += node_count(child);
+        ControlFlow::Continue(())
+    });
+    count
 }
 
 /// Apply `f` top-down; when it returns `true` the node was replaced and is not descended into.
@@ -173,16 +207,18 @@ pub fn transform_top_down(e: &mut Expr, f: &mut dyn FnMut(&mut Expr) -> bool) {
     if f(e) {
         return;
     }
-    for child in children_mut(e) {
+    let _ = e.visit_children_mut_cf::<()>(&mut |child| {
         transform_top_down(child, f);
-    }
+        ControlFlow::Continue(())
+    });
 }
 
 /// Apply `f` bottom-up (children first).
 pub fn transform_bottom_up(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
-    for child in children_mut(e) {
+    let _ = e.visit_children_mut_cf::<()>(&mut |child| {
         transform_bottom_up(child, f);
-    }
+        ControlFlow::Continue(())
+    });
     f(e);
 }
 
@@ -295,9 +331,10 @@ pub fn visit_columns<'e>(e: &'e Expr, f: &mut dyn FnMut(&'e Expr)) {
             }
         }
         other => {
-            for child in children(other) {
+            let _ = other.visit_children_cf::<()>(&mut |child| {
                 visit_columns(child, f);
-            }
+                ControlFlow::Continue(())
+            });
         }
     }
 }
@@ -364,10 +401,13 @@ pub fn replace_columns<E>(
             Ok(())
         }
         other => {
-            for child in children_mut(other) {
-                replace_columns(child, f)?;
+            match other.visit_children_mut_cf(&mut |child| match replace_columns(child, f) {
+                Ok(()) => ControlFlow::Continue(()),
+                Err(e) => ControlFlow::Break(e),
+            }) {
+                ControlFlow::Continue(()) => Ok(()),
+                ControlFlow::Break(e) => Err(e),
             }
-            Ok(())
         }
     }
 }
@@ -442,10 +482,40 @@ fn normalize_identifiers(x: &mut Expr) {
 
 // --------------------------------------------------------------------- placeholders
 
-static VAR_TOKEN: OnceLock<Regex> = OnceLock::new();
+const VAR_PREFIX: &str = "__kumo_v";
+const VAR_SUFFIX: &str = "__";
 
-fn var_token() -> &'static Regex {
-    VAR_TOKEN.get_or_init(|| Regex::new(r"__kumo_v(\d+)__").expect("valid regex"))
+fn parse_var_index(token: &str) -> Option<usize> {
+    let rest = token.strip_prefix(VAR_PREFIX)?.strip_suffix(VAR_SUFFIX)?;
+    if rest.is_empty() || !rest.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    rest.parse().ok()
+}
+
+fn needs_canon(e: &Expr) -> bool {
+    match e {
+        Expr::BinaryOp {
+            op:
+                BinaryOperator::Eq
+                | BinaryOperator::NotEq
+                | BinaryOperator::Lt
+                | BinaryOperator::LtEq
+                | BinaryOperator::And
+                | BinaryOperator::Or,
+            ..
+        }
+        | Expr::InList { .. } => true,
+        _ => e
+            .visit_children_cf(&mut |child| {
+                if needs_canon(child) {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .is_break(),
+    }
 }
 
 /// Raw texts standing inside expressions as placeholder identifiers.
@@ -463,17 +533,13 @@ impl Vars {
     pub fn var(&mut self, text: impl Into<String>) -> Expr {
         let index = self.texts.len();
         self.texts.push(text.into());
-        Expr::Identifier(Ident::new(format!("__kumo_v{index}__")))
+        Expr::Identifier(Ident::new(format!("{VAR_PREFIX}{index}{VAR_SUFFIX}")))
     }
 
     /// The text a placeholder stands for.
     pub fn text_of(&self, e: &Expr) -> Option<&str> {
         if let Expr::Identifier(i) = e {
-            let caps = var_token().captures(&i.value)?;
-            if caps.get(0)?.as_str() != i.value {
-                return None;
-            }
-            let index: usize = caps[1].parse().ok()?;
+            let index = parse_var_index(&i.value)?;
             return self.texts.get(index).map(String::as_str);
         }
         None
@@ -481,12 +547,31 @@ impl Vars {
 
     /// Replace placeholder tokens in printed text.
     pub fn substitute(&self, text: &str) -> String {
-        var_token()
-            .replace_all(text, |caps: &regex::Captures| {
-                let index: usize = caps[1].parse().unwrap_or(usize::MAX);
-                self.texts.get(index).cloned().unwrap_or_default()
-            })
-            .into_owned()
+        if self.texts.is_empty() || !text.contains(VAR_PREFIX) {
+            return text.to_string();
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(pos) = rest.find(VAR_PREFIX) {
+            out.push_str(&rest[..pos]);
+            let after_prefix = &rest[pos + VAR_PREFIX.len()..];
+            let digit_len = after_prefix
+                .bytes()
+                .take_while(|b| b.is_ascii_digit())
+                .count();
+            if digit_len > 0 && after_prefix[digit_len..].starts_with(VAR_SUFFIX) {
+                let index: usize = after_prefix[..digit_len].parse().unwrap_or(usize::MAX);
+                if let Some(replacement) = self.texts.get(index) {
+                    out.push_str(replacement);
+                }
+                rest = &after_prefix[digit_len + VAR_SUFFIX.len()..];
+            } else {
+                out.push_str(VAR_PREFIX);
+                rest = after_prefix;
+            }
+        }
+        out.push_str(rest);
+        out
     }
 
     /// Normalized one-line SQL with placeholders replaced.
@@ -500,6 +585,9 @@ impl Vars {
         let mut current = e.clone();
         upper_functions(&mut current);
         let mut text = self.substitute(&expr_to_sql(&current));
+        if !needs_canon(&current) {
+            return text;
+        }
         for _ in 0..6 {
             transform_bottom_up(&mut current, &mut |x| canon_pass(x, self));
             let again = self.substitute(&expr_to_sql(&current));
@@ -552,7 +640,7 @@ pub fn canon_pass(node: &mut Expr, vars: &Vars) {
             }
         }
         Expr::InList { list, .. } => {
-            list.sort_by_key(|a| key(a));
+            list.sort_by_cached_key(|a| key(a));
         }
         _ => {}
     }

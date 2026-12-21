@@ -18,10 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use crate::{
-    ColumnRef, ColumnTrace, LineageStatus, Model, ModelKind, Pipeline, SchemaFile, Target,
-    Transform,
-};
+use crate::{ColumnRef, LineageStatus, Model, ModelKind, Pipeline, SchemaFile, Target, Transform};
 use kumosql_sql::ast::*;
 use kumosql_sql::printer::expr_to_sql;
 use regex::Regex;
@@ -29,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::sqlutil::{
-    self, column_parts, column_qualifier_and_name, has_aggregate, has_subquery, is_aggregate_call,
+    self, column_parts, column_qualifier_and_name, has_aggregate, is_aggregate_call,
     replace_columns, split_and, split_and_opt, Vars,
 };
 
@@ -70,17 +67,31 @@ pub fn meaning_columns(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn field_name_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"^[A-Za-z_][A-Za-z0-9_]*$").expect("valid regex"))
+fn is_field_name(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_')
+        && bytes[1..]
+            .iter()
+            .all(|&b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-fn field_meaning_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(&format!(r"^field\(({SOURCE_COLUMN}), ([A-Za-z0-9_.]+)\)$"))
-            .expect("valid regex")
-    })
+fn parse_field_meaning(s: &str) -> Option<(&str, &str)> {
+    let inner = s.strip_prefix("field(")?.strip_suffix(')')?;
+    let (col, path) = inner.split_once(", ")?;
+    if !col.starts_with("col:") || col.len() <= 4 {
+        return None;
+    }
+    if path.is_empty()
+        || !path
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+    {
+        return None;
+    }
+    Some((col, path))
 }
 
 // --------------------------------------------------------------------- results
@@ -684,16 +695,25 @@ enum Guard {
     Src(usize, String),
 }
 
+#[derive(Clone)]
+struct TraceSummary {
+    sources: Rc<Vec<String>>,
+    first_unknown: Option<String>,
+    has_cycle: bool,
+}
+
 pub(crate) struct Profiler<'a> {
     p: &'a Pipeline,
     declared: HashMap<String, DeclaredGrain>,
     stated: BTreeMap<String, Vec<Vec<String>>>,
     stated_folded: HashMap<String, Option<Vec<Vec<String>>>>,
+    struct_cols: HashSet<String>,
+    untraced_tables: HashSet<&'a str>,
     ctxs: HashMap<usize, Rc<Ctx<'a>>>,
     grains: HashMap<CacheKey, Grain>,
     scopes: HashMap<CacheKey, RowScope>,
-    attrs: HashMap<(String, String), AttributeMeaning>,
-    traces: HashMap<ColumnRef, ColumnTrace>,
+    attrs: HashMap<(String, String), Rc<AttributeMeaning>>,
+    trace_summaries: HashMap<ColumnRef, TraceSummary>,
     active: HashSet<Guard>,
     stack: usize,
     /// Read `CURRENT_DATE()` and its kin as ordinary functions instead of refusing the meaning
@@ -726,16 +746,33 @@ impl<'a> Profiler<'a> {
                 stated_folded.insert(folded, value);
             }
         }
+        let mut struct_cols = HashSet::new();
+        for (table, columns) in &pipeline.source_schema {
+            for (name, ty) in columns {
+                let upper = ty.to_ascii_uppercase();
+                if upper.starts_with("STRUCT") || upper.starts_with("RECORD") {
+                    struct_cols.insert(format!("col:{table}.{}", name.to_lowercase()));
+                }
+            }
+        }
+        let mut untraced_tables: HashSet<&'a str> = HashSet::new();
+        for key in pipeline.job_writers.keys() {
+            if pipeline.writers_untraced(key) {
+                untraced_tables.insert(key.as_str());
+            }
+        }
         Profiler {
             p: pipeline,
             declared: declared_map,
             stated,
             stated_folded,
+            struct_cols,
+            untraced_tables,
             ctxs: HashMap::new(),
             grains: HashMap::new(),
             scopes: HashMap::new(),
             attrs: HashMap::new(),
-            traces: HashMap::new(),
+            trace_summaries: HashMap::new(),
             active: HashSet::new(),
             stack: 0,
             allow_clock: false,
@@ -747,12 +784,9 @@ impl<'a> Profiler<'a> {
     pub(crate) fn profile(&mut self, key: &str, label: Option<&str>) -> TableProfile {
         let grain = self.model_grain(key);
         let scope = self.model_scope(key);
-        let attributes: Vec<AttributeMeaning> = self
-            .p
-            .output_columns(key)
-            .iter()
-            .map(|column| self.attr(key, column))
-            .collect();
+        let cols: Vec<String> = self.p.output_columns_ref(key).to_vec();
+        let attributes: Vec<AttributeMeaning> =
+            cols.iter().map(|column| self.attr(key, column)).collect();
         TableProfile::new(label.unwrap_or(key), grain, attributes, scope)
     }
 
@@ -993,34 +1027,162 @@ impl<'a> Profiler<'a> {
         }
     }
 
-    fn trace(&mut self, r: &ColumnRef) -> ColumnTrace {
-        if let Some(t) = self.traces.get(r) {
-            return t.clone();
+    fn trace_summary(&mut self, r: &ColumnRef) -> TraceSummary {
+        fn dfs<'p>(
+            p: &'p Pipeline,
+            untraced_tables: &HashSet<&'p str>,
+            cache: &mut HashMap<ColumnRef, TraceSummary>,
+            r: &ColumnRef,
+            visiting: &mut HashSet<ColumnRef>,
+        ) -> TraceSummary {
+            if let Some(hit) = cache.get(r) {
+                return hit.clone();
+            }
+            if !visiting.insert(r.clone()) {
+                return TraceSummary {
+                    sources: Rc::new(Vec::new()),
+                    first_unknown: None,
+                    has_cycle: true,
+                };
+            }
+            let a = p.analysis();
+            let (record, hop) = crate::pipeline::one_hop_cow(&a.records, r);
+            let summary = match record {
+                None => {
+                    let mut reason = a.untraced_reason(r, &p.models);
+                    if reason.is_none()
+                        && !p.models.contains_key(&r.table)
+                        && crate::view_definitions::is_opaque_view(p, &r.table)
+                    {
+                        reason = Some("opaque_view".to_string());
+                    }
+                    match reason {
+                        Some(reason) => TraceSummary {
+                            sources: Rc::new(Vec::new()),
+                            first_unknown: Some(reason),
+                            has_cycle: false,
+                        },
+                        None => TraceSummary {
+                            sources: Rc::new(vec![r.to_string()]),
+                            first_unknown: None,
+                            has_cycle: false,
+                        },
+                    }
+                }
+                Some(record) => {
+                    let mut first_unknown: Option<String> = None;
+                    if record.status == LineageStatus::Unknown {
+                        first_unknown =
+                            Some(record.reason.clone().unwrap_or_else(|| "unknown".into()));
+                    } else if untraced_tables.contains(r.table.as_str()) {
+                        first_unknown = Some("job_writer_untraced".into());
+                    }
+                    let mut has_cycle = false;
+                    if hop.len() == 1 {
+                        let dep = hop.iter().next().expect("one");
+                        let child = dfs(p, untraced_tables, cache, dep, visiting);
+                        has_cycle |= child.has_cycle;
+                        if let Some(u) = child.first_unknown {
+                            first_unknown = Some(match first_unknown {
+                                Some(prev) => prev.min(u),
+                                None => u,
+                            });
+                        }
+                        visiting.remove(r);
+                        let out = TraceSummary {
+                            sources: child.sources,
+                            first_unknown,
+                            has_cycle,
+                        };
+                        if !has_cycle {
+                            cache.insert(r.clone(), out.clone());
+                        }
+                        return out;
+                    }
+                    let mut merged: BTreeSet<String> = BTreeSet::new();
+                    for dep in hop.iter() {
+                        let child = dfs(p, untraced_tables, cache, dep, visiting);
+                        has_cycle |= child.has_cycle;
+                        if let Some(u) = child.first_unknown {
+                            first_unknown = Some(match first_unknown {
+                                Some(prev) => prev.min(u),
+                                None => u,
+                            });
+                        }
+                        for s in child.sources.iter() {
+                            merged.insert(s.clone());
+                        }
+                    }
+                    TraceSummary {
+                        sources: Rc::new(merged.into_iter().collect()),
+                        first_unknown,
+                        has_cycle,
+                    }
+                }
+            };
+            visiting.remove(r);
+            if !summary.has_cycle {
+                cache.insert(r.clone(), summary.clone());
+            }
+            summary
         }
-        let t = self.p.trace_column(r);
-        self.traces.insert(r.clone(), t.clone());
-        t
+
+        let mut visiting = HashSet::new();
+        let mut summary = dfs(
+            self.p,
+            &self.untraced_tables,
+            &mut self.trace_summaries,
+            r,
+            &mut visiting,
+        );
+        if summary.has_cycle {
+            let full = self.p.trace_column(r);
+            let sources: Vec<String> = full
+                .sources
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let first_unknown = full.unknown.iter().map(|(_, reason)| reason.clone()).min();
+            summary = TraceSummary {
+                sources: Rc::new(sources),
+                first_unknown,
+                has_cycle: false,
+            };
+            self.trace_summaries.insert(r.clone(), summary.clone());
+        }
+        summary
     }
 
-    fn attr(&mut self, key: &str, column: &str) -> AttributeMeaning {
-        let cache_key = (key.to_string(), column.to_lowercase());
+    fn attr_rc(&mut self, key: &str, column: &str) -> Rc<AttributeMeaning> {
+        let lower_col = if column.bytes().any(|b| b.is_ascii_uppercase()) || !column.is_ascii() {
+            column.to_lowercase()
+        } else {
+            column.to_string()
+        };
+        let cache_key = (key.to_string(), lower_col);
         if let Some(a) = self.attrs.get(&cache_key) {
-            return a.clone();
+            return Rc::clone(a);
         }
         let guard = Guard::Attr(cache_key.0.clone(), cache_key.1.clone());
         if self.active.contains(&guard) {
-            return AttributeMeaning::unknown(column, "cycle");
+            return Rc::new(AttributeMeaning::unknown(column, "cycle"));
         }
         if !self.enter() {
             self.leave();
-            return AttributeMeaning::unknown(column, "too_deep");
+            return Rc::new(AttributeMeaning::unknown(column, "too_deep"));
         }
         self.active.insert(guard.clone());
-        let result = self.compute_attr(key, column);
+        let result = Rc::new(self.compute_attr(key, column));
         self.active.remove(&guard);
         self.leave();
-        self.attrs.insert(cache_key, result.clone());
+        self.attrs.insert(cache_key, Rc::clone(&result));
         result
+    }
+
+    fn attr(&mut self, key: &str, column: &str) -> AttributeMeaning {
+        (*self.attr_rc(key, column)).clone()
     }
 
     fn compute_attr(&mut self, key: &str, column: &str) -> AttributeMeaning {
@@ -1028,49 +1190,51 @@ impl<'a> Profiler<'a> {
             return AttributeMeaning::unknown(column, "unexpanded_star");
         }
         let r = ColumnRef::new(key, column);
-        let Some(record) = self.p.explain_lineage().get(&r).cloned() else {
-            let reason = self
-                .p
-                .untraced_reason(&r)
-                .unwrap_or_else(|| "unknown_column".into());
-            return AttributeMeaning::unknown(column, reason);
+        let (transform_enum, is_unknown, record_reason, single_copy_source) = {
+            let Some(record) = self.p.explain_lineage().get(&r) else {
+                let reason = self
+                    .p
+                    .untraced_reason(&r)
+                    .unwrap_or_else(|| "unknown_column".into());
+                return AttributeMeaning::unknown(column, reason);
+            };
+            let single = if matches!(record.transform, Transform::Passthrough | Transform::Rename)
+                && record.sources.len() == 1
+            {
+                record.sources.iter().next().cloned()
+            } else {
+                None
+            };
+            (
+                record.transform,
+                record.status == LineageStatus::Unknown,
+                if record.status == LineageStatus::Unknown {
+                    Some(record.reason.clone().unwrap_or_else(|| "unknown".into()))
+                } else {
+                    None
+                },
+                single,
+            )
         };
-        let transform = Some(record.transform.as_str().to_string());
-        if record.status == LineageStatus::Unknown {
+        let transform = Some(transform_enum.as_str().to_string());
+        if is_unknown {
             let mut a = AttributeMeaning::unknown(
                 column,
-                record.reason.clone().unwrap_or_else(|| "unknown".into()),
+                record_reason.unwrap_or_else(|| "unknown".into()),
             );
             a.transform = transform;
             return a;
         }
-        let trace = self.trace(&r);
-        if !trace.complete() {
-            let reason = trace
-                .unknown
-                .iter()
-                .map(|(_, reason)| reason.clone())
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| "unknown".into());
+        let trace = self.trace_summary(&r);
+        if let Some(reason) = trace.first_unknown {
             let mut a = AttributeMeaning::unknown(column, reason);
             a.transform = transform;
             return a;
         }
-        let sources: Vec<String> = trace
-            .sources
-            .iter()
-            .map(|s| s.to_string())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
+        let sources: Vec<String> = (*trace.sources).clone();
         let mut meaning: Option<String> = None;
         let mut problem: Option<String> = None;
-        if matches!(record.transform, Transform::Passthrough | Transform::Rename)
-            && record.sources.len() == 1
-        {
-            let source = record.sources.iter().next().cloned().expect("one source");
+        if let Some(source) = single_copy_source {
             let upstream = self.ref_meaning(&source);
             if upstream.is_known() {
                 meaning = upstream.meaning;
@@ -1200,7 +1364,7 @@ impl<'a> Profiler<'a> {
     fn src_has(&mut self, src: &Src<'a>, name: &str) -> Option<bool> {
         match src.kind {
             SrcKind::Model => {
-                let outs = self.p.output_columns(&src.key);
+                let outs = self.p.output_columns_ref(&src.key);
                 if !outs.is_empty() && !outs.iter().any(|o| o == "*") {
                     return Some(outs.iter().any(|o| o.eq_ignore_ascii_case(name)));
                 }
@@ -1299,8 +1463,21 @@ impl<'a> Profiler<'a> {
             return Err("too_deep".into());
         }
         let parts = column_parts(col).ok_or_else(|| "unsupported_expression".to_string())?;
+        self.col_meaning_parts(&parts, ctx, allow_alias, depth)
+    }
+
+    fn col_meaning_parts(
+        &mut self,
+        parts: &[String],
+        ctx: &Rc<Ctx<'a>>,
+        allow_alias: bool,
+        depth: usize,
+    ) -> R<String> {
+        if depth > MAX_DEPTH {
+            return Err("too_deep".into());
+        }
         if parts.len() > 1 {
-            return self.qualified_meaning(&parts, ctx, allow_alias, depth);
+            return self.qualified_meaning(parts, ctx, allow_alias, depth);
         }
         let name = parts[0].to_lowercase();
         if allow_alias {
@@ -1365,36 +1542,44 @@ impl<'a> Profiler<'a> {
         if path.is_empty() {
             return Ok(base.to_string());
         }
-        if !path.iter().all(|n| field_name_re().is_match(n)) {
+        if !path.iter().all(|n| is_field_name(n)) {
             return Err("nested_field".into());
         }
-        let (column, head) = match field_meaning_re().captures(base) {
-            Some(c) => (c[1].to_string(), vec![c[2].to_string()]),
-            None => (base.to_string(), Vec::new()),
+        let (column, head) = match parse_field_meaning(base) {
+            Some((col, p)) => (col, Some(p)),
+            None => (base, None),
         };
         if !column.starts_with("col:") {
             return Err("nested_field".into());
         }
-        let mut names: Vec<String> = head.into_iter().chain(path.iter().cloned()).collect();
-        if self.is_struct(&column) {
-            names = names.into_iter().map(|n| n.to_lowercase()).collect();
+        let mut names: Vec<String> = Vec::with_capacity(path.len() + usize::from(head.is_some()));
+        if let Some(h) = head {
+            names.push(h.to_string());
+        }
+        names.extend(path.iter().cloned());
+        if self.is_struct(column) {
+            for n in &mut names {
+                *n = n.to_lowercase();
+            }
         }
         Ok(format!("field({column}, {})", names.join(".")))
     }
 
     fn is_struct(&self, column: &str) -> bool {
-        for (table, columns) in &self.p.source_schema {
-            let prefix = format!("col:{table}.");
-            if let Some(rest) = column.strip_prefix(&prefix) {
-                let kind = columns
-                    .iter()
-                    .find(|(name, _)| name.eq_ignore_ascii_case(rest))
-                    .map(|(_, t)| t.to_ascii_uppercase())
-                    .unwrap_or_default();
-                return kind.starts_with("STRUCT") || kind.starts_with("RECORD");
-            }
+        if self.struct_cols.is_empty() {
+            return false;
         }
-        false
+        if column.bytes().any(|b| b.is_ascii_uppercase()) || !column.is_ascii() {
+            // Preserve exact table-case prefix matching when table name has uppercase chars
+            if let Some(dot) = column.rfind('.') {
+                let mut key = String::with_capacity(column.len());
+                key.push_str(&column[..=dot]);
+                key.push_str(&column[dot + 1..].to_lowercase());
+                return self.struct_cols.contains(&key);
+            }
+            return false;
+        }
+        self.struct_cols.contains(column)
     }
 
     /// `(kind, text)` with columns replaced by their meanings.
@@ -1406,28 +1591,42 @@ impl<'a> Profiler<'a> {
         depth: usize,
     ) -> R<(String, String)> {
         let expr = expr.unnested();
-        if has_subquery(expr) {
-            return Err("subquery_expression".into());
+        if matches!(expr, Expr::Literal(_)) {
+            return Ok(("const".into(), expr_to_sql(expr)));
         }
-        let mut nondeterministic = false;
-        let mut lambda = false;
-        let allow_clock = self.allow_clock;
-        sqlutil::walk(expr, &mut |node| match node {
-            Expr::Function(f) if is_nondeterministic(f, allow_clock) => nondeterministic = true,
-            Expr::Lambda { .. } => lambda = true,
-            _ => {}
-        });
-        if nondeterministic {
-            return Err("non_deterministic".into());
-        }
-        if lambda {
-            return Err("lambda_expression".into());
-        }
-        if column_parts(expr).is_some() {
+        if let Some(parts) = column_parts(expr) {
             return Ok((
                 "col".into(),
-                self.col_meaning(expr, ctx, allow_alias, depth)?,
+                self.col_meaning_parts(&parts, ctx, allow_alias, depth)?,
             ));
+        }
+        let allow_clock = self.allow_clock;
+        fn scan_expr(e: &Expr, allow_clock: bool) -> Result<(), &'static str> {
+            match e {
+                Expr::Subquery(_)
+                | Expr::Exists(_)
+                | Expr::InSubquery { .. }
+                | Expr::ArraySubquery(_)
+                | Expr::LikeQuantified {
+                    patterns: LikePatterns::Subquery(_),
+                    ..
+                } => return Err("subquery_expression"),
+                Expr::Function(f) if is_nondeterministic(f, allow_clock) => {
+                    return Err("non_deterministic")
+                }
+                Expr::Lambda { .. } => return Err("lambda_expression"),
+                _ => {}
+            }
+            match e.visit_children_cf(&mut |child| match scan_expr(child, allow_clock) {
+                Ok(()) => std::ops::ControlFlow::Continue(()),
+                Err(msg) => std::ops::ControlFlow::Break(msg),
+            }) {
+                std::ops::ControlFlow::Continue(()) => Ok(()),
+                std::ops::ControlFlow::Break(msg) => Err(msg),
+            }
+        }
+        if let Err(reason) = scan_expr(expr, allow_clock) {
+            return Err(reason.into());
         }
         let mut vars = Vars::new();
         let mut copy = expr.clone();
@@ -2443,13 +2642,24 @@ fn is_set_returning(e: &Expr) -> bool {
 }
 
 fn is_call(text: &str) -> bool {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"^[A-Z][A-Z_0-9]*\(").expect("valid regex"));
-    let Some(m) = re.find(text) else {
+    let bytes = text.as_bytes();
+    let Some(&first) = bytes.first() else {
         return false;
     };
+    if !first.is_ascii_uppercase() {
+        return false;
+    }
+    let mut i = 1;
+    while i < bytes.len()
+        && (bytes[i].is_ascii_uppercase() || bytes[i].is_ascii_digit() || bytes[i] == b'_')
+    {
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b'(') {
+        return false;
+    }
     let mut depth = 0i32;
-    for (index, ch) in text.char_indices().skip(m.end() - 1) {
+    for (index, ch) in text.char_indices().skip(i) {
         match ch {
             '(' => depth += 1,
             ')' => depth -= 1,
@@ -2478,8 +2688,6 @@ fn meaning_node(vars: &mut Vars, meaning: &str) -> Expr {
 /// `SUM(SUM(x))` is `SUM(x)` (likewise MIN, MAX and `SUM(COUNT(x))`), for a plain inner
 /// aggregate written in an upstream model.
 fn collapse_nested(f: &Function, vars: &Vars) -> Option<String> {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| Regex::new(r"^agg:([A-Z_0-9]+)\(").expect("valid regex"));
     if f.distinct || f.args.len() != 1 {
         return None;
     }
@@ -2487,17 +2695,26 @@ fn collapse_nested(f: &Function, vars: &Vars) -> Option<String> {
         return None;
     };
     let inner = vars.text_of(arg)?;
+    let rest = inner.strip_prefix("agg:")?;
+    let paren = rest.find('(')?;
+    let agg_name = &rest[..paren];
+    if agg_name.is_empty()
+        || !agg_name
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return None;
+    }
     let allowed: &[&str] = match sqlutil::base_function_name(f).as_str() {
         "SUM" => &["SUM", "COUNT"],
         "MIN" => &["MIN"],
         "MAX" => &["MAX"],
         _ => return None,
     };
-    let caps = re.captures(inner)?;
-    if inner[caps.get(0)?.end()..].starts_with("DISTINCT ") {
+    if rest[paren + 1..].starts_with("DISTINCT ") {
         return None;
     }
-    allowed.contains(&&caps[1]).then(|| inner.to_string())
+    allowed.contains(&agg_name).then(|| inner.to_string())
 }
 
 fn transform_wrap(e: &mut Expr, vars: &mut Vars, wrapped: &mut usize) {
@@ -2530,9 +2747,10 @@ fn transform_wrap(e: &mut Expr, vars: &mut Vars, wrapped: &mut usize) {
             return;
         }
     }
-    for child in sqlutil::children_mut(e) {
+    let _ = e.visit_children_mut_cf::<()>(&mut |child| {
         transform_wrap(child, vars, wrapped);
-    }
+        std::ops::ControlFlow::Continue(())
+    });
 }
 
 /// Output names sorted case-insensitively, duplicates removed.

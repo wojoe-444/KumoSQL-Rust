@@ -52,12 +52,28 @@ impl ModelFilters {
     /// Every filter of one output column: the row filters and its own value filters, attributed
     /// to the column's sources (see [`FilterTouch`]).
     pub fn for_column(&self, name: &str, sources: &BTreeSet<ColumnRef>) -> Vec<ColumnFilter> {
+        let tables: Vec<&str> = if sources.is_empty() {
+            Vec::new()
+        } else {
+            let mut t: Vec<&str> = Vec::with_capacity(sources.len().min(4));
+            for s in sources {
+                let tbl = s.table.as_str();
+                if !t.contains(&tbl) {
+                    t.push(tbl);
+                }
+            }
+            t
+        };
         let mut out: Vec<ColumnFilter> = self.rows.clone();
-        if let Some(values) = self.values.get(&name.to_lowercase()) {
+        if let Some(values) = if name.bytes().any(|b| b.is_ascii_uppercase()) || !name.is_ascii() {
+            self.values.get(&name.to_lowercase())
+        } else {
+            self.values.get(name)
+        } {
             out.extend(values.iter().cloned());
         }
         for filter in &mut out {
-            filter.touches = touches(filter, sources);
+            filter.touches = touches_with_tables(filter, sources, &tables);
         }
         out
     }
@@ -108,11 +124,40 @@ pub fn touches(filter: &ColumnFilter, sources: &BTreeSet<ColumnRef>) -> FilterTo
     {
         return FilterTouch::TracedColumn;
     }
-    let tables: BTreeSet<&str> = sources.iter().map(|s| s.table.as_str()).collect();
     if filter
         .columns
         .iter()
-        .all(|c| tables.contains(c.table.as_str()))
+        .all(|c| sources.iter().any(|s| s.table == c.table))
+    {
+        FilterTouch::OtherColumn
+    } else {
+        FilterTouch::JoinedColumn
+    }
+}
+
+fn touches_with_tables(
+    filter: &ColumnFilter,
+    sources: &BTreeSet<ColumnRef>,
+    tables: &[&str],
+) -> FilterTouch {
+    if filter.columns.is_empty() {
+        return if filter.columns_complete {
+            FilterTouch::Constant
+        } else {
+            FilterTouch::OtherColumn
+        };
+    }
+    if filter
+        .columns
+        .iter()
+        .any(|c| sources.iter().any(|s| s.overlaps(c)))
+    {
+        return FilterTouch::TracedColumn;
+    }
+    if filter
+        .columns
+        .iter()
+        .all(|c| tables.contains(&c.table.as_str()))
     {
         FilterTouch::OtherColumn
     } else {

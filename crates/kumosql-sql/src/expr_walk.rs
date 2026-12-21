@@ -289,6 +289,17 @@ macro_rules! visit_expr_children_body {
     };
 }
 
+impl Function {
+    /// Visit every direct same-query-level child expression of this function call
+    /// (arguments, `HAVING`, `ORDER BY`, `LIMIT`, and inline `OVER` window spec).
+    pub fn visit_exprs_cf<'a, B>(
+        &'a self,
+        f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        visit_function_exprs_cf(self, f)
+    }
+}
+
 impl Expr {
     /// Visit every direct child expression at the same query level (never entering subqueries),
     /// including `ORDER BY ... COLLATE` and `WindowFrame` bounds, with early exit via

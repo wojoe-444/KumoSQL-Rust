@@ -801,11 +801,19 @@ impl ColumnRef {
 
     /// JSON row `{node, column[, field]}`.
     pub fn to_row(&self) -> serde_json::Value {
-        let mut row = serde_json::json!({"node": self.table, "column": self.column});
+        let mut map = serde_json::Map::with_capacity(if self.path.is_empty() { 2 } else { 3 });
+        map.insert("node".into(), serde_json::Value::String(self.table.clone()));
+        map.insert(
+            "column".into(),
+            serde_json::Value::String(self.column.clone()),
+        );
         if !self.path.is_empty() {
-            row["field"] = serde_json::Value::String(self.path.join("."));
+            map.insert(
+                "field".into(),
+                serde_json::Value::String(self.path.join(".")),
+            );
         }
-        row
+        serde_json::Value::Object(map)
     }
 }
 

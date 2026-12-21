@@ -36,8 +36,10 @@
 //! `s.*`, a name selected twice, a recursive CTE), a column of a set operation with a `*` branch,
 //! or pipe syntax has no logic.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
 use kumosql_sql::ast::{
     Expr, FunctionArg, GroupBy, GroupByItem, Ident, Literal, Query, Select, SelectItem, SetExpr,
@@ -142,6 +144,14 @@ impl<'q> Source<'q> {
     }
 }
 
+fn cow_lower(s: &str) -> Cow<'_, str> {
+    if s.bytes().any(|b| b.is_ascii_uppercase()) || !s.is_ascii() {
+        Cow::Owned(s.to_lowercase())
+    } else {
+        Cow::Borrowed(s)
+    }
+}
+
 /// The logic of each output column of a query that can be worked out (see the module text).
 /// `owner` names the table a table reference reads (a project key or the name as written);
 /// `columns` gives a table's columns when known (to place unqualified names); `masked` puts
@@ -159,26 +169,50 @@ pub fn model_logic(
         masked,
         memo: RefCell::new(HashMap::new()),
         metas: RefCell::new(Vec::new()),
+        table_owners: RefCell::new(HashMap::new()),
+        table_cols: RefCell::new(HashMap::new()),
+        set_names: RefCell::new(HashMap::new()),
+        select_cache: RefCell::new(HashMap::new()),
     };
     let mut found = BTreeMap::new();
+    let empty_env = Vec::new();
     for name in names {
         if name == "*" {
             continue;
         }
-        let part = reader.query_part(query, &Vec::new(), name, "main", 0);
-        if let Some(logic) = reader.logic(part, name) {
+        let part = reader.query_part(query, &empty_env, name, "main", 0);
+        if let Some(logic) = reader.logic(&part, name) {
             found.insert(name.clone(), logic);
         }
     }
     found
 }
 
-struct Reader<'a> {
+#[derive(Clone, Copy)]
+enum ProjHit {
+    One(usize),
+    Dup,
+}
+
+struct SelectCache<'q> {
+    sources: Vec<Source<'q>>,
+    /// First matching `TableName` in `select.from` for each `Source::Table` alias.
+    source_tables: Vec<Option<TableName>>,
+    source_names: Vec<Option<Option<Vec<String>>>>,
+    keys: Option<Option<Vec<String>>>,
+    proj_by_name: HashMap<String, ProjHit>,
+}
+
+struct Reader<'a, 'q> {
     owner: &'a dyn Fn(&TableName) -> String,
     columns: &'a dyn Fn(&TableName) -> Option<Vec<String>>,
     masked: &'a [(String, String)],
-    memo: RefCell<HashMap<(usize, String), Part>>,
+    memo: RefCell<HashMap<(usize, String), Rc<Part>>>,
     metas: RefCell<Vec<Meta>>,
+    table_owners: RefCell<HashMap<TableName, String>>,
+    table_cols: RefCell<HashMap<TableName, Option<Vec<String>>>>,
+    set_names: RefCell<HashMap<usize, Option<Vec<String>>>>,
+    select_cache: RefCell<HashMap<usize, Rc<RefCell<SelectCache<'q>>>>>,
 }
 
 fn address<T>(value: &T) -> usize {
@@ -195,18 +229,93 @@ fn unique(steps: Vec<LogicStep>) -> Vec<LogicStep> {
     out
 }
 
-impl<'a> Reader<'a> {
+impl<'a, 'q> Reader<'a, 'q> {
+    // ------------------------------------------------------------------ caches
+
+    fn cached_owner(&self, table: &TableName) -> String {
+        if let Some(found) = self.table_owners.borrow().get(table) {
+            return found.clone();
+        }
+        let owner = (self.owner)(table);
+        self.table_owners
+            .borrow_mut()
+            .insert(table.clone(), owner.clone());
+        owner
+    }
+
+    fn cached_cols(&self, table: &TableName) -> Option<Vec<String>> {
+        if let Some(found) = self.table_cols.borrow().get(table) {
+            return found.clone();
+        }
+        let cols = (self.columns)(table);
+        self.table_cols
+            .borrow_mut()
+            .insert(table.clone(), cols.clone());
+        cols
+    }
+
+    fn cached_set_names(&self, body: &SetExpr) -> Option<Vec<String>> {
+        let addr = address(body);
+        if let Some(found) = self.set_names.borrow().get(&addr) {
+            return found.clone();
+        }
+        let names = set_names(body);
+        self.set_names.borrow_mut().insert(addr, names.clone());
+        names
+    }
+
+    fn select_cache(&self, select: &'q Select, env: &Env<'q>) -> Rc<RefCell<SelectCache<'q>>> {
+        let addr = address(select);
+        if let Some(found) = self.select_cache.borrow().get(&addr) {
+            return Rc::clone(found);
+        }
+        let sources = self.sources(select, env);
+        let source_tables: Vec<Option<TableName>> = sources
+            .iter()
+            .map(|s| match s {
+                Source::Table { alias } => Self::table_of(select, alias),
+                _ => None,
+            })
+            .collect();
+        let source_names = vec![None; sources.len()];
+        let mut proj_by_name: HashMap<String, ProjHit> =
+            HashMap::with_capacity(select.projection.len());
+        for (i, p) in select.projection.iter().enumerate() {
+            if let Some(n) = p.output_name() {
+                let lower = cow_lower(&n).into_owned();
+                proj_by_name
+                    .entry(lower)
+                    .and_modify(|h| *h = ProjHit::Dup)
+                    .or_insert(ProjHit::One(i));
+            }
+        }
+        let cache = Rc::new(RefCell::new(SelectCache {
+            sources,
+            source_tables,
+            source_names,
+            keys: None,
+            proj_by_name,
+        }));
+        self.select_cache
+            .borrow_mut()
+            .insert(addr, Rc::clone(&cache));
+        cache
+    }
+
     // ------------------------------------------------------------------ results
 
-    fn logic(&self, part: Part, name: &str) -> Option<ColumnLogic> {
+    fn logic(&self, part: &Part, name: &str) -> Option<ColumnLogic> {
         if let Some(node) = &part.node {
-            let node = self.tidy(node.clone());
+            let mut node = node.clone();
+            self.tidy_in_place(&mut node);
             let partition = self.partition_keys(&node);
+            self.finish_in_place(&mut node);
+            let expression = restore(&expr_to_sql(&node), self.masked);
             return Some(ColumnLogic {
-                expression: Some(self.text(&node)),
-                aggregation_keys: part.keys,
+                expression: Some(expression),
+                aggregation_keys: part.keys.clone(),
                 partition_keys: partition,
-                steps: part.steps,
+                steps: part.steps.clone(),
             });
         }
         if part.branches.is_empty() {
@@ -232,10 +341,12 @@ impl<'a> Reader<'a> {
     }
 
     fn branch_steps(&self, reference: &str, label: &str, branch: &Part) -> Vec<LogicStep> {
-        let text = branch
-            .node
-            .as_ref()
-            .map(|n| self.text(&self.tidy(n.clone())));
+        let text = branch.node.as_ref().map(|n| {
+            let mut n = n.clone();
+            self.tidy_in_place(&mut n);
+            self.finish_in_place(&mut n);
+            restore(&expr_to_sql(&n), self.masked)
+        });
         let mut out = vec![LogicStep {
             reference: reference.to_string(),
             scope: label.to_string(),
@@ -248,7 +359,11 @@ impl<'a> Reader<'a> {
 
     /// The expression as text, with markers resolved and `${...}` put back.
     fn text(&self, node: &Expr) -> String {
-        let finished = self.finish(node.clone());
+        if self.metas.borrow().is_empty() {
+            return restore(&expr_to_sql(node), self.masked);
+        }
+        let mut finished = node.clone();
+        self.finish_in_place(&mut finished);
         restore(&expr_to_sql(&finished), self.masked)
     }
 
@@ -256,27 +371,33 @@ impl<'a> Reader<'a> {
 
     fn mark(&self, meta: Meta) -> Expr {
         let mut metas = self.metas.borrow_mut();
-        metas.push(meta.clone());
-        Expr::CompoundIdentifier(vec![
-            Ident::new(format!("{MARK}{}", metas.len() - 1)),
-            Ident::new(meta.name),
-        ])
+        let idx = metas.len();
+        let name = meta.name.clone();
+        metas.push(meta);
+        Expr::CompoundIdentifier(vec![Ident::new(format!("{MARK}{idx}")), Ident::new(name)])
     }
 
-    fn meta_of(&self, expr: &Expr) -> Option<Meta> {
+    #[inline]
+    fn meta_idx(&self, expr: &Expr) -> Option<usize> {
         let Expr::CompoundIdentifier(parts) = expr else {
             return None;
         };
-        let index: usize = parts.first()?.value.strip_prefix(MARK)?.parse().ok()?;
-        self.metas.borrow().get(index).cloned()
+        let first = parts.first()?.value.as_str();
+        if first.as_bytes().first() != Some(&1u8) {
+            return None;
+        }
+        first.strip_prefix(MARK)?.parse().ok()
     }
 
-    /// Every marked column of `node` at its own query level.
-    fn marked(&self, node: &Expr) -> Vec<Meta> {
+    /// Every marked column index of `node` at its own query level.
+    fn marked_indices(&self, node: &Expr) -> Vec<usize> {
         let mut found = Vec::new();
+        if self.metas.borrow().is_empty() {
+            return found;
+        }
         node.walk_shallow(&mut |e| {
-            if let Some(meta) = self.meta_of(e) {
-                found.push(meta);
+            if let Some(idx) = self.meta_idx(e) {
+                found.push(idx);
                 return false;
             }
             true
@@ -286,64 +407,81 @@ impl<'a> Reader<'a> {
 
     /// Drop table qualifiers when every column the expression reads comes from one table; name
     /// columns by their table when one alias stands for two tables.
-    fn tidy(&self, node: Expr) -> Expr {
-        let columns: Vec<Meta> = self
-            .marked(&node)
-            .into_iter()
+    fn tidy_in_place(&self, node: &mut Expr) {
+        let indices = self.marked_indices(node);
+        if indices.is_empty() {
+            return;
+        }
+        let metas = self.metas.borrow();
+        let columns: Vec<&Meta> = indices
+            .iter()
+            .map(|&i| &metas[i])
             .filter(|m| !m.unnest && !m.alias.is_empty())
             .collect();
-        let owners: Vec<Option<String>> = {
-            let mut o: Vec<Option<String>> = Vec::new();
-            for m in &columns {
-                if !o.contains(&m.owner) {
-                    o.push(m.owner.clone());
-                }
-            }
-            o
-        };
-        let mut node = node;
-        if owners.len() == 1 && owners[0].is_some() {
-            self.rewrite_marks(&mut node, &|_m| None);
-            return node;
+        if columns.is_empty() {
+            return;
         }
-        let mut spelled: HashMap<String, Vec<Option<String>>> = HashMap::new();
+        let mut owners: Vec<Option<&str>> = Vec::new();
         for m in &columns {
-            let entry = spelled.entry(m.alias.to_lowercase()).or_default();
-            if !entry.contains(&m.owner) {
-                entry.push(m.owner.clone());
+            let o = m.owner.as_deref();
+            if !owners.contains(&o) {
+                owners.push(o);
+            }
+        }
+        if owners.len() == 1 && owners[0].is_some() {
+            drop(metas);
+            self.rewrite_marks(node, &|_m| None);
+            return;
+        }
+        let mut spelled: HashMap<String, Vec<Option<&str>>> = HashMap::new();
+        for m in &columns {
+            let entry = spelled.entry(cow_lower(&m.alias).into_owned()).or_default();
+            let o = m.owner.as_deref();
+            if !entry.contains(&o) {
+                entry.push(o);
             }
         }
         if spelled.values().all(|o| o.len() == 1) {
-            return node;
+            return;
         }
-        let mut known: Vec<String> = owners.iter().flatten().cloned().collect();
+        let mut known: Vec<&str> = owners.iter().copied().flatten().collect();
         known.sort();
-        let mut names: HashMap<String, String> = known
+        let mut names: HashMap<&str, String> = known
             .iter()
-            .map(|o| (o.clone(), o.rsplit('.').next().unwrap_or(o).to_string()))
+            .map(|&o| (o, o.rsplit('.').next().unwrap_or(o).to_string()))
             .collect();
         let distinct: std::collections::HashSet<&String> = names.values().collect();
         if distinct.len() != names.len() {
-            names = known.iter().map(|o| (o.clone(), o.clone())).collect();
+            names = known.iter().map(|&o| (o, o.to_string())).collect();
         }
-        self.rewrite_marks(&mut node, &|m| {
+        let owned_names: HashMap<String, String> =
+            names.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        drop(metas);
+        self.rewrite_marks(node, &|m| {
             Some(match &m.owner {
-                Some(owner) => names.get(owner).cloned().unwrap_or_else(|| m.alias.clone()),
+                Some(owner) => owned_names
+                    .get(owner)
+                    .cloned()
+                    .unwrap_or_else(|| m.alias.clone()),
                 None => m.alias.clone(),
             })
         });
-        node
     }
 
     /// Replace each marked column by `qualifier.name` (`None`: the bare name).
     fn rewrite_marks(&self, node: &mut Expr, qualifier: &dyn Fn(&Meta) -> Option<String>) {
+        if self.metas.borrow().is_empty() {
+            return;
+        }
+        let metas = self.metas.borrow();
         let mut apply = |e: &mut Expr| {
-            if let Some(meta) = self.meta_of(e) {
-                *e = match qualifier(&meta) {
+            if let Some(idx) = self.meta_idx(e) {
+                let meta = &metas[idx];
+                *e = match qualifier(meta) {
                     Some(q) if !q.is_empty() => {
-                        Expr::CompoundIdentifier(vec![Ident::new(q), Ident::new(meta.name)])
+                        Expr::CompoundIdentifier(vec![Ident::new(q), Ident::new(meta.name.clone())])
                     }
-                    _ => Expr::Identifier(Ident::new(meta.name)),
+                    _ => Expr::Identifier(Ident::new(meta.name.clone())),
                 };
             }
         };
@@ -352,15 +490,14 @@ impl<'a> Reader<'a> {
 
     /// Resolve the markers that are left: `alias.name`, or the bare name for an `UNNEST` element
     /// or an unaliased derived table.
-    fn finish(&self, mut node: Expr) -> Expr {
-        self.rewrite_marks(&mut node, &|m| {
+    fn finish_in_place(&self, node: &mut Expr) {
+        self.rewrite_marks(node, &|m| {
             if m.unnest || m.alias.is_empty() {
                 None
             } else {
                 Some(m.alias.clone())
             }
         });
-        node
     }
 
     fn partition_keys(&self, node: &Expr) -> Option<Vec<String>> {
@@ -395,46 +532,63 @@ impl<'a> Reader<'a> {
 
     fn query_part(
         &self,
-        query: &Query,
-        env: &Env<'_>,
+        query: &'q Query,
+        env: &Env<'q>,
         name: &str,
         label: &str,
         depth: usize,
-    ) -> Part {
+    ) -> Rc<Part> {
         if depth > MAX_DEPTH || !query.pipes.is_empty() {
-            return Part::unknown();
+            return Rc::new(Part::unknown());
         }
-        let mut inner: Env<'_> = Vec::new();
-        if let Some(with) = &query.with {
+        let owned_env;
+        let active_env: &Env<'q> = if let Some(with) = &query.with {
+            let mut inner: Env<'q> = Vec::with_capacity(with.ctes.len() + env.len());
             for cte in with.ctes.iter().rev() {
-                inner.push((cte.name.value.to_lowercase(), &*cte.query, with.recursive));
+                inner.push((
+                    cow_lower(&cte.name.value).into_owned(),
+                    &*cte.query,
+                    with.recursive,
+                ));
             }
-        }
-        inner.extend(env.iter().cloned());
+            inner.extend(env.iter().cloned());
+            owned_env = inner;
+            &owned_env
+        } else {
+            env
+        };
         let limited = query.limit.is_some();
-        self.set_part(&query.body, limited, &inner, name, label, depth)
+        self.set_part(&query.body, limited, active_env, name, label, depth)
     }
 
     fn set_part(
         &self,
-        body: &SetExpr,
+        body: &'q SetExpr,
         limited: bool,
-        env: &Env<'_>,
+        env: &Env<'q>,
         name: &str,
         label: &str,
         depth: usize,
-    ) -> Part {
+    ) -> Rc<Part> {
         if depth > MAX_DEPTH {
-            return Part::unknown();
+            return Rc::new(Part::unknown());
         }
-        let key = (address(body), name.to_lowercase());
+        let key = (address(body), cow_lower(name).into_owned());
         if let Some(found) = self.memo.borrow().get(&key) {
-            return found.clone();
+            return Rc::clone(found);
         }
-        self.memo.borrow_mut().insert(key.clone(), Part::unknown()); // a CTE that reads itself
-        let result = match body {
+        self.memo
+            .borrow_mut()
+            .insert(key.clone(), Rc::new(Part::unknown())); // a CTE that reads itself
+        let result = Rc::new(match body {
             SetExpr::Select(select) => self.select_part(select, limited, env, name, label, depth),
-            SetExpr::Query(q) => self.query_part(q, env, name, label, depth + 1),
+            SetExpr::Query(q) => {
+                return {
+                    let res = self.query_part(q, env, name, label, depth + 1);
+                    self.memo.borrow_mut().insert(key, Rc::clone(&res));
+                    res
+                }
+            }
             SetExpr::SetOperation {
                 op,
                 quantifier,
@@ -451,32 +605,32 @@ impl<'a> Reader<'a> {
                 depth,
             ),
             SetExpr::From(_) => Part::unknown(),
-        };
-        self.memo.borrow_mut().insert(key, result.clone());
+        });
+        self.memo.borrow_mut().insert(key, Rc::clone(&result));
         result
     }
 
     #[allow(clippy::type_complexity, clippy::too_many_arguments)]
     fn set_operation(
         &self,
-        body: &SetExpr,
-        (op, quantifier, left, right): (SetOperator, SetQuantifier, &SetExpr, &SetExpr),
+        body: &'q SetExpr,
+        (op, quantifier, left, right): (SetOperator, SetQuantifier, &'q SetExpr, &'q SetExpr),
         limited: bool,
-        env: &Env<'_>,
+        env: &Env<'q>,
         name: &str,
         label: &str,
         depth: usize,
     ) -> Part {
-        let Some(names) = set_names(body) else {
+        let Some(names) = self.cached_set_names(body) else {
             return Part::unknown();
         };
-        let folded: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
-        let Some(index) = folded.iter().position(|n| *n == name.to_lowercase()) else {
+        let target = cow_lower(name);
+        let Some(index) = names.iter().position(|n| cow_lower(n) == target) else {
             return Part::unknown();
         };
         let mut branches: Vec<(String, Part)> = Vec::new();
         for (number, branch) in [left, right].into_iter().enumerate() {
-            let Some(branch_names) = set_names(branch) else {
+            let Some(branch_names) = self.cached_set_names(branch) else {
                 return Part::unknown(); // a `*` left unexpanded: positions cannot be matched
             };
             if index >= branch_names.len() {
@@ -492,9 +646,9 @@ impl<'a> Reader<'a> {
                 depth + 1,
             );
             if part.branches.is_empty() {
-                branches.push((branch_label, part));
+                branches.push((branch_label, (*part).clone()));
             } else {
-                branches.extend(part.branches);
+                branches.extend(part.branches.iter().cloned());
             }
         }
         if branches.is_empty() {
@@ -507,7 +661,12 @@ impl<'a> Reader<'a> {
         if first.node.is_some() && branches.iter().all(|(_, p)| p.node.is_some()) {
             let texts: Vec<String> = branches
                 .iter()
-                .map(|(_, p)| self.text(&self.tidy(p.node.clone().expect("checked"))))
+                .map(|(_, p)| {
+                    let mut n = p.node.clone().expect("checked");
+                    self.tidy_in_place(&mut n);
+                    self.finish_in_place(&mut n);
+                    restore(&expr_to_sql(&n), self.masked)
+                })
                 .collect();
             if texts.iter().all(|t| *t == texts[0])
                 && branches.iter().all(|(_, p)| p.keys == first.keys)
@@ -540,7 +699,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn sources<'q>(&self, select: &'q Select, env: &Env<'q>) -> Vec<Source<'q>> {
+    fn sources(&self, select: &'q Select, env: &Env<'q>) -> Vec<Source<'q>> {
         fn factor<'q>(f: &'q TableFactor, env: &Env<'q>, out: &mut Vec<Source<'q>>) {
             match f {
                 TableFactor::Table { name, alias, .. } => {
@@ -622,61 +781,78 @@ impl<'a> Reader<'a> {
     }
 
     /// The output names of a source, when known.
-    fn source_names(&self, select: &Select, source: &Source<'_>) -> Option<Vec<String>> {
-        match source {
-            Source::Table { alias, .. } => {
-                let table = Self::table_of(select, alias)?;
-                (self.columns)(&table)
+    fn source_names(&self, cache: &RefCell<SelectCache<'q>>, index: usize) -> Option<Vec<String>> {
+        {
+            let borrowed = cache.borrow();
+            if let Some(Some(cached)) = borrowed.source_names.get(index) {
+                return cached.clone();
             }
+        }
+        let (source, table) = {
+            let borrowed = cache.borrow();
+            (
+                borrowed.sources[index],
+                borrowed.source_tables[index].clone(),
+            )
+        };
+        let names = match source {
+            Source::Table { .. } => table.and_then(|t| self.cached_cols(&t)),
             Source::Cte { query, .. } | Source::Derived { query, .. } => {
                 if !query.pipes.is_empty() {
-                    return None;
+                    None
+                } else {
+                    self.cached_set_names(&query.body)
                 }
-                set_names(&query.body)
             }
             Source::Unnest { alias } => Some(vec![alias.to_string()]),
             Source::Other { .. } => None,
-        }
+        };
+        cache.borrow_mut().source_names[index] = Some(names.clone());
+        names
     }
 
     /// Which source a column reference reads, and the column's name there.
-    fn resolve<'q>(
+    fn resolve(
         &self,
         expr: &Expr,
-        select: &Select,
-        sources: &[Source<'q>],
+        cache: &RefCell<SelectCache<'q>>,
     ) -> Option<(usize, Source<'q>, String)> {
         match expr {
             Expr::Identifier(ident) => {
                 let name = ident.value.as_str();
-                if sources.len() == 1 {
-                    let only = sources[0];
+                let len = cache.borrow().sources.len();
+                if len == 1 {
+                    let only = cache.borrow().sources[0];
                     // `SELECT t FROM t` reads the whole row
                     if !matches!(only, Source::Unnest { .. })
                         && only.alias().eq_ignore_ascii_case(name)
                         && self
-                            .source_names(select, &only)
+                            .source_names(cache, 0)
                             .is_none_or(|n| !n.iter().any(|c| c.eq_ignore_ascii_case(name)))
                     {
                         return None;
                     }
                     return Some((0, only, name.to_string()));
                 }
-                let mut owners = Vec::new();
-                for (index, source) in sources.iter().enumerate() {
+                let mut found: Option<usize> = None;
+                for index in 0..len {
                     // a source of unknown columns may hold it
-                    let names = self.source_names(select, source)?;
+                    let names = self.source_names(cache, index)?;
                     if names.iter().any(|c| c.eq_ignore_ascii_case(name)) {
-                        owners.push(index);
+                        if found.is_some() {
+                            return None;
+                        }
+                        found = Some(index);
                     }
                 }
-                (owners.len() == 1).then(|| (owners[0], sources[owners[0]], name.to_string()))
+                found.map(|idx| (idx, cache.borrow().sources[idx], name.to_string()))
             }
             Expr::CompoundIdentifier(parts) if parts.len() == 2 => {
-                let index = sources.iter().position(|s| {
+                let borrowed = cache.borrow();
+                let index = borrowed.sources.iter().position(|s| {
                     !s.alias().is_empty() && s.alias().eq_ignore_ascii_case(&parts[0].value)
                 })?;
-                Some((index, sources[index], parts[1].value.clone()))
+                Some((index, borrowed.sources[index], parts[1].value.clone()))
             }
             _ => None,
         }
@@ -684,43 +860,51 @@ impl<'a> Reader<'a> {
 
     fn select_part(
         &self,
-        select: &Select,
+        select: &'q Select,
         limited: bool,
-        env: &Env<'_>,
+        env: &Env<'q>,
         name: &str,
         _label: &str,
         depth: usize,
     ) -> Part {
-        let sources = self.sources(select, env);
-        let matches: Vec<&SelectItem> = match name.strip_prefix(POSITION) {
-            Some(index) => index
+        let cache = self.select_cache(select, env);
+        let match_idx: Option<usize> = if let Some(index) = name.strip_prefix(POSITION) {
+            index
                 .parse::<usize>()
                 .ok()
-                .and_then(|i| select.projection.get(i))
-                .into_iter()
-                .collect(),
-            None => select
-                .projection
-                .iter()
-                .filter(|p| {
-                    p.output_name()
-                        .is_some_and(|n| n.eq_ignore_ascii_case(name))
-                })
-                .collect(),
+                .filter(|&i| i < select.projection.len())
+        } else {
+            let lower = cow_lower(name);
+            let hit = cache.borrow().proj_by_name.get(lower.as_ref()).copied();
+            match hit {
+                Some(ProjHit::One(i)) => Some(i),
+                Some(ProjHit::Dup) => return Part::unknown(),
+                None => None,
+            }
         };
-        if matches.len() != 1 {
+        let Some(match_idx) = match_idx else {
             // a column no item names comes from the one `*` that can hold it
-            if matches.is_empty() && !name.starts_with(POSITION) {
-                if let Some(index) = self.star_source(select, &sources, name) {
-                    return self.star_part(select, limited, env, &sources, index, name, depth);
+            if !name.starts_with(POSITION) {
+                if let Some(index) = self.star_source(select, &cache, name) {
+                    return self.star_part(select, limited, env, &cache, index, name, depth);
                 }
             }
             return Part::unknown();
-        }
-        let SelectItem::Expr { expr: inner, .. } = matches[0] else {
+        };
+        let SelectItem::Expr { expr: inner, .. } = &select.projection[match_idx] else {
             return Part::unknown();
         };
-        let own_keys = self.keys(select, &sources);
+        let own_keys = {
+            let cached = cache.borrow().keys.clone();
+            match cached {
+                Some(k) => k,
+                None => {
+                    let k = self.keys(select, &cache);
+                    cache.borrow_mut().keys = Some(k.clone());
+                    k
+                }
+            }
+        };
         let own_window = has_window(inner);
         let mut size = 0usize;
         inner.walk_shallow(&mut |_| {
@@ -732,9 +916,10 @@ impl<'a> Reader<'a> {
         struct Child {
             source: usize,
             name: String,
-            part: Part,
+            part: Rc<Part>,
             label: String,
             reference: String,
+            inline: bool,
         }
         let mut children: Vec<Child> = Vec::new();
         let mut tables = 0usize;
@@ -742,7 +927,7 @@ impl<'a> Reader<'a> {
         let mut refs: Vec<&Expr> = Vec::new();
         collect_refs(inner, &mut refs);
         for r in &refs {
-            match self.resolve(r, select, &sources) {
+            match self.resolve(r, &cache) {
                 Some((index, source, column)) => match source {
                     Source::Cte {
                         query,
@@ -751,7 +936,7 @@ impl<'a> Reader<'a> {
                         alias,
                     } => {
                         let part = if recursive {
-                            Part::unknown()
+                            Rc::new(Part::unknown())
                         } else {
                             self.query_part(query, env, &column, cte_name, depth + 1)
                         };
@@ -761,6 +946,7 @@ impl<'a> Reader<'a> {
                             part,
                             label: cte_name.to_string(),
                             reference: reference_text(alias, &column),
+                            inline: false,
                         });
                     }
                     Source::Derived { query, alias } => {
@@ -776,6 +962,7 @@ impl<'a> Reader<'a> {
                             part,
                             label,
                             reference: reference_text(alias, &column),
+                            inline: false,
                         });
                     }
                     Source::Table { .. } => tables += 1,
@@ -796,26 +983,19 @@ impl<'a> Reader<'a> {
             && children
                 .iter()
                 .all(|c| c.part.keys == children[0].part.keys);
-        let inline_of = |c: &Child| -> bool {
-            if c.part.node.is_none() || c.part.size > INLINE_NODES {
-                return false;
-            }
-            if own_keys.is_some() || own_window {
-                !(c.part.regrains || c.part.windowed)
-            } else {
-                !(c.part.regrains && !lone_source)
-            }
-        };
-        let decisions: HashMap<(usize, String), bool> = children
-            .iter()
-            .map(|c| ((c.source, c.name.to_lowercase()), inline_of(c)))
-            .collect();
-
         let mut steps: Vec<LogicStep> = Vec::new();
         let mut inlined_keys: Vec<Option<Vec<String>>> = Vec::new();
         let mut windowed = own_window;
-        for child in &children {
-            if decisions[&(child.source, child.name.to_lowercase())] {
+        for child in &mut children {
+            let inline = if child.part.node.is_none() || child.part.size > INLINE_NODES {
+                false
+            } else if own_keys.is_some() || own_window {
+                !(child.part.regrains || child.part.windowed)
+            } else {
+                !(child.part.regrains && !lone_source)
+            };
+            child.inline = inline;
+            if inline {
                 size += child.part.size;
                 steps.extend(child.part.steps.iter().cloned());
                 windowed = windowed || child.part.windowed;
@@ -834,49 +1014,49 @@ impl<'a> Reader<'a> {
 
         // pass 2: the expression with resolved columns marked and inlined values in place
         let mut copy = inner.clone();
-        let parts_by: HashMap<(usize, String), Part> = children
-            .iter()
-            .map(|c| ((c.source, c.name.to_lowercase()), c.part.clone()))
-            .collect();
         let mut apply = |e: &mut Expr| {
             if !matches!(e, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
                 return;
             }
-            if self.meta_of(e).is_some() {
+            if self.meta_idx(e).is_some() {
                 return;
             }
-            let Some((index, source, column)) = self.resolve(e, select, &sources) else {
+            let Some((index, source, column)) = self.resolve(e, &cache) else {
                 return;
             };
-            let key = (index, column.to_lowercase());
-            if decisions.get(&key).copied().unwrap_or(false) {
-                let replacement = parts_by[&key]
-                    .node
-                    .clone()
-                    .expect("inlined parts have a node");
-                *e = if compound(&replacement) {
-                    Expr::Nested(Box::new(replacement))
-                } else {
-                    replacement
-                };
-                return;
+            if let Some(child) = children
+                .iter()
+                .find(|c| c.source == index && c.name.eq_ignore_ascii_case(&column))
+            {
+                if child.inline {
+                    let replacement = child.part.node.clone().expect("inlined parts have a node");
+                    *e = if compound(&replacement) {
+                        Expr::Nested(Box::new(replacement))
+                    } else {
+                        replacement
+                    };
+                    return;
+                }
             }
             let meta = match source {
-                Source::Table { alias, .. } => Meta {
-                    alias: alias.to_string(),
-                    name: column.clone(),
-                    owner: Self::table_of(select, alias).map(|t| (self.owner)(&t)),
-                    unnest: false,
-                },
+                Source::Table { alias } => {
+                    let table = cache.borrow().source_tables[index].clone();
+                    Meta {
+                        alias: alias.to_string(),
+                        name: column,
+                        owner: table.map(|t| self.cached_owner(&t)),
+                        unnest: false,
+                    }
+                }
                 Source::Unnest { alias } => Meta {
                     alias: alias.to_string(),
-                    name: column.clone(),
+                    name: column,
                     owner: None,
                     unnest: true,
                 },
                 other => Meta {
                     alias: other.alias().to_string(),
-                    name: column.clone(),
+                    name: column,
                     owner: None,
                     unnest: false,
                 },
@@ -891,14 +1071,15 @@ impl<'a> Reader<'a> {
             }
         }
 
-        let keys = if own_keys.is_some() {
-            own_keys.clone()
+        let has_own_keys = own_keys.is_some();
+        let keys = if has_own_keys {
+            own_keys
         } else if inlined_keys.len() == 1 {
-            inlined_keys[0].clone()
+            inlined_keys.into_iter().next().unwrap_or(None)
         } else {
             None
         };
-        let regrains = own_keys.is_some() || regrains_select(select, limited) || regrained;
+        let regrains = has_own_keys || regrains_select(select, limited) || regrained;
         Part {
             node: Some(copy),
             keys,
@@ -914,17 +1095,23 @@ impl<'a> Reader<'a> {
     /// source `alias.*` names. `None` when no `*` or more than one can hold the column (a source
     /// of unknown columns may hold any), when the `*` recomputes it (`REPLACE (... AS name)`), when
     /// an unqualified `*` reads several sources, or when `s.*` expands a struct.
-    fn star_source(&self, select: &Select, sources: &[Source<'_>], name: &str) -> Option<usize> {
+    fn star_source(
+        &self,
+        select: &Select,
+        cache: &RefCell<SelectCache<'q>>,
+        name: &str,
+    ) -> Option<usize> {
         let mut found = None;
+        let sources_len = cache.borrow().sources.len();
         for item in &select.projection {
             let (index, options) = match item {
                 SelectItem::Expr { .. } => continue,
-                SelectItem::Wildcard(options) if sources.len() == 1 => (0, options),
+                SelectItem::Wildcard(options) if sources_len == 1 => (0, options),
                 SelectItem::QualifiedWildcard {
                     qualifier: Expr::Identifier(alias),
                     options,
                 } => {
-                    let index = sources.iter().position(|s| {
+                    let index = cache.borrow().sources.iter().position(|s| {
                         !s.alias().is_empty() && s.alias().eq_ignore_ascii_case(&alias.value)
                     })?;
                     (index, options)
@@ -946,7 +1133,7 @@ impl<'a> Reader<'a> {
                 return None;
             }
             let holds = self
-                .source_names(select, &sources[index])
+                .source_names(cache, index)
                 .is_none_or(|names| names.iter().any(|c| c.eq_ignore_ascii_case(name)));
             if holds && found.replace(index).is_some() {
                 return None;
@@ -959,42 +1146,54 @@ impl<'a> Reader<'a> {
     #[allow(clippy::too_many_arguments)]
     fn star_part(
         &self,
-        select: &Select,
+        select: &'q Select,
         limited: bool,
-        env: &Env<'_>,
-        sources: &[Source<'_>],
+        env: &Env<'q>,
+        cache: &RefCell<SelectCache<'q>>,
         index: usize,
         name: &str,
         depth: usize,
     ) -> Part {
-        let own_keys = self.keys(select, sources);
+        let own_keys = {
+            let cached = cache.borrow().keys.clone();
+            match cached {
+                Some(k) => k,
+                None => {
+                    let k = self.keys(select, cache);
+                    cache.borrow_mut().keys = Some(k.clone());
+                    k
+                }
+            }
+        };
         let regrain = own_keys.is_some() || regrains_select(select, limited);
-        let mut part = match sources[index] {
+        let source = cache.borrow().sources[index];
+        let mut part = match source {
             Source::Cte {
                 query,
                 recursive: false,
                 name: cte_name,
                 ..
-            } => self.query_part(query, env, name, cte_name, depth + 1),
+            } => (*self.query_part(query, env, name, cte_name, depth + 1)).clone(),
             Source::Derived { query, alias } => {
                 let label = if alias.is_empty() {
                     "subquery".to_string()
                 } else {
                     format!("subquery {alias}")
                 };
-                self.query_part(query, env, name, &label, depth + 1)
+                (*self.query_part(query, env, name, &label, depth + 1)).clone()
             }
-            Source::Table { alias, .. } => {
+            Source::Table { alias } => {
                 let known = self
-                    .source_names(select, &sources[index])
+                    .source_names(cache, index)
                     .is_some_and(|n| n.iter().any(|c| c.eq_ignore_ascii_case(name)));
                 if !known {
                     return Part::unknown();
                 }
+                let table = cache.borrow().source_tables[index].clone();
                 let meta = Meta {
                     alias: alias.to_string(),
                     name: name.to_string(),
-                    owner: Self::table_of(select, alias).map(|t| (self.owner)(&t)),
+                    owner: table.map(|t| self.cached_owner(&t)),
                     unnest: false,
                 };
                 Part {
@@ -1019,7 +1218,7 @@ impl<'a> Reader<'a> {
     // ------------------------------------------------------------------ grain
 
     /// The aggregation keys of a select: `None` when it does not aggregate, `[]` for one row.
-    fn keys(&self, select: &Select, sources: &[Source<'_>]) -> Option<Vec<String>> {
+    fn keys(&self, select: &Select, cache: &RefCell<SelectCache<'q>>) -> Option<Vec<String>> {
         let projections: Vec<(&Expr, String)> = select
             .projection
             .iter()
@@ -1034,7 +1233,7 @@ impl<'a> Reader<'a> {
             }
             return None;
         };
-        let single = sources.len() == 1;
+        let single = cache.borrow().sources.len() == 1;
         let mut found: Vec<String> = Vec::new();
         let items: Vec<&GroupByItem> = match group {
             GroupBy::All => {
@@ -1053,11 +1252,11 @@ impl<'a> Reader<'a> {
         let aliases: HashMap<String, String> = projections
             .iter()
             .filter(|(_, n)| !n.is_empty())
-            .map(|(_, n)| (n.to_lowercase(), n.clone()))
+            .map(|(_, n)| (cow_lower(n).into_owned(), n.clone()))
             .collect();
         let resolved = |e: &Expr| -> Option<(usize, String)> {
-            let (index, _, column) = self.resolve(e, select, sources)?;
-            Some((index, column.to_lowercase()))
+            let (index, _, column) = self.resolve(e, cache)?;
+            Some((index, cow_lower(&column).into_owned()))
         };
         let mut selected: HashMap<(usize, String), String> = HashMap::new();
         for (inner, name) in &projections {
@@ -1067,11 +1266,7 @@ impl<'a> Reader<'a> {
                 }
             }
         }
-        let shown: HashMap<String, String> = projections
-            .iter()
-            .filter(|(e, _)| !matches!(e, Expr::Identifier(_) | Expr::CompoundIdentifier(_)))
-            .map(|(e, n)| (expr_to_sql(e), n.clone()))
-            .collect();
+        let mut shown: Option<HashMap<String, String>> = None;
         for item in items {
             let key = match item {
                 GroupByItem::Expr(e) => e,
@@ -1090,7 +1285,7 @@ impl<'a> Reader<'a> {
                 }
             }
             if let Expr::Identifier(ident) = key {
-                if let Some(alias) = aliases.get(&ident.value.to_lowercase()) {
+                if let Some(alias) = aliases.get(cow_lower(&ident.value).as_ref()) {
                     found.push(alias.clone()); // an alias, or the column selected under its name
                     continue;
                 }
@@ -1098,7 +1293,16 @@ impl<'a> Reader<'a> {
             let alias = if matches!(key, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
                 resolved(key).and_then(|k| selected.get(&k).cloned())
             } else {
-                shown.get(&expr_to_sql(key)).cloned()
+                let map = shown.get_or_insert_with(|| {
+                    projections
+                        .iter()
+                        .filter(|(e, _)| {
+                            !matches!(e, Expr::Identifier(_) | Expr::CompoundIdentifier(_))
+                        })
+                        .map(|(e, n)| (expr_to_sql(e), n.clone()))
+                        .collect()
+                });
+                map.get(&expr_to_sql(key)).cloned()
             };
             if let Some(alias) = alias {
                 found.push(alias);

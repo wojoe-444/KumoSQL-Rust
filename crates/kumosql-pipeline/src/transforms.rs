@@ -357,6 +357,7 @@ pub fn transform_summary(pipeline: &Pipeline, table: Option<&str>) -> Transforms
             pipeline,
             schema: &schema,
             memo: RefCell::new(HashMap::new()),
+            stored_memo: RefCell::new(HashMap::new()),
         };
         let model = &pipeline.models[key];
         let codes = codes_by_model.get(key.as_str()).unwrap_or(&empty_codes);
@@ -414,7 +415,7 @@ fn summarise(
     codes: &BTreeSet<&str>,
 ) -> TableTransforms {
     let pipeline = reader.pipeline;
-    let outputs = pipeline.output_columns(key);
+    let outputs = pipeline.output_columns_ref(key);
     let walked = pipeline
         .model_query(key)
         .map(|q| reader.query(q, &Vec::new(), "main", 0));
@@ -429,9 +430,28 @@ fn summarise(
         unknown.extend(rel.notes.iter().cloned());
     }
 
-    let mut columns = Vec::new();
+    let mut rec_exact: HashMap<&str, &ColumnLineage> = HashMap::with_capacity(records.len());
+    let mut rec_lower: HashMap<String, &ColumnLineage> = HashMap::with_capacity(records.len());
+    for &r in records {
+        if r.column.path.is_empty() {
+            rec_exact.entry(r.column.column.as_str()).or_insert(r);
+        }
+        rec_lower.entry(r.column.column.to_lowercase()).or_insert(r);
+    }
+    let shape_by_lower: HashMap<String, &Shape> = walked
+        .as_ref()
+        .map(|rel| {
+            let mut m = HashMap::with_capacity(rel.columns.len());
+            for (n, s) in &rel.columns {
+                m.entry(n.to_lowercase()).or_insert(s);
+            }
+            m
+        })
+        .unwrap_or_default();
+
+    let mut columns = Vec::with_capacity(outputs.len());
     let mut breaking = Vec::new();
-    for name in &outputs {
+    for name in outputs {
         if name == "*" {
             unknown.insert("unexpanded_star: some output columns are unknown".to_string());
             let reason = "unexpanded_star: columns of a `*` that could not be expanded".to_string();
@@ -449,21 +469,13 @@ fn summarise(
             });
             continue;
         }
-        let record = records
-            .iter()
-            .find(|r| r.column.column == *name && r.column.path.is_empty())
-            .or_else(|| {
-                records
-                    .iter()
-                    .find(|r| r.column.column.eq_ignore_ascii_case(name))
-            });
-        let shape = walked.as_ref().and_then(|rel| {
-            rel.columns
-                .iter()
-                .find(|(n, _)| n.eq_ignore_ascii_case(name))
-                .map(|(_, s)| s.clone())
-        });
-        let shape = settle(shape, record.copied(), walked.is_some());
+        let lower_name = name.to_lowercase();
+        let record = rec_exact
+            .get(name.as_str())
+            .copied()
+            .or_else(|| rec_lower.get(&lower_name).copied());
+        let shape = shape_by_lower.get(&lower_name).copied().cloned();
+        let shape = settle(shape, record, walked.is_some());
         if shape.class == ColumnClass::Unknown {
             let code = shape
                 .reason
@@ -819,6 +831,7 @@ struct Reader<'p> {
     pipeline: &'p Pipeline,
     schema: &'p HashMap<String, Vec<String>>,
     memo: RefCell<HashMap<usize, Rel>>,
+    stored_memo: RefCell<HashMap<String, Rel>>,
 }
 
 impl Reader<'_> {
@@ -829,13 +842,18 @@ impl Reader<'_> {
         if query.is_pipe() {
             return Rel::opaque("pipe_syntax: pipe syntax is not read");
         }
-        let mut env = env.clone();
-        if let Some(with) = &query.with {
+        let owned_env;
+        let active_env = if let Some(with) = &query.with {
+            let mut next = env.clone();
             for cte in &with.ctes {
-                env.push((cte.name.value.to_lowercase(), &cte.query, with.recursive));
+                next.push((cte.name.value.to_lowercase(), &cte.query, with.recursive));
             }
-        }
-        let mut rel = self.set_expr(&query.body, &env, label, depth + 1);
+            owned_env = next;
+            &owned_env
+        } else {
+            env
+        };
+        let mut rel = self.set_expr(&query.body, active_env, label, depth + 1);
         if let Some(limit) = &query.limit {
             rel.conditions.push(condition(
                 "limit",
@@ -1244,6 +1262,9 @@ impl Reader<'_> {
             return Rel::opaque("masked_reference: a table is named by a Dataform expression");
         }
         let key = self.table_key(dotted);
+        if let Some(cached) = self.stored_memo.borrow().get(&key) {
+            return cached.clone();
+        }
         let mut rel = Rel {
             table: Some(key.clone()),
             ..Rel::default()
@@ -1262,23 +1283,27 @@ impl Reader<'_> {
             }
         }
         rel.keys = self.declared_keys(&key);
+        self.stored_memo.borrow_mut().insert(key, rel.clone());
         rel
     }
 
     fn declared_keys(&self, key: &str) -> Vec<Vec<String>> {
-        let declared = match self.pipeline.models.get(key) {
-            Some(model) => model.unique_keys.clone(),
+        let declared: &[Vec<String>] = match self.pipeline.models.get(key) {
+            Some(model) => model.unique_keys.as_slice(),
             None => self
                 .pipeline
                 .source_unique_keys
                 .get(key)
-                .cloned()
-                .unwrap_or_default(),
+                .map(Vec::as_slice)
+                .unwrap_or(&[]),
         };
+        if declared.is_empty() {
+            return Vec::new();
+        }
         declared
-            .into_iter()
+            .iter()
             .filter(|k| !k.is_empty())
-            .map(|k| k.into_iter().map(|c| c.to_lowercase()).collect())
+            .map(|k| k.iter().map(|c| c.to_lowercase()).collect())
             .collect()
     }
 
@@ -2327,12 +2352,11 @@ impl Reader<'_> {
     }
 
     fn function_shape(&self, f: &Function, cx: &Cx) -> Shape {
-        let call = Expr::Function(Box::new(f.clone()));
-        let operands: Vec<Shape> = call
-            .children()
-            .into_iter()
-            .map(|c| self.value_shape(c, cx))
-            .collect();
+        let mut operands: Vec<Shape> = Vec::new();
+        let _ = f.visit_exprs_cf::<()>(&mut |c| {
+            operands.push(self.value_shape(c, cx));
+            std::ops::ControlFlow::Continue(())
+        });
         if f.over.is_some() {
             return derived(ColumnClass::Window, &operands);
         }

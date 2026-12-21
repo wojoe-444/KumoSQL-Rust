@@ -1042,6 +1042,15 @@ impl Pipeline {
             .unwrap_or_default()
     }
 
+    /// Borrow a model's output column names without cloning.
+    pub(crate) fn output_columns_ref(&self, model: &str) -> &[String] {
+        self.analysis()
+            .outputs
+            .get(model)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
     /// A model's own parsed query (its final statement, temporary tables spliced in as CTEs,
     /// `INSERT`/`MERGE` turned into the values they write). `None` when it could not be read.
     pub fn model_query(&self, model: &str) -> Option<&kumosql_sql::ast::Query> {
@@ -1353,7 +1362,7 @@ impl Pipeline {
 
     /// Whether a table built from loaded jobs has a known writer whose lineage is missing (the
     /// project's own model kept over job writers is not a gap).
-    fn writers_untraced(&self, table: &str) -> bool {
+    pub(crate) fn writers_untraced(&self, table: &str) -> bool {
         let Some(found) = self.job_writers.get(table) else {
             return false;
         };
@@ -1380,7 +1389,236 @@ impl Pipeline {
     /// ([`ColumnTrace::incompleteness`]), unknown filters included; each is sorted, and empty when
     /// there is no gap. [`Self::lineage_report_with`] traces with the caller's roots.
     pub fn lineage_report(&self) -> Vec<Value> {
-        self.lineage_rows(|r| self.trace_column_mode(r, None, false))
+        let a = self.analysis();
+        // Precompute `writers_untraced` per model key once.
+        let mut untraced_tables: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for key in self.job_writers.keys() {
+            if self.writers_untraced(key) {
+                untraced_tables.insert(key.as_str());
+            }
+        }
+        // Memoized DFS gap summary per column: exact same `complete`, `kinds`, `reasons` as
+        // `trace_column_mode(r, None, false)` + `kinds_and_reasons(&traced.incompleteness())`.
+        #[derive(Clone)]
+        struct GapSummary {
+            complete: bool,
+            kinds: std::rc::Rc<Vec<String>>,
+            reasons: std::rc::Rc<Vec<String>>,
+            filters_unknown: bool,
+            unknown_reasons: std::rc::Rc<Vec<String>>,
+            has_cycle: bool,
+        }
+        fn collect_gaps(
+            pipeline: &Pipeline,
+            a: &Analysis,
+            untraced_tables: &std::collections::HashSet<&str>,
+            col: &ColumnRef,
+            memo: &mut HashMap<ColumnRef, GapSummary>,
+            visiting: &mut std::collections::HashSet<ColumnRef>,
+        ) -> GapSummary {
+            if let Some(hit) = memo.get(col) {
+                return hit.clone();
+            }
+            if !visiting.insert(col.clone()) {
+                return GapSummary {
+                    complete: true,
+                    kinds: std::rc::Rc::new(Vec::new()),
+                    reasons: std::rc::Rc::new(Vec::new()),
+                    filters_unknown: false,
+                    unknown_reasons: std::rc::Rc::new(Vec::new()),
+                    has_cycle: true,
+                };
+            }
+            let (record, hop) = one_hop_cow(&a.records, col);
+            let summary = if let Some(record) = record {
+                let is_unknown = record.status == LineageStatus::Unknown;
+                let mut unknown_reasons: Vec<String> = Vec::new();
+                if is_unknown {
+                    unknown_reasons.push(record.reason.clone().unwrap_or_else(|| "unknown".into()));
+                } else if untraced_tables.contains(col.table.as_str()) {
+                    unknown_reasons.push("job_writer_untraced".into());
+                }
+                let mut filters_unknown = !is_unknown && record.filters.is_none();
+                let mut has_cycle = false;
+                if hop.len() == 1 && unknown_reasons.is_empty() && !filters_unknown {
+                    let dep = hop.iter().next().expect("one");
+                    let child = collect_gaps(pipeline, a, untraced_tables, dep, memo, visiting);
+                    visiting.remove(col);
+                    if !child.has_cycle {
+                        memo.insert(col.clone(), child.clone());
+                    }
+                    return child;
+                }
+                for dep in hop.iter() {
+                    let child = collect_gaps(pipeline, a, untraced_tables, dep, memo, visiting);
+                    has_cycle |= child.has_cycle;
+                    filters_unknown |= child.filters_unknown;
+                    for r in child.unknown_reasons.iter() {
+                        if !unknown_reasons.contains(r) {
+                            unknown_reasons.push(r.clone());
+                        }
+                    }
+                }
+                let complete = unknown_reasons.is_empty();
+                let (kinds, reasons) = if unknown_reasons.is_empty() && !filters_unknown {
+                    (Vec::new(), Vec::new())
+                } else {
+                    let mut ks: BTreeSet<String> = BTreeSet::new();
+                    let mut rs: BTreeSet<String> = BTreeSet::new();
+                    for r in &unknown_reasons {
+                        ks.insert(
+                            crate::lineage_status::IncompleteKind::from_reason(r)
+                                .code()
+                                .to_string(),
+                        );
+                        rs.insert(r.clone());
+                    }
+                    if filters_unknown {
+                        ks.insert(
+                            crate::lineage_status::IncompleteKind::FiltersUnknown
+                                .code()
+                                .to_string(),
+                        );
+                        rs.insert("filters_unknown".to_string());
+                    }
+                    (ks.into_iter().collect(), rs.into_iter().collect())
+                };
+                GapSummary {
+                    complete,
+                    kinds: std::rc::Rc::new(kinds),
+                    reasons: std::rc::Rc::new(reasons),
+                    filters_unknown,
+                    unknown_reasons: std::rc::Rc::new(unknown_reasons),
+                    has_cycle,
+                }
+            } else {
+                let mut reason = a.untraced_reason(col, &pipeline.models);
+                if reason.is_none()
+                    && !pipeline.models.contains_key(&col.table)
+                    && crate::view_definitions::is_opaque_view(pipeline, &col.table)
+                {
+                    reason = Some("opaque_view".to_string());
+                }
+                match reason {
+                    Some(r) => {
+                        let k = crate::lineage_status::IncompleteKind::from_reason(&r)
+                            .code()
+                            .to_string();
+                        GapSummary {
+                            complete: false,
+                            kinds: std::rc::Rc::new(vec![k]),
+                            reasons: std::rc::Rc::new(vec![r.clone()]),
+                            filters_unknown: false,
+                            unknown_reasons: std::rc::Rc::new(vec![r]),
+                            has_cycle: false,
+                        }
+                    }
+                    None => GapSummary {
+                        complete: true,
+                        kinds: std::rc::Rc::new(Vec::new()),
+                        reasons: std::rc::Rc::new(Vec::new()),
+                        filters_unknown: false,
+                        unknown_reasons: std::rc::Rc::new(Vec::new()),
+                        has_cycle: false,
+                    },
+                }
+            };
+            visiting.remove(col);
+            if !summary.has_cycle {
+                memo.insert(col.clone(), summary.clone());
+            }
+            summary
+        }
+
+        let mut memo: HashMap<ColumnRef, GapSummary> = HashMap::with_capacity(a.records.len());
+        let mut visiting: std::collections::HashSet<ColumnRef> = std::collections::HashSet::new();
+        let mut out = Vec::with_capacity(a.records.len());
+        for (r, record) in &a.records {
+            let summary = collect_gaps(self, a, &untraced_tables, r, &mut memo, &mut visiting);
+            let (complete, kinds, reasons) = if summary.has_cycle {
+                let traced = self.trace_column_mode(r, None, false);
+                let (k, rs) = crate::lineage_status::kinds_and_reasons(&traced.incompleteness());
+                (traced.complete(), k, rs)
+            } else {
+                (
+                    summary.complete,
+                    (*summary.kinds).clone(),
+                    (*summary.reasons).clone(),
+                )
+            };
+            let mut row = serde_json::Map::with_capacity(12);
+            row.insert("node".into(), Value::String(r.table.clone()));
+            row.insert("column".into(), Value::String(r.column.clone()));
+            row.insert(
+                "sources".into(),
+                Value::Array(record.sources.iter().map(ColumnRef::to_row).collect()),
+            );
+            row.insert(
+                "transform".into(),
+                Value::String(record.transform.as_str().to_string()),
+            );
+            row.insert(
+                "status".into(),
+                Value::String(
+                    match record.status {
+                        LineageStatus::Traced => "traced",
+                        LineageStatus::Constant => "constant",
+                        LineageStatus::Unknown => "unknown",
+                    }
+                    .to_string(),
+                ),
+            );
+            row.insert("complete".into(), Value::Bool(complete));
+            row.insert(
+                "kinds".into(),
+                Value::Array(kinds.into_iter().map(Value::String).collect()),
+            );
+            row.insert(
+                "reasons".into(),
+                Value::Array(reasons.into_iter().map(Value::String).collect()),
+            );
+            if let Some(reason) = &record.reason {
+                row.insert("reason".into(), Value::String(reason.clone()));
+            }
+            match &record.filters {
+                None => {
+                    row.insert("filters_unknown".into(), Value::Bool(true));
+                }
+                Some(found) => {
+                    row.insert(
+                        "filters".into(),
+                        Value::Array(found.iter().map(ColumnFilter::to_json).collect()),
+                    );
+                }
+            }
+            if let Some(expression) = &record.expression {
+                row.insert("expression".into(), Value::String(expression.clone()));
+            }
+            if let Some(keys) = &record.aggregation_keys {
+                row.insert("aggregation_keys".into(), json!(keys));
+            }
+            if let Some(keys) = &record.partition_keys {
+                row.insert("partition_keys".into(), json!(keys));
+            }
+            if !record.steps.is_empty() {
+                row.insert(
+                    "steps".into(),
+                    Value::Array(record.steps.iter().map(LogicStep::to_json).collect()),
+                );
+            }
+            if let Some(model) = self.models.get(&r.table).filter(|m| m.job_id.is_some()) {
+                row.insert("job_id".into(), json!(model.job_id));
+                row.insert("step".into(), json!(model.job_step));
+                if !model.job_statements.is_empty() {
+                    row.insert("statements".into(), json!(model.job_statements));
+                }
+                if model.lifecycle.is_gone() {
+                    row.insert("lifecycle".into(), json!(model.lifecycle));
+                }
+            }
+            out.push(Value::Object(row));
+        }
+        out
     }
 
     /// The rows of [`Self::lineage_report`], each column traced by `trace`.

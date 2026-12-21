@@ -1044,10 +1044,32 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             .or_default()
             .extend(records.iter().cloned());
     }
-    static PROCEDURE_WORD: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    fn has_word_icase(text: &str, needle: &[u8]) -> bool {
+        let bytes = text.as_bytes();
+        let n = needle.len();
+        if bytes.len() < n {
+            return false;
+        }
+        let mut i = 0;
+        while i + n <= bytes.len() {
+            let matches = bytes[i..i + n]
+                .iter()
+                .zip(needle.iter())
+                .all(|(a, b)| a.to_ascii_lowercase() == *b);
+            if matches {
+                let left_ok =
+                    i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+                let right_ok = i + n == bytes.len()
+                    || !(bytes[i + n].is_ascii_alphanumeric() || bytes[i + n] == b'_');
+                if left_ok && right_ok {
+                    return true;
+                }
+            }
+            i += 1;
+        }
+        false
+    }
     static FUNCTION_WORD: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    let procedure_word =
-        PROCEDURE_WORD.get_or_init(|| Regex::new(r"(?i)\bprocedure\b").expect("valid regex"));
     let function_word =
         FUNCTION_WORD.get_or_init(|| Regex::new(r"(?i)\btable\s+function\b").expect("valid regex"));
     let texts: Vec<&str> = pipeline
@@ -1055,10 +1077,18 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
         .values()
         .flat_map(|m| std::iter::once(m.sql.as_str()).chain(m.scripts().map(String::as_str)))
         .collect();
-    let procedures: IndexMap<String, Procedure> =
-        collect_procedures(texts.iter().copied().filter(|t| procedure_word.is_match(t)));
-    let functions: IndexMap<String, TableFunction> =
-        collect_table_functions(texts.iter().copied().filter(|t| function_word.is_match(t)));
+    let procedures: IndexMap<String, Procedure> = collect_procedures(
+        texts
+            .iter()
+            .copied()
+            .filter(|t| has_word_icase(t, b"procedure")),
+    );
+    let functions: IndexMap<String, TableFunction> = collect_table_functions(
+        texts
+            .iter()
+            .copied()
+            .filter(|t| has_word_icase(t, b"table") && function_word.is_match(t)),
+    );
     let project_udfs = crate::udf_model::project_registry(pipeline, &texts);
     // The two expensive steps go through the cache when the pipeline has one (it never changes a
     // result: see crate::analysis_cache).
@@ -2147,12 +2177,13 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                     origins.remove(&key.to_lowercase());
                 }
             }
+            let empty_hidden: BTreeSet<String> = BTreeSet::new();
             let hidden = unit
                 .hidden
-                .clone()
-                .or_else(|| script_opaque.get(&unit.writer).cloned())
-                .unwrap_or_default();
-            for column in &traced.columns {
+                .as_ref()
+                .or_else(|| script_opaque.get(&unit.writer))
+                .unwrap_or(&empty_hidden);
+            for column in traced.columns {
                 let r = ColumnRef::new(key.clone(), column.name.clone());
                 let mut status = if column.unknown.is_some() {
                     LineageStatus::Unknown
@@ -2161,8 +2192,8 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                 } else {
                     LineageStatus::Traced
                 };
-                let mut reason = column.unknown.clone();
-                let mut sources = column.sources.clone();
+                let mut reason = column.unknown;
+                let mut sources = column.sources;
                 if !hidden.is_empty()
                     && sources
                         .iter()
@@ -2205,7 +2236,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                         .or_default()
                         .entry(index)
                         .or_default()
-                        .insert(column.name.clone(), record.clone());
+                        .insert(column.name, record.clone());
                 }
                 let record = match (unit_index > 0, a.records.get(&r)) {
                     (true, Some(before)) => merge_records(before, record),

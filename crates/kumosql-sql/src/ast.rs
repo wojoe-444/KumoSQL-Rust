@@ -1845,9 +1845,10 @@ impl Expr {
     /// query level (see [`Expr::children`]), depth first.
     pub fn walk_shallow<'e>(&'e self, f: &mut dyn FnMut(&'e Expr) -> bool) {
         if f(self) {
-            for child in self.children() {
+            let _ = self.visit_children_cf::<()>(&mut |child| {
                 child.walk_shallow(f);
-            }
+                std::ops::ControlFlow::Continue(())
+            });
         }
     }
 
