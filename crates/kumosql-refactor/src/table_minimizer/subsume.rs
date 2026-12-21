@@ -179,6 +179,7 @@ pub(super) fn subsume_moves(
     let mut counts = vec![0usize; round.keys.len()];
     let mut touched: Vec<usize> = Vec::new();
     let mut out = Vec::new();
+    let mut work_items: Vec<(usize, Vec<usize>)> = Vec::new();
     for (ki, key) in round.keys.iter().enumerate() {
         if deadline_passed(deadline) {
             return None;
@@ -222,17 +223,36 @@ pub(super) fn subsume_moves(
             })
             .collect();
         candidates.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        for (_, oi) in candidates.into_iter().take(MAX_SUPERSETS_PER_TABLE) {
+        let top: Vec<usize> = candidates
+            .into_iter()
+            .take(MAX_SUPERSETS_PER_TABLE)
+            .map(|(_, oi)| oi)
+            .collect();
+        if !top.is_empty() {
+            work_items.push((ki, top));
+        }
+    }
+    if work_items.is_empty() {
+        return Some(Vec::new());
+    }
+    let eval_one = |s: &Setup, ki: usize, top: &[usize]| -> Option<Vec<(String, MoveDelta)>> {
+        let key = &round.keys[ki];
+        let sql = &state[key];
+        let users = &readers[key];
+        let reads = &round.all_reads[ki];
+        let resolve = |n: &str| s.resolve(n);
+        let mut moves_out = Vec::new();
+        for &oi in top {
             if deadline_passed(deadline) {
                 return None;
             }
             let other = &round.keys[oi];
             let other_sql = &state[other];
-            if other_sql.len() > setup.max_sql_bytes {
+            if other_sql.len() > s.max_sql_bytes {
                 continue;
             }
             let Some(thin) = rewrite_over(
-                setup,
+                s,
                 columns,
                 sql,
                 other_sql,
@@ -242,8 +262,6 @@ pub(super) fn subsume_moves(
             ) else {
                 continue;
             };
-            // each reader reads the thin query in place of the table; a reader that the superset
-            // answers by itself (a rollup of a rollup, a filter of a filter) also reads it directly
             let mut thin_readers: BTreeMap<String, String> = BTreeMap::new();
             let mut plain_readers: BTreeMap<String, String> = BTreeMap::new();
             let mut direct_readers: BTreeMap<String, String> = BTreeMap::new();
@@ -258,27 +276,26 @@ pub(super) fn subsume_moves(
                     complete = false;
                     break;
                 };
-                if through.len() > setup.max_sql_bytes {
+                if through.len() > s.max_sql_bytes {
                     oversized = true;
                     break;
                 }
                 plain_readers.insert(u.clone(), through.clone());
-                let through = best(setup, &through, columns).remove(0);
-                // only a reader of this table alone reads the same base tables as the superset
+                let through = best(s, &through, columns).remove(0);
                 let alone = round
                     .index
                     .get(u)
                     .map(|&ui| round.all_reads[ui].iter().all(|r| r == key))
-                    .unwrap_or_else(|| setup.all_reads(&state[u]).iter().all(|r| r == key));
+                    .unwrap_or_else(|| s.all_reads(&state[u]).iter().all(|r| r == key));
                 let direct = alone
                     .then(|| crate::sqltools::inline_into(&state[u], key, sql, &resolve).ok())
                     .flatten()
-                    .filter(|folded| folded.len() <= setup.max_sql_bytes)
-                    .map(|folded| best(setup, &folded, columns).remove(0))
-                    .filter(|folded| folded.len() <= setup.max_sql_bytes)
+                    .filter(|folded| folded.len() <= s.max_sql_bytes)
+                    .map(|folded| best(s, &folded, columns).remove(0))
+                    .filter(|folded| folded.len() <= s.max_sql_bytes)
                     .and_then(|folded| {
                         rewrite_over(
-                            setup,
+                            s,
                             columns,
                             &folded,
                             other_sql,
@@ -287,7 +304,7 @@ pub(super) fn subsume_moves(
                             Some(&round.all_reads[oi]),
                         )
                     })
-                    .map(|d| best(setup, &d, columns).remove(0));
+                    .map(|d| best(s, &d, columns).remove(0));
                 direct_readers.insert(u.clone(), direct.unwrap_or_else(|| through.clone()));
                 thin_readers.insert(u.clone(), through);
             }
@@ -296,7 +313,6 @@ pub(super) fn subsume_moves(
             }
             let mut pushed = false;
             let mut variants = vec![(String::new(), direct_readers)];
-            // the simplified forms may be harder to prove than the thin query read as written
             for (suffix, readers) in [
                 (" (thin)", thin_readers),
                 (" (unsimplified)", plain_readers),
@@ -306,10 +322,10 @@ pub(super) fn subsume_moves(
                 }
             }
             for (suffix, changed) in variants {
-                if changed.values().any(|s| s.len() > setup.max_sql_bytes) {
+                if changed.values().any(|sq| sq.len() > s.max_sql_bytes) {
                     continue;
                 }
-                out.push((
+                moves_out.push((
                     format!("subsume {key} into {other}{suffix}"),
                     MoveDelta::remove_and_change(key.clone(), changed),
                 ));
@@ -319,7 +335,27 @@ pub(super) fn subsume_moves(
                 break;
             }
         }
+        Some(moves_out)
+    };
+    if work_items.len() >= 2 && kumosql_prover::work::remaining().is_none() {
+        let snap = setup.snapshot();
+        let remaining_deadline = kumosql_prover::deadline::remaining();
+        let batch = kumosql_core::parallel::par_map_balanced(&work_items, 2, |(ki, top)| {
+            let _d = kumosql_prover::deadline::scope(remaining_deadline);
+            let worker = snap.to_setup();
+            let res = eval_one(&worker, *ki, top);
+            (res, worker)
+        });
+        for (res, worker) in batch {
+            setup.merge_caches_from(worker);
+            out.extend(res?);
+        }
+    } else {
+        for (ki, top) in &work_items {
+            out.extend(eval_one(setup, *ki, top)?);
+        }
     }
+    let _ = resolve;
     Some(out)
 }
 

@@ -342,11 +342,7 @@ pub fn transform_summary(pipeline: &Pipeline, table: Option<&str>) -> Transforms
             .or_default()
             .push(record);
     }
-    let reader = Reader {
-        pipeline,
-        schema: known_schema(pipeline),
-        memo: RefCell::new(HashMap::new()),
-    };
+    let schema = known_schema(pipeline);
     let diagnostics = pipeline.all_diagnostics();
     let mut codes_by_model: HashMap<&str, BTreeSet<&str>> = HashMap::new();
     for d in &diagnostics {
@@ -356,14 +352,17 @@ pub fn transform_summary(pipeline: &Pipeline, table: Option<&str>) -> Transforms
             .insert(d.code.as_str());
     }
     let empty_codes = BTreeSet::new();
-    for key in keys {
-        let model = &pipeline.models[&key];
+    report.tables = kumosql_core::parallel::par_map_ordered(&keys, 16, |key| {
+        let reader = Reader {
+            pipeline,
+            schema: &schema,
+            memo: RefCell::new(HashMap::new()),
+        };
+        let model = &pipeline.models[key];
         let codes = codes_by_model.get(key.as_str()).unwrap_or(&empty_codes);
         let own = records.get(key.as_str()).map(Vec::as_slice).unwrap_or(&[]);
-        report
-            .tables
-            .push(summarise(&reader, &key, model, own, codes));
-    }
+        summarise(&reader, key, model, own, codes)
+    });
     report.tables.sort_by(|a, b| a.table.cmp(&b.table));
     report
 }
@@ -818,7 +817,7 @@ enum PivotCheck {
 
 struct Reader<'p> {
     pipeline: &'p Pipeline,
-    schema: HashMap<String, Vec<String>>,
+    schema: &'p HashMap<String, Vec<String>>,
     memo: RefCell<HashMap<usize, Rel>>,
 }
 

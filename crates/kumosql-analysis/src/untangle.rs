@@ -1589,34 +1589,6 @@ fn for_each_bit(bits: &[u64], mut f: impl FnMut(usize)) {
     }
 }
 
-fn branch_filters_bits(
-    desc: &[u64],
-    anc: &[u64],
-    pipeline: &Pipeline,
-    dg: &DenseGraph,
-    aliases_by_model: &BTreeMap<String, BTreeSet<String>>,
-    cache: &mut [Option<Option<BTreeSet<String>>>],
-) -> Option<BTreeSet<String>> {
-    let mut out = BTreeSet::new();
-    for (wi, (&d, &a)) in desc.iter().zip(anc.iter()).enumerate() {
-        let mut w = d & a;
-        while w != 0 {
-            let tz = w.trailing_zeros() as usize;
-            let id = wi * 64 + tz;
-            w &= w - 1;
-            let slot = &mut cache[id];
-            let node_filters = slot.get_or_insert_with(|| {
-                model_node_filters(pipeline, &dg.names[id], aliases_by_model)
-            });
-            let set = node_filters.as_ref()?;
-            for s in set.iter() {
-                out.insert(s.clone());
-            }
-        }
-    }
-    Some(out)
-}
-
 /// Collapse `(model, place)` pairs into sites with a count, sorted.
 fn sites_of(places: impl Iterator<Item = (String, String)>) -> Vec<FindingSite> {
     let mut counts: BTreeMap<(String, String), usize> = BTreeMap::new();
@@ -1740,34 +1712,40 @@ pub fn score_pipeline(
     let mut findings = Vec::new();
 
     // -------------------------------------------------------------- 1. complexity
-    let mut complexity_by_model: BTreeMap<String, (f64, bool, f64)> = BTreeMap::new();
-    let mut complexity_total = 0.0;
-    for key in &scored_keys {
+    let complexity_results = kumosql_core::parallel::par_map_ordered(&scored_keys, 16, |key| {
         let model = &pipeline.models[key];
-        let (raw, estimated) = if model.sql.trim().is_empty() {
-            unknown.push(UntangleUnknown {
-                model: key.clone(),
-                code: "empty_sql".to_string(),
-                reason: "model has empty SQL; complexity set to 0".to_string(),
-            });
-            (0.0, true)
+        if model.sql.trim().is_empty() {
+            (
+                0.0,
+                true,
+                Some(UntangleUnknown {
+                    model: key.clone(),
+                    code: "empty_sql".to_string(),
+                    reason: "model has empty SQL; complexity set to 0".to_string(),
+                }),
+            )
         } else {
             match kumosql_sql::complexity(&model.sql) {
-                Ok(c) => (round4(c.score), false),
-                Err(_) => {
-                    unknown.push(UntangleUnknown {
+                Ok(c) => (round4(c.score), false, None),
+                Err(_) => (
+                    round4((model.sql.chars().count() as f64 / 80.0).max(1.0)),
+                    true,
+                    Some(UntangleUnknown {
                         model: key.clone(),
                         code: "unparsed_complexity".to_string(),
                         reason: "query could not be parsed for structural complexity; using length estimate"
                             .to_string(),
-                    });
-                    (
-                        round4((model.sql.chars().count() as f64 / 80.0).max(1.0)),
-                        true,
-                    )
-                }
+                    }),
+                ),
             }
-        };
+        }
+    });
+    let mut complexity_by_model: BTreeMap<String, (f64, bool, f64)> = BTreeMap::new();
+    let mut complexity_total = 0.0;
+    for (key, (raw, estimated, unk)) in scored_keys.iter().zip(complexity_results) {
+        if let Some(u) = unk {
+            unknown.push(u);
+        }
         let mult = role_multiplier(generated_map[key], weights);
         let score = round4(
             (weights.fixed_model_cost + weights.complexity_weight * raw.powf(weights.alpha)) * mult,
@@ -2164,20 +2142,45 @@ pub fn score_pipeline(
     let read_graph = ReadGraph::build(pipeline);
     let dense_graph = DenseGraph::from_read_graph(&read_graph);
     let parsed_queries = pipeline.parsed_queries();
-    let aliases_by_model: BTreeMap<String, BTreeSet<String>> = parsed_queries
-        .iter()
-        .map(|(k, q)| (k.clone(), query_source_aliases(q)))
+    let pq_entries: Vec<(&String, &kumosql_sql::ast::Query)> = parsed_queries.iter().collect();
+    let pq_aliases =
+        kumosql_core::parallel::par_map_ordered(&pq_entries, 16, |(_, q)| query_source_aliases(q));
+    let aliases_by_model: BTreeMap<String, BTreeSet<String>> = pq_entries
+        .into_iter()
+        .zip(pq_aliases)
+        .map(|((k, _), a)| (k.clone(), a))
         .collect();
     let num_nodes = dense_graph.names.len();
     let mut anc_cache: Vec<Option<Vec<u64>>> = vec![None; num_nodes];
     let mut desc_cache: Vec<Option<Vec<u64>>> = vec![None; num_nodes];
     let mut filter_cache: Vec<Option<Option<BTreeSet<String>>>> = vec![None; num_nodes];
-    let mut common_buf = vec![0u64; dense_graph.words];
-    let mut common_ids: Vec<usize> = Vec::new();
-    let mut lca_ids: Vec<usize> = Vec::new();
     let mut diamonds: BTreeMap<(String, String), DiamondAcc> = BTreeMap::new();
-    let mut drift_memo = DriftMemo::default();
 
+    // Collect all direct-parent IDs across models with >= 2 parents and compute ancestors in parallel.
+    let needed_pids: Vec<usize> = {
+        let mut seen = BTreeSet::new();
+        for key in &scored_keys {
+            if let Some(ps) = read_graph.upstream.get(key) {
+                if ps.len() >= 2 {
+                    for p in ps {
+                        seen.insert(dense_graph.id_of[p]);
+                    }
+                }
+            }
+        }
+        seen.into_iter().collect()
+    };
+    let anc_results = kumosql_core::parallel::par_map_ordered(&needed_pids, 16, |&pid| {
+        dense_graph.ancestors_inclusive_bits(pid)
+    });
+    for (pid, bits) in needed_pids.into_iter().zip(anc_results) {
+        anc_cache[pid] = Some(bits);
+    }
+
+    // Collect all (key, u1, u2, u1_id, u2_id) pairs with common ancestors and compute needed desc_cache in parallel.
+    let mut common_buf = vec![0u64; dense_graph.words];
+    let mut needed_cids_set = BTreeSet::new();
+    let mut pair_records: Vec<(&String, &String, &String, usize, usize, Vec<usize>)> = Vec::new();
     for key in &scored_keys {
         let Some(direct_parents_set) = read_graph.upstream.get(key) else {
             continue;
@@ -2189,12 +2192,6 @@ pub fn score_pipeline(
             .iter()
             .map(|p| (p, dense_graph.id_of[p]))
             .collect();
-        for &(_, pid) in &direct_parents {
-            if anc_cache[pid].is_none() {
-                anc_cache[pid] = Some(dense_graph.ancestors_inclusive_bits(pid));
-            }
-        }
-
         for i in 0..direct_parents.len() {
             for j in (i + 1)..direct_parents.len() {
                 let (u1, u1_id) = direct_parents[i];
@@ -2210,67 +2207,129 @@ pub fn score_pipeline(
                 if !any_common {
                     continue;
                 }
-                common_ids.clear();
+                let mut cids = Vec::new();
                 for_each_bit(&common_buf, |cid| {
-                    common_ids.push(cid);
-                    if desc_cache[cid].is_none() {
-                        desc_cache[cid] = Some(dense_graph.descendants_exclusive_bits(cid));
-                    }
+                    cids.push(cid);
+                    needed_cids_set.insert(cid);
                 });
-                // Keep only lowest common ancestors among `common`.
-                lca_ids.clear();
-                for &cid in &common_ids {
-                    let desc = desc_cache[cid].as_ref().expect("cached");
-                    let has_lower = desc
-                        .iter()
-                        .zip(common_buf.iter())
-                        .any(|(&d, &c)| (d & c) != 0);
-                    if !has_lower {
-                        lca_ids.push(cid);
+                pair_records.push((key, u1, u2, u1_id, u2_id, cids));
+            }
+        }
+    }
+    let needed_cids: Vec<usize> = needed_cids_set.into_iter().collect();
+    let desc_results = kumosql_core::parallel::par_map_ordered(&needed_cids, 16, |&cid| {
+        dense_graph.descendants_exclusive_bits(cid)
+    });
+    for (cid, bits) in needed_cids.into_iter().zip(desc_results) {
+        desc_cache[cid] = Some(bits);
+    }
+
+    // Determine exact LCA IDs and collect every node ID whose filters will be inspected.
+    let mut needed_fids_set = BTreeSet::new();
+    let mut diamond_jobs: Vec<(&String, &String, &String, usize, usize, usize)> = Vec::new();
+    for (key, u1, u2, u1_id, u2_id, cids) in pair_records {
+        common_buf.fill(0);
+        for &cid in &cids {
+            common_buf[cid / 64] |= 1u64 << (cid % 64);
+        }
+        let a1 = anc_cache[u1_id].as_ref().expect("cached");
+        let a2 = anc_cache[u2_id].as_ref().expect("cached");
+        for &cid in &cids {
+            let desc = desc_cache[cid].as_ref().expect("cached");
+            let has_lower = desc
+                .iter()
+                .zip(common_buf.iter())
+                .any(|(&d, &c)| (d & c) != 0);
+            if !has_lower {
+                for (wi, (&d, (&x, &y))) in desc.iter().zip(a1.iter().zip(a2.iter())).enumerate() {
+                    let mut w = d & (x | y);
+                    while w != 0 {
+                        let tz = w.trailing_zeros() as usize;
+                        needed_fids_set.insert(wi * 64 + tz);
+                        w &= w - 1;
                     }
                 }
+                diamond_jobs.push((key, u1, u2, u1_id, u2_id, cid));
+            }
+        }
+    }
+    let needed_fids: Vec<usize> = needed_fids_set.into_iter().collect();
+    let filter_results = kumosql_core::parallel::par_map_ordered(&needed_fids, 16, |&fid| {
+        model_node_filters(pipeline, &dense_graph.names[fid], &aliases_by_model)
+    });
+    for (fid, filters) in needed_fids.into_iter().zip(filter_results) {
+        filter_cache[fid] = Some(filters);
+    }
 
-                for &anc_id in &lca_ids {
-                    let desc = desc_cache[anc_id].as_ref().expect("cached");
-                    let (Some(f1), Some(f2)) = (
-                        branch_filters_bits(
-                            desc,
-                            a1,
-                            pipeline,
-                            &dense_graph,
-                            &aliases_by_model,
-                            &mut filter_cache,
-                        ),
-                        branch_filters_bits(
-                            desc,
-                            a2,
-                            pipeline,
-                            &dense_graph,
-                            &aliases_by_model,
-                            &mut filter_cache,
-                        ),
-                    ) else {
-                        continue;
-                    };
-                    let ancestor = &dense_graph.names[anc_id];
-                    let acc = diamonds.entry((key.clone(), ancestor.clone())).or_default();
-                    acc.branch_pairs += 1;
-                    let verdict = drift_memo.classify(&f1, &f2);
-                    if let Some(pair) = drift_pair((u1, &f1), (u2, &f2), verdict) {
-                        if acc.first_models.is_empty() {
-                            acc.first_models = [ancestor, u1, u2, key]
-                                .into_iter()
-                                .cloned()
-                                .collect::<BTreeSet<_>>()
-                                .into_iter()
-                                .collect();
-                        }
-                        acc.models
-                            .extend([ancestor.clone(), u1.clone(), u2.clone()]);
-                        acc.pairs.push(pair);
+    // Gather (key, u1, u2, ancestor, f1, f2) in exact deterministic order and deduplicate unique
+    // filter pairs before running drift classification in parallel.
+    let mut job_filters: Vec<(
+        &String,
+        &String,
+        &String,
+        &String,
+        BTreeSet<String>,
+        BTreeSet<String>,
+    )> = Vec::new();
+    let mut unique_pairs: Vec<(BTreeSet<String>, BTreeSet<String>)> = Vec::new();
+    let mut pair_index: BTreeMap<(BTreeSet<String>, BTreeSet<String>), usize> = BTreeMap::new();
+    let mut job_pair_ids: Vec<usize> = Vec::new();
+    for (key, u1, u2, u1_id, u2_id, anc_id) in diamond_jobs {
+        let desc = desc_cache[anc_id].as_ref().expect("cached");
+        let a1 = anc_cache[u1_id].as_ref().expect("cached");
+        let a2 = anc_cache[u2_id].as_ref().expect("cached");
+        let collect = |anc: &[u64]| -> Option<BTreeSet<String>> {
+            let mut out = BTreeSet::new();
+            for (wi, (&d, &a)) in desc.iter().zip(anc.iter()).enumerate() {
+                let mut w = d & a;
+                while w != 0 {
+                    let tz = w.trailing_zeros() as usize;
+                    let id = wi * 64 + tz;
+                    w &= w - 1;
+                    let set = filter_cache[id].as_ref()?.as_ref()?;
+                    for s in set {
+                        out.insert(s.clone());
                     }
                 }
             }
+            Some(out)
+        };
+        let (Some(f1), Some(f2)) = (collect(a1), collect(a2)) else {
+            continue;
+        };
+        let canon_key = (f1.clone(), f2.clone());
+        let pid = match pair_index.get(&canon_key) {
+            Some(&id) => id,
+            None => {
+                let id = unique_pairs.len();
+                pair_index.insert(canon_key.clone(), id);
+                unique_pairs.push(canon_key);
+                id
+            }
+        };
+        job_pair_ids.push(pid);
+        job_filters.push((key, u1, u2, &dense_graph.names[anc_id], f1, f2));
+    }
+    let verdicts = kumosql_core::parallel::par_map_balanced(&unique_pairs, 8, |(f1, f2)| {
+        let mut memo = DriftMemo::default();
+        memo.classify(f1, f2)
+    });
+    for ((key, u1, u2, ancestor, f1, f2), pid) in job_filters.into_iter().zip(job_pair_ids) {
+        let acc = diamonds.entry((key.clone(), ancestor.clone())).or_default();
+        acc.branch_pairs += 1;
+        let verdict = verdicts[pid].clone();
+        if let Some(pair) = drift_pair((u1, &f1), (u2, &f2), verdict) {
+            if acc.first_models.is_empty() {
+                acc.first_models = [ancestor, u1, u2, key]
+                    .into_iter()
+                    .cloned()
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+            }
+            acc.models
+                .extend([ancestor.clone(), u1.clone(), u2.clone()]);
+            acc.pairs.push(pair);
         }
     }
     for ((key, ancestor), acc) in diamonds {

@@ -2765,10 +2765,18 @@ pub fn near_duplicate_supersets(
         admit_execution: options.admit_execution,
         ..Authority::from(options.admission)
     };
-    let mut out: Vec<NearDuplicateSuperset> = clusters
-        .iter()
-        .map(|cluster| superset_for(cluster, &taken, &schema, &prove_options, authority))
-        .collect();
+    let remaining_deadline = kumosql_prover::deadline::remaining();
+    let mut out: Vec<NearDuplicateSuperset> = if kumosql_prover::work::remaining().is_none() {
+        kumosql_core::parallel::par_map_balanced(&clusters, 2, |cluster| {
+            let _d = kumosql_prover::deadline::scope(remaining_deadline);
+            superset_for(cluster, &taken, &schema, &prove_options, authority)
+        })
+    } else {
+        clusters
+            .iter()
+            .map(|cluster| superset_for(cluster, &taken, &schema, &prove_options, authority))
+            .collect()
+    };
     out.sort_by(|a, b| (!a.proven()).cmp(&!b.proven()).then(a.id.cmp(&b.id)));
     out
 }

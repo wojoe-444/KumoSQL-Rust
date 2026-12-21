@@ -138,6 +138,16 @@ pub fn hit() -> bool {
     HIT.get()
 }
 
+/// Time left until the innermost deadline, `None` when no deadline is installed.
+pub fn remaining() -> Option<Duration> {
+    if HIT.get() {
+        return Some(Duration::ZERO);
+    }
+    LIMIT
+        .get()
+        .map(|limit| limit.saturating_duration_since(Instant::now()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
