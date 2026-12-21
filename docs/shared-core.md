@@ -31,7 +31,7 @@ The command returns a `kumosql/shared-core/v1` document (`kumosql schema shared-
 | `--stand-ins PATH` | A `kumosql/stand-in/v1` contract file or folder (repeatable). Each pair is read as one table. |
 | `--no-discover-stand-ins` | Do not use confident discovered stand-ins as hints. Used hints are unverified and noted in `notes`. |
 | `--max-seconds N` | Wall-clock budget; past it the result is `partial`. |
-| `--timeout-seconds N` | A limit for each proof. |
+| `--timeout-seconds N` | A limit for each proof (default 2). |
 | `--repo DIR`, `--compiled FILE`, `--schema FILE` | Read a git revision, a compiled Dataform graph, or a table schema, as in the other project commands. |
 
 ## Output fields

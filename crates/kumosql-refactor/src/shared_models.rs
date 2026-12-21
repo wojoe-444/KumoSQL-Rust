@@ -1190,7 +1190,11 @@ pub fn read_project_files(root: &Path) -> BTreeMap<String, String> {
 }
 
 /// `after_sql` with every read of the shared model replaced by its query, or why not.
-fn inline(after_sql: &str, shared_key: &str, shared_sql: &str) -> Result<String, String> {
+pub(crate) fn inline(
+    after_sql: &str,
+    shared_key: &str,
+    shared_sql: &str,
+) -> Result<String, String> {
     let mut tree =
         query_or_error(after_sql).map_err(|e| format!("the query could not be parsed: {e}"))?;
     let body =
