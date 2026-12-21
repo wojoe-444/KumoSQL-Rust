@@ -260,6 +260,7 @@ pub(super) fn verify_loaded(
     keep: &[String],
     options: &ReduceOptions,
 ) -> Result<Verification, ReductionError> {
+    let _budget = options.deadline_scope();
     let mut direct = verify_base(project, head.clone(), keep, options)?;
     if options.stand_ins.is_empty() {
         return Ok(direct);

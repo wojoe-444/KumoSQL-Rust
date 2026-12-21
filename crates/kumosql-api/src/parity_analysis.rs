@@ -2372,6 +2372,17 @@ pub(crate) fn consolidate_with_schema(
         if error.generated {
             // names only the table and the spec path, never SQL
             bad_input(error.message)
+        } else if error.kind
+            == kumosql_refactor::consolidate::ConsolidationErrorKind::StillReadOutside
+        {
+            // the message names the blocking readers by their model keys
+            // (`consolidate::blocking_readers`), never SQL
+            bad_input(format!(
+                "could not build a consolidation proposal ({}): {}: {}",
+                error.kind.code(),
+                error.kind.sanitized_message(),
+                error.message
+            ))
         } else {
             bad_input(format!(
                 "could not build a consolidation proposal ({}): {}",
@@ -3255,6 +3266,8 @@ pub(crate) fn reduce_with_schema(
         pin: limits.keep_args.pin.clone(),
         ranking: limits.keep_args.ranking()?,
         stand_ins: limits.keep_args.stand_in_contracts()?,
+        // `reduce` keeps its per-search budget (`max_seconds`); no overall deadline
+        deadline: None,
     };
     // Dry-run only: never invoke `reduction.apply(...)`.
     let reduction = reduce_project(project_dir, keep, &options)

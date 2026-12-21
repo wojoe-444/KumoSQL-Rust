@@ -973,7 +973,9 @@ pub enum ParityAnalysis {
         /// Optional per-proof timeout in seconds.
         #[arg(long)]
         timeout_seconds: Option<f64>,
-        /// Optional wall-clock budget of each reduction step, in seconds.
+        /// Optional wall-clock budget of the whole run, in seconds: one deadline for every step,
+        /// every proof and the final proof. Steps it leaves no time for are skipped
+        /// (`skipped_steps`, `budget_exhausted`), and `--write` then writes nothing.
         #[arg(long)]
         max_seconds: Option<f64>,
         /// Write the final state into the project folder, only when every kept output is proved
@@ -1036,7 +1038,9 @@ pub enum ParityAnalysis {
         /// Optional per-proof timeout in seconds.
         #[arg(long)]
         timeout_seconds: Option<f64>,
-        /// Optional wall-clock budget of each reduction step, in seconds.
+        /// Optional wall-clock budget of the whole run, in seconds: one deadline for every stage,
+        /// every proof and the final run. Stages it leaves no time for are skipped and the plan is
+        /// marked partial (`budget_exhausted`, `skipped_stages`).
         #[arg(long)]
         max_seconds: Option<f64>,
         /// Assumption categories the plan may rest on, comma-separated: universal, data

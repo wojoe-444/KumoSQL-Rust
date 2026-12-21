@@ -3255,6 +3255,23 @@ pub fn verify_tables(
             );
             continue;
         }
+        // a caller's deadline (kumosql_prover::deadline) that has passed stops the remaining
+        // checks before they build their queries: each is "not proved", never a proof
+        if kumosql_prover::deadline::expired() {
+            results.insert(
+                user.clone(),
+                ProtectedProof::new(
+                    &user,
+                    "unknown",
+                    format!(
+                        "{}the time limit was reached before the table was checked",
+                        kumosql_prover::deadline::TIMED_OUT_PREFIX
+                    ),
+                    Vec::new(),
+                ),
+            );
+            continue;
+        }
         let (ok, assumptions, why, admission) =
             check(&setup, &state, Some(std::slice::from_ref(&key)), None);
         let proof = if ok {

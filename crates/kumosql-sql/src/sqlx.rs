@@ -1139,6 +1139,24 @@ const COMMON_CONFIG_KEYS: &[&str] = &[
     "type",
 ];
 
+/// Whether Dataform knows `key` as a config key of some action type (`table`, `view`,
+/// `incremental`, `assertion`, `operations`, `declaration`). A key outside every type is a
+/// property Dataform's JavaScript `declare()` ignores (`primaryKey`, a team's own metadata); a key
+/// of another type (`uniqueKey`, `partitionBy`) still changes what the action means.
+pub fn is_known_config_key(key: &str) -> bool {
+    COMMON_CONFIG_KEYS.contains(&key)
+        || [
+            "table",
+            "view",
+            "incremental",
+            "assertion",
+            "operations",
+            "declaration",
+        ]
+        .iter()
+        .any(|kind| type_keys(kind).is_some_and(|keys| keys.contains(&key)))
+}
+
 fn type_keys(action_type: &str) -> Option<&'static [&'static str]> {
     Some(match action_type {
         "table" | "test" => &[

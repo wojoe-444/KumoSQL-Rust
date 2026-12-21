@@ -1,0 +1,4 @@
+defaultProject: acme
+defaultDataset: analytics
+defaultLocation: US
+dataformCoreVersion: 3.0.0

@@ -354,6 +354,55 @@ fn apply_plan_with_a_cube_plan_step_and_a_sweep_verifies_against_the_original() 
 }
 
 #[test]
+fn a_spent_max_seconds_budget_reports_a_partial_plan_and_apply_plan_writes_nothing() {
+    let setup = Setup::new("budget");
+    let before = setup.snapshot();
+    let mut command = args(&["plan-refactor", setup.project.to_str().unwrap()]);
+    command.extend(common(&setup, "universal,data"));
+    command.extend(args(&[
+        "--stand-ins",
+        "stand_ins",
+        "--max-seconds",
+        "0.001",
+    ]));
+    let (doc, err, _) = cli(&setup.dir, &command, None);
+    validate(Command::PlanRefactor, &doc);
+    assert_eq!(doc["budget_exhausted"], true, "{err}\n{doc:#}");
+    assert_eq!(
+        doc["skipped_stages"],
+        json!(["stand_ins", "cube_plan", "shared_models", "dead_upstream"])
+    );
+    assert_eq!(doc["plan"], Value::Null);
+    assert_eq!(setup.snapshot(), before);
+
+    // apply-plan with --write skips the steps it has no time for and writes nothing
+    let plan = json!({"schema": "kumosql/plan/v1", "keep": KEEP, "steps": [{"op": "reduce"}]});
+    let mut apply = args(&["apply-plan", setup.project.to_str().unwrap(), "--plan", "-"]);
+    apply.extend(args(&[
+        "--schema",
+        &setup.path("schema.json"),
+        "--max-seconds",
+        "0.001",
+        "--write",
+    ]));
+    let (doc, err, _) = cli(&setup.dir, &apply, Some(&plan.to_string()));
+    validate(Command::ApplyPlan, &doc);
+    assert_eq!(doc["budget_exhausted"], true, "{err}\n{doc:#}");
+    assert_eq!(doc["skipped_steps"], json!([1]));
+    assert_eq!(doc["steps"][0]["status"], "skipped");
+    assert_eq!(doc["applied"], false);
+    assert_eq!(setup.snapshot(), before);
+
+    // without the flag neither field appears
+    let mut roomy = args(&["apply-plan", setup.project.to_str().unwrap(), "--plan", "-"]);
+    roomy.extend(args(&["--schema", &setup.path("schema.json")]));
+    let (doc, err, _) = cli(&setup.dir, &roomy, Some(&plan.to_string()));
+    validate(Command::ApplyPlan, &doc);
+    assert!(doc.get("budget_exhausted").is_none(), "{err}\n{doc:#}");
+    assert!(doc.get("skipped_steps").is_none());
+}
+
+#[test]
 fn bad_stand_in_contracts_are_refused_without_echoing_their_values() {
     let setup = Setup::new("bad-contract");
     fs::write(

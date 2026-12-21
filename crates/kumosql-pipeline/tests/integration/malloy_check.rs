@@ -412,3 +412,65 @@ fn exports_distinguish_canonical_sources_and_malloy_ignore_skips_folders() {
 
     assert!(kumosql_pipeline::malloy_check::read_files_ignoring(root, &["[bad".into()]).is_err());
 }
+
+/// `rename: new is old` frees `old`: a field defined under the old name afterwards is not a
+/// duplicate. Renaming onto a name that is already taken still is.
+#[test]
+fn rename_frees_the_old_name_but_not_a_taken_one() {
+    let snapshot = kumosql_types::parse_schema_snapshot(SNAPSHOT, None, "test", None).unwrap();
+    let evidence = Evidence {
+        snapshot: Some(&snapshot),
+        ..Evidence::default()
+    };
+    let dups = |model: &str, evidence: &Evidence<'_>| -> Vec<String> {
+        only(&run(model, evidence), "duplicate_name")
+            .iter()
+            .map(|f| format!("{} {} {}", f.at, f.status, f.what))
+            .collect()
+    };
+    let none = Evidence::default();
+    let accepted = [
+        // a column renamed, then a dimension under the column's old name
+        "source: orders is duckdb.table('wh.orders') extend { rename: order_amount is amount\n  dimension: amount is order_amount * 2 }\n",
+        // the rename may come after the dimension: Malloy applies it first
+        "source: orders is duckdb.table('wh.orders') extend { dimension: amount is order_amount * 2\n  rename: order_amount is amount }\n",
+        // several renames in one statement
+        "source: orders is duckdb.table('wh.orders') extend { rename:\n    order_amount is amount\n    order_status is status\n  dimension: amount is 1\n  dimension: status is 'x' }\n",
+        // an inherited field renamed in the child, then redefined under its old name
+        "source: base is duckdb.table('wh.orders') extend { dimension: a is 1 }\nsource: child is base extend { rename: b is a\n  dimension: a is 2 }\n",
+        // the grandchild sees the renamed name, not the old one
+        "source: base is duckdb.table('wh.orders') extend { dimension: a is 1 }\nsource: child is base extend { rename: b is a }\nsource: grandchild is child extend { dimension: a is 3 }\n",
+    ];
+    for model in accepted {
+        assert!(
+            dups(model, &evidence).is_empty(),
+            "{model}\n{:?}",
+            dups(model, &evidence)
+        );
+        assert!(dups(model, &none).is_empty(), "{model}");
+    }
+    let rejected: [(&str, &str); 5] = [
+        // renaming onto a column that is still there
+        ("source: orders is duckdb.table('wh.orders') extend { rename: status is amount }\n", "m.malloy:1"),
+        // renaming onto a field defined in the same source
+        ("source: orders is duckdb.table('wh.orders') extend { dimension: b is 1\n  rename: b is amount }\n", "m.malloy:2"),
+        // renaming onto an inherited field
+        ("source: base is duckdb.table('wh.orders') extend { dimension: a is 1\n  dimension: b is 2 }\nsource: child is base extend { rename: b is a }\n", "m.malloy:3"),
+        // two renames onto one name
+        ("source: orders is duckdb.table('wh.orders') extend { rename: x is amount\n  rename: x is status }\n", "m.malloy:2"),
+        // a true duplicate next to an unrelated rename
+        ("source: orders is duckdb.table('wh.orders') extend { rename: order_amount is amount\n  dimension: a is 1\n  dimension: a is 2 }\n", "m.malloy:3"),
+    ];
+    for (model, at) in rejected {
+        let found = dups(model, &evidence);
+        assert_eq!(found.len(), 1, "{model}\n{found:?}");
+        assert!(
+            found[0].starts_with(&format!("{at} contradicted")),
+            "{model}\n{found:?}"
+        );
+    }
+    // the inherited and same-source duplicates need no snapshot
+    assert_eq!(dups(rejected[1].0, &none).len(), 1);
+    assert_eq!(dups(rejected[2].0, &none).len(), 1);
+    assert_eq!(dups(rejected[4].0, &none).len(), 1);
+}

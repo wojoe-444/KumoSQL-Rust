@@ -134,6 +134,98 @@ fn models_whose_stored_rows_differ_equal_only_themselves() {
 }
 
 #[test]
+fn a_refused_fold_names_every_blocking_reader() {
+    let p = pipeline(vec![
+        (
+            "a",
+            ModelKind::View,
+            "SELECT id, amount FROM `p.raw.orders`",
+        ),
+        (
+            "b",
+            ModelKind::Table,
+            "SELECT id, amount * 2 AS doubled FROM `p.d.a`",
+        ),
+        ("c", ModelKind::Table, "SELECT id, doubled FROM `p.d.b`"),
+        ("report_x", ModelKind::Table, "SELECT id FROM `p.d.a`"),
+        ("report_y", ModelKind::Table, "SELECT amount FROM `p.d.a`"),
+        ("report_z", ModelKind::Table, "SELECT doubled FROM `p.d.b`"),
+    ]);
+    let refused = consolidate_tables(
+        &p,
+        &["a".into(), "b".into()],
+        "c",
+        &ConsolidateOptions::default(),
+    )
+    .unwrap_err();
+    assert_eq!(refused.kind.code(), "still_read_outside");
+    assert_eq!(
+        refused.message,
+        "p.d.a is still read by p.d.report_x, p.d.report_y; p.d.b is still read by p.d.report_z, which are not part of the fold"
+    );
+    assert_eq!(
+        refused.readers,
+        BTreeMap::from([
+            (
+                "p.d.a".to_string(),
+                vec!["p.d.report_x".to_string(), "p.d.report_y".to_string()]
+            ),
+            ("p.d.b".to_string(), vec!["p.d.report_z".to_string()]),
+        ])
+    );
+    assert_eq!(
+        refused.to_json()["readers"],
+        json!({"p.d.a": ["p.d.report_x", "p.d.report_y"], "p.d.b": ["p.d.report_z"]})
+    );
+    // a single reader reads as one
+    let one =
+        consolidate_tables(&p, &["b".into()], "c", &ConsolidateOptions::default()).unwrap_err();
+    assert_eq!(
+        one.message,
+        "p.d.b is still read by p.d.report_z, which is not part of the fold"
+    );
+    // folding the readers in too is accepted past this check
+    let all = consolidate_tables(
+        &p,
+        &["a".into(), "report_x".into(), "report_y".into()],
+        "b",
+        &ConsolidateOptions::default(),
+    );
+    assert!(
+        all.as_ref()
+            .map_or_else(|e| e.kind.code() != "still_read_outside", |_| true),
+        "{all:?}"
+    );
+}
+
+#[test]
+fn blocking_readers_counts_past_the_cap() {
+    use kumosql_refactor::consolidate::{blocking_readers, MAX_NAMED_READERS};
+    let many: Vec<String> = (0..MAX_NAMED_READERS + 3)
+        .map(|i| format!("p.d.r{i:02}"))
+        .collect();
+    let readers = BTreeMap::from([
+        ("p.d.a".to_string(), many),
+        ("p.d.b".to_string(), vec!["p.d.z".to_string()]),
+    ]);
+    let line = blocking_readers(&readers);
+    assert!(
+        line.starts_with("p.d.a is still read by p.d.r00, p.d.r01"),
+        "{line}"
+    );
+    assert!(
+        line.contains(&format!("p.d.r{:02}", MAX_NAMED_READERS - 1)),
+        "{line}"
+    );
+    assert!(
+        !line.contains(&format!("p.d.r{:02}", MAX_NAMED_READERS)),
+        "{line}"
+    );
+    assert!(!line.contains("p.d.b"), "{line}");
+    assert!(line.ends_with(" (and 4 more)"), "{line}");
+}
+
+#[test]
 fn consolidation_previews_a_proved_fold_and_refuses_outside_readers() {
     let p = pipeline(vec![
         (

@@ -2110,6 +2110,36 @@ def test_plan_refactor_matches_the_binary_and_its_plan_round_trips_through_apply
     assert refused["stand_in_checks"][0]["reasons"][0]["code"] == "data_not_admitted"
 
 
+def test_a_spent_max_seconds_budget_gives_a_partial_plan_and_writes_nothing(
+    kumosql_bin: Path, tmp_path: Path
+) -> None:
+    project, schema, contracts = _architectural_project(tmp_path)
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    keep = ["sales_by_store", "sales_by_customer", "big_orders"]
+    # a budget gone before the first stage starts: one deadline for the whole run
+    planned = kumosql.plan_refactor(project, keep, schema=schema, max_seconds=0.001)
+    assert planned["budget_exhausted"] is True
+    assert planned["skipped_stages"] == ["cube_plan", "shared_models", "dead_upstream"]
+    assert planned["plan"] is None
+    assert all(
+        s["reason"] in ("budget_exhausted", "no_input") for s in planned["stages"]
+    ), planned["stages"]
+    plan = {
+        "schema": "kumosql/plan/v1",
+        "keep": keep,
+        "steps": [{"op": "reduce", "rewrite": False, "factor": False}],
+    }
+    applied = kumosql.apply_plan(project, plan, schema=schema, max_seconds=0.001, write=True)
+    assert applied["budget_exhausted"] is True
+    assert applied["skipped_steps"] == [1]
+    assert applied["steps"][0]["status"] == "skipped"
+    assert applied["applied"] is False
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+    # with time to spare neither field is there
+    roomy = kumosql.plan_refactor(project, keep, schema=schema, max_seconds=3600)
+    assert "budget_exhausted" not in roomy and "skipped_stages" not in roomy
+
+
 def _project_with_a_stand_in(tmp_path: Path) -> tuple[Path, Path]:
     """A synthetic ``shop`` project whose ``mart_revenue`` reads the stand-in
     ``legacy_orders_mart`` that a ``kumosql/stand-in/v1`` contract maps onto

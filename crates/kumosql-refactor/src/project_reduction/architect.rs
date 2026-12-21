@@ -20,13 +20,25 @@
 //! every kept output against the original. The assembled plan is then run once more from the
 //! original through [`apply_plan_with`], whose single final proof is the answer: the same plan
 //! given to `apply-plan` gives the same final state and the same verdicts. Nothing is written.
+//!
+//! # Time budget
+//!
+//! With [`ReduceOptions::deadline`] (`--max-seconds`) the whole run shares one deadline: every
+//! prover call stops at it (a call cut short is "not proved", never a proof), each reduction's
+//! search gets only the time left, and the deadline is checked before each stage. A stage it
+//! leaves no time for is skipped (`reason: "budget_exhausted"`, listed in
+//! [`PlanRefactor::skipped_stages`]); a stage it cuts short is not included, with the same reason.
+//! When no time is left for the final run from the original, the plan's verdicts are those of the
+//! last included stage's proof, which already proved that same final state against the original.
+//! [`PlanRefactor::budget_exhausted`] marks such a partial, best-effort result.
 
 use kumosql_analysis::duplicates::near_duplicate_selects;
 
 use super::stack::{
     apply_plan_with, PlanDocument, PlanInputs, PlanRun, PlanStep, Runner, StandInContracts,
-    PLAN_SCHEMA,
+    StepReport, PLAN_SCHEMA,
 };
+use super::verify::Verification;
 use super::*;
 use crate::shared_models::repeated_ctes;
 
@@ -59,6 +71,17 @@ pub struct PlanRefactor {
     /// What each stage found and whether it went into the plan.
     pub stages: Vec<Value>,
     pub notes: Vec<String>,
+    /// The time budget ([`ReduceOptions::deadline`]) ran out: some stage was skipped or cut short,
+    /// or the final run was. The plan is partial and best effort.
+    pub budget_exhausted: bool,
+    /// The stages the budget left no time to start, in order.
+    pub skipped_stages: Vec<String>,
+}
+
+/// The row of a stage the time budget left no time to start.
+fn skipped_stage(name: &str, op: &str) -> Value {
+    json!({"stage": name, "op": op, "included": false, "reason": "budget_exhausted",
+           "notes": ["the time budget (--max-seconds) ran out before this stage started"]})
 }
 
 const MIN_NODES: usize = 12;
@@ -78,6 +101,8 @@ pub fn plan_refactor(
             "name at least one output to keep, with --keep".into(),
         ));
     }
+    // one deadline for every stage, every proof and the final run
+    let _budget = options.deadline_scope();
     let original = load_project_with_graph(
         files.clone(),
         None,
@@ -99,7 +124,10 @@ pub fn plan_refactor(
     let mut state = original.files.clone();
     let mut steps: Vec<PlanStep> = Vec::new();
     let mut stages: Vec<Value> = Vec::new();
-    let mut notes: Vec<String> = Vec::new();
+    let notes: Vec<String> = Vec::new();
+    let mut skipped: Vec<String> = Vec::new();
+    // the step report and the proof of the last stage that entered the plan
+    let mut last: Option<(Vec<StepReport>, Verification)> = None;
 
     let none = |_: &Value| -> Option<&'static str> { None };
 
@@ -109,6 +137,9 @@ pub fn plan_refactor(
             json!({"stage": "stand_ins", "op": "replace_stand_in", "included": false,
                            "reason": "no_input", "notes": ["no stand-in contract was supplied"]}),
         );
+    } else if options.budget_exhausted() {
+        stages.push(skipped_stage("stand_ins", "replace_stand_in"));
+        skipped.push("stand_ins".into());
     } else {
         let step = PlanStep::ReplaceStandIn {
             contract: "all".into(),
@@ -119,6 +150,7 @@ pub fn plan_refactor(
             &mut runner,
             &mut state,
             &mut steps,
+            &mut last,
             "stand_ins",
             step,
             json!({}),
@@ -141,24 +173,114 @@ pub fn plan_refactor(
             .is_some_and(|s| s < 0.0)
             .then_some("no_savings")
     };
-    stages.push(run_stage(
-        &original,
-        &mut runner,
-        &mut state,
-        &mut steps,
-        "cube_plan",
-        cube_step,
-        json!({}),
-        &costs_more,
-    )?);
+    if options.budget_exhausted() {
+        stages.push(skipped_stage("cube_plan", cube_step.op()));
+        skipped.push("cube_plan".into());
+    } else {
+        stages.push(run_stage(
+            &original,
+            &mut runner,
+            &mut state,
+            &mut steps,
+            &mut last,
+            "cube_plan",
+            cube_step,
+            json!({}),
+            &costs_more,
+        )?);
+    }
 
     // 3. shared models: exact repeats are factored, near duplicates reported
-    let pipeline = kumosql_pipeline::load_from_files(&state, None)
+    if options.budget_exhausted() {
+        stages.push(skipped_stage("shared_models", "extract_shared_model"));
+        skipped.push("shared_models".into());
+    } else {
+        shared_models_stage(
+            &original,
+            &mut runner,
+            &mut state,
+            &mut steps,
+            &mut last,
+            &mut stages,
+        )?;
+    }
+
+    // 4. dead upstream
+    let sweep = PlanStep::Reduce {
+        exclude_moves: Vec::new(),
+        pin: Vec::new(),
+        rewrite: false,
+        factor: false,
+        new_table_type: None,
+        max_seconds: None,
+        max_attempts: None,
+    };
+    if options.budget_exhausted() {
+        stages.push(skipped_stage("dead_upstream", sweep.op()));
+        skipped.push("dead_upstream".into());
+    } else {
+        stages.push(run_stage(
+            &original,
+            &mut runner,
+            &mut state,
+            &mut steps,
+            &mut last,
+            "dead_upstream",
+            sweep,
+            json!({}),
+            &none,
+        )?);
+    }
+    finish(
+        files,
+        &keep,
+        options,
+        &plan_inputs,
+        &original,
+        runner,
+        state,
+        steps,
+        stages,
+        notes,
+        skipped,
+        last,
+    )
+}
+
+/// Stage 3: factor exact repeated `WITH` tables into shared models; report near duplicates.
+fn shared_models_stage(
+    original: &Project,
+    runner: &mut Runner<'_>,
+    state: &mut BTreeMap<String, String>,
+    steps: &mut Vec<PlanStep>,
+    last: &mut Option<(Vec<StepReport>, Verification)>,
+    stages: &mut Vec<Value>,
+) -> Result<(), ReductionError> {
+    let none = |_: &Value| -> Option<&'static str> { None };
+    let state_now = state.clone();
+    let state_ref = &state_now;
+    // the analysis below is not a proof, so the deadline is checked between its parts
+    let cut_short = |stages: &mut Vec<Value>| {
+        let mut row = skipped_stage("shared_models", "extract_shared_model");
+        row["notes"] = json!([
+            "the time budget (--max-seconds) ran out while repeated queries were being looked for"
+        ]);
+        stages.push(row);
+    };
+    let pipeline = kumosql_pipeline::load_from_files(state_ref, None)
         .map_err(|e| ReductionError(e.to_string()))?;
-    let repeated: Vec<Value> = repeated_ctes(&pipeline, &state, MIN_NODES)
+    if runner.options.budget_exhausted() {
+        cut_short(stages);
+        return Ok(());
+    }
+    let repeated: Vec<Value> = repeated_ctes(&pipeline, state_ref, MIN_NODES)
         .into_iter()
         .map(|g| json!({"group": g.id, "extractable": g.extractable()}))
         .collect();
+    if runner.options.budget_exhausted() {
+        cut_short(stages);
+        return Ok(());
+    }
     let near: Vec<Value> = near_duplicate_selects(&pipeline, MIN_NODES, NEAR_THRESHOLD)
         .into_iter()
         .take(MAX_NEAR_CLUSTERS)
@@ -183,10 +305,11 @@ pub fn plan_refactor(
             min_nodes: None,
         };
         stages.push(run_stage(
-            &original,
-            &mut runner,
-            &mut state,
-            &mut steps,
+            original,
+            runner,
+            state,
+            steps,
+            last,
             "shared_models",
             step,
             json!({"opportunities": opportunities}),
@@ -200,44 +323,66 @@ pub fn plan_refactor(
                            "opportunities": opportunities}),
         );
     }
+    Ok(())
+}
 
-    // 4. dead upstream
-    let sweep = PlanStep::Reduce {
-        exclude_moves: Vec::new(),
-        pin: Vec::new(),
-        rewrite: false,
-        factor: false,
-        new_table_type: None,
-        max_seconds: None,
-        max_attempts: None,
-    };
-    stages.push(run_stage(
-        &original,
-        &mut runner,
-        &mut state,
-        &mut steps,
-        "dead_upstream",
-        sweep,
-        json!({}),
-        &none,
-    )?);
-
+/// Assemble the plan from the included stages and run it once more from the original, or, when
+/// the time budget left no time for that run, answer with the last included stage's proof.
+#[allow(clippy::too_many_arguments)]
+fn finish(
+    files: BTreeMap<String, String>,
+    keep: &[String],
+    options: &ReduceOptions,
+    plan_inputs: &PlanInputs,
+    original: &Project,
+    runner: Runner<'_>,
+    state: BTreeMap<String, String>,
+    steps: Vec<PlanStep>,
+    stages: Vec<Value>,
+    mut notes: Vec<String>,
+    skipped: Vec<String>,
+    last: Option<(Vec<StepReport>, Verification)>,
+) -> Result<PlanRefactor, ReductionError> {
     let plan = (!steps.is_empty()).then(|| PlanDocument {
         schema: Some(PLAN_SCHEMA.to_string()),
-        keep: keep.clone(),
+        keep: keep.to_vec(),
         steps,
     });
-    let run = match &plan {
-        Some(plan) => apply_plan_with(files, plan, &[], options, &plan_inputs)?,
-        None => {
+    let run = match (&plan, last) {
+        (Some(_), Some((reports, verification))) if options.budget_exhausted() => {
+            notes.push(
+                "the time budget (--max-seconds) ran out before the plan was run again from the original: the verdicts are those of the last included stage's proof of the same final state against the original"
+                    .into(),
+            );
+            // the rewrites of the stages that entered the plan, as the run would list them
+            let rewrites: Vec<Value> = reports
+                .iter()
+                .filter_map(|r| r.detail["stand_in_rewrites"].as_array())
+                .flatten()
+                .cloned()
+                .collect();
+            PlanRun {
+                steps: reports,
+                verification,
+                result: state.clone(),
+                stand_in_checks: runner.checks.clone(),
+                stand_in_rewrites: rewrites,
+                budget_exhausted: true,
+                skipped_steps: Vec::new(),
+            }
+        }
+        (Some(plan), _) => apply_plan_with(files, plan, &[], options, plan_inputs)?,
+        (None, _) => {
             notes.push("no stage changed the project, so the plan has no steps".into());
-            let verification = verify_loaded_plain(&original, &keep, options)?;
+            let verification = verify_loaded_plain(original, keep, options)?;
             PlanRun {
                 steps: Vec::new(),
                 verification,
                 result: original.files.clone(),
                 stand_in_checks: runner.checks.clone(),
                 stand_in_rewrites: Vec::new(),
+                budget_exhausted: options.budget_exhausted(),
+                skipped_steps: Vec::new(),
             }
         }
     };
@@ -253,11 +398,26 @@ pub fn plan_refactor(
             run.stand_in_checks.push(check);
         }
     }
+    let budget_exhausted = run.budget_exhausted
+        || !skipped.is_empty()
+        || stages.iter().any(|s| s["reason"] == "budget_exhausted");
+    if budget_exhausted {
+        notes.push(if skipped.is_empty() {
+            "the time budget (--max-seconds) ran out: the plan is partial, a proof cut short counts as not proved".to_string()
+        } else {
+            format!(
+                "the time budget (--max-seconds) ran out: the plan is partial, and these stages did not run: {}",
+                skipped.join(", ")
+            )
+        });
+    }
     Ok(PlanRefactor {
         plan,
         run,
         stages,
         notes,
+        budget_exhausted,
+        skipped_stages: skipped,
     })
 }
 
@@ -270,6 +430,7 @@ fn run_stage(
     runner: &mut Runner<'_>,
     state: &mut BTreeMap<String, String>,
     steps: &mut Vec<PlanStep>,
+    last: &mut Option<(Vec<StepReport>, Verification)>,
     name: &str,
     step: PlanStep,
     extra: Value,
@@ -289,6 +450,7 @@ fn run_stage(
             row[k] = v;
         }
     }
+    let mut proved = None;
     let refused = if report.status != "applied" {
         Some(if report.status == "no_change" {
             "no_change"
@@ -307,18 +469,30 @@ fn run_stage(
                 .map(|o| json!({"model": o.model, "label": o.label, "reason": o.reason}))
                 .collect::<Vec<_>>());
         }
-        (!proof.verified()).then_some("not_proved")
+        let verified = proof.verified();
+        proved = Some(proof);
+        (!verified).then_some("not_proved")
     };
     match refused {
         Some(why) => {
             runner.premises.truncate(premises);
             row["included"] = json!(false);
-            row["reason"] = json!(why);
+            // a stage the deadline cut short says so, whatever it got to
+            row["reason"] = json!(if runner.options.budget_exhausted() {
+                "budget_exhausted"
+            } else {
+                why
+            });
         }
         None => {
             *state = trial;
             steps.push(step);
             row["included"] = json!(true);
+            if let Some(proof) = proved {
+                let mut reports = last.take().map(|(r, _)| r).unwrap_or_default();
+                reports.push(report);
+                *last = Some((reports, proof));
+            }
         }
     }
     Ok(row)

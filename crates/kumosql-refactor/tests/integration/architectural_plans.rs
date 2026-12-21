@@ -3,6 +3,7 @@
 //! against the ORIGINAL project, never against a step's own start.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use kumosql_contracts::stand_in::StandInContract;
 use kumosql_prover::admission::AdmissionPolicy;
@@ -596,4 +597,144 @@ fn plan_refactor_with_nothing_to_do_returns_no_plan_and_proves_the_project_uncha
         &PlanRefactorInputs::default()
     )
     .is_err());
+}
+
+// ------------------------------------------------------------------------------ time budget
+
+/// A synthetic project big enough that planning it takes far longer than a one-second budget:
+/// `n` staging views with a mart each, `n` marts repeating one `WITH` table, and `n` unused views.
+fn large_project(n: usize) -> BTreeMap<String, String> {
+    let mut files = BTreeMap::new();
+    files.insert("workflow_settings.yaml".to_string(), SETTINGS.to_string());
+    for table in ["orders", "customers", "events"] {
+        files.insert(
+            format!("definitions/sources/{table}.sqlx"),
+            format!("config {{ type: \"declaration\", schema: \"shop\", name: \"{table}\" }}\n"),
+        );
+    }
+    for i in 0..n {
+        files.insert(
+            format!("definitions/staging/stg_{i}.sqlx"),
+            format!("config {{ type: \"view\" }}\nSELECT order_id, customer_id, store_id, amount * {} AS amount_{i}, status FROM ${{ref(\"shop\", \"orders\")}} WHERE store_id > {i}\n", i + 1),
+        );
+        files.insert(
+            format!("definitions/marts/by_store_{i}.sqlx"),
+            format!("config {{ type: \"table\" }}\nSELECT store_id, SUM(amount_{i}) AS sales, COUNT(*) AS n FROM ${{ref(\"stg_{i}\")}} GROUP BY store_id\n"),
+        );
+        files.insert(
+            format!("definitions/marts/segment_{i}.sqlx"),
+            format!("config {{ type: \"table\" }}\n{PAID_CTE}SELECT segment, SUM(amount) AS total_{i}, COUNT(DISTINCT customer_id) AS buyers FROM paid WHERE customer_id <> {i} GROUP BY segment\n"),
+        );
+        files.insert(
+            format!("definitions/marts/unused_{i}.sqlx"),
+            format!("config {{ type: \"view\" }}\nSELECT customer_id, segment FROM ${{ref(\"shop\", \"customers\")}} WHERE segment = 's{i}'\n"),
+        );
+    }
+    files
+}
+
+fn with_budget(seconds: f64) -> ReduceOptions {
+    ReduceOptions {
+        deadline: Some(Instant::now() + Duration::from_secs_f64(seconds)),
+        ..options(false, false)
+    }
+}
+
+#[test]
+fn a_spent_budget_skips_every_stage_and_says_the_plan_is_partial() {
+    let options = ReduceOptions {
+        deadline: Some(Instant::now()),
+        ..options(true, false)
+    };
+    let out = plan_refactor(project(), &keep(), &options, &planner_inputs()).unwrap();
+    assert!(out.budget_exhausted);
+    assert_eq!(
+        out.skipped_stages,
+        ["stand_ins", "cube_plan", "shared_models", "dead_upstream"]
+    );
+    for stage in &out.stages {
+        assert_eq!(stage["included"], false, "{stage}");
+        assert_eq!(stage["reason"], "budget_exhausted", "{stage}");
+    }
+    assert!(out.plan.is_none());
+    assert!(
+        out.notes
+            .iter()
+            .any(|n| n.contains("these stages did not run")),
+        "{:?}",
+        out.notes
+    );
+    // nothing ran, so the state is the original
+    assert_eq!(out.run.result, project());
+}
+
+#[test]
+fn a_one_second_budget_on_a_large_project_returns_promptly_with_partial_results() {
+    let files = large_project(120);
+    let budget = 1.0;
+    let started = Instant::now();
+    let out = plan_refactor(
+        files,
+        &strings(&["auto"]),
+        &with_budget(budget),
+        &PlanRefactorInputs::default(),
+    )
+    .unwrap();
+    let elapsed = started.elapsed().as_secs_f64();
+    assert!(out.budget_exhausted, "{:#?}", out.stages);
+    assert!(
+        !out.skipped_stages.is_empty()
+            || out.stages.iter().any(|s| s["reason"] == "budget_exhausted"),
+        "{:#?}",
+        out.stages
+    );
+    // Past the deadline only work that is not a proof is left: the stage that was running when it
+    // passed finishes its bookkeeping and the answer is assembled. A generous bound for an
+    // unoptimized build on a loaded machine; the same plan without a budget takes far longer.
+    assert!(elapsed < budget + 20.0, "took {elapsed:.1}s");
+    // every included stage, if any, is still proved against the original
+    if let Some(plan) = &out.plan {
+        assert!(!plan.steps.is_empty());
+    }
+    for output in &out.run.verification.outputs {
+        // a proof the deadline cut short is never a proof
+        if output.reason.contains("timed out: ") {
+            assert_eq!(output.label, "unknown", "{output:?}");
+        }
+    }
+}
+
+#[test]
+fn an_apply_plan_run_out_of_time_skips_the_rest_and_writes_nothing() {
+    let plan = parse_plan(
+        &json!({"schema": "kumosql/plan/v1", "keep": keep(),
+                "steps": [{"op": "extract_shared_model", "group": "all"},
+                          {"op": "reduce", "rewrite": false, "factor": false}]})
+        .to_string(),
+    )
+    .unwrap();
+    let options = ReduceOptions {
+        deadline: Some(Instant::now()),
+        ..options(false, false)
+    };
+    let run = apply_plan(project(), &plan, &[], &options).unwrap();
+    assert!(run.budget_exhausted);
+    assert_eq!(run.skipped_steps, [1, 2]);
+    assert!(run.steps.iter().all(|s| s.status == "skipped"));
+    assert_eq!(run.result, project());
+    let dir = tempfile::tempdir().unwrap();
+    let error = run.apply(dir.path()).unwrap_err();
+    assert!(error.0.contains("time budget ran out"), "{}", error.0);
+    // with time to spare the same plan runs every step and is not partial
+    let full = apply_plan(project(), &plan, &[], &options_with_time()).unwrap();
+    assert!(!full.budget_exhausted);
+    assert!(full.skipped_steps.is_empty());
+    assert!(full.steps.iter().all(|s| s.status != "skipped"));
+}
+
+fn options_with_time() -> ReduceOptions {
+    ReduceOptions {
+        deadline: Some(Instant::now() + Duration::from_secs(3600)),
+        ..options(false, false)
+    }
 }

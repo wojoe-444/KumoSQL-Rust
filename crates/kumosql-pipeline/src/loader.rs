@@ -22,8 +22,8 @@ use std::path::{Path, PathBuf};
 use indexmap::IndexMap;
 use kumosql_sql::js::{module_exports, JsValue};
 use kumosql_sql::sqlx::{
-    mask_sqlx, parse_sqlx_config, split_sqlx_sections, sql_comment_spans, SqlxConfig,
-    SqlxDependency, SqlxSectionKind,
+    is_known_config_key, mask_sqlx, parse_sqlx_config, split_sqlx_sections, sql_comment_spans,
+    SqlxConfig, SqlxDependency, SqlxSectionKind,
 };
 use regex::Regex;
 use serde_json::Value;
@@ -1176,8 +1176,20 @@ fn js_asset_config(action: &JsAction) -> SqlxConfig {
     }
     if action.function != "declare" {
         map.insert("name".into(), JsValue::String(action.name.clone()));
+        return config_from_js(&map);
     }
-    config_from_js(&map)
+    // Dataform 3's JavaScript `declare()` ignores a property no action type knows (`primaryKey`,
+    // a team's own metadata), so it is not a config problem. It is kept in `raw`, where the
+    // caller can still read it. A key of another action type (`uniqueKey`, `partitionBy`) is
+    // still checked: it says the declaration means something it cannot.
+    let checked: IndexMap<String, JsValue> = map
+        .iter()
+        .filter(|(key, _)| is_known_config_key(key))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let mut config = config_from_js(&checked);
+    config.raw = map;
+    config
 }
 
 fn parse_pure_ddl_statements(text: &str) -> Option<Vec<kumosql_sql::ast::CreateTable>> {

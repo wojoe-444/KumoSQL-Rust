@@ -133,6 +133,10 @@ fn options(
         }
         None => 300.0,
     };
+    // `--max-seconds` is one deadline for the whole run, from now: every stage, step and proof
+    let deadline = max_seconds.and_then(|_| {
+        std::time::Instant::now().checked_add(std::time::Duration::from_secs_f64(max))
+    });
     let admission = args.admission.resolve_with(Some(args.keep_args.admit))?;
     Ok(ReduceOptions {
         admission: admission.policy,
@@ -157,6 +161,7 @@ fn options(
         migrate_assertions: args.keep_args.migrate_assertions,
         keep_policy: args.keep_args.policy()?,
         ranking: args.keep_args.ranking()?,
+        deadline,
         ..ReduceOptions::default()
     })
 }
@@ -322,6 +327,15 @@ pub struct ApplyPlanOutput {
     pub stand_in_rewrites: Vec<Value>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub timed_out: bool,
+    /// The `--max-seconds` budget ran out: the result is partial (a step was skipped or cut
+    /// short, or the final proof was; a proof cut short counts as not proved). Left out when the
+    /// run finished within its budget.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub budget_exhausted: bool,
+    /// The 1-based steps the budget left no time to start (`status: "skipped"` in `steps`).
+    /// `--write` writes nothing when any step was skipped. Left out when none was.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped_steps: Vec<usize>,
     pub evidence: String,
 }
 
@@ -425,6 +439,8 @@ pub(crate) fn apply_plan_with_schema(
             stand_in_checks: run.stand_in_checks.clone(),
             stand_in_rewrites: run.stand_in_rewrites.clone(),
             timed_out: verification.timed_out,
+            budget_exhausted: run.budget_exhausted,
+            skipped_steps: run.skipped_steps.clone(),
             evidence: EVIDENCE.to_string(),
         },
     ))
@@ -480,7 +496,10 @@ pub struct PlanRefactorArgs {
     pub conventions: Option<PathBuf>,
     /// Tag to when it runs (`HH:MM` or a daily cron expression).
     pub schedules: BTreeMap<String, String>,
-    /// The wall-clock budget of each reduction step, in seconds.
+    /// The wall-clock budget of the whole run, in seconds: one deadline shared by every stage,
+    /// every proof and the final run (see `PlanRefactorOutput::budget_exhausted`). It also bounds
+    /// each reduction's search, as before. Without it each reduction's search has 300 seconds and
+    /// the run has no overall deadline.
     pub max_seconds: Option<FloatArg>,
 }
 
@@ -515,6 +534,14 @@ pub struct PlanRefactorOutput {
     pub stand_in_checks: Vec<Value>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub timed_out: bool,
+    /// The `--max-seconds` budget ran out: the plan is partial and best effort. Stages it left no
+    /// time for are in `skipped_stages`; a stage it cut short has `reason: "budget_exhausted"`.
+    /// Left out when the run finished within its budget.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub budget_exhausted: bool,
+    /// The stages the budget left no time to start, in order. Left out when none was skipped.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped_stages: Vec<String>,
     pub evidence: String,
 }
 
@@ -625,6 +652,8 @@ pub(crate) fn plan_refactor_with_schema(
             notes,
             stand_in_checks: run.stand_in_checks.clone(),
             timed_out: verification.timed_out,
+            budget_exhausted: planned.budget_exhausted,
+            skipped_stages: planned.skipped_stages.clone(),
             evidence: EVIDENCE.to_string(),
         },
     ))

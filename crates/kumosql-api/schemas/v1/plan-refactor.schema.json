@@ -177,6 +177,23 @@
       "description": "Some proof attempt reached --timeout-seconds and counted as not proved.",
       "type": "boolean"
     },
+    "budget_exhausted": {
+      "description": "The --max-seconds budget (one deadline for every stage, proof and the final run) ran out: the plan is partial and best effort. A proof the deadline cut short counts as not proved. Stages it left no time for are in skipped_stages; a stage it cut short has reason budget_exhausted. When no time was left for the final run from the original, the verdicts are those of the last included stage's proof of the same final state. Left out when the run finished within its budget.",
+      "const": true
+    },
+    "skipped_stages": {
+      "description": "The stages the --max-seconds budget left no time to start, in order. Left out when none was skipped.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "enum": [
+          "stand_ins",
+          "cube_plan",
+          "shared_models",
+          "dead_upstream"
+        ]
+      }
+    },
     "evidence": {
       "type": "string"
     }
@@ -444,11 +461,12 @@
           ]
         },
         "status": {
-          "description": "applied; no_change (the step changed nothing); not_applied (a reduction that did not verify, an extraction or cube patch that did not load, a stand-in contract that was refused: the state is as before the step).",
+          "description": "applied; no_change (the step changed nothing); not_applied (a reduction that did not verify, an extraction or cube patch that did not load, a stand-in contract that was refused: the state is as before the step); skipped (the --max-seconds budget ran out before the step started: it did not run).",
           "enum": [
             "applied",
             "no_change",
-            "not_applied"
+            "not_applied",
+            "skipped"
           ]
         },
         "step_verdict": {
@@ -567,7 +585,7 @@
               ]
             },
             "max_seconds": {
-              "description": "Wall-clock budget of the rewrite search, 1 to 3600.",
+              "description": "Wall-clock budget of the rewrite search, 1 to 3600. With --max-seconds on apply-plan or plan-refactor the search also never runs past that run's one overall deadline.",
               "type": "number",
               "minimum": 1,
               "maximum": 3600
@@ -756,13 +774,14 @@
           "type": "boolean"
         },
         "reason": {
-          "description": "Why it is not: no_input (nothing to try), no_change, not_applied (the step refused), not_proved (the state it left does not prove every kept output against the original), no_savings (the cube plan costs more than reading the base tables).",
+          "description": "Why it is not: no_input (nothing to try), no_change, not_applied (the step refused), not_proved (the state it left does not prove every kept output against the original), no_savings (the cube plan costs more than reading the base tables), budget_exhausted (the --max-seconds budget ran out before the stage started or while it ran).",
           "enum": [
             "no_input",
             "no_change",
             "not_applied",
             "not_proved",
-            "no_savings"
+            "no_savings",
+            "budget_exhausted"
           ]
         },
         "status": {

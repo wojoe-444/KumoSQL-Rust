@@ -1437,12 +1437,35 @@ fn words(source: &Source, kind: &str) -> Option<BTreeSet<String>> {
     )
 }
 
+/// `(new name, old name)` of each `rename: new is old` of the source. Malloy applies them to the
+/// fields and columns the source starts from, before its own definitions, so the old name is free
+/// for a field of its own.
+fn renames(source: &Source) -> Vec<(String, String)> {
+    source
+        .fields
+        .iter()
+        .filter(|f| f.kind == "rename")
+        .filter_map(|f| {
+            let new = f.name.clone()?;
+            let old = f.tokens.iter().find(|t| t.kind == "word")?.text.clone();
+            Some((new, old))
+        })
+        .collect()
+}
+
+/// The inherited names the source still has: those its `accept:`/`except:` keep, less the ones its
+/// `rename:` moves away (the new names are its own fields).
 fn available(source: &Source, names: &BTreeSet<String>) -> BTreeSet<String> {
     let accepted = words(source, "accept");
     let excepted = words(source, "except").unwrap_or_default();
+    let renamed: BTreeSet<String> = renames(source).into_iter().map(|(_, old)| old).collect();
     names
         .iter()
-        .filter(|n| !excepted.contains(*n) && accepted.as_ref().is_none_or(|a| a.contains(*n)))
+        .filter(|n| {
+            !excepted.contains(*n)
+                && !renamed.contains(*n)
+                && accepted.as_ref().is_none_or(|a| a.contains(*n))
+        })
         .cloned()
         .collect()
 }
@@ -1549,9 +1572,11 @@ fn source_structure(
     let at = |line: usize| format!("{}:{line}", model.name);
     let mut found = Vec::new();
     let mut seen: BTreeMap<String, (String, usize)> = BTreeMap::new();
+    // a rename's new name is a field of the source like a definition's (its old name is free:
+    // see `available`), so two of them, or one and a definition, are a duplicate
     for item in &source.fields {
         let Some(name) = &item.name else { continue };
-        if !NAMED.contains(&item.kind.as_str()) {
+        if !NAMED.contains(&item.kind.as_str()) && item.kind != "rename" {
             continue;
         }
         if let Some((kind, line)) = seen.get(name) {
@@ -2181,7 +2206,8 @@ impl Checker<'_, '_> {
         }
         for item in &source.fields {
             let Some(name) = &item.name else { continue };
-            if !NAMED.contains(&item.kind.as_str()) {
+            let rename = item.kind == "rename";
+            if !NAMED.contains(&item.kind.as_str()) && !rename {
                 continue;
             }
             let hits: Vec<&String> = lists
@@ -2190,6 +2216,13 @@ impl Checker<'_, '_> {
                 .map(|(_, o)| o)
                 .collect();
             if let Some(hit) = hits.first() {
+                if rename {
+                    self.add("duplicate_name", CONTRADICTED, &source.name, format!("{}:{}", source.file, item.line),
+                        format!("rename onto {name}, which is a column"),
+                        format!("contradicted by {hit}: {} has a column {name}, and Malloy rejects a rename onto a name the source already has", self.ev.label(&table)),
+                        Some(format!("Pick another name, or remove the column first with except: {name}.")));
+                    continue;
+                }
                 self.add("duplicate_name", CONTRADICTED, &source.name, format!("{}:{}", source.file, item.line),
                     format!("{} {name} has the name of a column", item.kind),
                     format!("contradicted by {hit}: {} has a column {name}, and Malloy rejects a field that redefines a column", self.ev.label(&table)),
@@ -2637,7 +2670,15 @@ fn columns_left(models: &Models, index: usize, columns: &HashSet<String>) -> Has
             .iter()
             .map(|w| w.to_lowercase())
             .collect();
-        left.retain(|c| !excepted.contains(c) && accepted.as_ref().is_none_or(|a| a.contains(c)));
+        let renamed: HashSet<String> = renames(s)
+            .into_iter()
+            .map(|(_, old)| old.to_lowercase())
+            .collect();
+        left.retain(|c| {
+            !excepted.contains(c)
+                && !renamed.contains(c)
+                && accepted.as_ref().is_none_or(|a| a.contains(c))
+        });
     }
     left
 }

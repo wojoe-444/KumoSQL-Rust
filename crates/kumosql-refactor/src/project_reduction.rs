@@ -1912,6 +1912,33 @@ pub struct ReduceOptions {
     /// [`verify::verify_states`] and to the `reduce` steps of [`stack::apply_plan`], whose final
     /// proof rests on the contracts the steps applied (see [`stack::StandInContracts`]).
     pub stand_ins: Vec<StandInContract>,
+    /// One wall-clock deadline for the whole operation (`--max-seconds` of `plan-refactor` and
+    /// `apply-plan`). Every prover call runs under it ([`kumosql_prover::deadline::scope`]: a call
+    /// still running when it passes stops and answers "not proved", never a proof), each
+    /// reduction's rewrite search gets only the time left (with no one-second floor), and
+    /// [`plan_refactor`] and [`stack::apply_plan`] check it between stages and steps, skip the
+    /// ones it leaves no time for and say so. `None` (the default) is no overall deadline:
+    /// [`ReduceOptions::max_seconds`] still bounds each reduction's search.
+    pub deadline: Option<Instant>,
+}
+
+impl ReduceOptions {
+    /// The time left before [`ReduceOptions::deadline`]; `None` without one.
+    pub fn remaining(&self) -> Option<Duration> {
+        self.deadline
+            .map(|deadline| deadline.saturating_duration_since(Instant::now()))
+    }
+
+    /// Whether [`ReduceOptions::deadline`] has passed.
+    pub fn budget_exhausted(&self) -> bool {
+        self.remaining().is_some_and(|left| left.is_zero())
+    }
+
+    /// Install the deadline for the prover calls made on this thread until the scope is dropped
+    /// (a no-op without a deadline; an outer, earlier deadline stays in force).
+    pub(crate) fn deadline_scope(&self) -> kumosql_prover::deadline::Scope {
+        kumosql_prover::deadline::scope(self.remaining())
+    }
 }
 
 impl Default for ReduceOptions {
@@ -1947,6 +1974,7 @@ impl Default for ReduceOptions {
             pin: Vec::new(),
             ranking: Default::default(),
             stand_ins: Vec::new(),
+            deadline: None,
         }
     }
 }
@@ -2090,6 +2118,7 @@ fn run_reduction(
     started: Instant,
     in_memory_pipeline: bool,
 ) -> Result<ProjectReduction, ReductionError> {
+    let _budget = options.deadline_scope();
     if options.stand_ins.is_empty() {
         return reduce_state(project, keep, options, started, in_memory_pipeline);
     }
@@ -2166,7 +2195,7 @@ fn reduce_state(
             factor: options.factor,
             lower_score_only: true,
             timeout: options.timeout,
-            max_seconds: Some((options.max_seconds - started.elapsed().as_secs_f64()).max(1.0)),
+            max_seconds: Some(search_seconds(options, started)),
             work_budget: options.work_budget,
             max_attempts: options.max_attempts,
             max_sql_bytes: Some(plan.max_sql_bytes),
@@ -2289,6 +2318,13 @@ fn reduce_state(
             limit.as_millis()
         ));
     }
+    if options.budget_exhausted() {
+        result.timed_out = true;
+        result.notes.push(
+            "the overall time budget (--max-seconds) ran out during this reduction: a proof cut short counts as not proved"
+                .into(),
+        );
+    }
     if let (true, Some(budget)) = (result.timed_out, options.work_budget) {
         result.notes.push(format!(
             "at least one proof attempt reached the work budget of {budget} units and counted as not proved"
@@ -2308,6 +2344,16 @@ fn reduce_state(
         .map(|cache| cache.stats().since(&cache_before));
     result.seconds = started.elapsed().as_secs_f64();
     Ok(result)
+}
+
+/// The seconds the rewrite search may take: what is left of [`ReduceOptions::max_seconds`]
+/// (at least one second), and never more than is left before [`ReduceOptions::deadline`].
+fn search_seconds(options: &ReduceOptions, started: Instant) -> f64 {
+    let left = (options.max_seconds - started.elapsed().as_secs_f64()).max(1.0);
+    match options.remaining() {
+        Some(budget) => left.min(budget.as_secs_f64()),
+        None => left,
+    }
 }
 
 fn plan(

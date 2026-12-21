@@ -10,8 +10,17 @@
 //! * pure functions (`function f(a) { return ... }`, arrow functions) that return an expression
 //!   built from `+`, `-`, `*`, `/`, `%`, comparisons, `&&`, `||`, `!`, `?:`, template literals,
 //!   calls of other such functions and a few pure methods (`toUpperCase`, `toLowerCase`, `trim`,
-//!   `join`, `map`, `replace`, `replaceAll`, `.length`);
+//!   `join`, `map`, `replace`, `replaceAll`, `.length`), and the global conversions `Number(x)`
+//!   and `String(x)` of text, numbers, booleans, `null` and `undefined`;
+//! * `throw` statements (a guard such as `if (!name) { throw new Error("...") }`): a `throw` that
+//!   is not reached changes nothing; one that is reached fails the evaluation with
+//!   [`HelperReasonKind::Throws`] (at the top level of a module, the whole module);
 //! * `module.exports = {...}`, `exports.name = ...`.
+//!
+//! Strings with escaped quotes, comments and regular expression literals are lexed as JavaScript
+//! reads them, so a quote inside `/"/g` does not desynchronize the rest of the file; only a
+//! helper that uses a regular expression is refused (`unsupported_syntax`), its neighbours are
+//! still evaluated.
 //!
 //! Nothing here runs code: the source is tokenised and parsed into a small tree that is
 //! interpreted with a step limit and a call-depth limit. There is no JavaScript engine, no
@@ -24,7 +33,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
-use kumosql_sql::js::{skip_js_braces, skip_js_string, strip_comments};
+use kumosql_sql::js::{skip_js_braces, skip_js_string};
 
 /// Steps one evaluation may take.
 const FUEL: usize = 20_000;
@@ -53,6 +62,9 @@ pub enum HelperReasonKind {
     LimitExceeded,
     /// The module has no such export.
     NotExported,
+    /// The helper reaches a `throw` statement for these arguments (or the module throws while it
+    /// loads), so Dataform would fail to compile the expression.
+    Throws,
 }
 
 impl HelperReasonKind {
@@ -66,6 +78,7 @@ impl HelperReasonKind {
             Self::NonScalarResult => "non_scalar_result",
             Self::LimitExceeded => "limit_exceeded",
             Self::NotExported => "not_exported",
+            Self::Throws => "throws",
         }
     }
 }
@@ -108,6 +121,9 @@ enum Tok {
     /// Literal text and the source of each `${...}` part, in order.
     Template(Vec<TemplatePiece>),
     Punct(&'static str),
+    /// A regular expression literal (`/"/g`): read as one token so the quotes inside it do not
+    /// start a string, and refused when it is evaluated.
+    Regex,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -167,13 +183,80 @@ fn decode_escape(chars: &mut std::str::Chars<'_>, out: &mut String) -> Res<()> {
     Ok(())
 }
 
+/// Words after which a `/` starts a regular expression rather than a division.
+const OPERAND_WORDS: &[&str] = &[
+    "return",
+    "throw",
+    "case",
+    "typeof",
+    "void",
+    "delete",
+    "in",
+    "of",
+    "instanceof",
+    "new",
+    "else",
+    "do",
+    "yield",
+    "await",
+];
+
+/// Whether a token leaves the lexer expecting an operand, so a following `/` opens a regular
+/// expression literal.
+fn expects_operand(tok: &Tok) -> bool {
+    match tok {
+        Tok::Ident(word) => OPERAND_WORDS.contains(&word.as_str()),
+        Tok::Num(_) | Tok::Str(_) | Tok::Template(_) | Tok::Regex => false,
+        Tok::Punct(p) => !matches!(*p, ")" | "]" | "}" | "++" | "--"),
+    }
+}
+
+/// End (exclusive) of the regular expression literal opening at `start` (a `/`), flags included:
+/// escapes and `[...]` classes are skipped, so a `/` or a quote inside them does not end it.
+fn regex_literal_end(text: &str, start: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut i = start + 1;
+    let mut class = false;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 1,
+            b'\r' | b'\n' => return None,
+            b'[' => class = true,
+            b']' => class = false,
+            b'/' if !class => {
+                i += 1;
+                while bytes.get(i).is_some_and(u8::is_ascii_alphabetic) {
+                    i += 1;
+                }
+                return Some(i);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Tokens of `text`. Comments are skipped here, not beforehand: a `//` or a quote inside a string,
+/// a template or a regular expression literal is part of that literal.
 fn lex(text: &str) -> Res<Vec<Tok>> {
-    let mut toks = Vec::new();
+    let mut toks: Vec<Tok> = Vec::new();
     let mut i = 0;
     while i < text.len() {
         let c = text[i..].chars().next().unwrap_or(' ');
+        let operand = toks.last().is_none_or(expects_operand);
         if c.is_whitespace() {
             i += c.len_utf8();
+        } else if text[i..].starts_with("//") {
+            i = text[i..].find('\n').map_or(text.len(), |e| i + e);
+        } else if text[i..].starts_with("/*") {
+            i = text[i + 2..]
+                .find("*/")
+                .map(|e| i + 2 + e + 2)
+                .ok_or_else(|| Fail::syntax("unterminated comment"))?;
+        } else if c == '/' && operand {
+            i = regex_literal_end(text, i).ok_or_else(|| Fail::syntax("regular expression"))?;
+            toks.push(Tok::Regex);
         } else if c.is_alphabetic() || c == '_' || c == '$' {
             let end = text[i..]
                 .find(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
@@ -314,6 +397,9 @@ enum Stmt {
         then_body: Vec<Stmt>,
         else_body: Option<Vec<Stmt>>,
     },
+    /// `throw <expression>`. The thrown value is never evaluated: reaching the statement fails the
+    /// evaluation with [`HelperReasonKind::Throws`].
+    Throw,
 }
 
 const RESERVED: &[&str] = &[
@@ -342,7 +428,7 @@ struct Parser {
 impl Parser {
     fn new(text: &str) -> Res<Parser> {
         Ok(Parser {
-            toks: lex(&strip_comments(text))?,
+            toks: lex(text)?,
             at: 0,
             depth: 0,
         })
@@ -680,8 +766,38 @@ impl Parser {
         }
     }
 
+    /// Skip the expression of a `throw`: up to a `;` or the `}` that closes the enclosing block, at
+    /// the statement's own nesting depth. The thrown value (`new Error(...)`) is never read.
+    fn skip_thrown(&mut self) -> Res<()> {
+        let mut depth = 0usize;
+        while let Some(tok) = self.peek() {
+            match tok {
+                Tok::Punct("(" | "[" | "{") => depth += 1,
+                Tok::Punct(")" | "]") => {
+                    depth = depth
+                        .checked_sub(1)
+                        .ok_or_else(|| Fail::syntax("unbalanced `throw` expression"))?;
+                }
+                Tok::Punct("}") => {
+                    if depth == 0 {
+                        return Ok(());
+                    }
+                    depth -= 1;
+                }
+                Tok::Punct(";") if depth == 0 => return Ok(()),
+                _ => {}
+            }
+            self.at += 1;
+        }
+        Ok(())
+    }
+
     fn statement(&mut self) -> Res<Stmt> {
-        let stmt = if self.is_ident("return") {
+        let stmt = if self.is_ident("throw") {
+            self.at += 1;
+            self.skip_thrown()?;
+            Stmt::Throw
+        } else if self.is_ident("return") {
             self.at += 1;
             let expr = if self.is_punct(";") || self.is_punct("}") || self.done() {
                 Expr::Undefined
@@ -861,11 +977,103 @@ impl Parser {
                 Ok(Expr::Object(props))
             }
             Tok::Punct(p) => Err(Fail::syntax(format!("`{p}`"))),
+            Tok::Regex => Err(Fail::syntax("regular expression")),
         }
     }
 }
 
+/// The global conversion functions a helper may call (unless the module defines a name of its own
+/// that shadows one): `Number(value)` and `String(value)`.
+const GLOBAL_CONVERSIONS: &[&str] = &["Number", "String"];
+
+/// `Number(value)` or `String(value)` as JavaScript computes them for text, numbers, booleans,
+/// `null` and `undefined`. An array, object or function is refused rather than converted.
+fn conversion(name: &str, value: Option<Value>) -> Res<Value> {
+    let value = value.unwrap_or(Value::Undefined);
+    if name == "String" {
+        return Ok(Value::Str(match value {
+            Value::Null => "null".into(),
+            Value::Undefined => "undefined".into(),
+            other => other.scalar_text().ok_or_else(|| {
+                Fail::new(
+                    HelperReasonKind::NonScalarResult,
+                    "`String` of a value that is not text, a number or a boolean",
+                )
+            })?,
+        }));
+    }
+    Ok(Value::Num(match value {
+        Value::Num(n) => n,
+        Value::Bool(b) => f64::from(u8::from(b)),
+        Value::Null => 0.0,
+        Value::Undefined => f64::NAN,
+        Value::Str(text) => js_number(&text),
+        _ => {
+            return Err(Fail::new(
+                HelperReasonKind::NonScalarResult,
+                "`Number` of a value that is not text, a number or a boolean",
+            ))
+        }
+    }))
+}
+
+/// JavaScript's string-to-number conversion: surrounding white space is ignored, an empty string
+/// is 0, `0x`/`0o`/`0b` prefixes and `Infinity` are read, and anything else that is not a decimal
+/// literal is `NaN`.
+fn js_number(text: &str) -> f64 {
+    let t = text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    if t.is_empty() {
+        return 0.0;
+    }
+    for (prefix, radix) in [
+        ("0x", 16),
+        ("0X", 16),
+        ("0o", 8),
+        ("0O", 8),
+        ("0b", 2),
+        ("0B", 2),
+    ] {
+        if let Some(digits) = t.strip_prefix(prefix) {
+            return if !digits.is_empty() && digits.chars().all(|c| c.is_digit(radix)) {
+                digits.chars().fold(0.0, |n, c| {
+                    n * f64::from(radix) + f64::from(c.to_digit(radix).unwrap_or(0))
+                })
+            } else {
+                f64::NAN
+            };
+        }
+    }
+    let (sign, body) = match t.as_bytes()[0] {
+        b'-' => (-1.0, &t[1..]),
+        b'+' => (1.0, &t[1..]),
+        _ => (1.0, t),
+    };
+    if body == "Infinity" {
+        return sign * f64::INFINITY;
+    }
+    // a decimal literal: digits with at most one point, then an optional exponent
+    let (mantissa, exponent) = match body.find(['e', 'E']) {
+        Some(at) => (&body[..at], Some(&body[at + 1..])),
+        None => (body, None),
+    };
+    let digits = mantissa.chars().filter(char::is_ascii_digit).count();
+    let mantissa_ok = digits > 0
+        && mantissa.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && mantissa.matches('.').count() <= 1;
+    let exponent_ok = exponent.is_none_or(|e| {
+        let e = e.strip_prefix(['+', '-']).unwrap_or(e);
+        !e.is_empty() && e.chars().all(|c| c.is_ascii_digit())
+    });
+    if !(mantissa_ok && exponent_ok) {
+        return f64::NAN;
+    }
+    body.parse::<f64>().map_or(f64::NAN, |n| sign * n)
+}
+
 fn number_text(n: f64) -> String {
+    if n.is_infinite() {
+        return if n > 0.0 { "Infinity" } else { "-Infinity" }.into();
+    }
     if n.fract() == 0.0 && n.abs() < 1e15 {
         format!("{}", n as i64)
     } else {
@@ -964,6 +1172,9 @@ struct Module {
     exports: Vec<(String, Expr)>,
     /// A whole-module `module.exports = <expression>` that is not an object literal.
     export_failure: Option<Fail>,
+    /// A top-level `throw` that runs while the module loads: every member of the module fails
+    /// with it, as `require` would.
+    load_failure: Option<Fail>,
 }
 
 /// The `includes/*.js` modules of a project, ready to evaluate expressions.
@@ -1234,9 +1445,9 @@ fn read_module(file: &str, text: &str) -> Module {
         consts: HashSet::new(),
         exports: Vec::new(),
         export_failure: None,
+        load_failure: None,
     };
-    let stripped = strip_comments(text);
-    let toks = match lex(&stripped) {
+    let toks = match lex(text) {
         Ok(t) => t,
         Err(fail) => {
             module.export_failure = Some(fail);
@@ -1547,6 +1758,20 @@ fn top_level_statement(
             }
         }
     }
+    if parser.is_ident("throw") {
+        parser.at += 1;
+        parser.skip_thrown()?;
+        parser.eat_punct(";");
+        // a guard whose branch is not taken changes nothing; one that is taken stops the module
+        // while it loads, as Dataform would
+        if active && module.load_failure.is_none() {
+            module.load_failure = Some(Fail::new(
+                HelperReasonKind::Throws,
+                "the module throws while it loads",
+            ));
+        }
+        return Ok(());
+    }
     if parser.is_ident("module") || parser.is_ident("exports") {
         let whole = parser.is_ident("module");
         parser.at += 1;
@@ -1747,6 +1972,11 @@ impl Run<'_> {
     fn member(&mut self, object: Value, name: &str) -> Res<Value> {
         match object {
             Value::Module(index) => {
+                if let Some(fail) = &self.module(index).load_failure {
+                    let mut fail = fail.clone();
+                    fail.site = Some((self.module(index).file.clone(), name.to_string()));
+                    return Err(fail);
+                }
                 let found = self
                     .module(index)
                     .exports
@@ -1917,6 +2147,17 @@ impl Run<'_> {
         module: Option<usize>,
     ) -> Res<Value> {
         let mut values = Vec::with_capacity(args.len());
+        if let Expr::Ident(name) = callee {
+            if GLOBAL_CONVERSIONS.contains(&name.as_str())
+                && env.get(name).is_none()
+                && !module.is_some_and(|i| self.module(i).bindings.contains_key(name))
+            {
+                for arg in args {
+                    values.push(self.eval(arg, env, module)?);
+                }
+                return conversion(name, values.into_iter().next());
+            }
+        }
         let function = if let Expr::Member(object, name) = callee {
             if matches!(object.as_ref(), Expr::Ident(id) if id == "Object")
                 && matches!(name.as_str(), "keys" | "values" | "entries")
@@ -2096,6 +2337,10 @@ impl Run<'_> {
                     Ok(Flow::Next)
                 }
             }
+            Stmt::Throw => Err(Fail::new(
+                HelperReasonKind::Throws,
+                "a `throw` statement is reached for these arguments",
+            )),
         }
     }
 
@@ -2778,5 +3023,153 @@ mod tests {
                 .expect_err("unsupported destructuring");
             assert_eq!(err.kind, HelperReasonKind::UnsupportedSyntax, "{bad}");
         }
+    }
+
+    fn helpers(file: &str, text: &str) -> Includes {
+        Includes::from_files([(file, text)])
+    }
+
+    #[test]
+    fn a_regular_expression_with_quotes_does_not_break_the_rest_of_the_module() {
+        let module = helpers(
+            "includes/text.js",
+            r#"
+            const A = 'it\'s';
+            const B = "say \"hi\"";
+            const C = "back\\slash"; // a comment with "quotes" and 'more'
+            /* a block comment with a ' quote */
+            function esc(v) { return v.replaceAll("'", "\\'"); }
+            function dq(v) { return "\"" + v + "\""; }
+            function re(v) { return v.replace(/"/g, "\\\""); }
+            function slashes(v) { return v.replace(/\/\/[^'"]*/g, ""); }
+            const ratio = (a, b) => a / b / 2;
+            module.exports = { A, B, C, esc, dq, re, slashes, ratio };
+            "#,
+        );
+        let ok = |e: &str| module.evaluate(e, &[]).unwrap().unwrap();
+        assert_eq!(ok("text.A"), "it's");
+        assert_eq!(ok("text.B"), "say \"hi\"");
+        assert_eq!(ok("text.C"), "back\\slash");
+        assert_eq!(ok(r#"text.esc("a'b")"#), "a\\'b");
+        assert_eq!(ok(r#"text.dq("x")"#), "\"x\"");
+        // division is still division
+        assert_eq!(ok("text.ratio(8, 2)"), "2");
+        // only the helpers that use a regular expression are refused, precisely
+        for helper in ["re", "slashes"] {
+            let fail = module
+                .evaluate(&format!("text.{helper}(\"a\")"), &[])
+                .unwrap()
+                .expect_err("a regular expression");
+            assert_eq!(fail.kind, HelperReasonKind::UnsupportedSyntax, "{helper}");
+            assert_eq!(fail.detail, "regular expression", "{helper}");
+            assert_eq!(fail.function, helper);
+        }
+    }
+
+    #[test]
+    fn throw_guards_are_read_and_a_reached_throw_is_reported() {
+        let module = helpers(
+            "includes/guard.js",
+            r#"
+            function quoted(name) {
+              if (!name) {
+                throw new Error(`name is required: ${name}`);
+              }
+              if (name === "x") throw new Error("no \"x\"; ever");
+              return `"${name}"`;
+            }
+            const pick = (kind) => {
+              if (kind === "a") { return "A"; }
+              throw { code: 1, why: "unknown kind" };
+            };
+            module.exports = { quoted, pick };
+            "#,
+        );
+        let eval = |e: &str| module.evaluate(e, &[]).unwrap();
+        assert_eq!(eval(r#"guard.quoted("region")"#).unwrap(), "\"region\"");
+        assert_eq!(eval(r#"guard.pick("a")"#).unwrap(), "A");
+        for reached in [
+            r#"guard.quoted("")"#,
+            r#"guard.quoted("x")"#,
+            r#"guard.pick("b")"#,
+        ] {
+            let fail = eval(reached).expect_err("throws");
+            assert_eq!(fail.kind, HelperReasonKind::Throws, "{reached}");
+            assert_eq!(fail.kind.code(), "throws");
+            assert_eq!(fail.file, "includes/guard.js");
+            // the thrown message is never echoed
+            assert!(!fail.to_string().contains("required"), "{fail}");
+        }
+    }
+
+    #[test]
+    fn a_top_level_throw_fails_the_module_only_when_it_is_reached() {
+        let guarded = helpers(
+            "includes/cfg.js",
+            r#"
+            const MODE = "prod";
+            if (MODE !== "prod" && MODE !== "dev") {
+              throw new Error("bad mode");
+            }
+            module.exports = { MODE };
+            "#,
+        );
+        assert_eq!(guarded.evaluate("cfg.MODE", &[]).unwrap().unwrap(), "prod");
+        let broken = helpers(
+            "includes/cfg.js",
+            "const MODE = \"x\";\nif (MODE !== \"prod\") { throw new Error(\"bad\"); }\nmodule.exports = { MODE };\n",
+        );
+        let fail = broken
+            .evaluate("cfg.MODE", &[])
+            .unwrap()
+            .expect_err("the module throws");
+        assert_eq!(fail.kind, HelperReasonKind::Throws);
+    }
+
+    #[test]
+    fn number_and_string_convert_like_javascript() {
+        let module = helpers(
+            "includes/num.js",
+            r#"
+            const LIMIT = Number("10");
+            const DAYS = Number(7);
+            const RATE = Number(" 0.25 ");
+            const HEX = Number("0x1A");
+            const BAD = Number("12px");
+            const NONE = Number(undefined);
+            const EMPTY = Number("");
+            const BIG = Number("1e3");
+            const INF = Number("-Infinity");
+            const YES = Number(true);
+            const LABEL = String(42) + "/" + String(null) + "/" + String(false);
+            const limit = (n) => `LIMIT ${Number(n) + 1}`;
+            const bad = () => Number([1]);
+            module.exports = { LIMIT, DAYS, RATE, HEX, BAD, NONE, EMPTY, BIG, INF, YES, LABEL, limit, bad };
+            "#,
+        );
+        let ok = |e: &str| module.evaluate(e, &[]).unwrap().unwrap();
+        assert_eq!(ok("num.LIMIT"), "10");
+        assert_eq!(ok("num.DAYS"), "7");
+        assert_eq!(ok("num.RATE"), "0.25");
+        assert_eq!(ok("num.HEX"), "26");
+        assert_eq!(ok("num.BAD"), "NaN");
+        assert_eq!(ok("num.NONE"), "NaN");
+        assert_eq!(ok("num.EMPTY"), "0");
+        assert_eq!(ok("num.BIG"), "1000");
+        assert_eq!(ok("num.INF"), "-Infinity");
+        assert_eq!(ok("num.YES"), "1");
+        assert_eq!(ok("num.LABEL"), "42/null/false");
+        assert_eq!(ok(r#"num.limit("9")"#), "LIMIT 10");
+        let fail = module
+            .evaluate("num.bad()", &[])
+            .unwrap()
+            .expect_err("an array");
+        assert_eq!(fail.kind, HelperReasonKind::NonScalarResult);
+        // a module's own `Number` wins over the global
+        let shadow = helpers(
+            "includes/own.js",
+            "function Number(x) { return \"own\"; }\nconst N = Number(1);\nmodule.exports = { N };\n",
+        );
+        assert_eq!(shadow.evaluate("own.N", &[]).unwrap().unwrap(), "own");
     }
 }
