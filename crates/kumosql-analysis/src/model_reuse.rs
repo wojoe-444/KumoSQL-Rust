@@ -1847,6 +1847,10 @@ fn named_model_sql(block: &Block, names: &[String], prepared: &Query) -> String 
 /// The replacement with the model's definition substituted for its name.
 fn inline(replacement: &Query, model_name: &str, named_model: &str) -> Option<String> {
     let model = parse_one(named_model).ok()?;
+    Some(inline_parsed(replacement, model_name, &model))
+}
+
+fn inline_parsed(replacement: &Query, model_name: &str, model: &Query) -> String {
     let mut tree = replacement.clone();
     tree.visit_tables_mut(&mut |factor, bound| {
         if bound {
@@ -1863,24 +1867,19 @@ fn inline(replacement: &Query, model_name: &str, named_model: &str) -> Option<St
             }
         }
     });
-    Some(query_to_sql_compact(&tree))
+    query_to_sql_compact(&tree)
 }
 
-fn captures_model_reads(replacement: &Query, named_model: &str) -> bool {
+fn captures_model_reads_parsed(
+    replacement: &Query,
+    model_unqualified_refs: &BTreeSet<String>,
+) -> bool {
     let Some(with) = &replacement.with else {
         return false;
     };
-    let Ok(model) = parse_one(named_model) else {
-        return false;
-    };
-    let defined: BTreeSet<String> = with
-        .ctes
+    with.ctes
         .iter()
-        .map(|c| c.name.value.to_lowercase())
-        .collect();
-    model.referenced_tables().iter().any(|t| {
-        t.project.is_none() && t.dataset.is_none() && defined.contains(&t.name.to_lowercase())
-    })
+        .any(|c| model_unqualified_refs.contains(&c.name.value.to_lowercase()))
 }
 
 fn name_clash(sqls: &[&str], options: &ReuseOptions) -> Result<String, Reject> {
@@ -2415,6 +2414,17 @@ fn rewrite_with(
             options,
         ));
     }
+    let named_model_parsed = parse_one(&named_model).ok();
+    let model_unqualified_refs: BTreeSet<String> = named_model_parsed
+        .as_ref()
+        .map(|m| {
+            m.referenced_tables()
+                .into_iter()
+                .filter(|t| t.project.is_none() && t.dataset.is_none())
+                .map(|t| t.name.to_lowercase())
+                .collect()
+        })
+        .unwrap_or_default();
     let mut tried = 0;
     let mut refused: Option<ModelReuse> = None;
     for candidate in &candidates {
@@ -2430,12 +2440,13 @@ fn rewrite_with(
             continue;
         }
         tried += 1;
-        if captures_model_reads(&replacement, &named_model) {
+        if captures_model_reads_parsed(&replacement, &model_unqualified_refs) {
             continue;
         }
-        let Some(replacement_sql) = inline(&replacement, &model_name, &named_model) else {
+        let Some(model_parsed) = named_model_parsed.as_ref() else {
             continue;
         };
+        let replacement_sql = inline_parsed(&replacement, &model_name, model_parsed);
         let proof = prove(&plain_query_sql, &replacement_sql, options);
         if proof.result.status == EquivalenceStatus::Proven {
             let ordered = !plain_query.order_by.is_empty();
@@ -2802,7 +2813,13 @@ pub(crate) fn read_for_mining(
     let Ok([Statement::Query(q)]) = <[Statement; 1]>::try_from(statements) else {
         return Err("not_a_single_query");
     };
-    let mut q = *q;
+    read_for_mining_query(*q, options)
+}
+
+pub(crate) fn read_for_mining_query(
+    mut q: Query,
+    options: &ReuseOptions,
+) -> Result<MinedRead, &'static str> {
     lowercase_query(&mut q);
     if q.with.as_ref().is_some_and(|w| w.recursive) {
         return Err("recursive_cte");

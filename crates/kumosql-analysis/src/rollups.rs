@@ -26,7 +26,7 @@
 //! skipped as `incomplete_lineage` only when no column could be compared, or when the ratio is
 //! below [`RollupOptions::min_coverage`].
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
 use kumosql_pipeline::Pipeline;
@@ -225,6 +225,17 @@ pub fn find_rollups(
     let empty = DeclaredGrains::new();
     let declared = options.declared_grain.unwrap_or(&empty);
     let profiles = profile_pipeline(pipeline, declared);
+    find_rollups_with_profiles(pipeline, &profiles, target, options)
+}
+
+pub(crate) fn find_rollups_with_profiles(
+    pipeline: &Pipeline,
+    profiles: &BTreeMap<String, TableProfile>,
+    target: RollupTarget<'_>,
+    options: &RollupOptions<'_>,
+) -> Result<RollupResult, OverlapError> {
+    let empty = DeclaredGrains::new();
+    let declared = options.declared_grain.unwrap_or(&empty);
     let (target_key, target_profile) = match target {
         RollupTarget::Sql(sql) => (None, profile_query(pipeline, sql, declared)),
         RollupTarget::Model(model) => {
@@ -245,7 +256,8 @@ pub fn find_rollups(
         }
     };
     let min_coverage = clamp_coverage(options.min_coverage, DEFAULT_ROLLUP_MIN_COVERAGE);
-    let known = mappings(&profiles, &options.mappings);
+    let known = mappings(profiles, &options.mappings);
+    let prep = RollupTargetPrep::new(&target_profile, &known);
     let mut joins = JoinCache::new(pipeline);
     let mut results = Vec::new();
     let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
@@ -261,11 +273,11 @@ pub fn find_rollups(
             }
         }
         in_scope += 1;
-        let found = compare(
+        let found = compare_prepared(
+            &prep,
             &target_profile,
             &profiles[key],
             key,
-            &known,
             &mut joins,
             min_coverage,
         );
@@ -290,9 +302,9 @@ pub fn find_rollups(
             .then(a.table.cmp(&b.table))
             .then(
                 a.attribute
-                    .clone()
-                    .unwrap_or_default()
-                    .cmp(&b.attribute.clone().unwrap_or_default()),
+                    .as_deref()
+                    .unwrap_or("")
+                    .cmp(b.attribute.as_deref().unwrap_or("")),
             )
     });
     Ok(RollupResult {
@@ -370,15 +382,15 @@ fn mappings(
 
 /// A calendar truncation of a held value is a many-to-one, unchanging, total mapping.
 fn truncation(parent: &str, child: &str) -> Option<GrainMapping> {
+    if !parent.starts_with("expr:") || !parent.contains("_TRUNC(") || child == parent {
+        return None;
+    }
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
         Regex::new(r"^expr:(?:DATE|DATETIME|TIMESTAMP)_TRUNC\((?P<inner>.+), (?:YEAR|ISOYEAR|QUARTER|MONTH|WEEK(?:\([A-Z]+\))?|ISOWEEK|DAY|HOUR|MINUTE)\)$")
             .expect("valid regex")
     });
     let found = re.captures(parent)?;
-    if child == parent {
-        return None;
-    }
     let inner = child.strip_prefix("expr:").unwrap_or(child);
     if &found["inner"] != inner {
         return None;
@@ -396,6 +408,7 @@ fn truncation(parent: &str, child: &str) -> Option<GrainMapping> {
 struct JoinCache<'a> {
     pipeline: &'a Pipeline,
     own: HashMap<String, bool>,
+    any: HashMap<String, bool>,
 }
 
 impl<'a> JoinCache<'a> {
@@ -403,48 +416,77 @@ impl<'a> JoinCache<'a> {
         JoinCache {
             pipeline,
             own: HashMap::new(),
+            any: HashMap::new(),
         }
     }
 
     fn joins(&mut self, key: &str) -> bool {
-        if let Some(v) = self.own.get(key) {
-            return *v;
+        if let Some(&v) = self.own.get(key) {
+            return v;
         }
-        let found = self
-            .pipeline
-            .models
-            .get(key)
-            .and_then(|m| kumosql_sql::parse_statements(&m.sql).ok())
-            .is_some_and(|statements| {
-                let mut any = false;
-                for s in &statements {
-                    s.walk_selects(|select| {
-                        if select.from.len() > 1 || select.from.iter().any(|t| !t.joins.is_empty())
-                        {
-                            any = true;
-                        }
-                    });
+        let check_query = |q: &kumosql_sql::ast::Query| {
+            let mut any = false;
+            q.walk_selects(|select| {
+                if select.from.len() > 1 || select.from.iter().any(|t| !t.joins.is_empty()) {
+                    any = true;
                 }
-                any
             });
+            any
+        };
+        let found = if let Some(q) = self.pipeline.parsed_queries().get(key) {
+            check_query(q)
+        } else {
+            self.pipeline
+                .models
+                .get(key)
+                .and_then(|m| kumosql_sql::parse_statements(&m.sql).ok())
+                .is_some_and(|statements| {
+                    let mut any = false;
+                    for s in &statements {
+                        s.walk_selects(|select| {
+                            if select.from.len() > 1
+                                || select.from.iter().any(|t| !t.joins.is_empty())
+                            {
+                                any = true;
+                            }
+                        });
+                    }
+                    any
+                })
+        };
         self.own.insert(key.to_string(), found);
         found
     }
 
     fn any_join(&mut self, key: &str) -> bool {
-        let upstream = self.pipeline.upstream().clone();
+        if let Some(&v) = self.any.get(key) {
+            return v;
+        }
+        let upstream = self.pipeline.upstream();
         let mut seen = BTreeSet::new();
-        let mut todo = vec![key.to_string()];
+        let mut todo = vec![key];
+        let mut found = false;
         while let Some(current) = todo.pop() {
-            if !seen.insert(current.clone()) {
+            if !seen.insert(current) {
                 continue;
             }
-            if self.pipeline.models.contains_key(&current) && self.joins(&current) {
-                return true;
+            if let Some(&cached) = self.any.get(current) {
+                if cached {
+                    found = true;
+                    break;
+                }
+                continue;
             }
-            todo.extend(upstream.get(&current).into_iter().flatten().cloned());
+            if self.pipeline.models.contains_key(current) && self.joins(current) {
+                found = true;
+                break;
+            }
+            if let Some(parents) = upstream.get(current) {
+                todo.extend(parents.iter().map(String::as_str));
+            }
         }
-        false
+        self.any.insert(key.to_string(), found);
+        found
     }
 }
 
@@ -473,120 +515,255 @@ fn unknown(key: &str, reason: &str) -> Vec<Rollup> {
     }]
 }
 
-fn compare(
+struct PreppedMeasure<'t> {
+    attr: &'t AttributeMeaning,
+    meaning: String,
+    calls: Vec<(String, String, Vec<String>)>,
+    functions: Vec<String>,
+}
+
+struct RollupReady<'t> {
+    target_keys: Vec<String>,
+    target_key_set: BTreeSet<String>,
+    measures: Vec<PreppedMeasure<'t>>,
+    non_key_len: usize,
+    target_unknown: BTreeSet<String>,
+    same: BTreeMap<String, String>,
+    mappings: Vec<GrainMapping>,
+    relevant_meanings: HashSet<String>,
+    relevant_raw: HashSet<String>,
+    target_filters: BTreeSet<String>,
+}
+
+enum RollupTargetState<'t> {
+    Invalid(&'static str),
+    Empty,
+    Ready(Box<RollupReady<'t>>),
+}
+
+struct RollupTargetPrep<'t> {
+    state: RollupTargetState<'t>,
+}
+
+impl<'t> RollupTargetPrep<'t> {
+    fn new(target: &'t TableProfile, known_mappings: &[GrainMapping]) -> Self {
+        if !target.grain.known() {
+            return RollupTargetPrep {
+                state: RollupTargetState::Invalid("grain_unknown: the target's grain is unknown"),
+            };
+        }
+        let mut raw_target_keys = Vec::new();
+        for column in &target.grain.keys {
+            match target
+                .attribute(column)
+                .filter(|a| a.is_known())
+                .and_then(|a| a.meaning.as_deref())
+            {
+                Some(m) => raw_target_keys.push(m),
+                None => {
+                    return RollupTargetPrep {
+                        state: RollupTargetState::Invalid(
+                            "grain_unknown: a target grain column has unknown meaning",
+                        ),
+                    }
+                }
+            }
+        }
+        let same = equivalences(target);
+        let canon = |m: &str| same.get(m).cloned().unwrap_or_else(|| m.to_string());
+        let mut measures = Vec::new();
+        let mut relevant_meanings = HashSet::new();
+        let mut relevant_raw = HashSet::new();
+        for a in &target.attributes {
+            let m = a.meaning.as_deref().unwrap_or("");
+            if !a.is_known() || target.grain.keys.contains(&a.column) || m.starts_with("window:") {
+                continue;
+            }
+            let raw_calls = split_calls(m);
+            if raw_calls.is_empty() {
+                continue;
+            }
+            relevant_meanings.insert(m.to_string());
+            let mut functions_set = BTreeSet::new();
+            let mut calls = Vec::with_capacity(raw_calls.len());
+            for (func, args) in raw_calls {
+                let distinct = args.starts_with("DISTINCT ");
+                functions_set.insert(if distinct {
+                    "COUNT DISTINCT".to_string()
+                } else {
+                    func.clone()
+                });
+                let cols = meaning_columns(&args);
+                for c in &cols {
+                    relevant_raw.insert(canon(c));
+                }
+                if func == "AVG" && !distinct {
+                    relevant_meanings.insert(format!("agg:SUM({args})"));
+                    relevant_meanings.insert(format!("agg:COUNT({args})"));
+                    relevant_meanings.insert(format!("agg:AVG({args})"));
+                } else {
+                    relevant_meanings.insert(format!("agg:{func}({args})"));
+                }
+                calls.push((func, args, cols));
+            }
+            measures.push(PreppedMeasure {
+                attr: a,
+                meaning: m.to_string(),
+                calls,
+                functions: functions_set.into_iter().collect(),
+            });
+        }
+        let non_key: Vec<&AttributeMeaning> = target
+            .attributes
+            .iter()
+            .filter(|a| !target.grain.keys.contains(&a.column))
+            .collect();
+        let target_unknown: BTreeSet<String> = non_key
+            .iter()
+            .filter(|a| !a.is_known())
+            .map(|a| a.column.clone())
+            .collect();
+        if measures.is_empty() {
+            return if !non_key.is_empty() && target_unknown.len() == non_key.len() {
+                RollupTargetPrep {
+                    state: RollupTargetState::Invalid(
+                        "incomplete_lineage: no non-key target column has known lineage",
+                    ),
+                }
+            } else {
+                RollupTargetPrep {
+                    state: RollupTargetState::Empty,
+                }
+            };
+        }
+        let target_keys: Vec<String> = raw_target_keys.into_iter().map(canon).collect();
+        let target_key_set: BTreeSet<String> = target_keys.iter().cloned().collect();
+        let mappings: Vec<GrainMapping> = known_mappings
+            .iter()
+            .map(|m| GrainMapping {
+                child: canon(&m.child),
+                parent: canon(&m.parent),
+                ..m.clone()
+            })
+            .collect();
+        let target_filters: BTreeSet<String> = target
+            .row_scope
+            .filters
+            .iter()
+            .filter(|f| !f.starts_with(JOIN))
+            .cloned()
+            .collect();
+        RollupTargetPrep {
+            state: RollupTargetState::Ready(Box::new(RollupReady {
+                target_keys,
+                target_key_set,
+                measures,
+                non_key_len: non_key.len(),
+                target_unknown,
+                same,
+                mappings,
+                relevant_meanings,
+                relevant_raw,
+                target_filters,
+            })),
+        }
+    }
+}
+
+fn compare_prepared(
+    prep: &RollupTargetPrep<'_>,
     target: &TableProfile,
     candidate: &TableProfile,
     key: &str,
-    known_mappings: &[GrainMapping],
     joins: &mut JoinCache<'_>,
     min_coverage: f64,
 ) -> Vec<Rollup> {
-    if !target.grain.known() {
-        return unknown(key, "grain_unknown: the target's grain is unknown");
-    }
-    let mut target_keys = Vec::new();
-    for column in &target.grain.keys {
-        match target
-            .attribute(column)
-            .filter(|a| a.is_known())
-            .and_then(|a| a.meaning.clone())
-        {
-            Some(m) => target_keys.push(m),
-            None => {
-                return unknown(
-                    key,
-                    "grain_unknown: a target grain column has unknown meaning",
-                )
-            }
-        }
-    }
-    let measures: Vec<&AttributeMeaning> = target
-        .attributes
-        .iter()
-        .filter(|a| {
-            let m = a.meaning.as_deref().unwrap_or("");
-            a.is_known()
-                && !target.grain.keys.contains(&a.column)
-                && !split_calls(m).is_empty()
-                && !m.starts_with("window:")
-        })
-        .collect();
-    let non_key: Vec<&AttributeMeaning> = target
-        .attributes
-        .iter()
-        .filter(|a| !target.grain.keys.contains(&a.column))
-        .collect();
-    let target_unknown: BTreeSet<String> = non_key
-        .iter()
-        .filter(|a| !a.is_known())
-        .map(|a| a.column.clone())
-        .collect();
-    if measures.is_empty() {
-        // Nothing to roll up. When no non-key column has known lineage, nothing was compared.
-        return if !non_key.is_empty() && target_unknown.len() == non_key.len() {
-            unknown(
-                key,
-                "incomplete_lineage: no non-key target column has known lineage",
-            )
-        } else {
-            Vec::new()
+    let RollupTargetState::Ready(ready) = &prep.state else {
+        return match prep.state {
+            RollupTargetState::Invalid(reason) => unknown(key, reason),
+            RollupTargetState::Empty => Vec::new(),
+            RollupTargetState::Ready(_) => unreachable!(),
         };
-    }
+    };
+    let RollupReady {
+        target_keys,
+        target_key_set,
+        measures,
+        non_key_len,
+        target_unknown,
+        same,
+        mappings: base_mappings,
+        relevant_meanings,
+        relevant_raw,
+        target_filters,
+    } = ready.as_ref();
     let known_attrs: Vec<&AttributeMeaning> = candidate
         .attributes
         .iter()
         .filter(|a| a.is_known())
         .collect();
     let hidden = candidate.attributes.is_empty() || known_attrs.len() != candidate.attributes.len();
-    let mut sorted = known_attrs.clone();
-    sorted.sort_by_key(|a| a.column.to_lowercase());
-    let mut by_meaning: BTreeMap<String, AttributeMeaning> = BTreeMap::new();
-    for a in sorted {
-        by_meaning
-            .entry(a.meaning.clone().unwrap_or_default())
-            .or_insert_with(|| a.clone());
+    let any_relevant = known_attrs.iter().any(|a| {
+        a.meaning.as_deref().is_some_and(|m| {
+            relevant_meanings.contains(m)
+                || ((m.starts_with("col:") || m.starts_with("field("))
+                    && (relevant_raw.contains(m)
+                        || same.get(m).is_some_and(|c| relevant_raw.contains(c))))
+        })
+    });
+    if !any_relevant {
+        return if hidden {
+            unknown(key, "incomplete_lineage: the table's lineage is incomplete")
+        } else {
+            Vec::new()
+        };
     }
-    let same = equivalences(target);
+    let mut sorted = known_attrs;
+    sorted.sort_by_key(|a| a.column.to_lowercase());
+    let mut by_meaning: BTreeMap<&str, &AttributeMeaning> = BTreeMap::new();
+    for a in sorted {
+        if let Some(m) = a.meaning.as_deref() {
+            by_meaning.entry(m).or_insert(a);
+        }
+    }
     let canon = |m: &str| same.get(m).cloned().unwrap_or_else(|| m.to_string());
-    let raw: BTreeMap<String, AttributeMeaning> = by_meaning
+    let raw: BTreeMap<String, &AttributeMeaning> = by_meaning
         .iter()
         .filter(|(m, _)| m.starts_with("col:") || m.starts_with("field("))
-        .map(|(m, a)| (canon(m), a.clone()))
+        .map(|(m, &a)| (canon(m), a))
         .collect();
-    let held: BTreeMap<String, AttributeMeaning> = by_meaning
+    let held: BTreeMap<String, &AttributeMeaning> = by_meaning
         .iter()
         .filter(|(m, _)| m.starts_with("col:") || m.starts_with("field(") || m.starts_with("expr:"))
-        .map(|(m, a)| (canon(m), a.clone()))
+        .map(|(m, &a)| (canon(m), a))
         .collect();
-    let target_keys: Vec<String> = target_keys.iter().map(|m| canon(m)).collect();
-    let mut all_mappings: Vec<GrainMapping> = known_mappings
-        .iter()
-        .map(|m| GrainMapping {
-            child: canon(&m.child),
-            parent: canon(&m.parent),
-            ..m.clone()
-        })
-        .collect();
-    for tk in &target_keys {
-        for h in held.keys() {
-            if let Some(m) = truncation(tk, h) {
-                all_mappings.push(m);
+    let mut extra_mappings: Vec<GrainMapping> = Vec::new();
+    for tk in target_keys {
+        if tk.starts_with("expr:") && tk.contains("_TRUNC(") {
+            for h in held.keys() {
+                if let Some(m) = truncation(tk, h) {
+                    extra_mappings.push(m);
+                }
             }
         }
     }
     let ctx = Ctx {
         target,
-        target_keys: &target_keys,
+        target_keys,
+        target_key_set,
+        target_filters,
+        same,
         candidate,
         key,
         by_meaning: &by_meaning,
         raw: &raw,
         held: &held,
-        mappings: &all_mappings,
+        base_mappings,
+        extra_mappings: &extra_mappings,
     };
     let mut out: Vec<Rollup> = measures
         .iter()
-        .filter_map(|a| one_attribute(&ctx, a, joins))
+        .filter_map(|m| one_attribute(&ctx, m, joins))
         .collect();
     if out.is_empty() {
         return if hidden {
@@ -599,24 +776,24 @@ fn compare(
         return unknown(key, "grain_unknown: the table's grain is unknown");
     }
     // A measure the table's hidden columns might hold cannot be ruled in or out.
-    let mut unknown_columns = target_unknown;
+    let mut unknown_columns = target_unknown.clone();
     if hidden {
         let decided: BTreeSet<&str> = out.iter().filter_map(|r| r.attribute.as_deref()).collect();
         unknown_columns.extend(
             measures
                 .iter()
-                .filter(|m| !decided.contains(m.column.as_str()))
-                .map(|m| m.column.clone()),
+                .filter(|m| !decided.contains(m.attr.column.as_str()))
+                .map(|m| m.attr.column.clone()),
         );
     }
-    let coverage = Coverage::new(non_key.len() - unknown_columns.len(), non_key.len());
+    let coverage = Coverage::new(non_key_len - unknown_columns.len(), *non_key_len);
     if coverage.ratio < min_coverage {
         return unknown(
             key,
             &format!(
                 "incomplete_lineage: only {} of {} target columns could be compared (minimum {}%)",
                 coverage.known_columns,
-                non_key.len(),
+                non_key_len,
                 (min_coverage * 100.0).round()
             ),
         );
@@ -666,12 +843,16 @@ fn equivalences(target: &TableProfile) -> BTreeMap<String, String> {
 struct Ctx<'c> {
     target: &'c TableProfile,
     target_keys: &'c [String],
+    target_key_set: &'c BTreeSet<String>,
+    target_filters: &'c BTreeSet<String>,
+    same: &'c BTreeMap<String, String>,
     candidate: &'c TableProfile,
     key: &'c str,
-    by_meaning: &'c BTreeMap<String, AttributeMeaning>,
-    raw: &'c BTreeMap<String, AttributeMeaning>,
-    held: &'c BTreeMap<String, AttributeMeaning>,
-    mappings: &'c [GrainMapping],
+    by_meaning: &'c BTreeMap<&'c str, &'c AttributeMeaning>,
+    raw: &'c BTreeMap<String, &'c AttributeMeaning>,
+    held: &'c BTreeMap<String, &'c AttributeMeaning>,
+    base_mappings: &'c [GrainMapping],
+    extra_mappings: &'c [GrainMapping],
 }
 
 struct Availability {
@@ -683,10 +864,10 @@ struct Availability {
 }
 
 fn availability(
-    calls: &[(String, String)],
+    calls: &[(String, String, Vec<String>)],
     meaning: &str,
-    by_meaning: &BTreeMap<String, AttributeMeaning>,
-    raw: &BTreeMap<String, AttributeMeaning>,
+    by_meaning: &BTreeMap<&str, &AttributeMeaning>,
+    raw: &BTreeMap<String, &AttributeMeaning>,
 ) -> Availability {
     let mut out = Availability {
         missing: Vec::new(),
@@ -696,9 +877,10 @@ fn availability(
         used_raw: false,
     };
     let mut pending: Vec<String> = Vec::new();
-    for (function, args) in calls {
+    for (function, args, cols) in calls {
         let hold = |f: &str, columns: &mut BTreeSet<String>| -> bool {
-            match by_meaning.get(&format!("agg:{f}({args})")) {
+            let key = format!("agg:{f}({args})");
+            match by_meaning.get(key.as_str()) {
                 Some(found) => {
                     columns.insert(found.column.clone());
                     true
@@ -706,7 +888,6 @@ fn availability(
                 None => false,
             }
         };
-        let cols = meaning_columns(args);
         let label = {
             let names: BTreeSet<String> = cols.iter().map(|c| short(c)).collect();
             if names.is_empty() {
@@ -716,11 +897,11 @@ fn availability(
             }
         };
         let distinct = args.starts_with("DISTINCT ");
-        if !cols.is_empty() && cols.iter().all(|c| raw.contains_key(c)) {
+        if !cols.is_empty() && cols.iter().all(|c| raw.contains_key(c.as_str())) {
             out.relevant = true;
             out.used_raw = true;
             out.columns
-                .extend(cols.iter().map(|c| raw[c].column.clone()));
+                .extend(cols.iter().map(|c| raw[c.as_str()].column.clone()));
         } else if function == "AVG" && !distinct {
             let has_sum = hold("SUM", &mut out.columns);
             let has_count = hold("COUNT", &mut out.columns);
@@ -771,36 +952,31 @@ fn dedup(items: Vec<String>) -> Vec<String> {
 
 fn one_attribute(
     ctx: &Ctx<'_>,
-    attr: &AttributeMeaning,
+    measure: &PreppedMeasure<'_>,
     joins: &mut JoinCache<'_>,
 ) -> Option<Rollup> {
-    let meaning = attr.meaning.clone().unwrap_or_default();
-    let calls = split_calls(&meaning);
-    let functions: Vec<String> = calls
-        .iter()
-        .map(|(f, a)| {
-            if a.starts_with("DISTINCT ") {
-                "COUNT DISTINCT".to_string()
-            } else {
-                f.clone()
-            }
-        })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let mut found = availability(&calls, &meaning, ctx.by_meaning, ctx.raw);
+    let attr = measure.attr;
+    let meaning = measure.meaning.as_str();
+    let functions = &measure.functions;
+    let mut found = availability(&measure.calls, meaning, ctx.by_meaning, ctx.raw);
     if !found.relevant {
         return None;
     }
-    let cand_keys: BTreeSet<String> = ctx
+    let cand_keys: BTreeSet<&str> = ctx
         .candidate
         .grain
         .keys
         .iter()
-        .filter_map(|c| ctx.candidate.attribute(c).and_then(|a| a.meaning.clone()))
+        .filter_map(|c| {
+            ctx.candidate
+                .attribute(c)
+                .and_then(|a| a.meaning.as_deref())
+        })
         .collect();
-    let target_set: BTreeSet<String> = ctx.target_keys.iter().cloned().collect();
-    if !found.used_raw && ctx.candidate.grain.known() && cand_keys.is_subset(&target_set) {
+    if !found.used_raw
+        && ctx.candidate.grain.known()
+        && cand_keys.iter().all(|k| ctx.target_key_set.contains(*k))
+    {
         return None;
     }
     let mut conditions: Vec<String> = Vec::new();
@@ -814,8 +990,9 @@ fn one_attribute(
             continue;
         }
         let via = ctx
-            .mappings
+            .base_mappings
             .iter()
+            .chain(ctx.extra_mappings.iter())
             .find(|m| m.parent == *tk && ctx.held.contains_key(&m.child));
         match via {
             None => grain_missing.push(format!(
@@ -874,7 +1051,13 @@ fn one_attribute(
             detail
         },
     );
-    let (scope_check, scope_conditions, scope_missing) = scope(ctx.target, ctx.candidate, ctx.raw);
+    let (scope_check, scope_conditions, scope_missing) = scope(
+        ctx.target,
+        ctx.candidate,
+        ctx.target_filters,
+        ctx.same,
+        ctx.raw,
+    );
     conditions.extend(scope_conditions);
     let checks = vec![
         Check::new(
@@ -963,11 +1146,17 @@ fn one_attribute(
 fn scope(
     target: &TableProfile,
     candidate: &TableProfile,
-    raw: &BTreeMap<String, AttributeMeaning>,
+    tf: &BTreeSet<String>,
+    same: &BTreeMap<String, String>,
+    raw: &BTreeMap<String, &AttributeMeaning>,
 ) -> (Check, Vec<String>, Vec<String>) {
     let (t, c) = (&target.row_scope, &candidate.row_scope);
-    let tf: BTreeSet<&String> = t.filters.iter().filter(|f| !f.starts_with(JOIN)).collect();
-    let cf: BTreeSet<&String> = c.filters.iter().filter(|f| !f.starts_with(JOIN)).collect();
+    let cf: BTreeSet<&str> = c
+        .filters
+        .iter()
+        .filter(|f| !f.starts_with(JOIN))
+        .map(String::as_str)
+        .collect();
     if !(t.comparable && c.comparable) {
         let who = if !t.comparable {
             "target"
@@ -984,17 +1173,17 @@ fn scope(
             vec![format!("a comparable row scope for the {who}")],
         );
     }
-    if tf == cf {
+    if cf.len() == tf.len() && cf.iter().all(|f| tf.contains(*f)) {
         return (
             Check::new("row_scope", "matched", "same filters"),
             Vec::new(),
             Vec::new(),
         );
     }
-    if cf.is_subset(&tf) {
-        let same = equivalences(target);
+    if cf.iter().all(|f| tf.contains(*f)) {
         let needed: BTreeSet<String> = tf
-            .difference(&cf)
+            .iter()
+            .filter(|f| !cf.contains(f.as_str()))
             .flat_map(|f| meaning_columns(f))
             .map(|m| same.get(&m).cloned().unwrap_or(m))
             .collect();

@@ -19,12 +19,12 @@
 //! The candidates are only proposals: [`crate::model_reuse::rewrite_over_model`] decides whether a
 //! query can read one, and only a proven rewrite counts.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use kumosql_sql::ast::*;
 use serde::{Deserialize, Serialize};
 
-use crate::model_reuse::{read_for_mining, ReadQuery, ReuseOptions};
+use crate::model_reuse::{read_for_mining, read_for_mining_query, ReadQuery, ReuseOptions};
 use crate::sqlutil;
 
 /// Views over more tables than this are not proposed.
@@ -387,6 +387,37 @@ pub fn mine(
     mine_report(queries, schema, min_support, max_tables).candidates
 }
 
+fn short_table_index(schema: &BTreeMap<String, Vec<String>>) -> HashMap<String, (&str, &[String])> {
+    let mut index: HashMap<String, (&str, &[String])> = HashMap::new();
+    for (table, cols) in schema {
+        let short = table
+            .rsplit('.')
+            .next()
+            .unwrap_or(table)
+            .to_ascii_lowercase();
+        index
+            .entry(short)
+            .or_insert((table.as_str(), cols.as_slice()));
+    }
+    index
+}
+
+fn narrow_options(q: &Query, short_index: &HashMap<String, (&str, &[String])>) -> ReuseOptions {
+    let mut schema: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for t in q.referenced_tables() {
+        let short = t.name.to_ascii_lowercase();
+        if let Some(&(full_name, cols)) = short_index.get(&short) {
+            schema
+                .entry(full_name.to_string())
+                .or_insert_with(|| cols.to_vec());
+        }
+    }
+    ReuseOptions {
+        schema,
+        ..ReuseOptions::default()
+    }
+}
+
 /// [`mine`], plus the queries that were looked at and the ones that could not be read.
 pub fn mine_report(
     queries: &BTreeMap<String, String>,
@@ -396,8 +427,27 @@ pub fn mine_report(
 ) -> Mined {
     let mut candidates: BTreeMap<Shape, Candidate> = BTreeMap::new();
     let mut skips = Vec::new();
+    let short_index = short_table_index(schema);
     for (name, sql) in queries {
-        let (graphs, features) = match graphs_of(sql, schema) {
+        let statements = match kumosql_sql::parse_statements(sql) {
+            Ok(s) => s,
+            Err(_) => {
+                skips.push(Skip {
+                    query: name.clone(),
+                    code: "parse_error".to_string(),
+                });
+                continue;
+            }
+        };
+        let Ok([Statement::Query(q)]) = <[Statement; 1]>::try_from(statements) else {
+            skips.push(Skip {
+                query: name.clone(),
+                code: "not_a_single_query".to_string(),
+            });
+            continue;
+        };
+        let options = narrow_options(&q, &short_index);
+        let read = match read_for_mining_query(*q, &options).map_err(skip_code) {
             Ok(read) => read,
             Err(code) => {
                 skips.push(Skip {
@@ -407,51 +457,116 @@ pub fn mine_report(
                 continue;
             }
         };
-        for graph in &graphs {
-            for (s, order) in shapes_of(graph, max_tables) {
-                let candidate = candidates.entry(s.clone()).or_insert_with(|| Candidate {
-                    columns: vec![BTreeSet::new(); s.tables.len()],
-                    shape: s.clone(),
-                    queries: BTreeSet::new(),
-                    rewrite_limits: BTreeMap::new(),
-                });
-                candidate.queries.insert(name.clone());
-                if !features.is_empty() {
-                    candidate.rewrite_limits.insert(
-                        name.clone(),
-                        features.iter().map(|f| f.to_string()).collect(),
-                    );
-                }
-                for (position, alias) in order.iter().enumerate() {
-                    if let Some(cols) = graph.columns.get(alias) {
-                        candidate.columns[position].extend(cols.iter().cloned());
+        let graphs: Vec<Graph> = read.units.into_iter().map(graph_from).collect();
+        record_graphs(&mut candidates, name, &graphs, &read.features, max_tables);
+    }
+    finalize_mined(candidates, skips, queries.len(), min_support)
+}
+
+/// [`mine_report`] reusing already-parsed queries when available.
+pub(crate) fn mine_report_parsed(
+    queries: &[(&String, &String)],
+    parsed: &BTreeMap<String, Query>,
+    schema: &BTreeMap<String, Vec<String>>,
+    min_support: usize,
+    max_tables: usize,
+) -> Mined {
+    let mut candidates: BTreeMap<Shape, Candidate> = BTreeMap::new();
+    let mut skips = Vec::new();
+    let short_index = short_table_index(schema);
+    for &(name, sql) in queries {
+        let read = if let Some(q) = parsed.get(name) {
+            let options = narrow_options(q, &short_index);
+            read_for_mining_query(q.clone(), &options).map_err(skip_code)
+        } else {
+            match kumosql_sql::parse_statements(sql) {
+                Ok(stmts) => match <[Statement; 1]>::try_from(stmts) {
+                    Ok([Statement::Query(q)]) => {
+                        let options = narrow_options(&q, &short_index);
+                        read_for_mining_query(*q, &options).map_err(skip_code)
                     }
+                    _ => Err("not_a_single_query"),
+                },
+                Err(_) => Err("parse_error"),
+            }
+        };
+        let read = match read {
+            Ok(r) => r,
+            Err(code) => {
+                skips.push(Skip {
+                    query: name.clone(),
+                    code: code.to_string(),
+                });
+                continue;
+            }
+        };
+        let graphs: Vec<Graph> = read.units.into_iter().map(graph_from).collect();
+        record_graphs(&mut candidates, name, &graphs, &read.features, max_tables);
+    }
+    finalize_mined(candidates, skips, queries.len(), min_support)
+}
+
+fn record_graphs(
+    candidates: &mut BTreeMap<Shape, Candidate>,
+    name: &str,
+    graphs: &[Graph],
+    features: &BTreeSet<&'static str>,
+    max_tables: usize,
+) {
+    for graph in graphs {
+        for (s, order) in shapes_of(graph, max_tables) {
+            let candidate = candidates.entry(s.clone()).or_insert_with(|| Candidate {
+                columns: vec![BTreeSet::new(); s.tables.len()],
+                shape: s.clone(),
+                queries: BTreeSet::new(),
+                rewrite_limits: BTreeMap::new(),
+            });
+            candidate.queries.insert(name.to_string());
+            if !features.is_empty() {
+                candidate.rewrite_limits.insert(
+                    name.to_string(),
+                    features.iter().map(|f| f.to_string()).collect(),
+                );
+            }
+            for (position, alias) in order.iter().enumerate() {
+                if let Some(cols) = graph.columns.get(alias) {
+                    candidate.columns[position].extend(cols.iter().cloned());
                 }
             }
         }
     }
-    let mut kept: Vec<Candidate> = candidates
+}
+
+fn finalize_mined(
+    candidates: BTreeMap<Shape, Candidate>,
+    mut skips: Vec<Skip>,
+    queries_count: usize,
+    min_support: usize,
+) -> Mined {
+    let mut kept: Vec<(Candidate, String)> = candidates
         .into_values()
         .filter(|c| c.queries.len() >= min_support)
+        .map(|mut c| {
+            for (i, j, ci, cj) in c.shape.edges.clone() {
+                c.columns[i].insert(ci);
+                c.columns[j].insert(cj);
+            }
+            let sql = c.sql();
+            (c, sql)
+        })
         .collect();
-    for c in &mut kept {
-        for (i, j, ci, cj) in c.shape.edges.clone() {
-            c.columns[i].insert(ci);
-            c.columns[j].insert(cj);
-        }
-    }
-    kept.sort_by(|a, b| {
+    kept.sort_by(|(a, a_sql), (b, b_sql)| {
         let sa = a.queries.len() * (a.size() - 1);
         let sb = b.queries.len() * (b.size() - 1);
         sb.cmp(&sa)
             .then(b.size().cmp(&a.size()))
-            .then(a.sql().cmp(&b.sql()))
+            .then(a_sql.cmp(b_sql))
     });
     skips.sort();
     Mined {
-        candidates: kept,
+        candidates: kept.into_iter().map(|(c, _)| c).collect(),
         skips,
-        queries: queries.len(),
+        queries: queries_count,
     }
 }
 
@@ -459,12 +574,15 @@ pub fn mine_report(
 pub fn select(candidates: &[Candidate], budget: usize) -> Vec<Candidate> {
     let mut best: BTreeMap<String, usize> = BTreeMap::new();
     let mut chosen = Vec::new();
-    let mut pool: Vec<Candidate> = candidates.to_vec();
+    let mut pool: Vec<(Candidate, usize)> = candidates
+        .iter()
+        .map(|c| (c.clone(), c.sql().len()))
+        .collect();
     while !pool.is_empty() && chosen.len() < budget {
         let gains: Vec<(usize, usize)> = pool
             .iter()
             .enumerate()
-            .map(|(index, c)| {
+            .map(|(index, (c, _))| {
                 let gain = c
                     .queries
                     .iter()
@@ -474,10 +592,11 @@ pub fn select(candidates: &[Candidate], budget: usize) -> Vec<Candidate> {
             })
             .collect();
         let Some(&(gain, index)) = gains.iter().max_by(|a, b| {
-            let (ca, cb) = (&pool[a.1], &pool[b.1]);
+            let (ca, la) = &pool[a.1];
+            let (cb, lb) = &pool[b.1];
             a.0.cmp(&b.0)
                 .then(ca.size().cmp(&cb.size()))
-                .then(cb.sql().len().cmp(&ca.sql().len()))
+                .then(lb.cmp(la))
                 .then(b.1.cmp(&a.1))
         }) else {
             break;
@@ -485,7 +604,7 @@ pub fn select(candidates: &[Candidate], budget: usize) -> Vec<Candidate> {
         if gain == 0 {
             break;
         }
-        let pick = pool.remove(index);
+        let (pick, _) = pool.remove(index);
         for q in &pick.queries {
             let entry = best.entry(q.clone()).or_insert(0);
             *entry = (*entry).max(pick.size() - 1);

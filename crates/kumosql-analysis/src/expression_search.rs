@@ -199,12 +199,14 @@ pub fn canonical_root(node: &Expr, is_source: &dyn Fn(&str, usize) -> bool) -> E
     tidy(&mut copy, Parent::Root);
     normalize_case(&mut copy);
     let vars = Vars::new();
+    let mut prev = clause_sql(&copy);
     for _ in 0..6 {
-        let before = clause_sql(&copy);
         sqlutil::transform_bottom_up(&mut copy, &mut |x| sqlutil::canon_pass(x, &vars));
-        if clause_sql(&copy) == before {
+        let next = clause_sql(&copy);
+        if next == prev {
             break;
         }
+        prev = next;
     }
     tidy(&mut copy, Parent::Root);
     copy
@@ -733,6 +735,7 @@ pub fn model_part(model: &Model, tree: &Query, memo: Option<&mut Memo>) -> Value
     for site in &sites {
         sources.extend(sources_of(site.select));
     }
+    let sources_vec: Vec<String> = sources.iter().cloned().collect();
     let mut rows: Vec<Value> = Vec::new();
     let mut not_normalized = 0usize;
     let mut local: Memo = HashMap::new();
@@ -746,6 +749,7 @@ pub fn model_part(model: &Model, tree: &Query, memo: Option<&mut Memo>) -> Value
                 &format!("{place}{note}"),
                 root,
                 &sources,
+                &sources_vec,
                 &model.masked_expressions,
                 memo,
             );
@@ -753,29 +757,27 @@ pub fn model_part(model: &Model, tree: &Query, memo: Option<&mut Memo>) -> Value
     }
     json!({
         "hash": content_hash(model),
-        "aliases": sources.into_iter().collect::<Vec<_>>(),
+        "aliases": sources_vec,
         "not_normalized": not_normalized,
         "rows": rows,
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn index_root(
     rows: &mut Vec<Value>,
     not_normalized: &mut usize,
     place: &str,
     root: &Expr,
     sources: &BTreeSet<String>,
+    sources_vec: &[String],
     masked: &[String],
     memo: &mut Memo,
 ) {
     if nodes_of(root) < MIN_NODES && !is_func_like(root) {
         return;
     }
-    let key = (
-        clause_sql(root),
-        sources.iter().cloned().collect::<Vec<_>>(),
-        masked.to_vec(),
-    );
+    let key = (clause_sql(root), sources_vec.to_vec(), masked.to_vec());
     if let Some((cached, failed)) = memo.get(&key) {
         *not_normalized += failed;
         for row in cached {
