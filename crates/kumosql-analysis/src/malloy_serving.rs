@@ -47,6 +47,20 @@
 //!   `this month`, `3 days ago`, `before today`, `2024 to 2025`, `not null`, `and`/`or`/`not`,
 //!   ...; see `malloy_time_filter`), computed in the query timezone with weeks starting on Sunday.
 //!   Other filter literals (strings, numbers) and values of unknown type are refused by name.
+//! * Timeframes on DATE and TIMESTAMP values (see `malloy_timeframe`): truncation
+//!   `x.year` / `.quarter` / `.month` / `.week` / `.day` (and `.hour` / `.minute` / `.second` on
+//!   timestamps), keeping the value's type, with weeks starting on Sunday; extraction
+//!   `year(x)`, `quarter(x)`, `month(x)`, `week(x)`, `day(x)`, `day_of_week(x)` (1 is Sunday),
+//!   `day_of_year(x)` and, on timestamps, `hour(x)`, `minute(x)`, `second(x)`, as INT64; offsets
+//!   `x + 7 days`, `x - 1 month` (a whole-number count; hours and shorter on timestamps only);
+//!   interval measurement `days(a to b)` (`seconds` to `days` on both types, rounded down;
+//!   `weeks` to `years` in whole calendar periods between dates); `x ? a for N units`; and
+//!   `x ? y.month`, which Malloy reads as "within that month" (a bare truncated value on the
+//!   right of `?`; `=`, `<` and the other comparisons compare with the truncated value itself).
+//!   Timestamps are truncated, extracted and moved by days or longer in the civil time of the
+//!   query timezone (UTC when none is set), as Malloy's BigQuery dialect does. An unnamed
+//!   `group_by: x.month` is named `x`. Values of unknown type (pass a schema), DATETIME values,
+//!   and units a DATE does not have are refused with the reason.
 //! * Aggregate locality and fan-out, as Malloy defines them. `sum(x)`, `avg(x)`, `count()` and
 //!   `source.sum(x)` are computed at the grain of the source they are written in, `j.sum(x)` and
 //!   `j.count()` at join `j`'s grain, `j.f.sum()` at the grain of `f`'s source (a measure of a
@@ -61,9 +75,9 @@
 //!   a BIGNUMERIC keyed sum are refused with the reason. `count(x)`, `min` and `max` are the
 //!   same at any grain.
 //!
-//! Anything else (`nest:`, `calculate:`, `select:`, multi-stage pipelines, refinements, time
-//! truncation `.day`, `rename:`, `accept:` and `except:` in the source or a joined source,
-//! definitions that refer to each other in a cycle,
+//! Anything else (`nest:`, `calculate:`, `select:`, multi-stage pipelines, refinements,
+//! granular time literals such as `@2024-03`, `rename:`, `accept:` and `except:` in the source
+//! or a joined source, definitions that refer to each other in a cycle,
 //! `limit` without `order_by` (Malloy's default ordering)) makes that run `unknown` with the
 //! reason; the rest of the report is still produced. `join_one` joins are read as many-to-one on
 //! the joined source's key, as Malloy assumes; that assumption is listed in the report, as are
@@ -110,6 +124,7 @@ use kumosql_prover::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::malloy_timeframe::{ExtractUnit, Offset, TimeUnit};
 use crate::table_profile::{profile_query, DeclaredGrains};
 
 /// Files read at most (the run file and its imports).
@@ -835,8 +850,13 @@ enum MPattern {
 /// The right-hand side of Malloy's `?` (apply): partial comparisons applied to one value.
 #[derive(Debug, Clone)]
 enum Partial {
-    /// `op value`; a bare value is `= value`.
+    /// `op value`.
     Cmp(String, MExpr),
+    /// A bare value: `= value`, except that a truncated time alone on the right of `?` is the
+    /// range of its timeframe.
+    Value(MExpr),
+    /// `start for N units`: from `start` up to, not including, `start + N units`.
+    For(MExpr, MExpr),
     /// `~ pattern` or `!~ pattern`.
     Match(MPattern, bool),
     And(Vec<Partial>),
@@ -883,6 +903,14 @@ enum MExpr {
     /// `now`: the query's current time.
     Now,
     Cast(Box<MExpr>, String),
+    /// `x.month`: time truncation.
+    Trunc(Box<MExpr>, TimeUnit),
+    /// `N days`: only meaningful after `+` or `-` on a time, or after `for`.
+    Duration(Box<MExpr>, TimeUnit),
+    /// `month(x)`: time extraction.
+    Extract(ExtractUnit, Box<MExpr>),
+    /// `days(a to b)`: whole units from `a` to `b`.
+    Measure(ExtractUnit, Box<MExpr>, Box<MExpr>),
 }
 
 const SCALAR_FUNCTIONS: [(&str, &str); 19] = [
@@ -906,9 +934,14 @@ const SCALAR_FUNCTIONS: [(&str, &str); 19] = [
     ("starts_with", "STARTS_WITH"),
     ("ends_with", "ENDS_WITH"),
 ];
-const TIME_PARTS: [&str; 8] = [
-    "year", "quarter", "month", "week", "day", "hour", "minute", "second",
-];
+/// The timeframe an unquoted word names (`month`, `months`): Malloy reserves these words.
+fn timeframe_word(t: &Tok) -> Option<TimeUnit> {
+    if t.kind == K::Word {
+        TimeUnit::of(&t.text)
+    } else {
+        None
+    }
+}
 
 struct Parser<'t> {
     toks: &'t [Tok],
@@ -1169,7 +1202,28 @@ impl<'t> Parser<'t> {
     }
 
     fn parse_at_literal(&mut self, tok: &Tok) -> PResult<MExpr> {
-        let raw = tok.text.strip_prefix('@').unwrap_or(&tok.text);
+        // the lexer keeps `.month` in the literal's token: `@2024-03-01.month`
+        let mut raw = tok.text.strip_prefix('@').unwrap_or(&tok.text);
+        let mut truncs = Vec::new();
+        while let Some((head, tail)) = raw.rsplit_once('.') {
+            match TimeUnit::of(tail) {
+                Some(unit) => {
+                    truncs.push(unit);
+                    raw = head;
+                }
+                None => break,
+            }
+        }
+        let mut e = self.parse_at_body(tok, raw, truncs.is_empty())?;
+        for unit in truncs.into_iter().rev() {
+            e = MExpr::Trunc(Box::new(e), unit);
+        }
+        Ok(e)
+    }
+
+    /// The literal `raw` (`tok` without `@` and truncations); `spaced`: a time may follow in the
+    /// next tokens (`@2024-01-01 10:00:00`).
+    fn parse_at_body(&mut self, tok: &Tok, raw: &str, spaced: bool) -> PResult<MExpr> {
         let unsupported =
             || Err("a Malloy time literal (`@...`) in this form is not compiled".to_string());
         let (date_part, inline_time) = match raw.split_once('T').or_else(|| raw.split_once('t')) {
@@ -1189,7 +1243,9 @@ impl<'t> Parser<'t> {
             });
         }
         // Check for space-separated time on the same line: `@2024-01-01 00:00:00[Z|±HH:MM]`.
-        if let (Some(h), Some(colon), Some(m)) = (self.peek(), self.peek_at(1), self.peek_at(2)) {
+        if let (true, Some(h), Some(colon), Some(m)) =
+            (spaced, self.peek(), self.peek_at(1), self.peek_at(2))
+        {
             if h.line == tok.line
                 && h.kind == K::Num
                 && h.text.len() == 2
@@ -1294,6 +1350,24 @@ impl<'t> Parser<'t> {
                 left = MExpr::Cast(Box::new(left), sql.into());
                 continue;
             }
+            // `(expr).month`, `now.day`, `x.month.year`: truncation
+            if t.is(".") {
+                let Some(unit) = self.peek_at(1).and_then(timeframe_word) else {
+                    return Err("a `.` after an expression that is not a time truncation".into());
+                };
+                self.pos += 2;
+                left = MExpr::Trunc(Box::new(left), unit);
+                continue;
+            }
+            // `7 days`: a duration
+            if let Some(unit) = timeframe_word(t) {
+                if matches!(left, MExpr::Duration(..)) {
+                    return Err("a duration followed by another unit".into());
+                }
+                self.bump();
+                left = MExpr::Duration(Box::new(left), unit);
+                continue;
+            }
             if t.is("?") {
                 if min > 4 {
                     break;
@@ -1350,8 +1424,9 @@ impl<'t> Parser<'t> {
                 left = MExpr::IsNull(Box::new(left), negated);
                 continue;
             }
-            // a value of a partial comparison stops at `to` (`x ? 1 to 10`)
-            if t.word_is("to") && min >= 5 {
+            // a value of a partial comparison stops at `to` (`x ? 1 to 10`) and `for`
+            // (`x ? a for 3 days`)
+            if (t.word_is("to") || t.word_is("for")) && min >= 5 {
                 break;
             }
             if t.word_is("in") || t.word_is("for") || t.word_is("to") {
@@ -1410,9 +1485,7 @@ impl<'t> Parser<'t> {
             return self.pick();
         }
         if t.word_is("now") {
-            if self.peek().is_some_and(|n| n.is(".")) {
-                return Err("time truncation (`now.day`, ...) is not compiled".into());
-            }
+            // `now.day` is read as a truncation by the caller
             return Ok(MExpr::Now);
         }
         if (t.word_is("ungrouped") || t.word_is("all") || t.word_is("exclude"))
@@ -1439,23 +1512,16 @@ impl<'t> Parser<'t> {
                 .peek_at(1)
                 .filter(|n| n.word())
                 .ok_or("a `.` not followed by a name")?;
+            // `x.month` (an unquoted timeframe) truncates; the caller reads it
+            if timeframe_word(name).is_some() {
+                break;
+            }
             self.pos += 2;
             if name.kind == K::Word && self.peek().is_some_and(|n| n.is("(")) {
                 let e = self.call(&name.text, path)?;
                 return self.maybe_filter(e);
             }
             path.push(name.text.clone());
-        }
-        if path.len() > 1
-            && TIME_PARTS.contains(
-                &path
-                    .last()
-                    .map(|s| s.to_ascii_lowercase())
-                    .unwrap_or_default()
-                    .as_str(),
-            )
-        {
-            return Err("time truncation (`.day`, `.month`, ...) is not compiled".into());
         }
         self.maybe_filter(MExpr::Path(path))
     }
@@ -1520,19 +1586,46 @@ impl<'t> Parser<'t> {
         if !receiver.is_empty() {
             return Err(format!("the method `{lower}()` is not compiled"));
         }
-        let Some((_, sql)) = SCALAR_FUNCTIONS.iter().find(|(m, _)| *m == lower) else {
-            return Err(format!("the function `{lower}` is not compiled"));
-        };
-        let mut args = Vec::new();
+        let mut slices: Vec<&[Tok]> = Vec::new();
         if !inner.is_empty() {
             let d = depths(inner).unwrap_or_else(|| vec![0; inner.len()]);
             let mut start = 0;
             for i in 0..=inner.len() {
                 if i == inner.len() || (d[i] == 0 && inner[i].is(",")) {
-                    args.push(Parser::whole_at(&inner[start..i], self.depth + 1)?);
+                    slices.push(&inner[start..i]);
                     start = i + 1;
                 }
             }
+        }
+        if let Some(unit) = ExtractUnit::of(&lower) {
+            let [arg] = slices.as_slice() else {
+                return Err(format!("`{lower}()` takes one argument"));
+            };
+            // `days(a to b)` measures; `day(x)` extracts
+            let mut p = Parser {
+                toks: arg,
+                pos: 0,
+                depth: self.depth + 1,
+            };
+            if let Ok(first) = p.expr(5) {
+                if p.peek().is_some_and(|t| t.word_is("to")) {
+                    p.bump();
+                    let second = p.expr(5)?;
+                    if let Some(t) = p.peek() {
+                        return Err(format!("could not read the expression at {}", t.describe()));
+                    }
+                    return Ok(MExpr::Measure(unit, Box::new(first), Box::new(second)));
+                }
+            }
+            let e = Parser::whole_at(arg, self.depth + 1)?;
+            return Ok(MExpr::Extract(unit, Box::new(e)));
+        }
+        let Some((_, sql)) = SCALAR_FUNCTIONS.iter().find(|(m, _)| *m == lower) else {
+            return Err(format!("the function `{lower}` is not compiled"));
+        };
+        let mut args = Vec::new();
+        for slice in slices {
+            args.push(Parser::whole_at(slice, self.depth + 1)?);
         }
         Ok(MExpr::Call(sql.to_string(), args))
     }
@@ -1678,7 +1771,16 @@ impl<'t> Parser<'t> {
                 Partial::Cmp("<".into(), upper),
             ]));
         }
-        Ok(Partial::Cmp("=".into(), value))
+        // `? a for 3 days`: from `a` up to, not including, `a + 3 days`
+        if self.peek().is_some_and(|t| t.word_is("for")) {
+            self.bump();
+            let duration = self.expr(5)?;
+            if !matches!(duration, MExpr::Duration(..)) {
+                return Err("`for` without a number and a unit".into());
+            }
+            return Ok(Partial::For(value, duration));
+        }
+        Ok(Partial::Value(value))
     }
 }
 
@@ -1822,6 +1924,114 @@ enum Ir {
     Func(String, Vec<Ir>),
     Case(Vec<(Ir, Ir)>, Option<Box<Ir>>),
     Cast(Box<Ir>, String),
+    /// A timeframe operation (see `malloy_timeframe`).
+    Time(Box<TimeIr>),
+}
+
+/// A timeframe operation on a DATE (`date`) or TIMESTAMP value. `tz` is the non-UTC query
+/// timezone.
+#[derive(Debug, Clone, PartialEq)]
+enum TimeIr {
+    /// Truncation, then an offset (`add`, count, unit); at least one of the two.
+    Shift {
+        value: Ir,
+        date: bool,
+        tz: Option<String>,
+        trunc: Option<TimeUnit>,
+        offset: Option<(bool, Ir, TimeUnit)>,
+    },
+    Extract {
+        value: Ir,
+        unit: ExtractUnit,
+        date: bool,
+        tz: Option<String>,
+    },
+    /// Whole units from `left` to `right`.
+    Measure {
+        left: Ir,
+        right: Ir,
+        unit: TimeUnit,
+        date: bool,
+    },
+}
+
+impl TimeIr {
+    fn kids(&self) -> Vec<&Ir> {
+        match self {
+            TimeIr::Shift { value, offset, .. } => {
+                let mut out = vec![value];
+                if let Some((_, n, _)) = offset {
+                    out.push(n);
+                }
+                out
+            }
+            TimeIr::Extract { value, .. } => vec![value],
+            TimeIr::Measure { left, right, .. } => vec![left, right],
+        }
+    }
+
+    fn kids_mut(&mut self) -> Vec<&mut Ir> {
+        match self {
+            TimeIr::Shift { value, offset, .. } => {
+                let mut out = vec![value];
+                if let Some((_, n, _)) = offset {
+                    out.push(n);
+                }
+                out
+            }
+            TimeIr::Extract { value, .. } => vec![value],
+            TimeIr::Measure { left, right, .. } => vec![left, right],
+        }
+    }
+
+    fn sql(&self) -> String {
+        use crate::malloy_timeframe::{extract_sql, measure_sql, shift_sql};
+        match self {
+            TimeIr::Shift {
+                value,
+                date,
+                tz,
+                trunc,
+                offset,
+            } => {
+                let count = offset.as_ref().map(|(_, n, _)| wrap_sql(n));
+                shift_sql(
+                    &value.sql(),
+                    *date,
+                    tz.as_deref(),
+                    *trunc,
+                    offset.as_ref().map(|(add, _, unit)| Offset {
+                        add: *add,
+                        count: count.as_deref().unwrap_or_default(),
+                        unit: *unit,
+                    }),
+                )
+            }
+            TimeIr::Extract {
+                value,
+                unit,
+                date,
+                tz,
+            } => extract_sql(&value.sql(), *unit, *date, tz.as_deref()),
+            TimeIr::Measure {
+                left,
+                right,
+                unit,
+                date,
+            } => measure_sql(&wrap_sql(left), &wrap_sql(right), *unit, *date),
+        }
+    }
+
+    fn ty(&self) -> &'static str {
+        match self {
+            TimeIr::Shift { date: true, .. } => "DATE",
+            TimeIr::Shift { .. } => "TIMESTAMP",
+            TimeIr::Extract { .. } => "INT64",
+            // whole calendar periods count with DATE_DIFF; elapsed time is FLOOR(... / n.0)
+            TimeIr::Measure { date, unit, .. } if *date && *unit >= TimeUnit::Week => "INT64",
+            TimeIr::Measure { .. } => "FLOAT64",
+        }
+    }
 }
 
 /// The rows an aggregate counts once each: a source or join alias and its primary key.
@@ -1950,6 +2160,23 @@ impl Ir {
                 arms.iter().any(|(a, b)| a.has_agg() || b.has_agg())
                     || e.as_ref().is_some_and(|e| e.has_agg())
             }
+            Ir::Time(t) => t.kids().into_iter().any(Ir::has_agg),
+        }
+    }
+
+    /// The timeframe of a truncated time (`x.month`, and `x.month + 1 month`): Malloy reads such
+    /// a value alone on the right of `?` as the range of that timeframe.
+    fn granular(&self) -> Option<TimeUnit> {
+        match self {
+            Ir::Time(t) => match &**t {
+                TimeIr::Shift {
+                    trunc: Some(unit),
+                    offset,
+                    ..
+                } if offset.as_ref().is_none_or(|(_, _, u)| u == unit) => Some(*unit),
+                _ => None,
+            },
+            _ => None,
         }
     }
 
@@ -1991,6 +2218,7 @@ impl Ir {
                     e.aliases(out);
                 }
             }
+            Ir::Time(t) => t.kids().into_iter().for_each(|k| k.aliases(out)),
         }
     }
 
@@ -2004,6 +2232,7 @@ impl Ir {
                 | Ir::Func(..)
                 | Ir::Case(..)
                 | Ir::Cast(..)
+                | Ir::Time(_)
                 | Ir::Not(_)
                 | Ir::In(_, _, true)
                 | Ir::Like(_, _, true)
@@ -2100,6 +2329,7 @@ impl Ir {
                 out
             }
             Ir::Cast(e, ty) => format!("CAST({} AS {ty})", e.sql()),
+            Ir::Time(t) => t.sql(),
         }
     }
 
@@ -2183,6 +2413,7 @@ impl Ir {
                     .then_some(first)
             }
             Ir::Cast(_, ty) => Some(ty.clone()),
+            Ir::Time(t) => Some(t.ty().into()),
         }
     }
 
@@ -2267,6 +2498,10 @@ impl Ir {
                     e.filter_aggregates(cond);
                 }
             }
+            Ir::Time(t) => t
+                .kids_mut()
+                .into_iter()
+                .for_each(|k| k.filter_aggregates(cond)),
         }
     }
 }
@@ -2947,6 +3182,7 @@ impl<'m> Compiler<'m> {
                     None => Ok(()),
                 }
             }
+            Ir::Time(t) => t.kids_mut().into_iter().try_for_each(|k| self.settle(k)),
         }
     }
 
@@ -3028,6 +3264,153 @@ impl<'m> Compiler<'m> {
         Ok(out)
     }
 
+    /// Whether `v` is a DATE (`true`) or a TIMESTAMP (`false`) for `what`, or why it is refused.
+    fn time_domain(&self, v: &Ir, what: &str) -> PResult<bool> {
+        match v.ty().as_deref() {
+            Some("DATE") => Ok(true),
+            Some("TIMESTAMP") => Ok(false),
+            Some(other) => Err(format!(
+                "{what} of a value of type {other} is not compiled; only DATE and TIMESTAMP values are"
+            )),
+            None => Err(format!(
+                "{what} needs the value's type (DATE or TIMESTAMP); pass `--schema` or cast it"
+            )),
+        }
+    }
+
+    /// The query timezone a timestamp is read in, for a timeframe operation.
+    fn time_tz(&self, date: bool) -> Option<String> {
+        if date {
+            None
+        } else {
+            self.non_utc_tz().map(str::to_string)
+        }
+    }
+
+    /// `v.unit`.
+    fn truncate(&self, v: Ir, unit: TimeUnit) -> PResult<Ir> {
+        let what = format!("time truncation (`.{}`)", unit.name());
+        let date = self.time_domain(&v, &what)?;
+        if date && !unit.is_date_unit() {
+            return Err(format!(
+                "{what} of a DATE value: Malloy truncates dates to day, week, month, quarter or year"
+            ));
+        }
+        Ok(Ir::Time(Box::new(TimeIr::Shift {
+            value: v,
+            date,
+            tz: self.time_tz(date),
+            trunc: Some(unit),
+            offset: None,
+        })))
+    }
+
+    /// `v + n unit` (`add`) or `v - n unit`.
+    fn offset(&self, v: Ir, add: bool, n: Ir, unit: TimeUnit) -> PResult<Ir> {
+        let what = format!(
+            "a time offset (`{} N {}s`)",
+            if add { "+" } else { "-" },
+            unit.name()
+        );
+        let date = self.time_domain(&v, &what)?;
+        if date && !unit.is_date_unit() {
+            return Err(format!(
+                "{what} of a DATE value: Malloy offsets dates by days, weeks, months, quarters or years"
+            ));
+        }
+        if n.ty().as_deref() != Some("INT64") {
+            return Err(format!("{what}: the count must be a whole number (INT64)"));
+        }
+        let mut v = v;
+        // an offset right after a truncation is written with it, in one civil computation
+        if let Ir::Time(t) = &mut v {
+            if let TimeIr::Shift {
+                trunc: Some(_),
+                offset: slot @ None,
+                ..
+            } = &mut **t
+            {
+                *slot = Some((add, n, unit));
+                return Ok(v);
+            }
+        }
+        Ok(Ir::Time(Box::new(TimeIr::Shift {
+            value: v,
+            date,
+            tz: self.time_tz(date),
+            trunc: None,
+            offset: Some((add, n, unit)),
+        })))
+    }
+
+    /// `unit(v)`.
+    fn extract(&self, v: Ir, unit: ExtractUnit) -> PResult<Ir> {
+        let what = format!("`{}()`", unit.name());
+        let date = self.time_domain(&v, &what)?;
+        if let ExtractUnit::Unit(u) = unit {
+            if date && !u.is_date_unit() {
+                return Err(format!(
+                    "{what} of a DATE value: a date has no {}",
+                    u.name()
+                ));
+            }
+        }
+        Ok(Ir::Time(Box::new(TimeIr::Extract {
+            value: v,
+            unit,
+            date,
+            tz: self.time_tz(date),
+        })))
+    }
+
+    /// `units(l to r)`.
+    fn measure(&self, l: Ir, r: Ir, unit: ExtractUnit) -> PResult<Ir> {
+        let ExtractUnit::Unit(u) = unit else {
+            return Err(format!(
+                "`{}()` of a range: Malloy measures intervals in seconds, minutes, hours, days, weeks, months, quarters or years",
+                unit.name()
+            ));
+        };
+        let what = format!("measuring an interval in {}s", u.name());
+        let ld = self.time_domain(&l, &what)?;
+        let rd = self.time_domain(&r, &what)?;
+        if ld != rd {
+            return Err(format!(
+                "{what} between a DATE and a TIMESTAMP value is not compiled; cast one side"
+            ));
+        }
+        if u >= TimeUnit::Week && !ld {
+            return Err(format!(
+                "{what} between TIMESTAMP values: Malloy measures weeks, months, quarters and years between DATE values only"
+            ));
+        }
+        Ok(Ir::Time(Box::new(TimeIr::Measure {
+            left: l,
+            right: r,
+            unit: u,
+            date: ld,
+        })))
+    }
+
+    /// `l` within `[begin, end)`, both of `l`'s type, for `what`.
+    fn within(&self, l: &Ir, begin: Ir, end: Ir, what: &str) -> PResult<Ir> {
+        let ld = self.time_domain(l, what)?;
+        let bd = self.time_domain(&begin, what)?;
+        if ld != bd {
+            let name = |d: bool| if d { "DATE" } else { "TIMESTAMP" };
+            return Err(format!(
+                "{what}: a {} range applied to a {} value is not compiled; cast one side",
+                name(bd),
+                name(ld)
+            ));
+        }
+        Ok(Ir::Bin(
+            "AND".into(),
+            Box::new(Ir::Bin(">=".into(), Box::new(l.clone()), Box::new(begin))),
+            Box::new(Ir::Bin("<".into(), Box::new(l.clone()), Box::new(end))),
+        ))
+    }
+
     /// A partial comparison of `?` applied to `l`.
     fn partial(&mut self, scope: &Scope, l: &Ir, p: &Partial, depth: usize) -> PResult<Ir> {
         if depth > MAX_DEPTH * 4 {
@@ -3042,6 +3425,20 @@ impl<'m> Compiler<'m> {
             Partial::Cmp(op, v) => {
                 let r = self.expr(scope, v, depth + 1)?;
                 Ir::Bin(op.clone(), Box::new(l.clone()), Box::new(r))
+            }
+            // only a value alone on the right of `?` reads a truncated time as a range (see
+            // `MExpr::Apply`); inside alternations and picks it is compared as it is
+            Partial::Value(v) => {
+                return self.partial(scope, l, &Partial::Cmp("=".into(), v.clone()), depth)
+            }
+            Partial::For(start, duration) => {
+                let MExpr::Duration(n, unit) = duration else {
+                    return Err("`for` without a number and a unit".into());
+                };
+                let begin = self.expr(scope, start, depth + 1)?;
+                let n = self.expr(scope, n, depth + 1)?;
+                let end = self.offset(begin.clone(), true, n, *unit)?;
+                self.within(l, begin, end, "`? ... for N units`")?
             }
             Partial::Match(pat, negated) => {
                 let m = self.pattern(scope, l, pat, depth)?;
@@ -3061,11 +3458,12 @@ impl<'m> Compiler<'m> {
                 if op == "OR"
                     && items.iter().all(|i| {
                         matches!(i, Partial::Cmp(o, v) if o == "=" && !matches!(v, MExpr::Null))
+                            || matches!(i, Partial::Value(v) if !matches!(v, MExpr::Null))
                     })
                 {
                     let mut values = Vec::new();
                     for i in items {
-                        if let Partial::Cmp(_, v) = i {
+                        if let Partial::Cmp(_, v) | Partial::Value(v) = i {
                             values.push(self.expr(scope, v, depth + 1)?);
                         }
                     }
@@ -3133,6 +3531,11 @@ impl<'m> Compiler<'m> {
                 {
                     return Err("a comparison with `null` (write `is null`) is not compiled".into());
                 }
+                if let (MExpr::Duration(n, unit), "+" | "-") = (&**b, op.as_str()) {
+                    let l = self.expr(scope, a, depth + 1)?;
+                    let n = self.expr(scope, n, depth + 1)?;
+                    return self.offset(l, op == "+", n, *unit);
+                }
                 let l = self.expr(scope, a, depth + 1)?;
                 let r = self.expr(scope, b, depth + 1)?;
                 if op == "/" {
@@ -3180,6 +3583,23 @@ impl<'m> Compiler<'m> {
             }
             MExpr::Apply(lhs, partial) => {
                 let l = self.expr(scope, lhs, depth + 1)?;
+                // `x ? y.month`: within that month (Malloy reads a truncated time alone on the
+                // right of `?` as the range of its timeframe)
+                if let Partial::Value(v) = &**partial {
+                    if !matches!(v, MExpr::Null) {
+                        let r = self.expr(scope, v, depth + 1)?;
+                        let Some(unit) = r.granular() else {
+                            return Ok(Ir::Bin("=".into(), Box::new(l), Box::new(r)));
+                        };
+                        let end = self.offset(
+                            r.clone(),
+                            true,
+                            Ir::Lit("1".into(), Some("INT64".into())),
+                            unit,
+                        )?;
+                        return self.within(&l, r, end, "`? x.unit` (a truncated time as a range)");
+                    }
+                }
                 self.partial(scope, &l, partial, depth + 1)?
             }
             MExpr::ApplyPick(input, arms, otherwise) => {
@@ -3296,6 +3716,25 @@ impl<'m> Compiler<'m> {
                     }
                 }
                 Ir::Cast(Box::new(inner), ty.clone())
+            }
+            MExpr::Trunc(x, unit) => {
+                let v = self.expr(scope, x, depth + 1)?;
+                self.truncate(v, *unit)?
+            }
+            MExpr::Extract(unit, x) => {
+                let v = self.expr(scope, x, depth + 1)?;
+                self.extract(v, *unit)?
+            }
+            MExpr::Measure(unit, a, b) => {
+                let l = self.expr(scope, a, depth + 1)?;
+                let r = self.expr(scope, b, depth + 1)?;
+                self.measure(l, r, *unit)?
+            }
+            MExpr::Duration(..) => {
+                return Err(
+                    "a duration (`N days`) is only compiled after `+` or `-` on a DATE or TIMESTAMP value, or after `for`"
+                        .into(),
+                )
             }
         })
     }
@@ -3642,6 +4081,19 @@ fn run_target(
     ))
 }
 
+/// The output name of an unnamed `group_by:` / `aggregate:` entry: the field of a reference
+/// (`a.b` is `b`), also under a truncation (`group_by: x.month` is `x`, as in Malloy).
+fn reference_name(e: &MExpr) -> Option<String> {
+    match e {
+        MExpr::Path(p) => p.last().cloned(),
+        MExpr::Trunc(inner, _) => match &**inner {
+            MExpr::Path(p) => p.last().cloned(),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn compile_run(
     model: &Model,
     catalog: &Catalog<'_>,
@@ -3732,7 +4184,7 @@ fn compile_run(
     }
     if let Some(tz) = compiler.non_utc_tz().map(str::to_string) {
         compiler.assumptions.insert(format!(
-            "query timezone `{tz}` is applied to supported date/timestamp literals and typed casts; other expressions are compiled without a BigQuery session timezone"
+            "query timezone `{tz}` is applied to supported date/timestamp literals, typed casts, filter literals and timestamp truncation, extraction and offsets by days or longer; other expressions are compiled without a BigQuery session timezone"
         ));
     }
     let base = compiler.base.clone();
@@ -3780,7 +4232,9 @@ fn compile_run(
                     let parsed = Parser::whole(rest);
                     let name = match (name, &parsed) {
                         (Some(n), _) => n,
-                        (None, Ok(MExpr::Path(p))) => p.last().cloned().unwrap_or_default(),
+                        (None, Ok(e)) if reference_name(e).is_some() => {
+                            reference_name(e).unwrap_or_default()
+                        }
                         (None, Err(e)) => {
                             complete = false;
                             problems.push(format!("an entry of `{keyword}:`: {e}"));
@@ -4966,12 +5420,43 @@ mod tests {
             MExpr::Pick(_, None)
         ));
         assert!(matches!(p("now").unwrap(), MExpr::Now));
-        assert!(p("now.day").unwrap_err().contains("time truncation"));
+        assert!(matches!(
+            p("now.day").unwrap(),
+            MExpr::Trunc(inner, TimeUnit::Day) if matches!(*inner, MExpr::Now)
+        ));
         assert!(matches!(
             p("ts ~ f'last 7 days'").unwrap(),
             MExpr::Match { patterns, .. } if matches!(patterns[0], MPattern::Filter(_))
         ));
-        assert!(p("created_at.day").unwrap_err().contains("time truncation"));
+        assert!(matches!(
+            p("created_at.day").unwrap(),
+            MExpr::Trunc(inner, TimeUnit::Day) if matches!(&*inner, MExpr::Path(v) if v.len() == 1)
+        ));
+        // a quoted unit word is a field name
+        assert!(matches!(p("t.`day`").unwrap(), MExpr::Path(v) if v.len() == 2));
+        assert!(matches!(
+            p("x.month.year").unwrap(),
+            MExpr::Trunc(inner, TimeUnit::Year) if matches!(*inner, MExpr::Trunc(_, TimeUnit::Month))
+        ));
+        assert!(matches!(
+            p("x - 7 days").unwrap(),
+            MExpr::Bin(op, _, d) if op == "-" && matches!(*d, MExpr::Duration(_, TimeUnit::Day))
+        ));
+        assert!(matches!(
+            p("day_of_week(x)").unwrap(),
+            MExpr::Extract(ExtractUnit::DayOfWeek, _)
+        ));
+        assert!(matches!(
+            p("days(x.month to now)").unwrap(),
+            MExpr::Measure(ExtractUnit::Unit(TimeUnit::Day), ..)
+        ));
+        assert!(matches!(
+            p("x ? y for 3 months").unwrap(),
+            MExpr::Apply(_, part) if matches!(*part, Partial::For(..))
+        ));
+        assert!(p("now.sum").unwrap_err().contains("not a time truncation"));
+        assert!(p("year(a, b)").unwrap_err().contains("one argument"));
+        assert!(p("x ? y for 3").unwrap_err().contains("`for` without"));
         assert!(p("count() { where: x > 1 }").is_ok());
 
         // Alternations, pattern matches, and date/timestamp literals.

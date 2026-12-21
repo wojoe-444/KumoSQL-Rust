@@ -162,6 +162,33 @@ fn inline_models_take_schema_text_from_stdin() {
     assert_eq!(doc["error"]["kind"], "bad_arguments");
 }
 
+#[test]
+fn serve_truncates_times_with_column_types_from_the_schema() {
+    let text = "source: events is bigquery.table('proj.raw.events') extend {\n  dimension: event_month is event_date.month\n}\nrun: events -> { group_by: event_month, created_at.week; aggregate: n is count() }\n";
+    let args = ["serve", "--text", text, "--target", "summary"];
+    let doc = run(&args, &[], 0);
+    assert_eq!(doc["runs"][0]["status"], "unknown");
+    assert!(doc["runs"][0]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("needs the value's type (DATE or TIMESTAMP); pass `--schema`"));
+    let ddl = b"CREATE TABLE proj.raw.events (event_date DATE, created_at TIMESTAMP)";
+    let doc = run(&[&args[..], &["--schema", "-"]].concat(), ddl, 0);
+    let run0 = &doc["runs"][0];
+    assert_eq!(run0["status"], "compiled", "{run0}");
+    let sql = run0["compiled_sql"].as_str().unwrap();
+    assert!(
+        sql.contains("DATE_TRUNC(base.event_date, MONTH) AS event_month"),
+        "{sql}"
+    );
+    assert!(
+        sql.contains("TIMESTAMP_TRUNC(base.created_at, WEEK) AS created_at"),
+        "{sql}"
+    );
+    assert_eq!(run0["output_columns"][0]["type"], "DATE");
+    assert_eq!(run0["output_columns"][1]["type"], "TIMESTAMP");
+}
+
 struct TempDir(std::path::PathBuf);
 
 impl TempDir {
