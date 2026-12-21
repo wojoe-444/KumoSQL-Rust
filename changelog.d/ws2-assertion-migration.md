@@ -1,8 +1,0 @@
-### New
-
-- **`reduce --migrate-assertions`.** An intermediate table with inline config `assertions` (`uniqueKey`/`uniqueKeys`, `nonNull`, `rowConditions`) can now be folded away by moving its checks: into the config of a table that stays and is proved to return the same rows on the checked columns, or else into new standalone `type: "assertion"` files over the folded table's own query (with every removed or rewritten input inlined as written). Every move is re-proved during verification, including that each new standalone assertion fails on exactly the rows the inline check did. Available as `ReduceOptions::migrate_assertions`, `ReduceKeepArgs::migrate_assertions`, `--migrate-assertions` and Python `reduce(..., migrate_assertions=True)`; off by default and ignored with `--keep-assertions strict`.
-- **`migrated_assertions` in the reduce report.** One entry per check of a removed intermediate: the check, `status` (`subsumed` or `migrated`), the `target` (`config` or `standalone`, model and path), why, and whether it `reproved`; plus `migrate_assertions`. Both are additive in `kumosql/reduce/v1`.
-
-### Changed
-
-- **Intermediates with config assertions are no longer pinned when a survivor subsumes them.** In the default `guarding` mode, such a table may now be folded when a table that stays is proved to return the same rows on the checked columns and its config already states each check (or a stronger one). A table whose checks cannot all be placed still stays, so no check is lost; strict mode is unchanged. `kumosql verify` now reports a head that removed such a table without its checks running elsewhere as a missing `retained_assertion`.
