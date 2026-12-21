@@ -527,8 +527,8 @@ pub(crate) fn precompute_sites<'a>(
     parsed: &'a BTreeMap<String, Query>,
     min_nodes: usize,
 ) -> PrecomputedSites<'a> {
-    let mut by_model = Vec::with_capacity(parsed.len());
-    for (key, query) in parsed {
+    let entries: Vec<(&'a String, &'a Query)> = parsed.iter().collect();
+    let results = kumosql_core::parallel::par_map_balanced(&entries, 16, |(_, query)| {
         let mut found = Vec::new();
         for site in select_sites(query) {
             let size = site_nodes(&site);
@@ -543,8 +543,13 @@ pub(crate) fn precompute_sites<'a>(
                 sql,
             });
         }
-        by_model.push((key, found));
-    }
+        found
+    });
+    let by_model = entries
+        .into_iter()
+        .zip(results)
+        .map(|((key, _), found)| (key, found))
+        .collect();
     PrecomputedSites { by_model }
 }
 
@@ -808,8 +813,8 @@ pub(crate) fn find_near_duplicates_with_sites(
     } else {
         lsh_candidates(&variants, &interner, num_perm, bands, options.seed)
     };
-    let mut similarity: BTreeMap<(usize, usize), f64> = BTreeMap::new();
-    for (i, j) in candidates {
+    let candidate_vec: Vec<(usize, usize)> = candidates.into_iter().collect();
+    let scored = kumosql_core::parallel::par_map_ordered(&candidate_vec, 64, |&(i, j)| {
         let (a, b) = (&variants[i], &variants[j]);
         let (small, large) = if a.shingles.len() <= b.shingles.len() {
             (a.shingles.len(), b.shingles.len())
@@ -817,16 +822,15 @@ pub(crate) fn find_near_duplicates_with_sites(
             (b.shingles.len(), a.shingles.len())
         };
         if (small as f64) < options.threshold * large as f64 {
-            continue;
+            return None;
         }
         if a.sources != b.sources {
-            continue;
+            return None;
         }
         let score = jaccard(&a.shingles, &b.shingles);
-        if score >= options.threshold && has_unnested_pair(a, b) {
-            similarity.insert((i, j), score);
-        }
-    }
+        (score >= options.threshold && has_unnested_pair(a, b)).then_some(((i, j), score))
+    });
+    let similarity: BTreeMap<(usize, usize), f64> = scored.into_iter().flatten().collect();
     let clusters = star_clusters(&variants, &similarity);
     let mut result = Vec::new();
     for members in clusters {
@@ -868,52 +872,80 @@ fn collect_variants_with_sites(
     min_nodes: usize,
     interner: &mut ShingleInterner,
 ) -> Vec<Variant> {
-    let mut by_fp: BTreeMap<String, Variant> = BTreeMap::new();
+    struct EntryMeta<'a> {
+        fp: &'a str,
+        first: &'a Fingerprinted<'a>,
+        selects: Vec<(String, usize, BTreeSet<usize>)>,
+        occurrences: Vec<(String, String)>,
+    }
+    let mut fp_index: HashMap<&str, usize> = HashMap::new();
+    let mut metas: Vec<EntryMeta<'_>> = Vec::new();
     for (key, raw_sites) in &pre.by_model {
         for f in filtered_unwrapped(raw_sites, min_nodes) {
-            let fp = &f.fingerprint;
-            if !by_fp.contains_key(fp) {
-                let unit = Unit::of(&f.site);
-                let layer = layer_of(&unit);
-                if unit_nodes(&layer) < min_nodes {
-                    continue;
-                }
-                let canonical_layer = canonical_unit(&layer);
-                let mut shingle_ids: Vec<u32> = Vec::new();
-                for (k, n) in shingles(&canonical_layer) {
-                    for i in 0..n {
-                        shingle_ids.push(interner.intern(k.clone(), i));
-                    }
-                }
-                shingle_ids.sort_unstable();
-                let tables: BTreeSet<String> = layer_tables(&canonical_layer);
-                let q = unit.query();
-                let sources = (tables, scope_key(&f.site, &q));
-                by_fp.insert(
-                    fp.clone(),
-                    Variant {
-                        fingerprint: fp.clone(),
-                        sql: f.sql.clone(),
-                        node_count: f.size,
-                        unit,
-                        canonical_layer,
-                        selects: Vec::new(),
-                        occurrences: Vec::new(),
-                        shingles: shingle_ids,
-                        sources,
-                    },
-                );
-            }
-            let variant = by_fp.get_mut(fp).expect("present");
-            variant.selects.push((
+            let sel = (
                 (*key).clone(),
                 sqlutil::addr(f.site.select),
                 f.site.ancestors.iter().copied().collect(),
-            ));
-            variant
-                .occurrences
-                .push(((*key).clone(), f.site.location.clone()));
+            );
+            let occ = ((*key).clone(), f.site.location.clone());
+            if let Some(&idx) = fp_index.get(f.fingerprint.as_str()) {
+                metas[idx].selects.push(sel);
+                metas[idx].occurrences.push(occ);
+            } else {
+                let idx = metas.len();
+                fp_index.insert(f.fingerprint.as_str(), idx);
+                metas.push(EntryMeta {
+                    fp: f.fingerprint.as_str(),
+                    first: f,
+                    selects: vec![sel],
+                    occurrences: vec![occ],
+                });
+            }
         }
+    }
+    // Canonicalize and shingle each UNIQUE fingerprint exactly once in parallel.
+    let built = kumosql_core::parallel::par_map_balanced(&metas, 16, |meta| {
+        let f = meta.first;
+        let unit = Unit::of(&f.site);
+        let layer = layer_of(&unit);
+        if unit_nodes(&layer) < min_nodes {
+            return None;
+        }
+        let canonical_layer = canonical_unit(&layer);
+        let raw_shingles = shingles(&canonical_layer);
+        let tables: BTreeSet<String> = layer_tables(&canonical_layer);
+        let q = unit.query();
+        let sources = (tables, scope_key(&f.site, &q));
+        Some((unit, canonical_layer, raw_shingles, sources))
+    });
+    // Intern shingles and insert into BTreeMap sequentially in exact order for
+    // deterministic interner IDs matching the single-threaded path.
+    let mut by_fp: BTreeMap<String, Variant> = BTreeMap::new();
+    for (meta, built_opt) in metas.into_iter().zip(built) {
+        let Some((unit, canonical_layer, raw_shingles, sources)) = built_opt else {
+            continue;
+        };
+        let mut shingle_ids: Vec<u32> = Vec::new();
+        for (k, n) in raw_shingles {
+            for i in 0..n {
+                shingle_ids.push(interner.intern(k.clone(), i));
+            }
+        }
+        shingle_ids.sort_unstable();
+        by_fp.insert(
+            meta.fp.to_string(),
+            Variant {
+                fingerprint: meta.fp.to_string(),
+                sql: meta.first.sql.clone(),
+                node_count: meta.first.size,
+                unit,
+                canonical_layer,
+                selects: meta.selects,
+                occurrences: meta.occurrences,
+                shingles: shingle_ids,
+                sources,
+            },
+        );
     }
     by_fp.into_values().collect()
 }

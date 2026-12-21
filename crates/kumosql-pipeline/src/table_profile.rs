@@ -376,21 +376,41 @@ pub fn profile_pipeline(
     pipeline: &Pipeline,
     declared: &DeclaredGrains,
 ) -> BTreeMap<String, TableProfile> {
-    let mut profiler = Profiler::new(pipeline, declared);
-    let mut result: BTreeMap<String, TableProfile> = BTreeMap::new();
-    let order: Vec<String> = pipeline
+    let mut keys: Vec<String> = Vec::with_capacity(pipeline.models.len());
+    let mut seen: HashSet<&str> = HashSet::with_capacity(pipeline.models.len());
+    for key in pipeline
         .topological_order()
         .iter()
         .filter(|k| pipeline.models.contains_key(*k))
-        .cloned()
-        .collect();
-    for key in order.iter().chain(pipeline.models.keys()) {
-        if !result.contains_key(key) {
-            let profile = profiler.profile(key, None);
-            result.insert(key.clone(), profile);
+        .chain(pipeline.models.keys())
+    {
+        if seen.insert(key.as_str()) {
+            keys.push(key.clone());
         }
     }
-    result
+    let workers = kumosql_core::parallel::worker_count(keys.len(), 32);
+    if workers <= 1 {
+        let mut profiler = Profiler::new(pipeline, declared);
+        return keys
+            .into_iter()
+            .map(|key| {
+                let profile = profiler.profile(&key, None);
+                (key, profile)
+            })
+            .collect();
+    }
+    // Ensure lazy analysis cache is initialized before spawning workers.
+    let _ = pipeline.topological_order();
+    let chunk_size = keys.len().div_ceil(workers);
+    let chunks: Vec<&[String]> = keys.chunks(chunk_size).collect();
+    let results = kumosql_core::parallel::par_map_ordered(&chunks, 1, |chunk| {
+        let mut profiler = Profiler::new(pipeline, declared);
+        chunk
+            .iter()
+            .map(|key| (key.clone(), profiler.profile(key, None)))
+            .collect::<Vec<_>>()
+    });
+    results.into_iter().flatten().collect()
 }
 
 /// Profile a query that is not in the pipeline, against the pipeline's tables.

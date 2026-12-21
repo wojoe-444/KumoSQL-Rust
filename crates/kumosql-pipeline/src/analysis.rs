@@ -1106,7 +1106,49 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
         }
     };
 
+    struct PreAnalyzed {
+        main: Option<ScriptAnalysis>,
+        scripts: Vec<ScriptAnalysis>,
+        incremental_query: Option<ScriptAnalysis>,
+        jobs: Vec<(usize, ScriptAnalysis)>,
+    }
+    let model_entries: Vec<(&String, &Model)> = pipeline.models.iter().collect();
+    let pre_analyzed: Vec<PreAnalyzed> = if cache.is_none() {
+        kumosql_core::parallel::par_map_balanced(&model_entries, 16, |(key, model)| {
+            let main = (!model.sql.trim().is_empty())
+                .then(|| analyse_script_with(&model.sql, &procedures, &functions));
+            let scripts: Vec<ScriptAnalysis> = model
+                .scripts()
+                .map(|s| analyse_script_with(s, &procedures, &functions))
+                .collect();
+            let incremental_query = model
+                .incremental_query
+                .as_deref()
+                .map(|t| analyse_script_with(t, &procedures, &functions));
+            let job_writers = pipeline
+                .job_writers
+                .get(*key)
+                .filter(|_| model.job_id.is_some());
+            let jobs: Vec<(usize, ScriptAnalysis)> = job_writers
+                .into_iter()
+                .flat_map(|w| w.writers.iter().enumerate().skip(1))
+                .filter(|(_, w)| w.writes_values())
+                .map(|(i, w)| (i, analyse_script_with(&w.sql, &procedures, &functions)))
+                .collect();
+            PreAnalyzed {
+                main,
+                scripts,
+                incremental_query,
+                jobs,
+            }
+        })
+    } else {
+        Vec::new()
+    };
+    let mut pre_iter = pre_analyzed.into_iter();
+
     for (key, model) in &pipeline.models {
+        let mut pre = pre_iter.next();
         let has_manual = manual_by_key.contains_key(key);
         let udfs = crate::udf_model::model_registry(&project_udfs, model);
         let mut udf_expansion = UdfExpansion::default();
@@ -1119,7 +1161,10 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
         let mut analysis: Option<ScriptAnalysis> = None;
         let mut prepared: Option<Prepared> = None;
         if !model.sql.trim().is_empty() {
-            let sa = analyse(&model.sql);
+            let sa = pre
+                .as_mut()
+                .and_then(|p| p.main.take())
+                .unwrap_or_else(|| analyse(&model.sql));
             note_declared(&sa);
             if model.is_query() {
                 prepared = prepare(&sa);
@@ -1324,8 +1369,14 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                 }
             }
         }
+        let mut script_sas = pre
+            .as_mut()
+            .map(|p| std::mem::take(&mut p.scripts).into_iter());
         for (index, script) in model.scripts().enumerate() {
-            let extra = analyse(script);
+            let extra = script_sas
+                .as_mut()
+                .and_then(Iterator::next)
+                .unwrap_or_else(|| analyse(script));
             note_declared(&extra);
             let reads = extra.all_reads();
             a.statement_reads
@@ -1394,7 +1445,10 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             }
         }
         if let Some(text) = &model.incremental_query {
-            let extra = analyse(text);
+            let extra = pre
+                .as_mut()
+                .and_then(|p| p.incremental_query.take())
+                .unwrap_or_else(|| analyse(text));
             let reads = extra.all_reads();
             a.parsed_tables
                 .entry(key.clone())
@@ -1462,6 +1516,10 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             .job_writers
             .get(key)
             .filter(|_| model.job_id.is_some());
+        let mut job_sas: HashMap<usize, ScriptAnalysis> = pre
+            .as_mut()
+            .map(|p| std::mem::take(&mut p.jobs).into_iter().collect())
+            .unwrap_or_default();
         for (index, writer) in job_writers
             .into_iter()
             .flat_map(|w| w.writers.iter().enumerate().skip(1))
@@ -1469,7 +1527,9 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             if !writer.writes_values() {
                 continue;
             }
-            let sa = analyse(&writer.sql);
+            let sa = job_sas
+                .remove(&index)
+                .unwrap_or_else(|| analyse(&writer.sql));
             note_declared(&sa);
             let mut reads = sa.all_reads();
             if let Some(found) = prepare(&sa) {
@@ -1615,14 +1675,91 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                 .or_insert_with(|| columns.clone());
         }
     }
-    // Note: clone `a.order` once so we can mutate `a` while iterating.
-    for key in a.order.clone() {
+    let mut remaining_set: BTreeSet<String> = a
+        .order
+        .iter()
+        .filter(|k| scope.as_ref().is_none_or(|(_, needed)| needed.contains(*k)))
+        .cloned()
+        .collect();
+    struct PreTraced {
+        traced: std::result::Result<TracedQuery, TraceError>,
+        incremental: Option<TracedQuery>,
+    }
+    let mut pre_traced: HashMap<String, PreTraced> = HashMap::new();
+    let order_snapshot = a.order.clone();
+    let mut wave_check_pending = cache.is_none();
+
+    for key in order_snapshot {
         if scope
             .as_ref()
             .is_some_and(|(_, needed)| !needed.contains(&key))
         {
             continue;
         }
+        if cache.is_none() && (wave_check_pending || !pre_traced.contains_key(&key)) {
+            wave_check_pending = false;
+            let ready_keys: Vec<String> = remaining_set
+                .iter()
+                .filter(|cand| {
+                    if pre_traced.contains_key(*cand)
+                        || writes_into.contains_key(*cand)
+                        || job_units.contains_key(*cand)
+                        || declared.contains_key(*cand)
+                        || manual_by_key.contains_key(*cand)
+                    {
+                        return false;
+                    }
+                    let Some(prep) = prepared_by_key.get(*cand) else {
+                        return false;
+                    };
+                    if a.upstream.get(*cand).is_some_and(|ps| {
+                        ps.iter().any(|p| p != *cand && remaining_set.contains(p))
+                    }) {
+                        return false;
+                    }
+                    // Ensure no referenced table is still pending in this or a later wave.
+                    !prep.query.referenced_tables().iter().any(|t| {
+                        pipeline
+                            .resolve(&t.dotted())
+                            .is_some_and(|r| r != **cand && remaining_set.contains(&r))
+                    })
+                })
+                .cloned()
+                .collect();
+            if ready_keys.len() >= 2 {
+                let catalog = SchemaCatalog {
+                    pipeline,
+                    schema: &schema,
+                };
+                let results = kumosql_core::parallel::par_map_balanced(&ready_keys, 2, |cand| {
+                    let now = Instant::now();
+                    let model_deadline =
+                        LineageLimits::duration(limits.per_model_secs).map(|d| now + d);
+                    let deadline = match (model_deadline, total_deadline) {
+                        (Some(x), Some(y)) => Some(x.min(y)),
+                        (x, y) => x.or(y),
+                    };
+                    let prep = &prepared_by_key[cand];
+                    let traced = trace_query(&prep.query, &catalog, deadline);
+                    let incremental = if traced.is_ok() {
+                        incremental_prepared
+                            .get(cand)
+                            .and_then(|inc| trace_query(&inc.query, &catalog, deadline).ok())
+                    } else {
+                        None
+                    };
+                    PreTraced {
+                        traced,
+                        incremental,
+                    }
+                });
+                for (cand, pt) in ready_keys.into_iter().zip(results) {
+                    pre_traced.insert(cand, pt);
+                }
+            }
+        }
+        remaining_set.remove(&key);
+        let mut model_pre_traced = pre_traced.remove(&key);
         a.traced.insert(key.clone());
         let mut units: Vec<Unit> = Vec::new();
         let job_model = pipeline
@@ -1680,7 +1817,10 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                 pipeline,
                 schema: &schema,
             };
-            let traced = trace(&unit.prepared.query, &catalog, deadline);
+            let traced = match (unit_index, model_pre_traced.as_mut()) {
+                (0, Some(pt)) => std::mem::replace(&mut pt.traced, Err(TraceError::Timeout)),
+                _ => trace(&unit.prepared.query, &catalog, deadline),
+            };
             let writer_model = pipeline.models.get(&unit.writer);
             let mut traced = match traced {
                 Ok(t) => t,
@@ -1748,7 +1888,11 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             let mut incremental_reads: Option<(BTreeSet<ColumnRef>, BTreeSet<ColumnRef>)> = None;
             if unit.primary(&key) && unit_index == 0 {
                 if let Some(incremental) = incremental_prepared.get(&key) {
-                    if let Ok(inc) = trace(&incremental.query, &catalog, deadline) {
+                    let inc_res = model_pre_traced
+                        .as_mut()
+                        .and_then(|pt| pt.incremental.take())
+                        .or_else(|| trace(&incremental.query, &catalog, deadline).ok());
+                    if let Some(inc) = inc_res {
                         if let (Some(found), Some(inc_filters)) =
                             (filters.as_mut(), extract_model_filters(&inc, &masked))
                         {

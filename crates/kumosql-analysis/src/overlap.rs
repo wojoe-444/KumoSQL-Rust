@@ -333,10 +333,8 @@ pub(crate) fn find_overlaps_with_profiles(
     };
     let min_coverage = clamp_coverage(options.min_coverage, DEFAULT_MIN_COVERAGE);
     let prep = TargetPrep::new(&target_profile, min_coverage);
-    let mut matches = Vec::new();
     let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
-    let mut compared = 0;
-    let mut in_scope = 0;
+    let mut candidate_keys: Vec<&String> = Vec::new();
     for key in pipeline.models.keys() {
         if Some(key) == target_key.as_ref() {
             continue;
@@ -347,19 +345,26 @@ pub(crate) fn find_overlaps_with_profiles(
                 continue;
             }
         }
-        in_scope += 1;
-        let Some(mut m) =
-            compare_prepared(&prep, &target_profile, &profiles[key], key, min_coverage)
-        else {
-            compared += 1;
-            continue;
-        };
-        if let Some(role) = roles.get(key) {
+        candidate_keys.push(key);
+    }
+    let in_scope = candidate_keys.len();
+    let per_candidate = kumosql_core::parallel::par_map_ordered(&candidate_keys, 16, |key| {
+        let mut m = compare_prepared(&prep, &target_profile, &profiles[*key], key, min_coverage)?;
+        if let Some(role) = roles.get(*key) {
             m.role = Some(MatchRole {
                 role: role.role.clone(),
                 confidence: role.confidence.clone(),
             });
         }
+        Some(m)
+    });
+    let mut matches = Vec::new();
+    let mut compared = 0;
+    for found in per_candidate {
+        let Some(m) = found else {
+            compared += 1;
+            continue;
+        };
         if m.kind == "unknown" {
             let reason = m.reason.split(':').next().unwrap_or("").to_string();
             *skipped.entry(reason).or_default() += 1;

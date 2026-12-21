@@ -258,10 +258,9 @@ pub(crate) fn find_rollups_with_profiles(
     let min_coverage = clamp_coverage(options.min_coverage, DEFAULT_ROLLUP_MIN_COVERAGE);
     let known = mappings(profiles, &options.mappings);
     let prep = RollupTargetPrep::new(&target_profile, &known);
-    let mut joins = JoinCache::new(pipeline);
-    let mut results = Vec::new();
+    let joins = JoinCache::new(pipeline);
     let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
-    let (mut compared, mut in_scope) = (0, 0);
+    let mut candidate_keys: Vec<&String> = Vec::new();
     for key in pipeline.models.keys() {
         if Some(key) == target_key.as_ref() {
             continue;
@@ -272,19 +271,27 @@ pub(crate) fn find_rollups_with_profiles(
                 continue;
             }
         }
-        in_scope += 1;
+        candidate_keys.push(key);
+    }
+    let in_scope = candidate_keys.len();
+    let per_candidate = kumosql_core::parallel::par_map_ordered(&candidate_keys, 16, |key| {
         let found = compare_prepared(
             &prep,
             &target_profile,
-            &profiles[key],
+            &profiles[*key],
             key,
-            &mut joins,
+            &joins,
             min_coverage,
         );
-        let role = roles.get(key).map(|r| MatchRole {
+        let role = roles.get(*key).map(|r| MatchRole {
             role: r.role.clone(),
             confidence: r.confidence.clone(),
         });
+        (found, role)
+    });
+    let mut results = Vec::new();
+    let mut compared = 0;
+    for (found, role) in per_candidate {
         if let Some(undecided) = found.iter().find(|r| r.attribute.is_none()) {
             let reason = undecided.reason.split(':').next().unwrap_or("").to_string();
             *skipped.entry(reason).or_default() += 1;
@@ -406,87 +413,70 @@ fn truncation(parent: &str, child: &str) -> Option<GrainMapping> {
 
 /// Whether a model, or anything it reads, joins tables (rows may repeat).
 struct JoinCache<'a> {
-    pipeline: &'a Pipeline,
+    upstream: &'a BTreeMap<String, BTreeSet<String>>,
     own: HashMap<String, bool>,
-    any: HashMap<String, bool>,
 }
 
 impl<'a> JoinCache<'a> {
     fn new(pipeline: &'a Pipeline) -> Self {
-        JoinCache {
-            pipeline,
-            own: HashMap::new(),
-            any: HashMap::new(),
-        }
-    }
-
-    fn joins(&mut self, key: &str) -> bool {
-        if let Some(&v) = self.own.get(key) {
-            return v;
-        }
-        let check_query = |q: &kumosql_sql::ast::Query| {
-            let mut any = false;
-            q.walk_selects(|select| {
-                if select.from.len() > 1 || select.from.iter().any(|t| !t.joins.is_empty()) {
-                    any = true;
-                }
-            });
-            any
-        };
-        let found = if let Some(q) = self.pipeline.parsed_queries().get(key) {
-            check_query(q)
-        } else {
-            self.pipeline
-                .models
-                .get(key)
-                .and_then(|m| kumosql_sql::parse_statements(&m.sql).ok())
-                .is_some_and(|statements| {
-                    let mut any = false;
-                    for s in &statements {
-                        s.walk_selects(|select| {
-                            if select.from.len() > 1
-                                || select.from.iter().any(|t| !t.joins.is_empty())
-                            {
-                                any = true;
-                            }
-                        });
+        let parsed = pipeline.parsed_queries();
+        let entries: Vec<(&String, &kumosql_pipeline::Model)> = pipeline.models.iter().collect();
+        let flags = kumosql_core::parallel::par_map_ordered(&entries, 16, |(key, model)| {
+            let check_query = |q: &kumosql_sql::ast::Query| {
+                let mut any = false;
+                q.walk_selects(|select| {
+                    if select.from.len() > 1 || select.from.iter().any(|t| !t.joins.is_empty()) {
+                        any = true;
                     }
-                    any
-                })
-        };
-        self.own.insert(key.to_string(), found);
-        found
+                });
+                any
+            };
+            if let Some(q) = parsed.get(*key) {
+                check_query(q)
+            } else {
+                kumosql_sql::parse_statements(&model.sql)
+                    .ok()
+                    .is_some_and(|statements| {
+                        let mut any = false;
+                        for s in &statements {
+                            s.walk_selects(|select| {
+                                if select.from.len() > 1
+                                    || select.from.iter().any(|t| !t.joins.is_empty())
+                                {
+                                    any = true;
+                                }
+                            });
+                        }
+                        any
+                    })
+            }
+        });
+        let own = entries
+            .into_iter()
+            .zip(flags)
+            .map(|((k, _), flag)| (k.clone(), flag))
+            .collect();
+        JoinCache {
+            upstream: pipeline.upstream(),
+            own,
+        }
     }
 
-    fn any_join(&mut self, key: &str) -> bool {
-        if let Some(&v) = self.any.get(key) {
-            return v;
-        }
-        let upstream = self.pipeline.upstream();
+    fn any_join(&self, key: &str) -> bool {
         let mut seen = BTreeSet::new();
         let mut todo = vec![key];
-        let mut found = false;
         while let Some(current) = todo.pop() {
             if !seen.insert(current) {
                 continue;
             }
-            if let Some(&cached) = self.any.get(current) {
-                if cached {
-                    found = true;
-                    break;
-                }
-                continue;
+            if self.own.get(current).copied().unwrap_or(false) {
+                return true;
             }
-            if self.pipeline.models.contains_key(current) && self.joins(current) {
-                found = true;
-                break;
-            }
-            if let Some(parents) = upstream.get(current) {
+            if let Some(parents) = self.upstream.get(current) {
                 todo.extend(parents.iter().map(String::as_str));
             }
         }
-        self.any.insert(key.to_string(), found);
-        found
+        false
     }
 }
 
@@ -675,7 +665,7 @@ fn compare_prepared(
     target: &TableProfile,
     candidate: &TableProfile,
     key: &str,
-    joins: &mut JoinCache<'_>,
+    joins: &JoinCache<'_>,
     min_coverage: f64,
 ) -> Vec<Rollup> {
     let RollupTargetState::Ready(ready) = &prep.state else {
@@ -953,7 +943,7 @@ fn dedup(items: Vec<String>) -> Vec<String> {
 fn one_attribute(
     ctx: &Ctx<'_>,
     measure: &PreppedMeasure<'_>,
-    joins: &mut JoinCache<'_>,
+    joins: &JoinCache<'_>,
 ) -> Option<Rollup> {
     let attr = measure.attr;
     let meaning = measure.meaning.as_str();

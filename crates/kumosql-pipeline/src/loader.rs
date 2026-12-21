@@ -174,6 +174,7 @@ pub fn collect_folder_with(root: &Path, rules: &IgnoreRules) -> Result<Collected
     let mut files = BTreeMap::new();
     let mut diagnostics = Vec::new();
     let mut ignored = Vec::new();
+    let mut pending_reads: Vec<(String, PathBuf)> = Vec::new();
     let mut total = 0usize;
     let relative_of = |path: &Path| -> String {
         path.strip_prefix(&root)
@@ -250,12 +251,18 @@ pub fn collect_folder_with(root: &Path, rules: &IgnoreRules) -> Result<Collected
             ));
             continue;
         }
-        if files.len() >= MAX_FILES {
+        if pending_reads.len() >= MAX_FILES {
             return Err(PipelineError::Load(format!(
                 "too many files (limit {MAX_FILES})"
             )));
         }
-        match std::fs::read(entry.path()) {
+        pending_reads.push((relative, entry.path().to_path_buf()));
+    }
+    let read_results = kumosql_core::parallel::par_map_ordered(&pending_reads, 16, |(_, path)| {
+        std::fs::read(path)
+    });
+    for ((relative, _), result) in pending_reads.into_iter().zip(read_results) {
+        match result {
             Ok(bytes) => {
                 total += bytes.len();
                 if total > MAX_TOTAL_BYTES {
@@ -291,9 +298,12 @@ pub fn load_sqlx_project_ignoring(
     rules: &IgnoreRules,
 ) -> Result<(Pipeline, Vec<IgnoredFolder>)> {
     let (files, diagnostics, ignored) = collect_folder_with(root, rules)?;
-    let texts = files
+    let entries: Vec<(String, Vec<u8>)> = files.into_iter().collect();
+    let decoded = kumosql_core::parallel::par_map_ordered(&entries, 32, |(_, v)| decode_text(v));
+    let texts = entries
         .into_iter()
-        .map(|(k, v)| (k, decode_text(&v)))
+        .zip(decoded)
+        .map(|((k, _), text)| (k, text))
         .collect();
     Ok((build(texts, diagnostics, options), ignored))
 }
@@ -507,6 +517,11 @@ impl Project {
         let Some(ddl_tables) = parse_pure_ddl_statements(text) else {
             return false;
         };
+        self.apply_ddl(path, ddl_tables);
+        true
+    }
+
+    fn apply_ddl(&mut self, path: &str, ddl_tables: Vec<kumosql_sql::ast::CreateTable>) {
         for ct in ddl_tables {
             let target = Target::from_key(&ct.name.dotted());
             let key = target.key();
@@ -532,8 +547,6 @@ impl Project {
                 self.source_keys.insert(key, unique_keys);
             }
         }
-
-        true
     }
 
     fn sqlx_asset(&mut self, path: &str, fallback: Target, text: &str) -> Option<Asset> {
@@ -749,247 +762,29 @@ impl Project {
 
     /// The second pass of one action: refs resolved, the model built.
     fn second_step(&mut self, asset: Asset) {
-        let shadowed: Vec<String> = match &self.includes {
-            Some(includes) => includes
-                .module_names()
-                .iter()
-                .filter(|name| !name.contains('/') && declares_name(&asset.raw, name))
-                .cloned()
-                .collect(),
-            None => Vec::new(),
-        };
-        let resolver = self.lookup(&shadowed);
-        let key = asset.target.key();
-        let mut problems: Vec<(String, String)> = Vec::new();
-        let mut dependencies: Vec<Target> = Vec::new();
-        let mut declared_dependencies: Vec<Target> = Vec::new();
-        // ref() and resolve() read a table's output. A config dependency only orders execution.
-        let mut output_reads: Vec<(Target, &'static str)> = Vec::new();
-        let mut render_variants = |text: &str, allow_incremental: bool| {
-            let full = render_with(text, &resolver, &asset.target, false);
-            let incremental = (allow_incremental && full.has_incremental)
-                .then(|| render_with(text, &resolver, &asset.target, true));
-            for rendered in std::iter::once(&full).chain(&incremental) {
-                for target in &rendered.refs {
-                    if !dependencies.contains(target) {
-                        dependencies.push(target.clone());
-                    }
-                }
-                let reads = rendered
-                    .refs
-                    .iter()
-                    .map(|t| (t, "ref"))
-                    .chain(rendered.resolved.iter().map(|t| (t, "resolve")));
-                for (target, function) in reads {
-                    if !output_reads.iter().any(|(t, _)| t == target) {
-                        output_reads.push((target.clone(), function));
-                    }
-                }
-                for problem in &rendered.problems {
-                    if !problems.contains(problem) {
-                        problems.push(problem.clone());
-                    }
-                }
-            }
-            (full, incremental)
-        };
-        let (full, incremental) = render_variants(&asset.body, true);
-        // Each operation can have its own condition even when the query has none.
-        let mut operations_of = |texts: &[String]| {
-            let mut full_ops = Vec::new();
-            let mut incremental_ops = None;
-            for text in texts {
-                let (full, inc) = render_variants(text, asset.kind == ModelKind::Incremental);
-                let (masked, _, _) = mask(&full.sql);
-                if let Some(inc) = inc {
-                    let ops = incremental_ops.get_or_insert_with(|| full_ops.clone());
-                    let (sql, _, _) = mask(&inc.sql);
-                    if !sql.trim().is_empty() {
-                        ops.push(sql);
-                    }
-                } else if let Some(ops) = &mut incremental_ops {
-                    if !masked.trim().is_empty() {
-                        ops.push(masked.clone());
-                    }
-                }
-                if !masked.trim().is_empty() {
-                    full_ops.push(masked);
-                }
-            }
-            let incremental_ops = incremental_ops.filter(|ops| *ops != full_ops);
-            (full_ops, incremental_ops)
-        };
-        let (pre, incremental_pre) = operations_of(&asset.pre);
-        let (post, incremental_post) = operations_of(&asset.post);
-        for dependency in &asset.config.dependencies {
-            let found = match dependency {
-                SqlxDependency::Name(name) => resolver.resolve_args(&format!("{name:?}")),
-                SqlxDependency::Target(t) => {
-                    let mut parts = Vec::new();
-                    if let Some(d) = &t.database {
-                        parts.push(format!("{d:?}"));
-                    }
-                    if t.database.is_some() || t.schema.is_some() {
-                        parts.push(format!(
-                            "{:?}",
-                            t.schema
-                                .clone()
-                                .unwrap_or_else(|| self.settings.default_dataset.clone())
-                        ));
-                    }
-                    parts.push(format!("{:?}", t.name));
-                    resolver.resolve_args(&parts.join(", "))
-                }
-                SqlxDependency::Computed(_) => {
-                    Err("a dependency is computed; it was left unresolved".into())
-                }
-            };
-            match found {
-                Ok(target) => {
-                    if !resolver.is_known(&target) && !resolver.known.is_empty() {
-                        problems.push((
-                            "missing_ref".into(),
-                            format!(
-                                "a config dependency names {:?}, which no action or declaration of the project defines, so Dataform rejects the project",
-                                target.name
-                            ),
-                        ));
-                    }
-                    if !declared_dependencies.contains(&target) {
-                        declared_dependencies.push(target.clone());
-                    }
-                    if !dependencies.contains(&target) {
-                        dependencies.push(target);
-                    }
-                }
-                Err(message) => problems.push((
-                    "unsupported_ref".into(),
-                    format!("config dependencies: {message}"),
-                )),
-            }
-        }
-        for (code, message) in problems {
+        let out = compute_second_step(
+            asset,
+            &self.known,
+            &self.known_targets,
+            &self.renamed,
+            &self.settings,
+            self.incomplete_js || self.computed_identities,
+            self.includes.as_ref(),
+        );
+        self.apply_second_step(out);
+    }
+
+    fn apply_second_step(&mut self, out: SecondStepOutput) {
+        let key = out.model.key();
+        for (code, message) in out.problems {
             self.diag(key.clone(), &code, message);
         }
-        for (target, function) in output_reads {
+        for (target, function) in out.output_reads {
             self.reads_output.push((key.clone(), target, function));
         }
-        let mask_body = |body: &str| {
-            if asset.kind == ModelKind::Operations && body.contains("---") {
-                mask(&replace_operation_separators(body))
-            } else {
-                mask(body)
-            }
-        };
-        let (sql, masked, tokens) = mask_body(&full.sql);
-        let incremental_query = incremental.as_ref().and_then(|inc| {
-            let (text, _, _) = mask_body(&inc.sql);
-            (text.trim() != sql.trim()).then_some(text)
-        });
-        let config = &asset.config;
-        let docs = config
-            .raw
-            .get("columns")
-            .map(columns_from_js)
-            .unwrap_or_default();
-        let columns_doc = docs.0.clone();
         self.book
-            .keep(&key, docs, &asset.relative, &asset.docs_label);
-        let (config_reads, config_reads_unread) = config_column_reads(config);
-        // The merge `uniqueKey` (kept as this crate has always read it), then the model's own
-        // `assertions: {uniqueKey, uniqueKeys}`.
-        let mut unique_keys: Vec<Vec<String>> = Vec::new();
-        for k in std::iter::once(config.unique_key.clone())
-            .chain(std::iter::once(config.assertions.unique_key.clone()))
-            .chain(config.assertions.unique_keys.iter().cloned())
-        {
-            if !k.is_empty() && !unique_keys.contains(&k) {
-                unique_keys.push(k);
-            }
-        }
-        let mut model =
-            Model::new(asset.target.clone(), asset.kind, sql).with_path(asset.relative.clone());
-        model.name = self
-            .renamed
-            .get(&asset.target)
-            .map(|l| l.name.clone())
-            .unwrap_or_else(|| asset.target.name.clone());
-        model.raw_text = asset.raw;
-        model.description = config.description.clone();
-        model.tags = config.tags.clone();
-        model.disabled = config.disabled == Some(true);
-        model.has_output = config.has_output == Some(true);
-        model.dependencies = dependencies;
-        model.pre_operations = pre;
-        model.post_operations = post;
-        model.incremental_pre_operations = incremental_pre;
-        model.incremental_post_operations = incremental_post;
-        model.incremental_conditions = incremental
-            .map(|i| i.incremental_conditions)
-            .unwrap_or_default();
-        model.incremental_query = incremental_query;
-        model.masked_expressions = masked;
-        model.masked_tokens = tokens;
-        model.partition_by = config.bigquery.partition_by.clone();
-        model.cluster_by = config.bigquery.cluster_by.clone();
-        model.require_partition_filter = config.bigquery.require_partition_filter;
-        model.non_null = config.assertions.non_null.clone();
-        model.unique_keys = unique_keys;
-        let mut asserted_keys: Vec<Vec<String>> = Vec::new();
-        for k in std::iter::once(config.assertions.unique_key.clone())
-            .chain(config.assertions.unique_keys.iter().cloned())
-        {
-            if !k.is_empty() && !asserted_keys.contains(&k) {
-                asserted_keys.push(k);
-            }
-        }
-        model.assertion_unique_keys = asserted_keys;
-        model.row_conditions = config.assertions.row_conditions.clone();
-        model.assertion_scope = asset.scope;
-        if asset.kind == ModelKind::Assertion {
-            let mut references: Vec<Target> = Vec::new();
-            for target in &full.refs {
-                if !references.contains(target) {
-                    references.push(target.clone());
-                }
-            }
-            model.standalone_assertion = Some(StandaloneAssertion {
-                references,
-                references_exact: true,
-                declared_dependencies,
-                parent: None,
-                unresolved_expressions: model.masked_expressions.clone(),
-                unresolved_config: config.computed.clone(),
-                disabled: disabled_state(config),
-            });
-        }
-        if asset.kind == ModelKind::Incremental {
-            model.incremental_execution = Some(crate::incremental_execution::from_sqlx(
-                config,
-                model
-                    .incremental_query
-                    .clone()
-                    .unwrap_or_else(|| model.sql.clone()),
-                model
-                    .incremental_pre_operations
-                    .clone()
-                    .unwrap_or_else(|| model.pre_operations.clone()),
-                model
-                    .incremental_post_operations
-                    .clone()
-                    .unwrap_or_else(|| model.post_operations.clone()),
-            ));
-        }
-        model.columns_doc = columns_doc;
-        model.policy_tags = config
-            .raw
-            .get("columns")
-            .map(policy_tags_from_js)
-            .unwrap_or_default();
-        model.target_origin = Some(asset.origin);
-        model.config_reads = config_reads;
-        model.config_reads_unread = config_reads_unread;
-        self.insert_model(model);
+            .keep(&key, out.docs, &out.relative, &out.docs_label);
+        self.insert_model(out.model);
     }
 
     fn insert_model(&mut self, model: Model) {
@@ -1010,6 +805,275 @@ impl Project {
             );
         }
         self.models.insert(key, model);
+    }
+}
+
+struct SecondStepOutput {
+    model: Model,
+    problems: Vec<(String, String)>,
+    output_reads: Vec<(Target, &'static str)>,
+    docs: (ColumnDocs, Vec<crate::column_docs::Unread>),
+    relative: String,
+    docs_label: String,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_second_step(
+    asset: Asset,
+    known: &HashMap<String, Vec<Target>>,
+    known_targets: &HashSet<Target>,
+    renamed: &HashMap<Target, Target>,
+    settings: &ProjectSettings,
+    names_may_be_missing: bool,
+    includes: Option<&std::sync::Arc<crate::includes_eval::Includes>>,
+) -> SecondStepOutput {
+    let shadowed: Vec<String> = match includes {
+        Some(includes) => includes
+            .module_names()
+            .iter()
+            .filter(|name| !name.contains('/') && declares_name(&asset.raw, name))
+            .cloned()
+            .collect(),
+        None => Vec::new(),
+    };
+    let resolver = RefLookup {
+        known,
+        known_targets: Some(known_targets),
+        logical: renamed,
+        default_database: &settings.default_project,
+        default_schema: &settings.default_dataset,
+        names_may_be_missing,
+        vars: &settings.vars,
+        includes,
+        shadowed: &shadowed,
+    };
+    let mut problems: Vec<(String, String)> = Vec::new();
+    let mut dependencies: Vec<Target> = Vec::new();
+    let mut declared_dependencies: Vec<Target> = Vec::new();
+    // ref() and resolve() read a table's output. A config dependency only orders execution.
+    let mut output_reads: Vec<(Target, &'static str)> = Vec::new();
+    let mut render_variants = |text: &str, allow_incremental: bool| {
+        let full = render_with(text, &resolver, &asset.target, false);
+        let incremental = (allow_incremental && full.has_incremental)
+            .then(|| render_with(text, &resolver, &asset.target, true));
+        for rendered in std::iter::once(&full).chain(&incremental) {
+            for target in &rendered.refs {
+                if !dependencies.contains(target) {
+                    dependencies.push(target.clone());
+                }
+            }
+            let reads = rendered
+                .refs
+                .iter()
+                .map(|t| (t, "ref"))
+                .chain(rendered.resolved.iter().map(|t| (t, "resolve")));
+            for (target, function) in reads {
+                if !output_reads.iter().any(|(t, _)| t == target) {
+                    output_reads.push((target.clone(), function));
+                }
+            }
+            for problem in &rendered.problems {
+                if !problems.contains(problem) {
+                    problems.push(problem.clone());
+                }
+            }
+        }
+        (full, incremental)
+    };
+    let (full, incremental) = render_variants(&asset.body, true);
+    // Each operation can have its own condition even when the query has none.
+    let mut operations_of = |texts: &[String]| {
+        let mut full_ops = Vec::new();
+        let mut incremental_ops = None;
+        for text in texts {
+            let (full, inc) = render_variants(text, asset.kind == ModelKind::Incremental);
+            let (masked, _, _) = mask(&full.sql);
+            if let Some(inc) = inc {
+                let ops = incremental_ops.get_or_insert_with(|| full_ops.clone());
+                let (sql, _, _) = mask(&inc.sql);
+                if !sql.trim().is_empty() {
+                    ops.push(sql);
+                }
+            } else if let Some(ops) = &mut incremental_ops {
+                if !masked.trim().is_empty() {
+                    ops.push(masked.clone());
+                }
+            }
+            if !masked.trim().is_empty() {
+                full_ops.push(masked);
+            }
+        }
+        let incremental_ops = incremental_ops.filter(|ops| *ops != full_ops);
+        (full_ops, incremental_ops)
+    };
+    let (pre, incremental_pre) = operations_of(&asset.pre);
+    let (post, incremental_post) = operations_of(&asset.post);
+    for dependency in &asset.config.dependencies {
+        let found = match dependency {
+            SqlxDependency::Name(name) => resolver.resolve_args(&format!("{name:?}")),
+            SqlxDependency::Target(t) => {
+                let mut parts = Vec::new();
+                if let Some(d) = &t.database {
+                    parts.push(format!("{d:?}"));
+                }
+                if t.database.is_some() || t.schema.is_some() {
+                    parts.push(format!(
+                        "{:?}",
+                        t.schema
+                            .clone()
+                            .unwrap_or_else(|| settings.default_dataset.clone())
+                    ));
+                }
+                parts.push(format!("{:?}", t.name));
+                resolver.resolve_args(&parts.join(", "))
+            }
+            SqlxDependency::Computed(_) => {
+                Err("a dependency is computed; it was left unresolved".into())
+            }
+        };
+        match found {
+            Ok(target) => {
+                if !resolver.is_known(&target) && !resolver.known.is_empty() {
+                    problems.push((
+                        "missing_ref".into(),
+                        format!(
+                            "a config dependency names {:?}, which no action or declaration of the project defines, so Dataform rejects the project",
+                            target.name
+                        ),
+                    ));
+                }
+                if !declared_dependencies.contains(&target) {
+                    declared_dependencies.push(target.clone());
+                }
+                if !dependencies.contains(&target) {
+                    dependencies.push(target);
+                }
+            }
+            Err(message) => problems.push((
+                "unsupported_ref".into(),
+                format!("config dependencies: {message}"),
+            )),
+        }
+    }
+    let mask_body = |body: &str| {
+        if asset.kind == ModelKind::Operations && body.contains("---") {
+            mask(&replace_operation_separators(body))
+        } else {
+            mask(body)
+        }
+    };
+    let (sql, masked, tokens) = mask_body(&full.sql);
+    let incremental_query = incremental.as_ref().and_then(|inc| {
+        let (text, _, _) = mask_body(&inc.sql);
+        (text.trim() != sql.trim()).then_some(text)
+    });
+    let config = &asset.config;
+    let docs = config
+        .raw
+        .get("columns")
+        .map(columns_from_js)
+        .unwrap_or_default();
+    let columns_doc = docs.0.clone();
+    let (config_reads, config_reads_unread) = config_column_reads(config);
+    // The merge `uniqueKey` (kept as this crate has always read it), then the model's own
+    // `assertions: {uniqueKey, uniqueKeys}`.
+    let mut unique_keys: Vec<Vec<String>> = Vec::new();
+    for k in std::iter::once(config.unique_key.clone())
+        .chain(std::iter::once(config.assertions.unique_key.clone()))
+        .chain(config.assertions.unique_keys.iter().cloned())
+    {
+        if !k.is_empty() && !unique_keys.contains(&k) {
+            unique_keys.push(k);
+        }
+    }
+    let mut model =
+        Model::new(asset.target.clone(), asset.kind, sql).with_path(asset.relative.clone());
+    model.name = renamed
+        .get(&asset.target)
+        .map(|l| l.name.clone())
+        .unwrap_or_else(|| asset.target.name.clone());
+    model.raw_text = asset.raw;
+    model.description = config.description.clone();
+    model.tags = config.tags.clone();
+    model.disabled = config.disabled == Some(true);
+    model.has_output = config.has_output == Some(true);
+    model.dependencies = dependencies;
+    model.pre_operations = pre;
+    model.post_operations = post;
+    model.incremental_pre_operations = incremental_pre;
+    model.incremental_post_operations = incremental_post;
+    model.incremental_conditions = incremental
+        .map(|i| i.incremental_conditions)
+        .unwrap_or_default();
+    model.incremental_query = incremental_query;
+    model.masked_expressions = masked;
+    model.masked_tokens = tokens;
+    model.partition_by = config.bigquery.partition_by.clone();
+    model.cluster_by = config.bigquery.cluster_by.clone();
+    model.require_partition_filter = config.bigquery.require_partition_filter;
+    model.non_null = config.assertions.non_null.clone();
+    model.unique_keys = unique_keys;
+    let mut asserted_keys: Vec<Vec<String>> = Vec::new();
+    for k in std::iter::once(config.assertions.unique_key.clone())
+        .chain(config.assertions.unique_keys.iter().cloned())
+    {
+        if !k.is_empty() && !asserted_keys.contains(&k) {
+            asserted_keys.push(k);
+        }
+    }
+    model.assertion_unique_keys = asserted_keys;
+    model.row_conditions = config.assertions.row_conditions.clone();
+    model.assertion_scope = asset.scope;
+    if asset.kind == ModelKind::Assertion {
+        let mut references: Vec<Target> = Vec::new();
+        for target in &full.refs {
+            if !references.contains(target) {
+                references.push(target.clone());
+            }
+        }
+        model.standalone_assertion = Some(StandaloneAssertion {
+            references,
+            references_exact: true,
+            declared_dependencies,
+            parent: None,
+            unresolved_expressions: model.masked_expressions.clone(),
+            unresolved_config: config.computed.clone(),
+            disabled: disabled_state(config),
+        });
+    }
+    if asset.kind == ModelKind::Incremental {
+        model.incremental_execution = Some(crate::incremental_execution::from_sqlx(
+            config,
+            model
+                .incremental_query
+                .clone()
+                .unwrap_or_else(|| model.sql.clone()),
+            model
+                .incremental_pre_operations
+                .clone()
+                .unwrap_or_else(|| model.pre_operations.clone()),
+            model
+                .incremental_post_operations
+                .clone()
+                .unwrap_or_else(|| model.post_operations.clone()),
+        ));
+    }
+    model.columns_doc = columns_doc;
+    model.policy_tags = config
+        .raw
+        .get("columns")
+        .map(policy_tags_from_js)
+        .unwrap_or_default();
+    model.target_origin = Some(asset.origin);
+    model.config_reads = config_reads;
+    model.config_reads_unread = config_reads_unread;
+    SecondStepOutput {
+        model,
+        problems,
+        output_reads,
+        docs,
+        relative: asset.relative,
+        docs_label: asset.docs_label,
     }
 }
 
@@ -1429,48 +1493,126 @@ fn build(
         }
     }
 
-    // first pass: list every action
+    // first pass: parse files in parallel, then list every action in deterministic path order
     let mut pending: Vec<Asset> = Vec::new();
     static BLOCK_RE: OnceLock<Regex> = OnceLock::new();
     let block = BLOCK_RE.get_or_init(|| {
         Regex::new(r"(?im)^[ \t]*(?:config|js|pre_operations|post_operations)\s*\{")
             .expect("valid regex")
     });
-    for (path, text) in &files {
-        let is_sqlx = ends_with_ascii_ci(path, ".sqlx");
-        let is_sql = !is_sqlx && ends_with_ascii_ci(path, ".sql");
-        if !(is_sqlx || is_sql) || inside_nested(path) || path.contains("node_modules/") {
-            continue;
-        }
-        if use_definitions && !path.starts_with("definitions/") {
-            continue;
-        }
-        let file_name = path.rsplit('/').next().unwrap_or(path);
-        let stem = file_name
-            .rsplit_once('.')
-            .map_or(file_name, |(s, _)| s)
-            .to_string();
-        if is_sql && !block.is_match(text) {
-            if project.read_ddl(path, text) {
-                continue;
+    type SqlxReadResult = std::result::Result<(SqlxConfig, SectionTexts, Option<String>), String>;
+    enum ParsedFile<'a> {
+        Ddl {
+            path: &'a str,
+            tables: Vec<kumosql_sql::ast::CreateTable>,
+        },
+        PlainSql {
+            path: &'a str,
+            stem: String,
+            text: &'a str,
+            sql: String,
+            masked: Vec<String>,
+            tokens: Vec<String>,
+        },
+        Sqlx {
+            path: &'a str,
+            stem: String,
+            text: &'a str,
+            result: Box<SqlxReadResult>,
+        },
+    }
+    let sql_files: Vec<(&str, &str, String, bool)> = files
+        .iter()
+        .filter_map(|(path, text)| {
+            let is_sqlx = ends_with_ascii_ci(path, ".sqlx");
+            let is_sql = !is_sqlx && ends_with_ascii_ci(path, ".sql");
+            if !(is_sqlx || is_sql) || inside_nested(path) || path.contains("node_modules/") {
+                return None;
             }
-            let mut model = Model::new(
-                Target::new("", "", stem.clone()),
-                ModelKind::Sql,
-                text.clone(),
-            )
-            .with_path(path.clone());
-            model.raw_text = text.clone();
-            let (sql, masked, tokens) = mask(text);
-            model.sql = sql;
-            model.masked_expressions = masked;
-            model.masked_tokens = tokens;
-            project.add_known(&stem, model.target.clone());
-            project.insert_model(model);
-            continue;
-        }
-        if let Some(asset) = project.sqlx_asset(path, Target::new("", "", stem), text) {
-            pending.push(asset);
+            if use_definitions && !path.starts_with("definitions/") {
+                return None;
+            }
+            let file_name = path.rsplit('/').next().unwrap_or(path);
+            let stem = file_name
+                .rsplit_once('.')
+                .map_or(file_name, |(s, _)| s)
+                .to_string();
+            Some((path.as_str(), text.as_str(), stem, is_sql))
+        })
+        .collect();
+    let parsed_files =
+        kumosql_core::parallel::par_map_ordered(&sql_files, 16, |(path, text, stem, is_sql)| {
+            if *is_sql && !block.is_match(text) {
+                if let Some(tables) = parse_pure_ddl_statements(text) {
+                    return ParsedFile::Ddl { path, tables };
+                }
+                let (sql, masked, tokens) = mask(text);
+                return ParsedFile::PlainSql {
+                    path,
+                    stem: stem.clone(),
+                    text,
+                    sql,
+                    masked,
+                    tokens,
+                };
+            }
+            ParsedFile::Sqlx {
+                path,
+                stem: stem.clone(),
+                text,
+                result: Box::new(read_sqlx(text)),
+            }
+        });
+    for parsed in parsed_files {
+        match parsed {
+            ParsedFile::Ddl { path, tables } => {
+                project.apply_ddl(path, tables);
+            }
+            ParsedFile::PlainSql {
+                path,
+                stem,
+                text,
+                sql,
+                masked,
+                tokens,
+            } => {
+                let mut model = Model::new(Target::new("", "", stem.clone()), ModelKind::Sql, sql)
+                    .with_path(path.to_string());
+                model.raw_text = text.to_string();
+                model.masked_expressions = masked;
+                model.masked_tokens = tokens;
+                project.add_known(&stem, model.target.clone());
+                project.insert_model(model);
+            }
+            ParsedFile::Sqlx {
+                path,
+                stem,
+                text,
+                result,
+            } => match *result {
+                Err(message) => {
+                    project.diag(path, "sqlx_parse_error", message);
+                }
+                Ok((config, sections, problem)) => {
+                    if let Some(problem) = problem {
+                        project.diag(
+                            path,
+                            "config_unreadable",
+                            format!("the config block could not be read as an object ({problem}); its literal keys were read"),
+                        );
+                    }
+                    if let Some(asset) = project.first_step(
+                        path,
+                        Target::new("", "", stem),
+                        config,
+                        sections,
+                        text,
+                        "",
+                    ) {
+                        pending.push(asset);
+                    }
+                }
+            },
         }
     }
     for (path, action) in &js_assets {
@@ -1495,8 +1637,29 @@ fn build(
             pending.push(asset);
         }
     }
-    for asset in pending {
-        project.second_step(asset);
+    let pending_slots: Vec<std::sync::Mutex<Option<Asset>>> = pending
+        .into_iter()
+        .map(|a| std::sync::Mutex::new(Some(a)))
+        .collect();
+    let names_may_be_missing = project.incomplete_js || project.computed_identities;
+    let second_outputs = kumosql_core::parallel::par_map_ordered(&pending_slots, 16, |slot| {
+        let asset = slot
+            .lock()
+            .expect("asset slot")
+            .take()
+            .expect("each asset is processed once");
+        compute_second_step(
+            asset,
+            &project.known,
+            &project.known_targets,
+            &project.renamed,
+            &project.settings,
+            names_may_be_missing,
+            project.includes.as_ref(),
+        )
+    });
+    for out in second_outputs {
+        project.apply_second_step(out);
     }
     let marker = crate::generated_files::Marker::resolve(options.generated_marker.as_deref())
         .map(|m| m.with_header_lines(options.generated_header_lines));
