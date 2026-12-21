@@ -1,8 +1,10 @@
 //! A Malloy model read as a whole: imports across files, inherited fields and joins, SQL sources'
 //! columns, and field paths resolved through joins and records. Offline.
 
+use std::collections::BTreeMap;
 use std::fs;
 
+use kumosql_pipeline::malloy::read_malloy;
 use kumosql_pipeline::malloy_model::{
     read_malloy_dir, read_malloy_files, resolve_fields, FieldResolution, FieldStatus, MalloyModel,
     MalloySourceRecord,
@@ -696,4 +698,55 @@ fn exports_mark_canonical_duplicate_and_dir_ignore_filters_paths() {
     assert!(ignored.unknown.is_empty(), "{:?}", ignored.unknown);
     assert_eq!(ignored.sources.len(), 1);
     assert_eq!(ignored.sources[0].name, "orders");
+}
+
+#[test]
+fn a_null_test_never_starts_a_field() {
+    let read = read_malloy(
+        "source: games is bigquery.table('p.d.games') extend {\n\
+         \x20 dimension:\n\
+         \x20   has_score is pick 1 when score is not null else 0\n\
+         \x20   no_rank is pick 1 when\n\
+         \x20     rank is null else 0\n\
+         \x20   loud is pick 1 when points IS NOT NULL else 0, blank is null::string\n\
+         \x20 measure: scored is count() { where: score is not null }\n\
+         }\n",
+        &BTreeMap::new(),
+    );
+    let games = &read.sources[0];
+    let fields: Vec<(&str, &str)> = games
+        .fields
+        .iter()
+        .map(|f| (f.name.as_str(), f.expression.trim_end_matches(',').trim()))
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            ("has_score", "pick 1 when score is not null else 0"),
+            ("no_rank", "pick 1 when rank is null else 0"),
+            ("loud", "pick 1 when points IS NOT NULL else 0"),
+            ("blank", "null::string"),
+            ("scored", "count() { where: score is not null }"),
+        ]
+    );
+    for column in ["score", "rank", "points"] {
+        assert!(games.columns.contains(&column.to_string()), "{games:?}");
+    }
+    assert!(games.unknown.is_empty(), "{:?}", games.unknown);
+}
+
+#[test]
+fn a_field_without_a_name_is_reported_not_dropped() {
+    let read = read_malloy(
+        "source: games is bigquery.table('p.d.games') extend {\n\
+         \x20 dimension: score is not null\n}\n",
+        &BTreeMap::new(),
+    );
+    let games = &read.sources[0];
+    assert!(games.fields.is_empty(), "{:?}", games.fields);
+    assert!(
+        games.unknown.iter().any(|u| u.contains("without a name")),
+        "{:?}",
+        games.unknown
+    );
 }

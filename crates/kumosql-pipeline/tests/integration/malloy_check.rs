@@ -474,3 +474,17 @@ fn rename_frees_the_old_name_but_not_a_taken_one() {
     assert_eq!(dups(rejected[2].0, &none).len(), 1);
     assert_eq!(dups(rejected[4].0, &none).len(), 1);
 }
+
+#[test]
+fn null_tests_in_two_dimensions_are_not_a_duplicate_name() {
+    let report = run(
+        "source: games is duckdb.table('wh.games') extend {\n\
+         \x20 dimension:\n\
+         \x20   a is pick 1 when\n\
+         \x20     score is not null else 0\n\
+         \x20   b is pick 1 when\n\
+         \x20     score is null else 0\n}\n",
+        &Evidence::default(),
+    );
+    assert!(contradicted(&report).is_empty(), "{:?}", report.findings);
+}
