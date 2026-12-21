@@ -1850,7 +1850,18 @@ fn emit(output: &Output) -> ExitCode {
     if let Some(line) = &output.stderr {
         let _ = writeln!(std::io::stderr().lock(), "{line}");
     }
+    if output.exit_code == kumosql_cli::EXIT_INTERNAL {
+        report_panic_location();
+    }
     ExitCode::from(u8::try_from(output.exit_code).unwrap_or(1))
+}
+
+/// The source location of the panic behind an internal error, if one was recorded: one line on
+/// stderr, without the panic's message.
+fn report_panic_location() {
+    if let Some(line) = kumosql_cli::panic_report::take_location() {
+        let _ = writeln!(std::io::stderr().lock(), "{line}");
+    }
 }
 
 /// The stack of the thread that parses the arguments. Building the parser for every command
@@ -1860,14 +1871,18 @@ const CLI_STACK_BYTES: usize = 32 * 1024 * 1024;
 
 fn main() -> ExitCode {
     // A panic message could quote what was being read; the library turns a panic into an
-    // `internal` error document instead.
-    std::panic::set_hook(Box::new(|_| {}));
+    // `internal` error document instead, and only the panic's source location is printed
+    // (`KUMOSQL_DEBUG_PANIC=1` keeps the default hook).
+    kumosql_cli::panic_report::install();
     match std::thread::Builder::new()
         .name("kumosql".into())
         .stack_size(CLI_STACK_BYTES)
         .spawn(cli_main)
     {
-        Ok(handle) => handle.join().unwrap_or(ExitCode::from(1)),
+        Ok(handle) => handle.join().unwrap_or_else(|_| {
+            report_panic_location();
+            ExitCode::from(1)
+        }),
         Err(_) => {
             let _ = writeln!(
                 std::io::stderr().lock(),

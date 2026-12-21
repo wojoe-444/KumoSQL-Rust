@@ -329,13 +329,23 @@ Each entry has exactly one of `fingerprint`, `models` or `glob`, and a `reason`.
 | `0` | The report was printed, even if it lists unknown entries | The report | Nothing |
 | `3` | A gate flag tripped (`metrics consistency --fail-on new-metric-divergence`, the `untangle` baseline gates, `change-report --fail-on behavior_change`, or a `baseline update` that would record a regression; see [CI gates](baseline-gates.md)): the report was printed in full | The report (or its Markdown or SARIF form) | One line per tripped gate, `kumosql: gate ... failed: ...` |
 | `2` | An input error: a missing or unreadable file or folder argument, a bad `--schema` file, an unreadable profiles file, or bad arguments (including a containment selector that matches no profiled column) | A `kumosql/error/v1` document | One line, `kumosql: error: ...` |
-| `1` | An internal error, which is a bug in kumosql | A `kumosql/error/v1` document with kind `internal` | One line |
+| `1` | An internal error, which is a bug in kumosql | A `kumosql/error/v1` document with kind `internal` | One line, then `kumosql: panic at <file>:<line>:<col>` when a panic caused it |
 
 ```json
 {"schema":"kumosql/error/v1","kumosql_version":"0.4.3","error":{"kind":"not_found","message":"the project folder my_project does not exist"}}
 ```
 
 `error.kind` is one of `not_found`, `not_readable`, `bad_schema_file`, `bad_input`, `bad_arguments`, or `internal`. Messages refer to files by name only. They never include file contents or SQL. `--help` and `--version` print plain text and exit with status 0.
+
+### Debugging a panic
+
+A panic inside kumosql is a bug. It becomes an `internal` error document, and stderr gets one more line with the place in kumosql's own source where the panic was raised, such as `kumosql: panic at crates/kumosql-analysis/src/model_reuse.rs:1950:33`. The line never includes the panic's message, which could quote SQL or data from your input, and never a folder outside the source tree (a dependency's path starts at its crate folder). Include it when you report the bug.
+
+Set `KUMOSQL_DEBUG_PANIC=1` (or `true` or `yes`) to keep Rust's default panic output instead: the full panic message on stderr, plus a backtrace when `RUST_BACKTRACE=1` is also set. That message can contain SQL, table names or values from your input, so use it only on your own machine and review it before you share it. Any other value, or no value, keeps the default location line. The Python bindings and the MCP server honor the same variable (see [Python](python.md) and [MCP server](mcp-server.md#failures)).
+
+```sh
+KUMOSQL_DEBUG_PANIC=1 RUST_BACKTRACE=1 kumosql reduce my_project --keep core.report
+```
 
 ## Markdown and SARIF output
 

@@ -343,3 +343,54 @@ fn unsupported_queries_get_a_typed_skip_reason_without_sql() {
     assert_eq!(mined.candidates.len(), 1);
     assert_eq!(mined.candidates[0].queries.len(), 1);
 }
+
+/// An opaque model (a set operation) whose first branch has an unnamed output column: its output
+/// names are unknown, so no candidate may read one of its columns by name.
+#[test]
+fn opaque_model_with_unnamed_outputs_does_not_panic() {
+    let cases = [
+        // an unnamed expression in the first branch of a UNION, matched by the query
+        (
+            "SELECT orders.amount + 1 FROM orders",
+            "SELECT orders.amount + 1 FROM orders UNION ALL SELECT orders.id FROM orders",
+        ),
+        (
+            "SELECT orders.id, orders.amount + 1 FROM orders",
+            "SELECT orders.id, orders.amount + 1 FROM orders UNION ALL SELECT orders.id, orders.amount FROM orders",
+        ),
+        (
+            "SELECT 1 + 1 FROM orders",
+            "SELECT 1 + 1 FROM orders UNION ALL SELECT 3 FROM orders",
+        ),
+        // a wildcard branch next to a matched column
+        (
+            "SELECT orders.id FROM orders",
+            "SELECT orders.id, * FROM orders UNION ALL SELECT orders.id, * FROM orders",
+        ),
+        // an opaque CTE model with an unnamed output
+        (
+            "SELECT o.amount + 1 FROM orders AS o",
+            "WITH o AS (SELECT amount FROM orders) SELECT o.amount + 1 FROM o UNION ALL SELECT o.amount FROM o",
+        ),
+    ];
+    for (query, model) in cases {
+        let reuse = rewrite_over_model(query, model, &options());
+        assert!(!reuse.rewritten(), "{query} over {model}: {reuse:#?}");
+        assert!(reuse.sql.is_none(), "{query} over {model}: {reuse:#?}");
+        assert!(
+            reuse.model_columns.iter().all(|c| !c.is_empty()),
+            "{reuse:#?}"
+        );
+    }
+}
+
+/// An opaque model with every output named is still read by those names.
+#[test]
+fn opaque_model_with_named_outputs_is_still_read_by_name() {
+    let model = "SELECT orders.id AS k FROM orders UNION ALL SELECT orders.customer FROM orders";
+    let reuse = rewrite_over_model(model, model, &options());
+    assert!(reuse.rewritten(), "{reuse:#?}");
+    assert_eq!(reuse.strategy.as_deref(), Some("same-as-model"));
+    assert_eq!(reuse.sql.as_deref(), Some("SELECT mv0.k FROM mv0"));
+    assert_eq!(reuse.model_columns, vec!["k".to_string()]);
+}

@@ -82,6 +82,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 
 pub mod malloy_input;
+/// What a panic prints: see [`kumosql_core::panic_report`] (`KUMOSQL_DEBUG_PANIC`).
+pub use kumosql_core::panic_report;
 
 use kumosql_analysis::malloy_serving::{
     check_serving_path_with_root, ServingOptions, ServingReport,
