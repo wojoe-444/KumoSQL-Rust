@@ -144,11 +144,11 @@ impl Budget {
 
     /// A sub-budget ending after `share` of what is left (all of it without a deadline).
     pub fn phase(&self, share: f64) -> Budget {
-        match self.remaining() {
-            Some(left) => Budget {
-                deadline: Some(Instant::now() + left.mul_f64(share.clamp(0.0, 1.0))),
+        match (self.deadline, self.remaining()) {
+            (Some(outer), Some(left)) => Budget {
+                deadline: Some((Instant::now() + left.mul_f64(share.clamp(0.0, 1.0))).min(outer)),
             },
-            None => *self,
+            _ => *self,
         }
     }
 
@@ -260,9 +260,23 @@ pub struct SuggestTests {
 /// The note every partial result carries.
 pub const PARTIAL_NOTE: &str = "the time budget (--max-seconds) ran out: the ranking covers what was collected, and unlock counts are lower bounds";
 
+fn equal_phase(budget: &Budget, remaining_phases: usize) -> Budget {
+    if remaining_phases <= 1 {
+        *budget
+    } else {
+        budget.phase(1.0 / remaining_phases as f64)
+    }
+}
+
 /// Collect the blocked candidates of `pipeline` (`files` is its project text, needed for
-/// repeated `WITH` tables and stand-in contracts; it may be empty). The collectors share the
-/// first 70% of the budget; stand-in discovery gets the rest.
+/// repeated `WITH` tables and stand-in contracts; it may be empty).
+///
+/// Fast stand-in passes run first with bounded slices of the budget (supplied stand-ins up to
+/// 20% when other work is enabled; stand-in discovery up to 35% when premise collectors are
+/// enabled, or 100% otherwise) so premise collectors cannot starve `stand_in_discovery`. Unused
+/// time flows immediately to the enabled premise collectors, which share what remains fairly.
+/// Near-duplicate clusters are computed once and reused by `model_merges` and
+/// `near_duplicate_supersets`, and merged outputs are ordered deterministically.
 pub fn collect(
     pipeline: &Pipeline,
     files: &BTreeMap<String, String>,
@@ -270,28 +284,93 @@ pub fn collect(
 ) -> Collection {
     let _scope = options.budget.scope();
     let mut collection = Collection::default();
-    let collectors = options
-        .budget
-        .phase(if options.discover_stand_ins { 0.7 } else { 1.0 });
     let on = |name: &str| options.collectors.contains(name);
-    if on("supplied_stand_ins") {
-        collect::supplied_stand_ins(pipeline, files, options, &mut collection);
+    let run_supplied = on("supplied_stand_ins");
+    let run_merges = on("model_merges");
+    let run_supersets = on("near_duplicate_supersets");
+    let run_shared = on("shared_models");
+    let run_folds = on("folds");
+    let run_discovery = options.discover_stand_ins;
+    let premise_count = [run_merges, run_supersets, run_shared, run_folds]
+        .into_iter()
+        .filter(|&enabled| enabled)
+        .count();
+
+    if run_supplied {
+        let phase = if (run_discovery || premise_count > 0) && !options.stand_ins.is_empty() {
+            options.budget.phase(0.2)
+        } else {
+            options.budget
+        };
+        collect::supplied_stand_ins_with_budget(pipeline, files, options, &phase, &mut collection);
     }
-    if on("model_merges") {
-        collect::model_merges(pipeline, options, &collectors, &mut collection);
+
+    if run_discovery {
+        let phase = if premise_count > 0 {
+            options.budget.phase(0.35)
+        } else {
+            options.budget
+        };
+        collect::discovered_stand_ins(pipeline, options, &phase, &mut collection);
     }
-    if on("near_duplicate_supersets") {
-        collect::near_supersets(pipeline, options, &collectors, &mut collection);
+
+    let clusters = if (run_merges || run_supersets) && !options.budget.expired() {
+        Some(collect::find_near_duplicate_clusters(
+            pipeline,
+            options.min_nodes,
+        ))
+    } else {
+        None
+    };
+
+    let mut phases_left = premise_count;
+    if run_merges {
+        let phase = equal_phase(&options.budget, phases_left);
+        phases_left -= 1;
+        match &clusters {
+            Some(clusters) => collect::model_merges_with_clusters(
+                pipeline,
+                clusters,
+                options,
+                &phase,
+                &mut collection,
+            ),
+            None => collect::skip_collector_deadline(&mut collection, "model_merges", 1),
+        }
     }
-    if on("shared_models") {
-        collect::shared_models(pipeline, files, options, &collectors, &mut collection);
+    if run_supersets {
+        let phase = equal_phase(&options.budget, phases_left);
+        phases_left -= 1;
+        match &clusters {
+            Some(clusters) => collect::near_supersets_with_clusters(
+                pipeline,
+                clusters,
+                options,
+                &phase,
+                &mut collection,
+            ),
+            None => {
+                collect::skip_collector_deadline(&mut collection, "near_duplicate_supersets", 1)
+            }
+        }
     }
-    if on("folds") {
-        collect::folds(pipeline, options, &collectors, &mut collection);
+    if run_shared {
+        let phase = equal_phase(&options.budget, phases_left);
+        phases_left -= 1;
+        collect::shared_models(pipeline, files, options, &phase, &mut collection);
     }
-    if options.discover_stand_ins {
-        collect::discovered_stand_ins(pipeline, options, &options.budget, &mut collection);
+    if run_folds {
+        let phase = equal_phase(&options.budget, phases_left);
+        collect::folds(pipeline, options, &phase, &mut collection);
     }
+
+    collection.blocked.sort_by(|a, b| {
+        a.target
+            .cmp(&b.target)
+            .then_with(|| a.checks.cmp(&b.checks))
+            .then_with(|| a.unverifiable.cmp(&b.unverifiable))
+            .then_with(|| a.prerequisites.cmp(&b.prerequisites))
+    });
     if options.budget.expired() {
         collection.partial = true;
     }
@@ -376,7 +455,14 @@ pub fn suggest_tests_for_plan(
     stand_in_checks: &[Value],
     options: &SuggestTestsOptions<'_>,
 ) -> SuggestTests {
-    let mut collection = collect(pipeline, files, options);
+    let mut collection = if options.budget.expired() {
+        Collection {
+            partial: true,
+            ..Collection::default()
+        }
+    } else {
+        collect(pipeline, files, options)
+    };
     collect::plan_stand_in_stage(stand_in_checks, options.stand_ins, &mut collection);
     rank(pipeline, collection, options)
 }
@@ -680,5 +766,148 @@ mod tests {
         )
         .unwrap();
         parsed.validate().unwrap();
+    }
+
+    fn parallel_synthetic_project() -> (Pipeline, BTreeMap<String, String>) {
+        let mut files = BTreeMap::new();
+        files.insert(
+            "workflow_settings.yaml".into(),
+            "defaultProject: p\ndefaultDataset: d\n".into(),
+        );
+        files.insert(
+            "definitions/sources/legacy_orders.sqlx".into(),
+            "config { type: \"declaration\", schema: \"legacy_raw\", name: \"orders\", columns: { id: \"INT64\", k: \"INT64\", region: \"STRING\", amount: \"INT64\" } }\n".into(),
+        );
+        files.insert(
+            "definitions/sources/curated_orders.sqlx".into(),
+            "config { type: \"declaration\", schema: \"curated_raw\", name: \"orders\", columns: { id: \"INT64\", k: \"INT64\", region: \"STRING\", amount: \"INT64\", channel: \"STRING\" } }\n".into(),
+        );
+        files.insert(
+            "definitions/sources/dim.sqlx".into(),
+            "config { type: \"declaration\", schema: \"raw\", name: \"dim\", columns: { k: \"INT64\", name: \"STRING\" } }\n".into(),
+        );
+        for (i, region) in ["east", "west", "north", "south", "central", "metro"]
+            .into_iter()
+            .enumerate()
+        {
+            files.insert(
+                format!("definitions/m_{i}_a.sqlx"),
+                format!(
+                    "config {{ type: \"table\" }}\nWITH base AS (SELECT o.id, o.k, o.amount FROM ${{ref(\"legacy_raw\", \"orders\")}} AS o WHERE o.region = '{region}')\nSELECT b.id, b.amount FROM base AS b LEFT JOIN ${{ref(\"raw\", \"dim\")}} AS d ON b.k = d.k\n"
+                ),
+            );
+            files.insert(
+                format!("definitions/m_{i}_b.sqlx"),
+                format!(
+                    "config {{ type: \"table\" }}\nWITH base AS (SELECT o.id, o.k, o.amount FROM ${{ref(\"curated_raw\", \"orders\")}} AS o WHERE o.region = '{region}')\nSELECT b.id, b.amount FROM base AS b LEFT JOIN ${{ref(\"raw\", \"dim\")}} AS d ON b.k = d.k AND d.name IS NOT NULL\n"
+                ),
+            );
+        }
+        // Single-reader chains for folds collector
+        files.insert(
+            "definitions/chain_stage.sqlx".into(),
+            "config { type: \"table\" }\nSELECT id, amount FROM ${ref(\"legacy_raw\", \"orders\")} WHERE amount > 0\n".into(),
+        );
+        files.insert(
+            "definitions/chain_final.sqlx".into(),
+            "config { type: \"table\" }\nSELECT id, amount * 2 AS doubled FROM ${ref(\"chain_stage\")}\n".into(),
+        );
+        let pipeline = kumosql_pipeline::loader::load_from_files(&files, None).unwrap();
+        (pipeline, files)
+    }
+
+    #[test]
+    fn parallel_collection_is_byte_identical_across_runs() {
+        let (pipeline, files) = parallel_synthetic_project();
+        let options = SuggestTestsOptions {
+            min_nodes: 4,
+            ..SuggestTestsOptions::default()
+        };
+        let baseline = serde_json::to_string(&suggest_tests(&pipeline, &files, &options)).unwrap();
+        for _ in 0..3 {
+            let next = suggest_tests(&pipeline, &files, &options);
+            assert!(!next.partial);
+            assert_eq!(serde_json::to_string(&next).unwrap(), baseline);
+        }
+    }
+
+    #[test]
+    fn stand_in_discovery_is_not_starved_under_tight_budget() {
+        let (pipeline, files) = parallel_synthetic_project();
+        let options = SuggestTestsOptions {
+            min_nodes: 4,
+            budget: Budget::from_max_seconds(Some(0.05)),
+            ..SuggestTestsOptions::default()
+        };
+        let out = suggest_tests(&pipeline, &files, &options);
+        let discovery = out
+            .stand_in_discovery
+            .as_ref()
+            .expect("stand_in_discovery summary present");
+        let pairs_compared = discovery["pairs_compared"].as_u64().unwrap_or(0);
+        assert!(
+            pairs_compared > 0,
+            "stand_in_discovery was starved: {discovery}"
+        );
+    }
+
+    #[test]
+    fn shared_clusters_match_standalone_collectors_and_expired_plan_skips() {
+        let (pipeline, files) = parallel_synthetic_project();
+        let options = SuggestTestsOptions {
+            min_nodes: 4,
+            ..SuggestTestsOptions::default()
+        };
+        let clusters = collect::find_near_duplicate_clusters(&pipeline, options.min_nodes);
+
+        let mut direct = Collection::default();
+        collect::model_merges(&pipeline, &options, &Budget::unlimited(), &mut direct);
+        collect::near_supersets(&pipeline, &options, &Budget::unlimited(), &mut direct);
+
+        let mut shared = Collection::default();
+        collect::model_merges_with_clusters(
+            &pipeline,
+            &clusters,
+            &options,
+            &Budget::unlimited(),
+            &mut shared,
+        );
+        collect::near_supersets_with_clusters(
+            &pipeline,
+            &clusters,
+            &options,
+            &Budget::unlimited(),
+            &mut shared,
+        );
+        assert_eq!(direct, shared);
+
+        let expired = SuggestTestsOptions {
+            budget: Budget::until(Some(Instant::now())),
+            ..options
+        };
+        let plan_out = suggest_tests_for_plan(&pipeline, &files, &[], &expired);
+        assert!(plan_out.partial);
+        assert_eq!(
+            plan_out
+                .collected
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            vec!["plan_stages"]
+        );
+        assert!(plan_out.notes.iter().any(|n| n == PARTIAL_NOTE));
+    }
+
+    #[test]
+    fn phase_and_equal_phase_never_exceed_outer_deadline() {
+        let outer = Budget::from_max_seconds(Some(10.0));
+        let outer_deadline = outer.deadline().unwrap();
+        for share in [0.0, 0.2, 0.35, 0.7, 1.0, 2.0] {
+            let sub = outer.phase(share);
+            assert!(sub.deadline().unwrap() <= outer_deadline);
+        }
+        assert_eq!(equal_phase(&outer, 1), outer);
+        assert!(equal_phase(&outer, 4).deadline().unwrap() <= outer_deadline);
+        assert_eq!(equal_phase(&Budget::unlimited(), 4), Budget::unlimited());
     }
 }

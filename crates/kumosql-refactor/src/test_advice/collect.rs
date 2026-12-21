@@ -343,9 +343,53 @@ fn out_of_time(budget: &Budget, collection: &mut Collection, collector: &str, le
     if !budget.expired() {
         return false;
     }
+    skip_collector_deadline(collection, collector, left);
+    true
+}
+
+pub(crate) fn skip_collector_deadline(collection: &mut Collection, collector: &str, left: usize) {
+    collection.touch(collector);
     collection.partial = true;
     collection.skip(&format!("{collector}_deadline"), left.max(1));
-    true
+}
+
+pub(crate) fn find_near_duplicate_clusters(
+    pipeline: &Pipeline,
+    min_nodes: usize,
+) -> Vec<kumosql_analysis::duplicates::NearDuplicateCluster> {
+    kumosql_analysis::duplicates::find_near_duplicates(
+        pipeline.parsed_queries(),
+        &kumosql_analysis::duplicates::NearOptions {
+            min_nodes,
+            threshold: 0.7,
+            seed: 1,
+            ..Default::default()
+        },
+    )
+}
+
+/// Evaluate `f` across `items` in parallel with exact input-index order using
+/// [`kumosql_core::parallel::par_map_balanced`], installing `budget.scope()` on every worker
+/// thread and returning `None` for items skipped once `budget.expired()` triggers. Falls back to
+/// sequential execution when a deterministic prover work budget is active.
+fn par_map_budgeted<T, R, F>(items: &[T], budget: &Budget, f: F) -> Vec<Option<R>>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(&T) -> R + Sync,
+{
+    let run = |item: &T| {
+        if budget.expired() {
+            return None;
+        }
+        let _scope = budget.scope();
+        Some(f(item))
+    };
+    if kumosql_prover::work::remaining().is_none() {
+        kumosql_core::parallel::par_map_balanced(items, 1, run)
+    } else {
+        items.iter().map(run).collect()
+    }
 }
 
 // ---------------------------------------------------------------------------------- model merges
@@ -357,22 +401,30 @@ pub fn model_merges(
     budget: &Budget,
     collection: &mut Collection,
 ) {
+    if out_of_time(budget, collection, "model_merges", 1) {
+        return;
+    }
+    let clusters = find_near_duplicate_clusters(pipeline, options.min_nodes);
+    model_merges_with_clusters(pipeline, &clusters, options, budget, collection);
+}
+
+pub(crate) fn model_merges_with_clusters(
+    pipeline: &Pipeline,
+    clusters: &[kumosql_analysis::duplicates::NearDuplicateCluster],
+    options: &SuggestTestsOptions<'_>,
+    budget: &Budget,
+    collection: &mut Collection,
+) {
     const COLLECTOR: &str = "model_merges";
     const MAX_PAIRS_PER_CLUSTER: usize = 15;
     collection.touch(COLLECTOR);
+    if out_of_time(budget, collection, COLLECTOR, clusters.len()) {
+        return;
+    }
     let resolve = resolver(pipeline);
-    let clusters = kumosql_analysis::duplicates::find_near_duplicates(
-        pipeline.parsed_queries(),
-        &kumosql_analysis::duplicates::NearOptions {
-            min_nodes: options.min_nodes,
-            threshold: 0.7,
-            seed: 1,
-            ..Default::default()
-        },
-    );
     let mut pairs: Vec<(String, String)> = Vec::new();
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
-    for cluster in &clusters {
+    for cluster in clusters {
         // whole models only, each with its similarity to the representative
         let mut members: Vec<(f64, String)> = Vec::new();
         for variant in &cluster.variants {
@@ -411,19 +463,29 @@ pub fn model_merges(
         );
         pairs.truncate(options.limits.max_merge_proofs);
     }
-    let total = pairs.len();
-    for (done, (a, b)) in pairs.into_iter().enumerate() {
-        if out_of_time(budget, collection, COLLECTOR, total - done) {
-            return;
-        }
+    if out_of_time(budget, collection, COLLECTOR, pairs.len()) {
+        return;
+    }
+    let per_call_timeout = options.timeout;
+    let admission = options.admission;
+    let results = par_map_budgeted(&pairs, budget, |(a, b)| {
         let prove = ProveModelsOptions {
             conditional: true,
-            timeout: budget.prover_timeout(options.timeout),
-            admission: options.admission,
+            timeout: budget.prover_timeout(per_call_timeout),
+            admission,
             ..ProveModelsOptions::default()
         };
-        let Ok(result) = prove_models(pipeline, &a, &b, &prove) else {
-            collection.skip("model_merges_unreadable", 1);
+        prove_models(pipeline, a, b, &prove)
+    });
+    let mut skipped_deadline = 0usize;
+    let mut unreadable = 0usize;
+    for ((a, b), outcome) in pairs.into_iter().zip(results) {
+        let Some(result) = outcome else {
+            skipped_deadline += 1;
+            continue;
+        };
+        let Ok(result) = result else {
+            unreadable += 1;
             continue;
         };
         let blocked = match result.status.as_str() {
@@ -440,9 +502,7 @@ pub fn model_merges(
                 .collect();
             let unlockers = unlockers_from_decisions(&result.proofs);
             conditional = collection.block(
-                UnlockTarget::NearDuplicateMerge {
-                    models: [a.clone(), b.clone()],
-                },
+                UnlockTarget::NearDuplicateMerge { models: [a, b] },
                 &conditions,
                 &unlockers,
                 &result.proofs,
@@ -451,6 +511,15 @@ pub fn model_merges(
             );
         }
         collection.count(COLLECTOR, conditional);
+    }
+    if unreadable > 0 {
+        collection.skip("model_merges_unreadable", unreadable);
+    }
+    if skipped_deadline > 0 {
+        collection.partial = true;
+        collection.skip("model_merges_deadline", skipped_deadline);
+    } else if budget.expired() {
+        collection.partial = true;
     }
 }
 
@@ -463,20 +532,37 @@ pub fn near_supersets(
     budget: &Budget,
     collection: &mut Collection,
 ) {
-    const COLLECTOR: &str = "near_duplicate_supersets";
-    collection.touch(COLLECTOR);
-    if out_of_time(budget, collection, COLLECTOR, 1) {
+    if out_of_time(budget, collection, "near_duplicate_supersets", 1) {
         return;
     }
+    let clusters = find_near_duplicate_clusters(pipeline, options.min_nodes);
+    near_supersets_with_clusters(pipeline, &clusters, options, budget, collection);
+}
+
+pub(crate) fn near_supersets_with_clusters(
+    pipeline: &Pipeline,
+    clusters: &[kumosql_analysis::duplicates::NearDuplicateCluster],
+    options: &SuggestTestsOptions<'_>,
+    budget: &Budget,
+    collection: &mut Collection,
+) {
+    const COLLECTOR: &str = "near_duplicate_supersets";
+    collection.touch(COLLECTOR);
+    if out_of_time(budget, collection, COLLECTOR, clusters.len()) {
+        return;
+    }
+    let _scope = budget.scope();
     let resolve = resolver(pipeline);
-    let groups = crate::shared_models::near_duplicate_supersets(
+    let (groups, skipped_deadline) = crate::shared_models::near_duplicate_supersets_from_clusters(
         pipeline,
+        clusters,
         &crate::shared_models::NearSupersetOptions {
             min_nodes: options.min_nodes,
             admission: options.admission,
             conditional: true,
             ..Default::default()
         },
+        budget.deadline(),
     );
     for group in groups {
         if group.status == crate::shared_models::PROVEN || group.status == "unsupported" {
@@ -526,7 +612,10 @@ pub fn near_supersets(
         );
         collection.count(COLLECTOR, conditional);
     }
-    if budget.expired() {
+    if skipped_deadline > 0 {
+        collection.partial = true;
+        collection.skip("near_duplicate_supersets_deadline", skipped_deadline);
+    } else if budget.expired() {
         collection.partial = true;
     }
 }
@@ -553,6 +642,7 @@ pub fn shared_models(
     if out_of_time(budget, collection, COLLECTOR, 1) {
         return;
     }
+    let _scope = budget.scope();
     let resolve = resolver(pipeline);
     let mut groups = crate::shared_models::repeated_ctes(pipeline, files, options.min_nodes);
     groups.sort_by(|a, b| {
@@ -562,18 +652,55 @@ pub fn shared_models(
             .then(b.node_count.cmp(&a.node_count))
             .then(a.id.cmp(&b.id))
     });
-    let report = crate::shared_models::candidate_tiers(
-        files,
-        &groups,
-        &crate::shared_models::ExtractOptions {
+    let mut candidates = Vec::new();
+    let mut unchecked = 0usize;
+    let mut to_check: Vec<&crate::shared_models::RepeatedCte> = Vec::new();
+    for group in &groups {
+        if !group.extractable() {
+            candidates.push(group.structural_tier());
+            continue;
+        }
+        if to_check.len() >= crate::shared_models::MAX_TIERED_GROUPS {
+            unchecked += 1;
+            continue;
+        }
+        to_check.push(group);
+    }
+    let min_nodes = options.min_nodes;
+    let admission = options.admission;
+    let results = par_map_budgeted(&to_check, budget, |group| {
+        let probe = crate::shared_models::ExtractOptions {
+            name: None,
+            kind: None,
             pipeline: Some(pipeline),
-            min_nodes: Some(options.min_nodes),
-            admission: options.admission,
-            ..Default::default()
-        },
-    );
-    collection.skip("shared_models_unchecked", report.unchecked.len());
-    for candidate in &report.candidates {
+            prove: None,
+            min_nodes: Some(min_nodes),
+            admission,
+            conventions: None,
+            schedules: None,
+        };
+        match crate::shared_models::extract_shared_model(files, &group.id, &probe) {
+            Ok(patch) => patch.tier(),
+            Err(error) => crate::shared_models::CandidateTier {
+                group: group.id.clone(),
+                tier: Tier::Unknown,
+                proved_by: None,
+                unknown_reason: Some(crate::proof_tiers::group_reason(&error.0, "group")),
+                unlockers: Vec::new(),
+                rank: None,
+            },
+        }
+    });
+    let mut skipped_deadline = 0usize;
+    for outcome in results {
+        match outcome {
+            Some(tier) => candidates.push(tier),
+            None => skipped_deadline += 1,
+        }
+    }
+    let ordered = crate::shared_models::order_candidates(candidates);
+    collection.skip("shared_models_unchecked", unchecked);
+    for candidate in &ordered {
         let mut conditional = false;
         if candidate.tier == Tier::Conditional {
             let sites: Vec<String> = groups
@@ -595,7 +722,10 @@ pub fn shared_models(
         }
         collection.count(COLLECTOR, conditional);
     }
-    if budget.expired() {
+    if skipped_deadline > 0 {
+        collection.partial = true;
+        collection.skip("shared_models_deadline", skipped_deadline);
+    } else if budget.expired() {
         collection.partial = true;
     }
 }
@@ -611,6 +741,9 @@ pub fn folds(
 ) {
     const COLLECTOR: &str = "folds";
     collection.touch(COLLECTOR);
+    if out_of_time(budget, collection, COLLECTOR, 1) {
+        return;
+    }
     let resolve = resolver(pipeline);
     let foldable = |key: &str| {
         pipeline
@@ -634,28 +767,37 @@ pub fn folds(
         collection.skip("folds_cap", chains.len() - options.limits.max_folds);
     }
     let chains: Vec<(String, String)> = chains.into_iter().take(options.limits.max_folds).collect();
-    let total = chains.len();
-    for (done, (member, target)) in chains.into_iter().enumerate() {
-        if out_of_time(budget, collection, COLLECTOR, total - done) {
-            return;
-        }
+    if out_of_time(budget, collection, COLLECTOR, chains.len()) {
+        return;
+    }
+    let per_call_timeout = options.timeout;
+    let admission = options.admission;
+    let results = par_map_budgeted(&chains, budget, |(member, target)| {
         let fold_options = crate::consolidate::ConsolidateOptions {
-            timeout: budget.prover_timeout(options.timeout),
-            admission: options.admission,
+            timeout: budget.prover_timeout(per_call_timeout),
+            admission,
             ..Default::default()
         };
-        let mut conditional = false;
-        if let Ok(result) = crate::consolidate::consolidate_tables(
+        crate::consolidate::consolidate_tables(
             pipeline,
-            std::slice::from_ref(&member),
-            &target,
+            std::slice::from_ref(member),
+            target,
             &fold_options,
-        ) {
+        )
+    });
+    let mut skipped_deadline = 0usize;
+    for ((member, target), outcome) in chains.into_iter().zip(results) {
+        let Some(result) = outcome else {
+            skipped_deadline += 1;
+            continue;
+        };
+        let mut conditional = false;
+        if let Ok(result) = result {
             if result.tier == Tier::Conditional {
                 conditional = collection.block(
                     UnlockTarget::Fold {
-                        target: target.clone(),
-                        folded: vec![member.clone()],
+                        target,
+                        folded: vec![member],
                     },
                     &[],
                     &result.unlockers,
@@ -666,6 +808,12 @@ pub fn folds(
             }
         }
         collection.count(COLLECTOR, conditional);
+    }
+    if skipped_deadline > 0 {
+        collection.partial = true;
+        collection.skip("folds_deadline", skipped_deadline);
+    } else if budget.expired() {
+        collection.partial = true;
     }
 }
 
@@ -750,6 +898,16 @@ pub fn supplied_stand_ins(
     options: &SuggestTestsOptions<'_>,
     collection: &mut Collection,
 ) {
+    supplied_stand_ins_with_budget(pipeline, files, options, &options.budget, collection);
+}
+
+pub(crate) fn supplied_stand_ins_with_budget(
+    pipeline: &Pipeline,
+    files: &BTreeMap<String, String>,
+    options: &SuggestTestsOptions<'_>,
+    budget: &Budget,
+    collection: &mut Collection,
+) {
     const COLLECTOR: &str = "supplied_stand_ins";
     collection.touch(COLLECTOR);
     if options.stand_ins.is_empty() {
@@ -762,11 +920,20 @@ pub fn supplied_stand_ins(
         );
         return;
     }
+    if out_of_time(budget, collection, COLLECTOR, options.stand_ins.len()) {
+        return;
+    }
+    let _scope = budget.scope();
+    let reduce_options = crate::project_reduction::ReduceOptions {
+        deadline: budget.deadline(),
+        timeout: budget.prover_timeout(options.timeout),
+        ..crate::project_reduction::ReduceOptions::default()
+    };
     let checks = match crate::project_reduction::stand_in_refusals(
         files.clone(),
         Some(pipeline.clone()),
         options.stand_ins,
-        &crate::project_reduction::ReduceOptions::default(),
+        &reduce_options,
     ) {
         Ok(checks) => checks,
         Err(_) => {
@@ -776,6 +943,9 @@ pub fn supplied_stand_ins(
             return;
         }
     };
+    if budget.expired() {
+        collection.partial = true;
+    }
     let settleable = settleable_readers(&checks);
     for contract in options.stand_ins {
         let Some((readers, sql)) = settleable.get(&contract.id) else {
@@ -877,7 +1047,11 @@ pub fn discovered_stand_ins(
         collection.skip(&format!("stand_in_discovery_{reason}"), *n);
     }
     let mut declared = 0usize;
-    for candidate in &report.candidates {
+    let total_candidates = report.candidates.len();
+    for (done, candidate) in report.candidates.iter().enumerate() {
+        if out_of_time(budget, collection, COLLECTOR, total_candidates - done) {
+            break;
+        }
         if candidate.already_declared {
             declared += 1;
             continue;

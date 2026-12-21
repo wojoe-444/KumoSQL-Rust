@@ -1,0 +1,3 @@
+### Changed
+
+- **Parallel `suggest-tests` collectors and stricter wall-clock deadlines.** `test_advice::collect` now runs independent proofs inside `model_merges`, `near_duplicate_supersets`, `shared_models`, and `folds` in parallel via `kumosql_core::parallel` with thread-local deadline scopes and deterministic merge ordering, reuses precomputed near-duplicate clusters across `model_merges` and `near_duplicate_supersets`, runs stand-in passes first with bounded budget slices so premise collectors cannot starve `stand_in_discovery`, shares remaining budget fairly across premise collectors, and skips `plan-refactor --suggest-tests` and `extra_checks` promptly when the deadline is exhausted or near zero.
