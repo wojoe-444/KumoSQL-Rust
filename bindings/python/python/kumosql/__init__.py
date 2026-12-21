@@ -2569,8 +2569,11 @@ def suggest_tests(
 ) -> dict[str, Any]:
     """Rank read-only BigQuery checks by how many refactors they would unlock.
 
-    Returns a ``kumosql/suggest-tests/v1`` document. Strictly offline: generates SQL and draft
-    contracts, never runs a query, never writes a file, and never admits a hypothesis into a proof.
+    Discovers root and thin-wrapper stand-in hypotheses, model-level overlap hypotheses
+    (``model_overlap_candidate`` via the ``model_overlap`` collector), and deduplicated blocking
+    premises. Returns a ``kumosql/suggest-tests/v1`` document. Strictly offline: generates SQL and
+    draft contracts, never runs a query, never writes a file, and never admits a hypothesis into a
+    proof.
     """
     return _document(
         _native.suggest_tests(

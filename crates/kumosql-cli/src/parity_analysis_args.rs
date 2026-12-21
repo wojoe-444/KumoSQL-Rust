@@ -1180,13 +1180,14 @@ pub enum ParityAnalysis {
         #[arg(long, value_name = "N")]
         top: Option<usize>,
         /// Only these kinds (comma-separated or repeatable): stand_in_candidate,
-        /// uniqueness_check, not_null_check, fd_check, scope_check.
+        /// model_overlap_candidate, uniqueness_check, not_null_check, fd_check, scope_check.
         #[arg(long, value_name = "LIST")]
         kinds: Vec<String>,
-        /// Minimum confidence for a discovered stand-in candidate, from 0 to 1 (default 0.5).
+        /// Minimum confidence for a discovered stand-in or model-overlap candidate, from 0 to 1
+        /// (default 0.5).
         #[arg(long, value_name = "F")]
         min_confidence: Option<f64>,
-        /// Skip discovering stand-in hypotheses between root tables.
+        /// Skip discovering stand-in hypotheses between root tables and thin wrappers.
         #[arg(long = "no-discover-stand-ins")]
         no_discover_stand_ins: bool,
         /// Wall-clock budget in seconds: past it the result is marked `partial` with lower-bound
@@ -1200,7 +1201,7 @@ pub enum ParityAnalysis {
         #[arg(long, value_name = "N")]
         min_nodes: Option<usize>,
         /// Only these collectors (comma-separated or repeatable): supplied_stand_ins,
-        /// model_merges, near_duplicate_supersets, shared_models, folds.
+        /// model_overlap, model_merges, near_duplicate_supersets, shared_models, folds.
         #[arg(long, value_name = "LIST")]
         collectors: Vec<String>,
         #[command(flatten)]

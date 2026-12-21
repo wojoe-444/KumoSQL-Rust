@@ -24,6 +24,7 @@
       "items": {
         "enum": [
           "stand_in_candidate",
+          "model_overlap_candidate",
           "uniqueness_check",
           "not_null_check",
           "fd_check",
@@ -63,6 +64,7 @@
       "items": {
         "enum": [
           "supplied_stand_ins",
+          "model_overlap",
           "model_merges",
           "near_duplicate_supersets",
           "shared_models",

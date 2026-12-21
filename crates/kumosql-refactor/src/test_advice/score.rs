@@ -51,6 +51,8 @@ pub struct UnlockCounts {
     /// Readers moved.
     pub stand_in_replacements: usize,
     pub twin_merges: usize,
+    #[serde(default)]
+    pub model_overlaps: usize,
     pub plan_stages: usize,
     /// Distinct models removed or rewritten.
     pub models: usize,
@@ -208,7 +210,9 @@ impl<'a> GraphWeights<'a> {
 
 fn weight(target: &UnlockTarget) -> f64 {
     match target {
-        UnlockTarget::NearDuplicateMerge { .. } | UnlockTarget::TwinMerge { .. } => 1.0,
+        UnlockTarget::NearDuplicateMerge { .. }
+        | UnlockTarget::TwinMerge { .. }
+        | UnlockTarget::ModelOverlapConsolidation { .. } => 1.0,
         UnlockTarget::SharedModelExtraction { sites, .. } => sites.len().saturating_sub(1) as f64,
         UnlockTarget::NearDuplicateSuperset { callers, .. } => {
             callers.len().saturating_sub(1) as f64
@@ -243,6 +247,7 @@ fn counts(targets: &[&UnlockTarget], graph: &GraphWeights<'_>) -> UnlockCounts {
                 out.stand_in_replacements += readers.len()
             }
             UnlockTarget::TwinMerge { .. } => out.twin_merges += 1,
+            UnlockTarget::ModelOverlapConsolidation { .. } => out.model_overlaps += 1,
             UnlockTarget::PlanStage { .. } => out.plan_stages += 1,
         }
         models.extend(target.models());
@@ -259,9 +264,12 @@ fn round3(x: f64) -> f64 {
 }
 
 /// The id of a check: `t-` and 16 hex digits of its kind and key; a discovered stand-in keeps
-/// its pair id.
+/// its pair id; a model overlap candidate keeps its `mo-` pair id.
 pub fn recommendation_id(spec_key: &str, spec: &CheckSpec) -> String {
     if let Some(StandInOrigin::Discovered(candidate)) = &spec.stand_in {
+        return candidate.id.clone();
+    }
+    if let Some(candidate) = &spec.model_overlap {
         return candidate.id.clone();
     }
     let digest = Sha256::digest(format!("{}\0{spec_key}", spec.kind.as_str()).as_bytes());
@@ -278,23 +286,49 @@ fn contract_draft(contract: &StandInContract) -> Option<Value> {
 }
 
 fn evidence(spec: &CheckSpec) -> Value {
-    match &spec.stand_in {
-        Some(StandInOrigin::Discovered(c)) => json!({
-            "origin": "discovered",
-            "stand_in": c.stand_in,
-            "canonical": c.canonical,
-            "direction_basis": c.direction_basis,
+    if let Some(c) = &spec.model_overlap {
+        return json!({
+            "origin": "model_overlap",
+            "models": c.models,
             "name": c.evidence.name,
+            "sources": c.evidence.sources,
             "columns": c.evidence.columns,
-            "twins": c.evidence.twins,
+            "structure": c.evidence.structure,
+            "shared_base_sources": c.evidence.shared_base_sources,
+            "divergent_sources_a": c.evidence.divergent_sources_a,
+            "divergent_sources_b": c.evidence.divergent_sources_b,
             "matched_columns": c.evidence.matched_columns,
-            "type_conflicts": c.evidence.type_conflicts,
-            "columns_inferred": c.evidence.columns_inferred,
-            "keys": c.keys.as_ref().map(|k| json!({"columns": k.columns, "source": k.source})),
-            "column_map": c.column_map,
-            "twin_pairs": c.twins,
+            "matched_column_count": c.evidence.matched_column_count,
+            "keys": c.evidence.keys,
             "hypothesis": true,
-        }),
+        });
+    }
+    match &spec.stand_in {
+        Some(StandInOrigin::Discovered(c)) => {
+            let mut out = json!({
+                "origin": "discovered",
+                "stand_in": c.stand_in,
+                "canonical": c.canonical,
+                "direction_basis": c.direction_basis,
+                "name": c.evidence.name,
+                "columns": c.evidence.columns,
+                "twins": c.evidence.twins,
+                "matched_columns": c.evidence.matched_columns,
+                "type_conflicts": c.evidence.type_conflicts,
+                "columns_inferred": c.evidence.columns_inferred,
+                "keys": c.keys.as_ref().map(|k| json!({"columns": k.columns, "source": k.source})),
+                "column_map": c.column_map,
+                "twin_pairs": c.twins,
+                "hypothesis": true,
+            });
+            if let Some(rel) = c.evidence.relationship {
+                out["relationship"] = json!(rel);
+            }
+            if let Some(wrapper) = &c.evidence.wrapper {
+                out["wrapper"] = json!(wrapper);
+            }
+            out
+        }
         Some(StandInOrigin::Supplied(contract)) => json!({
             "origin": "supplied_contract",
             "stand_in": contract.stand_in,
@@ -366,7 +400,10 @@ fn check_tables(spec: &CheckSpec) -> Vec<String> {
         ) => vec![table.clone()],
         (_, Some(StandInOrigin::Discovered(c))) => vec![c.stand_in.clone(), c.canonical.clone()],
         (_, Some(StandInOrigin::Supplied(c))) => vec![c.stand_in.clone(), c.canonical.clone()],
-        _ => Vec::new(),
+        _ => match &spec.model_overlap {
+            Some(c) => c.models.to_vec(),
+            None => Vec::new(),
+        },
     }
 }
 

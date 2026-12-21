@@ -107,3 +107,63 @@ def test_plan_refactor_suggest_tests_option(tmp_path: Path) -> None:
     suggested = planned["suggested_tests"]
     assert suggested["executed"] is False
     assert suggested["shown"] <= 1
+
+
+def test_suggest_tests_wrapper_and_model_overlap(tmp_path: Path) -> None:
+    project = tmp_path / "ws3_project"
+    files = {
+        "workflow_settings.yaml": "defaultProject: p\ndefaultDataset: d\n",
+        "definitions/sources/raw_routes.sqlx": (
+            'config { type: "declaration", schema: "raw_ops", name: "routes", '
+            'columns: { route_id: "INT64", origin: "STRING", dest: "STRING", '
+            'service_date: "DATE", active: "BOOL" } }\n'
+        ),
+        "definitions/sources/cal_legacy.sqlx": (
+            'config { type: "declaration", schema: "raw", name: "calendar_legacy", '
+            'columns: { cal_date: "DATE", fiscal_week: "INT64" } }\n'
+        ),
+        "definitions/sources/cal_curated.sqlx": (
+            'config { type: "declaration", schema: "curated", name: "calendar", '
+            'columns: { cal_date: "DATE", fiscal_week: "INT64" } }\n'
+        ),
+        "definitions/stg_a_routes.sqlx": (
+            'config { type: "table", schema: "stg_src", name: "routes" }\n'
+            'SELECT route_id, origin, dest, service_date FROM ${ref("raw_ops", "routes")} WHERE active = TRUE\n'
+        ),
+        "definitions/stg_b_routes.sqlx": (
+            'config { type: "view", schema: "stg_alt", name: "routes" }\n'
+            'SELECT route_id, origin, dest, service_date FROM ${ref("raw_ops", "routes")} '
+            'WHERE active = TRUE QUALIFY ROW_NUMBER() OVER (PARTITION BY route_id ORDER BY service_date DESC) = 1\n'
+        ),
+        "definitions/ops_route_base.sqlx": (
+            'config { type: "table", schema: "ops", name: "route_base" }\n'
+            'WITH base AS (SELECT r.route_id, r.origin, r.dest, r.service_date FROM ${ref("stg_src", "routes")} AS r)\n'
+            'SELECT b.route_id, b.origin, b.dest, b.service_date, c.fiscal_week FROM base AS b '
+            'LEFT JOIN ${ref("raw", "calendar_legacy")} AS c ON b.service_date = c.cal_date\n'
+        ),
+        "definitions/rpt_base_route.sqlx": (
+            'config { type: "table", schema: "rpt", name: "base_route" }\n'
+            'WITH base AS (SELECT r.route_id, r.origin, r.dest, r.service_date FROM ${ref("stg_alt", "routes")} AS r)\n'
+            'SELECT b.route_id, b.origin, b.dest, b.service_date, c.fiscal_week FROM base AS b '
+            'LEFT JOIN ${ref("curated", "calendar")} AS c ON b.service_date = c.cal_date\n'
+        ),
+    }
+    for rel, text in files.items():
+        target = project / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+
+    doc = kumosql.suggest_tests(project, min_nodes=4)
+    assert doc["schema"] == "kumosql/suggest-tests/v1"
+    assert doc["executed"] is False
+    recs = doc["recommendations"]
+    assert any(
+        r["kind"] == "stand_in_candidate"
+        and r["evidence"]["stand_in"] == "p.stg_src.routes"
+        and r["evidence"].get("relationship") == "wrapper_vs_root"
+        for r in recs
+    )
+    overlaps = [r for r in recs if r["kind"] == "model_overlap_candidate"]
+    assert overlaps
+    assert overlaps[0]["evidence"]["hypothesis"] is True
+    assert overlaps[0]["id"].startswith("mo-")

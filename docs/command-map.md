@@ -177,6 +177,7 @@ means adding a command or writing down why not.
 | `kumosql_analysis::key_check` | `key-check-sql` | |
 | `kumosql_analysis::known_differences` | `semantic-parity`, `reconcile-sql` | |
 | `kumosql_analysis::malloy_serving` | `serve` | |
+| `kumosql_analysis::model_overlap` | `suggest-tests` | |
 | `kumosql_analysis::model_reuse` | `model-reuse` | |
 | `kumosql_analysis::metrics` | `metric-definition`, `metric-diff`, `metric-candidates`, `metric-consistency`, `metric-acknowledge` | |
 | `kumosql_analysis::overlap` | `overlap` | |

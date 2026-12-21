@@ -8,6 +8,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use kumosql_analysis::model_overlap::{
+    discover_model_overlaps, ModelOverlapCandidate, ModelOverlapOptions,
+};
 use kumosql_analysis::stand_in_discovery::{
     discover_stand_ins, draft_stand_in_contract, symmetric_difference_sql, DiscoveryOptions,
     StandInCandidate,
@@ -41,6 +44,8 @@ pub enum UnlockTarget {
     },
     /// Two readers that become twins once the stand-in is replaced.
     TwinMerge { models: [String; 2] },
+    /// Two overlapping SQLX base models consolidated into one shared model.
+    ModelOverlapConsolidation { models: [String; 2] },
     /// A `plan-refactor` stage's moves.
     PlanStage { stage: String, models: Vec<String> },
 }
@@ -54,6 +59,7 @@ impl UnlockTarget {
             UnlockTarget::Fold { .. } => "fold",
             UnlockTarget::StandInReplacement { .. } => "stand_in_replacement",
             UnlockTarget::TwinMerge { .. } => "twin_merge",
+            UnlockTarget::ModelOverlapConsolidation { .. } => "model_overlap_consolidation",
             UnlockTarget::PlanStage { .. } => "plan_stage",
         }
     }
@@ -61,7 +67,9 @@ impl UnlockTarget {
     /// The target's id: a group id, `fold:<target>`, a contract id, or `a|b`.
     pub fn id(&self) -> String {
         match self {
-            UnlockTarget::NearDuplicateMerge { models } | UnlockTarget::TwinMerge { models } => {
+            UnlockTarget::NearDuplicateMerge { models }
+            | UnlockTarget::TwinMerge { models }
+            | UnlockTarget::ModelOverlapConsolidation { models } => {
                 format!("{}|{}", models[0], models[1])
             }
             UnlockTarget::SharedModelExtraction { group, .. }
@@ -77,9 +85,9 @@ impl UnlockTarget {
     /// The models the move removes or rewrites, sorted.
     pub fn models(&self) -> Vec<String> {
         let mut out: Vec<String> = match self {
-            UnlockTarget::NearDuplicateMerge { models } | UnlockTarget::TwinMerge { models } => {
-                models.to_vec()
-            }
+            UnlockTarget::NearDuplicateMerge { models }
+            | UnlockTarget::TwinMerge { models }
+            | UnlockTarget::ModelOverlapConsolidation { models } => models.to_vec(),
             UnlockTarget::SharedModelExtraction { sites, .. } => sites.clone(),
             UnlockTarget::NearDuplicateSuperset { callers, .. } => callers.clone(),
             UnlockTarget::Fold { target, folded } => {
@@ -128,6 +136,7 @@ pub struct CheckSpec {
     /// How the key was obtained: `typed`, `round_trip`, `declared_fact` or `opaque`.
     pub parsed: &'static str,
     pub stand_in: Option<StandInOrigin>,
+    pub model_overlap: Option<Box<ModelOverlapCandidate>>,
     /// The tables the check reads.
     pub tables: usize,
 }
@@ -151,6 +160,11 @@ pub struct Collection {
     pub partial: bool,
     /// The summary of stand-in discovery, when it ran.
     pub discovery: Option<Value>,
+    /// The summary of model-overlap discovery, when it ran.
+    pub model_overlap: Option<Value>,
+    /// Model pairs `(min, max)` already proved unconditionally equal or conditionally merged by
+    /// `model_merges`, so `model_overlap` never emits a redundant hypothesis for them.
+    pub proved_or_merged_pairs: BTreeSet<(String, String)>,
 }
 
 impl Collection {
@@ -191,6 +205,7 @@ impl Collection {
             producers: BTreeSet::new(),
             parsed,
             stand_in: None,
+            model_overlap: None,
         });
         spec.producers.insert(producer);
         // the strongest evidence of how the key was read wins
@@ -494,7 +509,20 @@ pub(crate) fn model_merges_with_clusters(
             _ => false,
         };
         let mut conditional = false;
+        if result.status == "equivalent" && result.admission.permitted {
+            let pair = if a <= b {
+                (a.clone(), b.clone())
+            } else {
+                (b.clone(), a.clone())
+            };
+            collection.proved_or_merged_pairs.insert(pair);
+        }
         if blocked {
+            let pair = if a <= b {
+                (a.clone(), b.clone())
+            } else {
+                (b.clone(), a.clone())
+            };
             let conditions: Vec<Condition> = result
                 .conditions
                 .iter()
@@ -509,6 +537,9 @@ pub(crate) fn model_merges_with_clusters(
                 COLLECTOR,
                 &resolve,
             );
+            if conditional {
+                collection.proved_or_merged_pairs.insert(pair);
+            }
         }
         collection.count(COLLECTOR, conditional);
     }
@@ -885,6 +916,7 @@ fn supplied_spec(
             producers: BTreeSet::new(),
             parsed: "opaque",
             stand_in: Some(StandInOrigin::Supplied(Box::new(contract.clone()))),
+            model_overlap: None,
             tables: 2,
         });
     spec.producers.insert(producer);
@@ -1100,6 +1132,7 @@ pub fn discovered_stand_ins(
                 producers: BTreeSet::from([COLLECTOR]),
                 parsed: "opaque",
                 stand_in: Some(StandInOrigin::Discovered(Box::new(candidate.clone()))),
+                model_overlap: None,
                 tables: 2,
             },
         );
@@ -1130,9 +1163,198 @@ pub fn discovered_stand_ins(
     collection.skip("stand_in_discovery_already_declared", declared);
     collection.discovery = Some(json!({
         "roots": report.roots,
+        "wrappers": report.wrappers,
         "pairs_compared": report.pairs_compared,
         "candidates": report.candidates.len(),
         "skipped": report.skipped,
         "timed_out": report.timed_out,
     }));
+}
+
+// ---------------------------------------------------------------------------------- model overlap
+
+/// Model-level overlap hypotheses: pairs of in-repo SQLX models likely computing overlapping base
+/// tables across divergent wrappers, lookup tables, or extra joins. Always unverified hypotheses.
+pub fn model_overlaps(
+    pipeline: &Pipeline,
+    options: &SuggestTestsOptions<'_>,
+    budget: &Budget,
+    collection: &mut Collection,
+) {
+    const COLLECTOR: &str = "model_overlap";
+    collection.touch(COLLECTOR);
+    if out_of_time(budget, collection, COLLECTOR, 1) {
+        return;
+    }
+
+    // Gather stand-in equivalences (normalization hints only, never admitted into proofs) and
+    // already-emitted stand-in pairs to exclude from overlap recommendations.
+    let mut equivalences: Vec<(String, String)> = Vec::new();
+    let mut excluded: BTreeSet<(String, String)> = BTreeSet::new();
+    let push_pair =
+        |a: &str, b: &str, eq: &mut Vec<(String, String)>, ex: &mut BTreeSet<(String, String)>| {
+            let ra = pipeline.resolve(a).unwrap_or_else(|| a.to_lowercase());
+            let rb = pipeline.resolve(b).unwrap_or_else(|| b.to_lowercase());
+            eq.push((ra.clone(), rb.clone()));
+            if ra <= rb {
+                ex.insert((ra, rb));
+            } else {
+                ex.insert((rb, ra));
+            }
+        };
+    for contract in options.stand_ins {
+        push_pair(
+            &contract.stand_in,
+            &contract.canonical,
+            &mut equivalences,
+            &mut excluded,
+        );
+    }
+    for spec in collection.specs.values() {
+        match &spec.stand_in {
+            Some(StandInOrigin::Discovered(c)) => {
+                push_pair(&c.stand_in, &c.canonical, &mut equivalences, &mut excluded);
+                // Exclude whole-query twins already surfaced under the stand-in candidate, while
+                // keeping CTE-only matches eligible for model_overlap (they often diverge with
+                // extra joins or lookup tables).
+                for twin in &c.twins {
+                    if twin.location == "query" {
+                        let (a, b) = (&twin.stand_in_model, &twin.canonical_model);
+                        if a <= b {
+                            excluded.insert((a.clone(), b.clone()));
+                        } else {
+                            excluded.insert((b.clone(), a.clone()));
+                        }
+                    }
+                }
+            }
+            Some(StandInOrigin::Supplied(c)) => {
+                push_pair(&c.stand_in, &c.canonical, &mut equivalences, &mut excluded);
+            }
+            None => {}
+        }
+    }
+
+    let report = discover_model_overlaps(
+        pipeline,
+        &ModelOverlapOptions {
+            min_confidence: options.min_confidence,
+            max_pairs: options.limits.max_pairs,
+            max_partners_per_model: options.limits.max_partners_per_root,
+            min_nodes: options.min_nodes,
+            deadline: budget.deadline(),
+            schema: options.schema,
+            stand_in_equivalences: &equivalences,
+            excluded_pairs: &excluded,
+            ..ModelOverlapOptions::default()
+        },
+    );
+    if report.timed_out {
+        collection.partial = true;
+    }
+    for (reason, n) in &report.skipped {
+        collection.skip(&format!("model_overlap_{reason}"), *n);
+    }
+    let total_candidates = report.candidates.len();
+    for (done, candidate) in report.candidates.iter().enumerate() {
+        if out_of_time(budget, collection, COLLECTOR, total_candidates - done) {
+            break;
+        }
+        let id = format!(
+            "model_overlap:{}\u{0}{}",
+            candidate.models[0], candidate.models[1]
+        );
+        collection.specs.insert(
+            id.clone(),
+            CheckSpec {
+                kind: RecommendationKind::ModelOverlapCandidate,
+                premise: None,
+                title: format!(
+                    "{} may overlap with {} (unverified)",
+                    candidate.models[0], candidate.models[1]
+                ),
+                check_sql: candidate.check_sql.clone(),
+                confidence: candidate.confidence,
+                producers: BTreeSet::from([COLLECTOR]),
+                parsed: "opaque",
+                stand_in: None,
+                model_overlap: Some(Box::new(candidate.clone())),
+                tables: 2,
+            },
+        );
+        collection.blocked.push(BlockedCandidate {
+            target: UnlockTarget::ModelOverlapConsolidation {
+                models: candidate.models.clone(),
+            },
+            checks: vec![id],
+            unverifiable: Vec::new(),
+            prerequisites: Vec::new(),
+        });
+        collection.count(COLLECTOR, true);
+    }
+    collection.model_overlap = Some(json!({
+        "models_analyzed": report.models_analyzed,
+        "pairs_compared": report.pairs_compared,
+        "candidates": report.candidates.len(),
+        "skipped": report.skipped,
+        "timed_out": report.timed_out,
+    }));
+}
+
+/// Remove `model_overlap_candidate` hypotheses for pairs already proved equal or conditionally
+/// merged by `model_merges`, avoiding duplicate lower-strength recommendations. For exact-structure
+/// overlaps with no divergent base sources, also consult the prover so unconditionally proved
+/// exact duplicates never surface as unverified hypotheses.
+pub(crate) fn prune_subsumed_model_overlaps(
+    pipeline: &Pipeline,
+    options: &SuggestTestsOptions<'_>,
+    budget: &Budget,
+    collection: &mut Collection,
+) {
+    let drop_keys: BTreeSet<String> = collection
+        .specs
+        .iter()
+        .filter_map(|(k, spec)| {
+            let c = spec.model_overlap.as_ref()?;
+            let pair = if c.models[0] <= c.models[1] {
+                (c.models[0].clone(), c.models[1].clone())
+            } else {
+                (c.models[1].clone(), c.models[0].clone())
+            };
+            if collection.proved_or_merged_pairs.contains(&pair) {
+                return Some(k.clone());
+            }
+            if c.evidence.structure >= 1.0
+                && c.evidence.divergent_sources_a.is_empty()
+                && c.evidence.divergent_sources_b.is_empty()
+                && !budget.expired()
+            {
+                let prove = ProveModelsOptions {
+                    conditional: true,
+                    timeout: budget.prover_timeout(options.timeout),
+                    admission: options.admission,
+                    ..ProveModelsOptions::default()
+                };
+                if let Ok(result) = prove_models(pipeline, &c.models[0], &c.models[1], &prove) {
+                    if result.status == "equivalent" && result.admission.permitted {
+                        return Some(k.clone());
+                    }
+                }
+            }
+            None
+        })
+        .collect();
+    if drop_keys.is_empty() {
+        return;
+    }
+    for key in &drop_keys {
+        collection.specs.remove(key);
+    }
+    collection.blocked.retain(|b| {
+        if let UnlockTarget::ModelOverlapConsolidation { .. } = b.target {
+            !b.checks.iter().all(|c| drop_keys.contains(c))
+        } else {
+            true
+        }
+    });
 }

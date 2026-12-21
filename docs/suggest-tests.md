@@ -20,7 +20,8 @@ The command returns a `kumosql/suggest-tests/v1` document (`kumosql schema sugge
 
 | Kind | What it checks | Draft contract |
 | --- | --- | --- |
-| `stand_in_candidate` | Two root tables hold the same rows (discovered from names, rare shared columns, and modulo-swap twin readers, or a supplied contract refused for want of a passing check) | `kumosql/stand-in/v1` document + Dataform assertion (when keys are known) |
+| `stand_in_candidate` | Two root tables, a thin SQLX wrapper vs. its underlying root declaration, or sibling thin wrappers hold the same rows (discovered from wrapper lineage, names, rare shared columns, and modulo-swap twin readers, or a supplied contract refused for want of a passing check) | `kumosql/stand-in/v1` document + Dataform assertion (when keys are known) |
+| `model_overlap_candidate` | Two in-repo SQLX models (`Table`, `View`, `Incremental`) may compute overlapping base tables across divergent upstream wrappers or lookup joins (discovered from noise-stripped core name tokens, IDF-weighted transitive base sources, output/consumed columns, and normalized SELECT/CTE structure; always `evidence.hypothesis: true`) | None (reconciliation / key-overlap SQL only) |
 | `uniqueness_check` | A key column set is unique in a table | Dataform assertion |
 | `not_null_check` | A column is never `NULL` (or never `NaN`) | Dataform assertion |
 | `fd_check` | A functional dependency holds in a table | `kumosql/fd-contract/v1` document + Dataform assertion |
@@ -48,14 +49,21 @@ Pass `--max-seconds N` to cap the wall-clock runtime. Every prover call clamps t
 When `--schema` is supplied, the API layer enriches the top shown recommendations with:
 
 - `key_check_sql` for `uniqueness_check` recommendations;
-- `reconcile_sql` and key checks for `stand_in_candidate` recommendations that have keys.
+- `reconcile_sql` and key checks for `stand_in_candidate` and `model_overlap_candidate` recommendations that have keys.
 
 Without `--schema`, `extra_checks` is empty and `check_sql` is still returned.
+
+## Collectors
+
+Select a subset with `--collectors` (comma-separated or repeatable): `supplied_stand_ins`, `model_overlap`, `model_merges`, `near_duplicate_supersets`, `shared_models`, `folds`.
+
+- `stand_in_discovery` runs with `--discover-stand-ins` (default on) and checks external roots alongside verified in-repo thin wrappers (`detect_thin_wrappers`). Wrapper-vs-root pairs orient the wrapper as `stand_in` and the root as `canonical` (`direction_basis: "wrapper"`) with wrapper lineage details under `evidence.wrapper` and `evidence.relationship`.
+- `model_overlap` runs after stand-in discovery so discovered and supplied stand-in equivalences normalize transitive base sources and structural fingerprints (strictly as discovery hints, never admitted into proofs). Direct ancestor/descendant DAG pairs and pairs already emitted as stand-in candidates are excluded.
 
 ## Surfaces
 
 - **CLI:** `kumosql suggest-tests PROJECT_DIR [flags]` and `kumosql plan-refactor --suggest-tests [--suggest-tests-top N]`.
-- **Library:** `kumosql_api::suggest_tests` and `kumosql_refactor::test_advice` (with `kumosql_analysis::stand_in_discovery` and `kumosql_contracts::premise_assertion`).
+- **Library:** `kumosql_api::suggest_tests` and `kumosql_refactor::test_advice` (with `kumosql_analysis::stand_in_discovery`, `kumosql_analysis::model_overlap`, and `kumosql_contracts::premise_assertion`).
 - **MCP:** `suggest_tests` (`open_world: false`).
 - **Python:** `kumosql.suggest_tests(...)` and `kumosql.plan_refactor(..., suggest_tests=True, suggest_tests_top=...)`.
 

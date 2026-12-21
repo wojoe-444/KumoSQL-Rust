@@ -57,8 +57,8 @@ pub struct SuggestTestsArgs {
     pub request: Option<PathBuf>,
     /// How many recommendations to show (default 20, at most 200).
     pub top: Option<usize>,
-    /// Only these kinds (`stand_in_candidate`, `uniqueness_check`, `not_null_check`, `fd_check`,
-    /// `scope_check`).
+    /// Only these kinds (`stand_in_candidate`, `model_overlap_candidate`, `uniqueness_check`,
+    /// `not_null_check`, `fd_check`, `scope_check`).
     pub kinds: Vec<String>,
     /// The confidence a discovered stand-in pair needs (default 0.5).
     pub min_confidence: Option<FloatArg>,
@@ -93,6 +93,8 @@ pub struct SuggestTestsOutput {
     pub notes: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stand_in_discovery: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_overlap: Option<Value>,
     pub evidence: String,
 }
 
@@ -178,7 +180,7 @@ fn settle(args: &SuggestTestsArgs) -> Result<Settled, CliError> {
             .filter(|k| !k.trim().is_empty())
             .map(|k| {
                 RecommendationKind::parse(k).ok_or_else(|| {
-                    bad_args("--kinds takes stand_in_candidate, uniqueness_check, not_null_check, fd_check and scope_check")
+                    bad_args("--kinds takes stand_in_candidate, model_overlap_candidate, uniqueness_check, not_null_check, fd_check and scope_check")
                 })
             })
             .collect::<Result<_, _>>()?
@@ -400,6 +402,7 @@ pub(crate) fn output_with_budget(
         partial,
         notes,
         stand_in_discovery: result.stand_in_discovery,
+        model_overlap: result.model_overlap,
         evidence: EVIDENCE.to_string(),
     }
 }
@@ -506,6 +509,50 @@ fn add_extra_checks(
                     planned.push((
                         "key_check_sql_canonical",
                         key_check(&canonical, &keys, schema),
+                    ));
+                }
+            }
+        }
+        (RecommendationKind::ModelOverlapCandidate, _) => {
+            let evidence = &recommendation.evidence;
+            let models: Vec<String> = evidence["models"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|m| m.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let keys: Vec<String> = evidence["keys"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|k| k.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if models.len() != 2 || keys.is_empty() {
+                return false;
+            }
+            if budget.expired() {
+                return true;
+            }
+            planned.push((
+                "reconcile_sql",
+                reconcile(&models[0], &models[1], &keys, schema),
+            ));
+            if keys.iter().all(|k| !k.contains('=')) {
+                if budget.expired() {
+                    expired = true;
+                } else {
+                    planned.push(("key_check_sql", key_check(&models[0], &keys, schema)));
+                }
+                if !expired && budget.expired() {
+                    expired = true;
+                } else if !expired {
+                    planned.push((
+                        "key_check_sql_canonical",
+                        key_check(&models[1], &keys, schema),
                     ));
                 }
             }
@@ -682,6 +729,7 @@ mod tests {
             partial: false,
             notes: Vec::new(),
             stand_in_discovery: None,
+            model_overlap: None,
         };
         let expired = Budget::until(Some(Instant::now()));
         let out = output_with_budget(SnapshotSource::folder(), result, Some(&schema), expired);

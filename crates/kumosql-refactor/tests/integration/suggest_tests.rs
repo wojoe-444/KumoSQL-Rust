@@ -416,3 +416,99 @@ fn a_supplied_contract_pair_is_not_discovered_again() {
         .iter()
         .any(|n| n.starts_with("supplied_stand_ins")));
 }
+
+fn wrapper_and_overlap_project() -> (Pipeline, BTreeMap<String, String>) {
+    let mut files = BTreeMap::new();
+    files.insert(
+        "workflow_settings.yaml".into(),
+        "defaultProject: p\ndefaultDataset: d\n".into(),
+    );
+    files.insert(
+        "definitions/sources/raw_routes.sqlx".into(),
+        "config { type: \"declaration\", schema: \"raw_ops\", name: \"routes\", columns: { route_id: \"INT64\", origin: \"STRING\", dest: \"STRING\", service_date: \"DATE\", active: \"BOOL\" } }\n".into(),
+    );
+    files.insert(
+        "definitions/sources/cal_legacy.sqlx".into(),
+        "config { type: \"declaration\", schema: \"raw\", name: \"calendar_legacy\", columns: { cal_date: \"DATE\", fiscal_week: \"INT64\" } }\n".into(),
+    );
+    files.insert(
+        "definitions/sources/cal_curated.sqlx".into(),
+        "config { type: \"declaration\", schema: \"curated\", name: \"calendar\", columns: { cal_date: \"DATE\", fiscal_week: \"INT64\" } }\n".into(),
+    );
+    files.insert(
+        "definitions/stg_a_routes.sqlx".into(),
+        "config { type: \"table\", schema: \"stg_src\", name: \"routes\" }\nSELECT route_id, origin, dest, service_date FROM ${ref(\"raw_ops\", \"routes\")} WHERE active = TRUE\n".into(),
+    );
+    files.insert(
+        "definitions/stg_b_routes.sqlx".into(),
+        "config { type: \"view\", schema: \"stg_alt\", name: \"routes\" }\nSELECT route_id, origin, dest, service_date FROM ${ref(\"raw_ops\", \"routes\")} WHERE active = TRUE QUALIFY ROW_NUMBER() OVER (PARTITION BY route_id ORDER BY service_date DESC) = 1\n".into(),
+    );
+    files.insert(
+        "definitions/ops_route_base.sqlx".into(),
+        "config { type: \"table\", schema: \"ops\", name: \"route_base\" }\nWITH base AS (SELECT r.route_id, r.origin, r.dest, r.service_date FROM ${ref(\"stg_src\", \"routes\")} AS r)\nSELECT b.route_id, b.origin, b.dest, b.service_date, c.fiscal_week FROM base AS b LEFT JOIN ${ref(\"raw\", \"calendar_legacy\")} AS c ON b.service_date = c.cal_date\n".into(),
+    );
+    files.insert(
+        "definitions/rpt_base_route.sqlx".into(),
+        "config { type: \"table\", schema: \"rpt\", name: \"base_route\" }\nWITH base AS (SELECT r.route_id, r.origin, r.dest, r.service_date FROM ${ref(\"stg_alt\", \"routes\")} AS r)\nSELECT b.route_id, b.origin, b.dest, b.service_date, c.fiscal_week FROM base AS b LEFT JOIN ${ref(\"curated\", \"calendar\")} AS c ON b.service_date = c.cal_date\n".into(),
+    );
+    files.insert(
+        "definitions/mart_ops.sqlx".into(),
+        "config { type: \"table\", schema: \"mart\", name: \"ops_summary\" }\nSELECT route_id, origin, fiscal_week FROM ${ref(\"ops\", \"route_base\")}\n".into(),
+    );
+    let pipeline = kumosql_pipeline::loader::load_from_files(&files, None).unwrap();
+    (pipeline, files)
+}
+
+#[test]
+fn wrapper_stand_ins_and_model_overlaps_rank_with_downstream_impact() {
+    let (pipeline, files) = wrapper_and_overlap_project();
+    let consumers = |model: &str| -> Vec<(String, f64)> {
+        if model == "p.ops.route_base" {
+            vec![("ops_dashboard".into(), 5.0)]
+        } else {
+            Vec::new()
+        }
+    };
+    let options = SuggestTestsOptions {
+        min_nodes: 4,
+        consumers: Some(&consumers),
+        ..SuggestTestsOptions::default()
+    };
+    let first = suggest_tests(&pipeline, &files, &options);
+    let second = suggest_tests(&pipeline, &files, &options);
+    assert_eq!(
+        serde_json::to_string(&first).unwrap(),
+        serde_json::to_string(&second).unwrap()
+    );
+
+    let wrapper = first
+        .recommendations
+        .iter()
+        .find(|r| {
+            r.kind == RecommendationKind::StandInCandidate
+                && r.evidence["stand_in"] == "p.stg_src.routes"
+                && r.evidence["canonical"] == "p.raw_ops.routes"
+        })
+        .unwrap_or_else(|| panic!("expected wrapper stand-in in {:?}", first.recommendations));
+    assert_eq!(wrapper.evidence["direction_basis"], "wrapper");
+    assert_eq!(wrapper.evidence["relationship"], "wrapper_vs_root");
+    assert_eq!(wrapper.evidence["hypothesis"], true);
+    assert!(kumosql_sql::validate_generated_readonly_query(&wrapper.check_sql).is_ok());
+    assert!(wrapper.unlocks.sole_blocker.stand_in_replacements >= 1);
+
+    let overlap = first
+        .recommendations
+        .iter()
+        .find(|r| r.kind == RecommendationKind::ModelOverlapCandidate)
+        .unwrap_or_else(|| panic!("expected model overlap in {:?}", first.recommendations));
+    assert!(overlap.id.starts_with("mo-"));
+    assert_eq!(overlap.evidence["hypothesis"], true);
+    assert_eq!(
+        overlap.evidence["models"],
+        serde_json::json!(["p.ops.route_base", "p.rpt.base_route"])
+    );
+    assert_eq!(overlap.unlocks.sole_blocker.model_overlaps, 1);
+    assert!(overlap.unlocks.sole_blocker.downstream_models >= 1);
+    assert_eq!(overlap.unlocks.sole_blocker.consumers, 1);
+    assert!(kumosql_sql::validate_generated_readonly_query(&overlap.check_sql).is_ok());
+}
