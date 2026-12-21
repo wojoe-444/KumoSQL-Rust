@@ -1,0 +1,28 @@
+# A flat output spec: the product's conformed dimensions and measures. Each measure inherits its
+# row family, row filter, dimension mapping and roles from its source (sources/*.yaml).
+version: 1
+product: sales_summary
+description: Monthly sales and refunds by region.
+outputs:
+  - table: reporting.sales_summary
+    cluster_by: [region]
+dimensions: [month, region]
+measures:
+  - revenue
+  - measure: revenue
+    as: shipped_revenue
+    roles: {date: shipped}
+  - orders.order_count
+  - refund_amount
+  - net_revenue
+  - as: refund_share
+    kind: kpi
+    measure: SAFE_DIVIDE(refund_amount, revenue)
+    components: [refund_amount, revenue]
+    aggregation: ratio
+non_semantic:
+  - name: account_manager
+    reason: Maintained by hand in the CRM export.
+planned:
+  - name: gross_margin
+    reason: Waiting for the cost feed.

@@ -1,0 +1,5 @@
+metric: net_revenue
+kind: kpi
+measure: COALESCE(revenue, 0) - COALESCE(refund_amount, 0)
+components: [revenue, refund_amount]
+type: NUMERIC

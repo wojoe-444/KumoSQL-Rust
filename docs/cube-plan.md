@@ -203,6 +203,50 @@ let translation = translate_output_spec(&model, &spec)?;
 
 `kumosql_api::cube_plan_outputs_with_options` runs the whole flow on files; `cube_plan_outputs_text` and `cube_plan_outputs_text_with_schema` take the spec text and a model in hand.
 
+## Flat output specs
+
+A flat spec lists what an output **product** needs, its conformed `dimensions` and its `measures`, and lets every measure inherit the rest from its source: the row family it lands in, the source's row filter, how each conformed dimension maps onto the source, and its role-playing bindings. A document is flat when its top level has a key only the flat shape has (`version`, `measures`, `dimensions`, `spec_defaults`, `metrics`, `reads`, `planned`, `layout`); the classic shape rejects those keys, so every classic spec keeps its meaning. A flat spec carries `spec: kumosql/output-spec/v1` or `version: 1`. [`docs/examples/cube-plan-flat`](examples/cube-plan-flat) is a complete example:
+
+```yaml
+version: 1
+product: sales_summary
+outputs:
+  - table: reporting.sales_summary
+    cluster_by: [region]
+dimensions: [month, region]
+measures:
+  - revenue                                   # a metric of the catalog
+  - {measure: revenue, as: shipped_revenue, roles: {date: shipped}}
+  - orders.order_count                        # SOURCE.MEASURE
+  - refund_amount
+  - net_revenue                               # a KPI over revenue and refund_amount
+non_semantic:
+  - {name: account_manager, reason: Maintained by hand in the CRM export.}
+planned:
+  - {name: gross_margin, reason: Waiting for the cost feed.}
+```
+
+**Where the defaults come from.** `spec_defaults` of the spec, by Malloy source name, and the catalog of a semantic repository: the first `semantic.yaml` in the spec's folder or up to three folders above it. Its `paths` name the `sources`, `metrics`, `dimensions` (and `models`) folders, each kept inside the `semantic.yaml` folder; its `defaults` give `output_layout` and `row_family_column`. The spec's own `spec_defaults` and `metrics` win over the catalog's.
+
+| Source default | Meaning |
+| --- | --- |
+| `row_family` | The row family its measures land in (default: the source name in upper case). |
+| `where` | A row filter applied to every branch of the source. |
+| `dimensions` | Conformed dimension name to its path on the source. When a source maps some dimensions, the others are typed `NULL` on its rows. |
+| `roles` | Role families (`date`, `department`, `location`, ...), each with a `default` role and the `allowed` roles, each role binding dimensions to paths. |
+
+A measure is `SOURCE.MEASURE`, a metric name, or an entry `{measure (or metric), as (or column), roles, row_where, where, outputs, nullable, aggregation, type}`. `roles` picks one allowed role per family; a role the source does not allow, or a family it does not declare, is refused with the allowed values (`measures[1].roles.date: invoiced is not an allowed date role of orders (allowed: ordered, shipped)`). `where` filters the measure; `row_where` puts it in a branch of only the matching rows. `aggregation` (`additive` by default, `semi_additive`, `distinct_within_row`, `ratio`, `non_additive`) is checked against how the measure rolls up (`aggregation` check). `reads` overrides `roles`, `where` or `row_where` wherever a name is read, KPI components included.
+
+**KPIs.** A metric or entry of `kind: kpi` is SQL over `components`, computed after aggregation. Components are metrics, `SOURCE.MEASURE`s, measures of the KPI's `source`, or other KPIs, expanded recursively; a cycle is refused with its path (`KPI cycle a -> b -> a`). Components that are not product columns are carried as hidden measures. A KPI whose components come from one branch is computed on its rows; one that spans branches gets its own row family (`KPI_<NAME>`, stacked) or is computed on the joined rows. `kpis[].covered` says whether every component was planned.
+
+**Branches and layout.** Measures are batched into one branch per `(source, row_family, dimension mapping, roles, row_where)`, each planned as one output (`<table>.<row family>`). `layout: stacked` (the default) puts each branch's rows one after the other: a `row_family` column (named by `row_family_column`) when there is more than one branch, and a typed `CAST(NULL AS T)` for every column a branch has no value for. `layout: joined` gives one row per key of the dimensions every branch has; the others are carried as attributes and the `join_keys` check is `unproven`. Branches of the same grain must give values to disjoint measure columns (`disjoint_measures` check). A stacked product also gets structural assertions: `row_family IN (...)` and, per row family, the columns that must be `NULL` on it; `--emit-sqlx` writes them, with the spec's `invariants`, as `rowConditions`.
+
+**Time grains.** A dimension bound to a truncation, `order_date.month`, a source dimension defined as one (`order_month is order_date.month`), or `DATE_TRUNC(order_date, MONTH)` (and its `TIMESTAMP`/`DATETIME` forms), is planned at the date and rolled up in the product: `SUM` of sums and counts, `MIN`/`MAX` of minimums and maximums, and `SUM` of a distinct count of the truncated date itself. A distinct count of another column or an average is not rolled up; it is uncovered with a reason.
+
+**The report.** `semantic.products` gives, per product: its `columns` (kind, type, aggregation, what each reads and which row families populate it), `branches` (planned output, roles, row filters, the column each dimension comes from), `kpis`, `verification`, `assertions`, `planned` and `non_semantic` (reported, never emitted), and `sql`: the product as one query over its branches' planned outputs, never run. `notes` say what was left out of the SQL and why. With `--emit-sqlx`, each product becomes a `type: "table"` model reading the cubes (`sqlx.products`), named after its `table`, with its description, tags, `clusterBy` and `rowConditions`, and a comment listing what it does not build; a name the project already uses is skipped with `product_name_in_use`.
+
+What a flat spec does not do yet: `--model` is still needed (the catalog's `paths.models` is not used for it); a measure whose formula is a `pick` or reads a joined source's cube has no value in the product SQL (it is reported with a reason); and a role binding or source mapping must be a path or one of the truncations above.
+
 ## Existing cubes as the baseline
 
 Projects that already maintain shared aggregate models should not get new cubes that overlap them. `kumosql cube-plan REQUEST --project DIR --existing-schema agg_* ` reads the selected models of the Dataform project in `DIR` as existing cubes (fact table, joined dimensions, grain, row filters and measures parsed from the model's query), plans against them, and reports the plan as a delta. Selection is by **schema** glob (`--existing-schema`), **name** glob (`--existing-name`, matched against the model and table name) or **tag** (`--existing-tag`); a model matching any criterion is a cube. All three repeat, and the `existing_cubes` key of [`kumosql.yaml`](config.md) supplies them (`schemas`, `names`, `tags`) when the flags are absent. The project is read from local files; nothing is run, written or fetched. The cubes a request declares under `existing` are in the delta too.

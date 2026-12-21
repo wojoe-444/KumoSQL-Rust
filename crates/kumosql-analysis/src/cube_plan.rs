@@ -69,9 +69,9 @@ pub use delta::{
 pub use emit::{
     choose_storage, clock, late_join_checks, order_builds, parse_schedule, prove_consumer,
     BuildNode, BuildOrder, BuildReader, BuildStep, ClusterChoice, ConsumerCheck, ConsumerKind,
-    ConsumerProof, ConsumerVerdict, CubeSqlx, CubeStorage, EmittedCube, LateJoin, LateJoinCheck,
-    PartitionChoice, PatchFile, Reason, SourceColumn, SqlxPatch, StorageConfig, HIGH_CARDINALITY,
-    MAX_CLUSTER_COLUMNS,
+    ConsumerProof, ConsumerVerdict, CubeSqlx, CubeStorage, EmittedCube, EmittedProduct, LateJoin,
+    LateJoinCheck, PartitionChoice, PatchFile, Reason, SourceColumn, SqlxPatch, StorageConfig,
+    HIGH_CARDINALITY, MAX_CLUSTER_COLUMNS,
 };
 
 /// The `request` value of every v1 request.

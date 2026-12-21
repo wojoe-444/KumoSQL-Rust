@@ -633,8 +633,10 @@ def cube_plan_outputs(
     """Plan shared cubes for the outputs of ``kumosql/output-spec/v1`` specs over a Malloy model
     (``kumosql cube-plan --outputs``).
 
-    ``outputs`` are output-spec files or folders (in a folder, files that do not declare
-    ``spec: kumosql/output-spec/v1`` are skipped); they are planned together. ``model`` is the
+    ``outputs`` are output-spec files or folders (in a folder, files that declare neither
+    ``spec: kumosql/output-spec/v1`` nor ``version: 1`` with ``measures`` are skipped); they are
+    planned together. A flat spec's products (layout, row families, KPIs, checks, assertions and
+    SQL) are in ``semantic.products``. ``model`` is the
     folder of ``.malloy`` files their sources come from. ``config`` is the path of a
     ``kumosql.yaml`` file (no file is discovered): ``semantic.output_specs``,
     ``semantic.models`` and ``schema`` fill what is not passed, and its Malloy ignore globs leave

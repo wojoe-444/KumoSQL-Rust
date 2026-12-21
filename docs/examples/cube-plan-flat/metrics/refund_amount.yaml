@@ -1,0 +1,5 @@
+metric: refund_amount
+kind: atomic
+source: refunds
+measure: refund_amount
+type: NUMERIC

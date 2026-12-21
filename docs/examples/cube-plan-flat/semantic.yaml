@@ -1,0 +1,10 @@
+# A semantic repository: the catalog a flat output spec inherits from.
+paths:
+  models: models
+  sources: sources
+  metrics: metrics
+  dimensions: dimensions
+  output_specs: output_specs
+defaults:
+  output_layout: stacked
+  row_family_column: row_family

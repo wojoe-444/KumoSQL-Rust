@@ -1,0 +1,5 @@
+source: refunds
+row_family: REFUNDS
+dimensions:
+  region: customers.regions.region_name
+  month: refunded_date.month

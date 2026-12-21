@@ -62,6 +62,8 @@ INC_PROJECT = FIXTURES / "incremental" / "head"
 EXAMPLES = REPO / "docs" / "examples"
 OUTPUT_SPEC = EXAMPLES / "cube-plan-output-spec.yaml"
 CUBE_MODEL = EXAMPLES / "cube-plan-model"
+FLAT_SPEC = EXAMPLES / "cube-plan-flat" / "output_specs" / "sales_summary.yaml"
+FLAT_MODEL = EXAMPLES / "cube-plan-flat" / "models"
 VOLATILE = (PROOFS / "volatile.sql").read_text(encoding="utf-8").strip()
 FD = PROOFS / "fd.json"
 BUSINESS = REPO / "docs" / "examples" / "business-checks-request.json"
@@ -233,6 +235,11 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         "cube-plan-outputs",
         lambda: kumosql.cube_plan_outputs(OUTPUT_SPEC, model=CUBE_MODEL),
         ["cube-plan", "--outputs", OUTPUT_SPEC, "--model", CUBE_MODEL, "--offline"],
+    ),
+    (
+        "cube-plan-flat-outputs",
+        lambda: kumosql.cube_plan_outputs(FLAT_SPEC, model=FLAT_MODEL),
+        ["cube-plan", "--outputs", FLAT_SPEC, "--model", FLAT_MODEL, "--offline"],
     ),
     (
         "cube-plan-exploratory",
@@ -2573,3 +2580,12 @@ def test_shared_models_near_duplicates_is_opt_in() -> None:
         if group["status"] != "proven":
             assert group["shared_sql"] is None
             assert all(c["sql"] is None for c in group["callers"])
+
+
+def test_flat_output_spec_reports_its_products() -> None:
+    plan = kumosql.cube_plan_outputs(FLAT_SPEC, model=FLAT_MODEL)
+    product = plan["semantic"]["products"][0]
+    assert product["layout"] == "stacked"
+    assert product["row_family_column"] == "row_family"
+    assert [b["name"] for b in product["branches"]][:3] == ["ORDERS", "ORDERS_SHIPPED", "REFUNDS"]
+    assert "UNION ALL" in product["sql"]

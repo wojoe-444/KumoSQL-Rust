@@ -619,6 +619,7 @@ fn plan_cube_request_against_with_semantic(
     }
     if let Some(sem) = semantic {
         plan.semantic = Some(sem.clone());
+        kumosql_analysis::cube_semantic::attach_product_sql(&mut plan);
     }
     if let Some(emit) = &existing.emit_sqlx {
         plan.sqlx = Some(emit_sqlx_for(request, &plan, existing, emit)?);
@@ -821,8 +822,9 @@ pub fn cube_plan_outputs_with_options(
 }
 
 /// The `kumosql/output-spec/v1` files named by `paths`: each named file, and the files directly
-/// inside each named folder that declare `spec: kumosql/output-spec/v1` (other files in a folder,
-/// such as the split family files a spec includes, are skipped). Sorted by name within a folder.
+/// inside each named folder that declare `spec: kumosql/output-spec/v1`, or `version: 1` with
+/// `measures` (a flat spec); other files in a folder, such as the split family files a spec
+/// includes, are skipped. Sorted by name within a folder.
 /// A folder with no output spec is an input error that names it.
 pub fn output_spec_files(
     paths: &[std::path::PathBuf],
@@ -844,7 +846,7 @@ pub fn output_spec_files(
         }
         if out.len() == before {
             return Err(bad_input(format!(
-                "the output spec folder {} holds no {OUTPUT_SPEC_ID} document (a YAML or JSON file with `spec: {OUTPUT_SPEC_ID}`)",
+                "the output spec folder {} holds no {OUTPUT_SPEC_ID} document (a YAML or JSON file with `spec: {OUTPUT_SPEC_ID}`, or `version: 1` and `measures`)",
                 display_name(path),
             )));
         }
@@ -873,11 +875,14 @@ fn declares_output_spec(path: &Path) -> bool {
             .ok()
             .and_then(|v| serde_json::to_value(v).ok())
     };
-    value
-        .as_ref()
-        .and_then(|v| v.get("spec"))
-        .and_then(serde_json::Value::as_str)
-        == Some(OUTPUT_SPEC_ID)
+    let Some(value) = value else {
+        return false;
+    };
+    let declared = value.get("spec").and_then(serde_json::Value::as_str) == Some(OUTPUT_SPEC_ID);
+    // a flat spec may carry `version: 1` instead
+    let flat = value.get("version").and_then(serde_json::Value::as_u64) == Some(1)
+        && value.get("measures").is_some();
+    declared || flat
 }
 
 fn missing_model() -> CliError {
@@ -1089,6 +1094,7 @@ fn merge_semantic_reports(
         measures: Vec::new(),
         join_plans: Vec::new(),
         merges: Vec::new(),
+        products: Vec::new(),
         product: None,
         output_specs: Vec::new(),
         invariants: Vec::new(),
@@ -1102,6 +1108,7 @@ fn merge_semantic_reports(
         merged.measures.extend(report.measures);
         merged.join_plans.extend(report.join_plans);
         merged.merges.extend(report.merges);
+        merged.products.extend(report.products);
         if products == 1 && report.product.is_some() {
             merged.product = report.product;
         }

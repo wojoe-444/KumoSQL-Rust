@@ -62,8 +62,36 @@ pub struct CubeSqlx {
     pub late_joins: Vec<LateJoin>,
     /// The order the cubes are built in.
     pub build_order: BuildOrder,
+    /// The output products of a flat output spec, each a model built from the cubes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub products: Vec<EmittedProduct>,
     /// What was assumed or left out.
     pub notes: Vec<String>,
+}
+
+/// A generated output product: the model of one product of a flat output spec, assembled from
+/// the planned outputs of its row families.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EmittedProduct {
+    /// The product's name in the spec.
+    pub product: String,
+    /// The model's name.
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema: Option<String>,
+    /// The file in the patch, or none when the product was not generated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// How readers refer to it.
+    pub reference: String,
+    /// Always `table`.
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    /// Tags, description, clustering and row conditions with where each value came from.
+    pub config: Vec<ConfigField>,
+    /// Why the product was not generated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<Reason>,
 }
 
 /// The patch: `git apply` accepts `diff`.

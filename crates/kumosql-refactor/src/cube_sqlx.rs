@@ -30,10 +30,12 @@ use kumosql_analysis::cube_existing::{
 };
 use kumosql_analysis::cube_plan::{
     choose_storage, order_builds, prove_consumer, BuildNode, ConsumerVerdict, CubePlan,
-    CubePlanRequest, CubeSpec, CubeSqlx, CubeStorage, EmittedCube, LateJoin, PatchFile,
-    PlannedCube, Reason, SourceColumn, SqlxPatch, StorageConfig,
+    CubePlanRequest, CubeSpec, CubeSqlx, CubeStorage, EmittedCube, EmittedProduct, LateJoin,
+    PatchFile, PlannedCube, Reason, SourceColumn, SqlxPatch, StorageConfig,
 };
-use kumosql_analysis::cube_semantic::{InvariantSpec, OutputMetaReport, SemanticReport};
+use kumosql_analysis::cube_semantic::{
+    InvariantSpec, OutputMetaReport, ProductReport, SemanticReport,
+};
 use kumosql_pipeline::conventions::Conventions;
 use kumosql_pipeline::to_sqlx::{ConfigField, FieldSource, ModelDraft, Project};
 use kumosql_pipeline::{Model, Pipeline};
@@ -170,6 +172,16 @@ impl<'a, 'i> Emitter<'a, 'i> {
             cubes.push(emitted);
             changes.extend(change);
         }
+        // output products: one model per product of a flat output spec
+        let mut products: Vec<EmittedProduct> = Vec::new();
+        let mut product_names: BTreeSet<(String, String)> = BTreeSet::new();
+        if let Some(semantic) = &plan.semantic {
+            for p in &semantic.products {
+                let (emitted, change) = self.product_file(p, &mut product_names);
+                products.push(emitted);
+                changes.extend(change);
+            }
+        }
         for (path, before, after) in rewrites {
             changes.push(FileChange {
                 path,
@@ -204,8 +216,211 @@ impl<'a, 'i> Emitter<'a, 'i> {
             consumers: verdicts,
             late_joins: late,
             build_order,
+            products,
             notes,
         }
+    }
+
+    /// The model of one output product, built from the cubes.
+    fn product_file(
+        &mut self,
+        p: &ProductReport,
+        used: &mut BTreeSet<(String, String)>,
+    ) -> (EmittedProduct, Option<FileChange>) {
+        let table = p.table.clone().unwrap_or_else(|| p.product.clone());
+        let mut model = model_name(table.rsplit('.').next().unwrap_or(&table));
+        if let Some(prefix) = self
+            .input
+            .conventions
+            .and_then(|c| c.name_prefix.as_deref())
+        {
+            if !model.starts_with(prefix) {
+                model = format!("{prefix}{model}");
+            }
+        }
+        let default_schema = self.input.pipeline.default_dataset.clone();
+        let schema = table
+            .rsplit_once('.')
+            .map(|(s, _)| s.rsplit('.').next().unwrap_or(s).to_string())
+            .or_else(|| {
+                self.input
+                    .conventions
+                    .and_then(|c| c.schema_for(&model))
+                    .map(str::to_string)
+            })
+            .or_else(|| (!default_schema.is_empty()).then(|| default_schema.clone()))
+            .unwrap_or_default();
+        let reference = self.project.reference_for_new(&schema, &model);
+        let mut report = EmittedProduct {
+            product: p.product.clone(),
+            model: model.clone(),
+            schema: (!schema.is_empty()).then(|| schema.clone()),
+            path: None,
+            reference,
+            kind: "table",
+            config: Vec::new(),
+            skipped: None,
+        };
+        let cube_named = self.generated.iter().any(|g| {
+            g.model.eq_ignore_ascii_case(&model) && g.schema.eq_ignore_ascii_case(&schema)
+        });
+        if self.project.name_in_use(&schema, &model) || cube_named {
+            report.skipped = Some(Reason::new(
+                "product_name_in_use",
+                format!("the project or the plan already has a table named {model}"),
+            ));
+            return (report, None);
+        }
+        if !used.insert((schema.to_lowercase(), model.to_lowercase())) {
+            report.skipped = Some(Reason::new(
+                "product_name_in_use",
+                format!("two products of the plan are named {model}"),
+            ));
+            return (report, None);
+        }
+        let Some(sql) = &p.sql else {
+            report.skipped = Some(Reason::new(
+                "product_not_assembled",
+                "no row family of the product could be planned, so it has no query",
+            ));
+            return (report, None);
+        };
+        let query = match self
+            .project
+            .written_query(sql, &self.cube_refs(), &self.real)
+        {
+            Ok(q) => q,
+            Err(_) => {
+                report.skipped = Some(Reason::new(
+                    "product_query_not_written",
+                    "the product's query could not be written for the project",
+                ));
+                return (report, None);
+            }
+        };
+        let spec_source = |detail: String| FieldSource {
+            kind: "output_spec".into(),
+            detail,
+        };
+        let mut config = vec![
+            "type: \"table\"".to_string(),
+            format!("name: {}", js(&model)),
+        ];
+        let mut fields: Vec<ConfigField> = Vec::new();
+        if !schema.is_empty() {
+            config.push(format!("schema: {}", js(&schema)));
+        }
+        if let Some(d) = &p.description {
+            config.push(format!("description: {}", js(d.trim())));
+            fields.push(ConfigField {
+                field: "description".into(),
+                values: vec![d.trim().to_string()],
+                sources: vec![spec_source(format!("description of product {}", p.product))],
+            });
+        }
+        let mut tags: Vec<String> = p.tags.clone();
+        let mut tag_sources = Vec::new();
+        if !tags.is_empty() {
+            tag_sources.push(spec_source(format!("tags of product {}", p.product)));
+        }
+        if let Some(c) = self.input.conventions {
+            if !c.required_tags.is_empty() {
+                tags.extend(c.required_tags.iter().cloned());
+                tag_sources.push(FieldSource {
+                    kind: "convention".into(),
+                    detail: "required_tags of the convention file".into(),
+                });
+            }
+        }
+        tags.sort();
+        tags.dedup();
+        if !tags.is_empty() {
+            config.push(format!(
+                "tags: [{}]",
+                tags.iter().map(|t| js(t)).collect::<Vec<_>>().join(", ")
+            ));
+            fields.push(ConfigField {
+                field: "tags".into(),
+                values: tags,
+                sources: tag_sources,
+            });
+        }
+        let mut conditions: Vec<String> = p.assertions.clone();
+        let mut sources: Vec<FieldSource> = p
+            .assertions
+            .iter()
+            .map(|_| FieldSource {
+                kind: "layout".into(),
+                detail: "where each row family leaves its columns NULL".into(),
+            })
+            .collect();
+        for inv in &p.invariants {
+            conditions.push(format_invariant_condition(inv));
+            sources.push(spec_source(format!("invariant {}", inv.name)));
+        }
+        if !conditions.is_empty() {
+            let encoded: Vec<String> = conditions.iter().map(|c| js(c)).collect();
+            config.push(format!(
+                "assertions: {{\n    rowConditions: [\n      {}\n    ]\n  }}",
+                encoded.join(",\n      ")
+            ));
+            fields.push(ConfigField {
+                field: "rowConditions".into(),
+                values: conditions,
+                sources,
+            });
+        }
+        if !p.cluster_by.is_empty() {
+            config.push(format!(
+                "bigquery: {{ clusterBy: [{}] }}",
+                p.cluster_by
+                    .iter()
+                    .map(|c| js(c))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+            fields.push(ConfigField {
+                field: "clusterBy".into(),
+                values: p.cluster_by.clone(),
+                sources: vec![spec_source(format!("cluster_by of product {}", p.product))],
+            });
+        }
+        report.config = fields;
+        // what the product leaves to other models, as comments
+        let mut header: Vec<String> = Vec::new();
+        for (label, list) in [("not semantic", &p.non_semantic), ("planned", &p.planned)] {
+            for e in list {
+                let reason = e.reason.replace(['\n', '\r'], " ");
+                let why = if reason.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", reason.trim())
+                };
+                header.push(format!("-- {label}, not built here: {}{why}", e.name));
+            }
+        }
+        let header = if header.is_empty() {
+            String::new()
+        } else {
+            format!("{}\n", header.join("\n"))
+        };
+        let text = format!(
+            "config {{\n  {}\n}}\n\n{header}{}\n",
+            config.join(",\n  "),
+            query.trim()
+        );
+        let dir = self.folder_for(&schema);
+        let path = format!("{dir}/{model}.sqlx");
+        report.path = Some(path.clone());
+        (
+            report,
+            Some(FileChange {
+                path,
+                action: "add".into(),
+                before: String::new(),
+                after: text,
+            }),
+        )
     }
 
     // ------------------------------------------------------------------ cubes
