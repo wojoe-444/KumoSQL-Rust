@@ -631,3 +631,66 @@ fn a_model_that_cannot_be_inlined_is_unknown_with_a_typed_reason() {
     assert!(reason.resolution.detail.contains("incremental"));
     assert!(proof.counterexample.is_none());
 }
+
+// ---------------------------------------------------------------- the same column
+
+#[test]
+fn a_column_compared_with_itself_is_equivalent_without_a_grain() {
+    let rows = "SELECT amount AS m, quantity AS q FROM proj.raw.orders";
+    let p = project(&[("a", rows), ("b", rows)], &[]);
+    for (left, right) in [("a", "a"), ("a", "proj.core.a")] {
+        let proof = prove(&p, left, right);
+        assert!(
+            matches!(proof.grain, SharedGrain::NotComparable { .. }),
+            "{:?}",
+            proof.grain
+        );
+        let MetricVerdict::Equivalent {
+            method,
+            facts,
+            assumptions,
+        } = &proof.verdict
+        else {
+            panic!("{left} {right}: {:?}", proof.verdict);
+        };
+        assert_eq!(method.as_deref(), Some("identical"));
+        assert!(facts.is_empty());
+        assert_eq!(assumptions.len(), 1);
+        assert!(proof.counterexample.is_none() && proof.gap_sql.is_none());
+    }
+    // the column's written name is found whatever the case asked for
+    let proof = prove_metric_pair(
+        &p,
+        &column("a", "M"),
+        &column("a", "m"),
+        &MetricProofOptions::default(),
+    );
+    assert!(is_equivalent(&proof), "{:?}", proof.verdict);
+    // the same text in another model, and another column of the same model, are not one column
+    assert!(!is_equivalent(&prove(&p, "a", "b")));
+    let proof = prove_metric_pair(
+        &p,
+        &column("a", "m"),
+        &column("a", "q"),
+        &MetricProofOptions::default(),
+    );
+    assert!(!is_equivalent(&proof), "{:?}", proof.verdict);
+}
+
+#[test]
+fn a_missing_model_or_column_is_not_equivalent_to_itself() {
+    let p = project(&[("a", &grouped("SUM(quantity)", ""))], &[]);
+    for (model, name) in [("nope", "m"), ("a", "nope")] {
+        let proof = prove_metric_pair(
+            &p,
+            &column(model, name),
+            &column(model, name),
+            &MetricProofOptions::default(),
+        );
+        assert!(
+            !is_equivalent(&proof),
+            "{model}.{name}: {:?}",
+            proof.verdict
+        );
+    }
+}
