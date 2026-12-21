@@ -198,3 +198,46 @@ fn statements_without_header_comments_are_unchanged() {
     let result = convert("CREATE TABLE ds.t AS SELECT 1 AS id").unwrap();
     assert!(result.files[0].contents.contains("}\n\nSELECT 1 AS id\n"));
 }
+
+#[test]
+fn interpolation_marks_in_comments_do_not_block_conversion_or_reach_dataform() {
+    let input = "-- header ${name}\nCREATE TABLE ds.a AS SELECT 1 AS id; # total is ${total}\nCREATE VIEW ds.b AS SELECT id /* was ${old} */ FROM ds.a -- see ${docs}\nWHERE id > 0\n";
+    let result = convert(input).unwrap();
+    let all: String = result.files.iter().map(|f| f.contents.as_str()).collect();
+    // The only interpolation left is the one the converter wrote.
+    assert_eq!(all.matches("${").count(), 1, "{all}");
+    assert!(all.contains("${ref(\"ds\", \"a\")}"), "{all}");
+    for kept in [
+        "-- header $ {name}",
+        "# total is $ {total}",
+        "/* was $ {old} */",
+        "-- see $ {docs}",
+    ] {
+        assert!(all.contains(kept), "{kept}: {all}");
+    }
+    assert!(
+        result.warnings.iter().any(|w| w.contains("$ {")),
+        "{:?}",
+        result.warnings
+    );
+    // nothing to rewrite, nothing to report
+    assert!(convert("SELECT 1 -- ${x").unwrap().files[0]
+        .contents
+        .contains("-- $ {x"));
+    assert!(convert("SELECT 1 -- x").unwrap().warnings.is_empty());
+}
+
+#[test]
+fn interpolation_marks_outside_comments_are_still_refused() {
+    for input in [
+        "SELECT '-- ${x}' AS s",
+        "SELECT '# ${x}' AS s",
+        "SELECT \"/* ${x} */\" AS s",
+        "SELECT `-- ${x}` FROM t",
+        "SELECT '''\n-- ${x}\n''' AS s",
+        "SELECT ${x} -- ${y}",
+    ] {
+        let error = convert(input).unwrap_err();
+        assert!(error.contains("reserved SQLX syntax"), "{input}: {error}");
+    }
+}

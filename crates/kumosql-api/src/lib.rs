@@ -1326,8 +1326,7 @@ pub enum SqlInput {
 ///
 /// The files come back in the document (`files[].path` under `definitions/`, `files[].contents`)
 /// with `warnings`; nothing is written to disk. A file that cannot be read is an input error; SQL
-/// the converter rejects is `bad_input`. The converter's message is not passed on, since it could
-/// quote the SQL.
+/// the converter rejects is `bad_input` with the converter's reason, which never quotes the SQL.
 pub fn to_sqlx(input: &SqlInput) -> Result<Envelope<Conversion>, CliError> {
     to_sqlx_in(input, None)
 }
@@ -1366,10 +1365,10 @@ pub fn to_sqlx_in(
     };
     let conversion = match project {
         Some(project) => sqlx_project::convert_in_project(text, &what, project)?,
-        None => kumosql_pipeline::to_sqlx::convert(text).map_err(|_| {
+        None => kumosql_pipeline::to_sqlx::convert(text).map_err(|reason| {
             CliError::new(
                 ErrorKind::BadInput,
-                format!("{what} could not be converted to SQLX"),
+                format!("{what} could not be converted to SQLX: {reason}"),
             )
         })?,
     };

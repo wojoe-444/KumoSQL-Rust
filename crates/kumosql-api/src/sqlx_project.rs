@@ -50,10 +50,10 @@ pub(crate) fn convert_in_project(
             descriptions: &descriptions,
         },
     )
-    .map_err(|_| {
+    .map_err(|reason| {
         CliError::new(
             ErrorKind::BadInput,
-            format!("{what} could not be converted to SQLX"),
+            format!("{what} could not be converted to SQLX: {reason}"),
         )
     })?;
     conversion.warnings.extend(

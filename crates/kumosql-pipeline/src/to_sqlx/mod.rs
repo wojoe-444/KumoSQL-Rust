@@ -11,7 +11,7 @@ pub use project::{
 
 use kumosql_sql::{scripts::token_reads, tokenize, Token};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 /// Proposed Dataform definitions, in source order. Review warnings before deploying.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -33,6 +33,8 @@ pub struct SqlxFile {
 /// Convert a script, workbook or ordered job export to reviewable SQLX definitions.
 /// Fails atomically on unsafe SQLX syntax or ambiguous destinations. This is not
 /// a SQL validator. A plain CREATE becomes a rebuildable model, with a warning.
+/// A `${` inside a SQL comment is written `$ {`, with a warning. The error names
+/// what was refused and never quotes the SQL.
 pub fn convert(input: &str) -> Result<Conversion, String> {
     convert_with(input, None)
 }
@@ -209,7 +211,11 @@ fn plan(
     actions: &mut Vec<ddl::Model>,
     warnings: &mut Vec<String>,
 ) -> Result<(), String> {
-    let sql = unit.sql.trim();
+    let sql = defuse_comments(unit.sql.trim());
+    if matches!(sql, Cow::Owned(_)) && !warnings.iter().any(|w| w == DEFUSED_WARNING) {
+        warnings.push(DEFUSED_WARNING.into());
+    }
+    let sql = sql.as_ref();
     guard(sql)?;
     let tokens = tokenize(sql).map_err(|_| "could not tokenize GoogleSQL")?;
     let statements = statements(sql, &tokens);
@@ -474,6 +480,36 @@ fn reads_self(model: &ddl::Model) -> bool {
             .zip(parts.into_iter().flatten())
             .all(|(left, right)| left.eq_ignore_ascii_case(right))
     })
+}
+
+const DEFUSED_WARNING: &str =
+    "Wrote `${` inside SQL comments as `$ {`, so Dataform cannot read it as an interpolation.";
+
+/// `sql` with each `${` inside a comment written `$ {`: owned only when something changed.
+/// Dataform does not read `#` as a comment, so it would evaluate one there; `--` and `/* */`
+/// comments are rewritten too, so the file does not depend on how a compiler reads them.
+fn defuse_comments(sql: &str) -> Cow<'_, str> {
+    if !sql.contains("${") {
+        return Cow::Borrowed(sql);
+    }
+    let Ok(comments) = kumosql_sql::token::comments(sql) else {
+        return Cow::Borrowed(sql); // `guard` then refuses the `${`.
+    };
+    let mut out = String::new();
+    let mut cursor = 0;
+    for comment in comments {
+        let (start, end) = (comment.span.start, comment.span.end);
+        if sql[start..end].contains("${") {
+            out.push_str(&sql[cursor..start]);
+            out.push_str(&sql[start..end].replace("${", "$ {"));
+            cursor = end;
+        }
+    }
+    if cursor == 0 {
+        return Cow::Borrowed(sql);
+    }
+    out.push_str(&sql[cursor..]);
+    Cow::Owned(out)
 }
 
 fn guard(sql: &str) -> Result<(), String> {
