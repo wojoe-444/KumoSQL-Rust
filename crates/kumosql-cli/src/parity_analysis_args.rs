@@ -1112,6 +1112,75 @@ pub enum ParityAnalysis {
         /// `schedules` of kumosql.yaml).
         #[arg(long = "schedule", value_name = "TAG=WHEN")]
         schedule: Vec<String>,
+        /// Also rank the read-only checks that would unlock more refactors of the original project,
+        /// in the time the stages leave. Adds `suggested_tests` to the output; never runs a query,
+        /// never writes a file, and never admits a recommendation into a proof.
+        #[arg(long = "suggest-tests")]
+        suggest_tests: bool,
+        /// Most recommendations `plan-refactor --suggest-tests` shows (default 10, at most 200).
+        #[arg(
+            long = "suggest-tests-top",
+            value_name = "N",
+            requires = "suggest_tests"
+        )]
+        suggest_tests_top: Option<usize>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Rank read-only BigQuery checks by how many refactors they would unlock. Prints SQL and
+    /// draft contracts; never runs a query, never writes a file, and never admits a recommendation
+    /// into a proof.
+    SuggestTests {
+        /// A Dataform project folder or a git revision.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// A folder inside the git repository that a revision is read from.
+        #[arg(long, value_name = "DIR")]
+        repo: Option<PathBuf>,
+        /// Compiled Dataform graph (dataform compile --json) of the project.
+        #[arg(long, visible_alias = "compiled-graph", value_name = "FILE")]
+        compiled: Option<PathBuf>,
+        /// Consumer usage export: a check that unlocks models many consumers read ranks higher.
+        /// Repeatable (default: `usage` of kumosql.yaml).
+        #[arg(long, value_name = "FILE")]
+        usage: Vec<PathBuf>,
+        /// A kumosql/stand-in/v1 contract file or folder (repeatable; default: `stand_ins` of
+        /// kumosql.yaml and stand-in contracts among `semantic.contracts`). Their pairs are not
+        /// discovered again, and refused ones are ranked.
+        #[arg(long = "stand-ins", value_name = "PATH")]
+        stand_ins: Vec<PathBuf>,
+        /// A kumosql/suggest-tests-request/v1 JSON document. Flags override it.
+        #[arg(long, value_name = "FILE")]
+        request: Option<PathBuf>,
+        /// Most recommendations to show (default 20, at most 200).
+        #[arg(long, value_name = "N")]
+        top: Option<usize>,
+        /// Only these kinds (comma-separated or repeatable): stand_in_candidate,
+        /// uniqueness_check, not_null_check, fd_check, scope_check.
+        #[arg(long, value_name = "LIST")]
+        kinds: Vec<String>,
+        /// Minimum confidence for a discovered stand-in candidate, from 0 to 1 (default 0.5).
+        #[arg(long, value_name = "F")]
+        min_confidence: Option<f64>,
+        /// Skip discovering stand-in hypotheses between root tables.
+        #[arg(long = "no-discover-stand-ins")]
+        no_discover_stand_ins: bool,
+        /// Wall-clock budget in seconds: past it the result is marked `partial` with lower-bound
+        /// unlock counts.
+        #[arg(long, value_name = "N")]
+        max_seconds: Option<f64>,
+        /// Optional per-proof timeout in seconds.
+        #[arg(long, value_name = "N")]
+        timeout_seconds: Option<f64>,
+        /// Smallest query (in AST nodes) compared for near duplicates (default 12).
+        #[arg(long, value_name = "N")]
+        min_nodes: Option<usize>,
+        /// Only these collectors (comma-separated or repeatable): supplied_stand_ins,
+        /// model_merges, near_duplicate_supersets, shared_models, folds.
+        #[arg(long, value_name = "LIST")]
+        collectors: Vec<String>,
+        #[command(flatten)]
+        cost: crate::cost_args::CostArgs,
         #[command(flatten)]
         common: Common,
     },
@@ -1144,6 +1213,7 @@ impl ParityAnalysis {
             | Self::Verify { common, .. }
             | Self::ApplyPlan { common, .. }
             | Self::PlanRefactor { common, .. }
+            | Self::SuggestTests { common, .. }
             | Self::JobLineageCompare { common, .. } => Some(common),
             Self::JoinOrder { .. } => None,
         }
@@ -1187,6 +1257,7 @@ impl ParityAnalysis {
             | Self::DuplicateDrift { .. }
             | Self::Verify { .. }
             | Self::PlanRefactor { .. }
+            | Self::SuggestTests { .. }
             | Self::JobLineageCompare { .. } => false,
         }
     }
@@ -2014,6 +2085,8 @@ impl ParityAnalysis {
                 existing_tag,
                 conventions,
                 schedule,
+                suggest_tests,
+                suggest_tests_top,
                 common,
             } => (
                 Request::PlanRefactor {
@@ -2052,6 +2125,50 @@ impl ParityAnalysis {
                             })
                             .collect(),
                         max_seconds: parse_float(max_seconds)?,
+                        suggest_tests: suggest_tests.then(|| kumosql_cli::SuggestTestsArgs {
+                            top: Some(suggest_tests_top.unwrap_or(10)),
+                            ..kumosql_cli::SuggestTestsArgs::default()
+                        }),
+                    },
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            Self::SuggestTests {
+                project_dir,
+                repo,
+                compiled,
+                usage,
+                stand_ins,
+                request,
+                top,
+                kinds,
+                min_confidence,
+                no_discover_stand_ins,
+                max_seconds,
+                timeout_seconds,
+                min_nodes,
+                collectors,
+                cost,
+                common,
+            } => (
+                Request::SuggestTests {
+                    project: project_dir,
+                    args: kumosql_cli::SuggestTestsArgs {
+                        repo,
+                        compiled,
+                        usage,
+                        cost: cost.options(),
+                        stand_ins,
+                        request,
+                        top,
+                        kinds,
+                        min_confidence: parse_float(min_confidence)?,
+                        discover_stand_ins: no_discover_stand_ins.then_some(false),
+                        max_seconds: parse_float(max_seconds)?,
+                        timeout_seconds: parse_float(timeout_seconds)?,
+                        min_nodes,
+                        collectors,
                     },
                     schema: common.schema,
                 },

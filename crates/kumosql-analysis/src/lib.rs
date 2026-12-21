@@ -38,6 +38,9 @@
 //! * **The crosswalk**: [`equivalences`] (saved `equal` declarations in `equivalences.json`,
 //!   `differs` and `missing` records apart in `crosswalk.json`, and lookups) and [`crosswalk`]
 //!   (pairs suggested from column meanings, never saved), read by reconcile as `--map saved`.
+//! * **Stand-in hypotheses**: [`stand_in_discovery`] (root tables that look like copies of each
+//!   other: names, rare shared columns and readers that become twins once one table is swapped
+//!   for the other; always unverified, never admitted into a proof).
 //! * **Serving and conformance**: [`malloy_serving`] (an offline compiler for common Malloy
 //!   `run:` statements, stacked and compared with a target table: columns, types, grain,
 //!   additivity, layout and optional proof or synthetic comparison) and [`value_containment`]
@@ -86,6 +89,7 @@ pub mod semantic_coverage;
 pub mod semantic_parity;
 pub mod shared_logic;
 pub mod source_grain;
+pub mod stand_in_discovery;
 pub mod table_roles;
 pub mod untangle;
 pub mod untangle_drift;

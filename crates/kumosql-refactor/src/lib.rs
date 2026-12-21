@@ -24,6 +24,8 @@
 //!   [`reduction_app`]): every move is kept only when each observable output is *proved* equal;
 //!   results are patches and previews. Nothing here edits project files unless a caller explicitly
 //!   applies a patch ([`project_reduction::ProjectReduction::apply`]).
+//! * **Which checks to run** ([`test_advice`]): the read-only warehouse checks that would make the
+//!   most conditional refactors proved, ranked by what they unlock; never run, never admitted.
 //!
 //! Engineering rules, as everywhere in KumoSQL: unknown over wrong (`safe_to_delete` is never
 //! claimed, an unproven step is never kept), no silent network or warehouse calls (every query goes
@@ -62,6 +64,7 @@ pub mod shared_model_advice;
 pub mod shared_models;
 pub mod sqlx_project;
 pub mod table_minimizer;
+pub mod test_advice;
 
 pub mod advisor;
 mod advisor_inputs;

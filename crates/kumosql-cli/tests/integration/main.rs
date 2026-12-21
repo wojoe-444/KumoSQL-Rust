@@ -48,4 +48,5 @@ mod proof_tiers;
 mod shared_model_conventions;
 mod stack;
 mod stand_in_moves;
+mod suggest_tests;
 mod to_sqlx_project;

@@ -198,12 +198,17 @@ mod refactor_admission;
 pub use refactor_admission::RefactorAdmission;
 mod stack;
 mod stand_ins;
+mod suggest_tests;
 pub use parity_analysis::*;
 pub use reduce_keep::ReduceKeepArgs;
 pub use stack::{
     apply_plan, load_stand_in_contracts, load_stand_in_contracts_with_logical_tables,
     plan_refactor, verify, ApplyPlanOutput, PlanInput, PlanRefactorArgs, PlanRefactorOutput,
     StackArgs, VerifyOutput, MAX_PLAN_BYTES, PLAN_REQUEST_SCHEMA,
+};
+pub use suggest_tests::{
+    suggest_tests, SuggestTestsArgs, SuggestTestsOutput, SUGGEST_TESTS_REQUEST_SCHEMA,
+    SUGGEST_TESTS_REQUEST_SCHEMA_ID,
 };
 
 /// The version written in every document's `kumosql_version`.
@@ -350,6 +355,7 @@ define_commands! {
     Verify => ("verify", false),
     ApplyPlan => ("apply-plan", false),
     PlanRefactor => ("plan-refactor", false),
+    SuggestTests => ("suggest-tests", false),
     Config => ("config", false),
     Assertions => ("assertions", false),
     Usage => ("usage", false),
@@ -2092,6 +2098,13 @@ pub enum Request {
         args: PlanRefactorArgs,
         schema: Option<PathBuf>,
     },
+    /// `kumosql suggest-tests`: rank read-only checks by how many refactors they would unlock.
+    /// Prints SQL and draft contracts; never runs a query and never writes a file.
+    SuggestTests {
+        project: PathBuf,
+        args: SuggestTestsArgs,
+        schema: Option<PathBuf>,
+    },
     /// `kumosql config`: the resolved settings (the loaded file, if any, and flag overrides).
     Config {
         config: Option<LoadedConfig>,
@@ -2279,6 +2292,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Verify { schema, .. }
         | Request::ApplyPlan { schema, .. }
         | Request::PlanRefactor { schema, .. }
+        | Request::SuggestTests { schema, .. }
         | Request::JobLineageCompare { schema, .. } => schema.as_deref(),
         // handled above: the inner request runs through this function
         Request::Rendered(_) => {
@@ -3393,6 +3407,10 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         ),
         Request::PlanRefactor { project, args, .. } => Output::document(
             stack::plan_refactor_with_schema(project, args, schema),
+            pretty,
+        ),
+        Request::SuggestTests { project, args, .. } => Output::document(
+            suggest_tests::suggest_tests_with_schema(project, args, schema),
             pretty,
         ),
         Request::Config {

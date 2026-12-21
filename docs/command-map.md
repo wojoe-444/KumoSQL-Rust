@@ -96,6 +96,7 @@ schema` name is the first column.
 | `verify` | `kumosql verify` | `kumosql_api::verify` | `kumosql_refactor::project_reduction` | `kumosql/verify/v1` |
 | `apply-plan` | `kumosql apply-plan` | `kumosql_api::apply_plan` | `kumosql_refactor::project_reduction` | `kumosql/apply-plan/v1` |
 | `plan-refactor` | `kumosql plan-refactor` | `kumosql_api::plan_refactor` | `kumosql_refactor::project_reduction` | `kumosql/plan-refactor/v1` |
+| `suggest-tests` | `kumosql suggest-tests` | `kumosql_api::suggest_tests` | `kumosql_refactor::test_advice` | `kumosql/suggest-tests/v1` |
 | `config` | `kumosql config` | `kumosql_api::config_report` | `kumosql_api` | `kumosql/config/v1` |
 | `assertions` | `kumosql assertions` | `kumosql_api::assertions` | `kumosql_analysis::assertion_audit` | `kumosql/assertions/v1` |
 | `usage` | `kumosql usage` | `kumosql_api::usage` | `kumosql_refactor::consumer_usage` | `kumosql/usage/v1` |
@@ -189,6 +190,7 @@ means adding a command or writing down why not.
 | `kumosql_analysis::semantic_parity` | `semantic-parity` | |
 | `kumosql_analysis::shared_logic` | | Library-only: proposals for logic repeated across models. `shared-models` covers repeated CTEs. |
 | `kumosql_analysis::source_grain` | `table-profile` | |
+| `kumosql_analysis::stand_in_discovery` | `suggest-tests` | |
 | `kumosql_analysis::table_roles` | `table-profile` | |
 | `kumosql_analysis::untangle` | `untangle` | |
 | `kumosql_analysis::untangle_drift` | `untangle` | |
@@ -280,7 +282,7 @@ means adding a command or writing down why not.
 | `kumosql_refactor::opportunities` | | Ranking over recommendation records an application keeps. |
 | `kumosql_refactor::pipeline_equivalence` | `consolidate`, `reduce` | |
 | `kumosql_refactor::project_reduction` | `reduce`, `verify`, `apply-plan`, `plan-refactor`, `consolidate` | |
-| `kumosql_refactor::proof_tiers` | `consolidate`, `shared-models` | |
+| `kumosql_refactor::proof_tiers` | `consolidate`, `shared-models`, `suggest-tests` | |
 | `kumosql_refactor::proposal_readiness` | | Readiness gate for proposals in an application review flow. |
 | `kumosql_refactor::query_sources` | | Support module: table reads of SQL; `lineage` and `assets` report them. |
 | `kumosql_refactor::recommendations` | | Record type for application recommendation views. |
@@ -297,6 +299,7 @@ means adding a command or writing down why not.
 | `kumosql_refactor::static_advice` | `advisor` | |
 | `kumosql_refactor::table_minimizer` | `minimize` | |
 | `kumosql_refactor::tags` | | Application state: tags. |
+| `kumosql_refactor::test_advice` | `suggest-tests`, `plan-refactor` | |
 | `kumosql_refactor::util` | | Support module: text helpers. |
 | `kumosql_refactor::workload` | | Support module: job-history workload view; `advisor` and `warehouse-lineage` read job history. |
 | `kumosql_refactor::workspace` | | Application state: where saved settings live. |

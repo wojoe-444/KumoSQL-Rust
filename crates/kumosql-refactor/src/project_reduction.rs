@@ -2044,6 +2044,26 @@ pub fn reduce_project(
     reduce_files(files, keep, options)
 }
 
+/// The refusals the stand-in pass gives `contracts` over `files` (the `stand_in_checks` entries
+/// a `reduce` with the same contracts and `options` reports): `{contract, stand_in, canonical,
+/// status, reasons: [{code, detail}], sql, reader?, file?, ...}`. Nothing is rewritten, proved or
+/// written; `pipeline`, when given, is `files` already loaded.
+pub fn stand_in_refusals(
+    files: BTreeMap<String, String>,
+    pipeline: Option<Pipeline>,
+    contracts: &[StandInContract],
+    options: &ReduceOptions,
+) -> Result<Vec<Value>, ReductionError> {
+    let project = load_project_with_graph(
+        files,
+        pipeline,
+        options.compiled_graph.as_ref(),
+        options.generated_marker.as_deref(),
+        options.generated_header_lines,
+    )?;
+    Ok(stand_in::run(&project, contracts, options).checks)
+}
+
 /// [`reduce_project`] on the project's files held in memory.
 pub fn reduce_files(
     files: BTreeMap<String, String>,

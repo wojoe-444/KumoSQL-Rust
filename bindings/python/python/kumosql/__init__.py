@@ -104,6 +104,7 @@ __all__ = [
     "verify",
     "apply_plan",
     "plan_refactor",
+    "suggest_tests",
     "transforms",
     "untangle",
 ]
@@ -2478,6 +2479,8 @@ def plan_refactor(
     conventions: StrPath | None = None,
     schedules: Mapping[str, str] | None = None,
     logical_tables: Sequence[StrPath] | None = None,
+    suggest_tests: bool = False,
+    suggest_tests_top: int | None = None,
 ) -> dict[str, Any]:
     """Plan an architectural refactoring as a ``kumosql/plan/v1`` plan (dry run; never writes).
 
@@ -2492,6 +2495,9 @@ def plan_refactor(
     has ``reason: "budget_exhausted"``, and the partial plan has ``budget_exhausted: True``.
     ``logical_tables`` are as for :func:`verify`: a contract written against semantic source names
     (``canonical: dim_store``) resolves to the tables they name.
+    When ``suggest_tests=True``, ``suggested_tests`` ranks read-only checks that would unlock more
+    refactors of the original project in the time the stages leave (at most ``suggest_tests_top``,
+    default 10).
     """
     if isinstance(keep, str):
         raise TypeError("keep must be a sequence of strings")
@@ -2518,6 +2524,63 @@ def plan_refactor(
             conventions,
             None if schedules is None else dict(schedules),
             logical_tables=None if logical_tables is None else list(logical_tables),
+            suggest_tests=suggest_tests,
+            suggest_tests_top=suggest_tests_top,
+        )
+    )
+
+
+def suggest_tests(
+    project: StrPath,
+    *,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+    repo: StrPath | None = None,
+    compiled: StrPath | None = None,
+    usage: Sequence[StrPath] | None = None,
+    stats: Sequence[StrPath] | None = None,
+    dry_run_bytes: StrPath | None = None,
+    slot_ms_per_gb: float | None = None,
+    usd_per_tb: float | None = None,
+    usd_per_slot_hour: float | None = None,
+    stand_ins: Sequence[StrPath] | None = None,
+    request: StrPath | None = None,
+    top: int | None = None,
+    kinds: Sequence[str] | None = None,
+    min_confidence: float | None = None,
+    discover_stand_ins: bool | None = None,
+    max_seconds: float | None = None,
+    timeout_seconds: float | None = None,
+    min_nodes: int | None = None,
+    collectors: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Rank read-only BigQuery checks by how many refactors they would unlock.
+
+    Returns a ``kumosql/suggest-tests/v1`` document. Strictly offline: generates SQL and draft
+    contracts, never runs a query, never writes a file, and never admits a hypothesis into a proof.
+    """
+    return _document(
+        _native.suggest_tests(
+            project,
+            *_schema_args(schema, schema_text),
+            repo,
+            compiled,
+            None if usage is None else list(usage),
+            None if stats is None else list(stats),
+            dry_run_bytes,
+            slot_ms_per_gb,
+            usd_per_tb,
+            usd_per_slot_hour,
+            None if stand_ins is None else list(stand_ins),
+            request,
+            top,
+            None if kinds is None else list(kinds),
+            min_confidence,
+            discover_stand_ins,
+            max_seconds,
+            timeout_seconds,
+            min_nodes,
+            None if collectors is None else list(collectors),
         )
     )
 
