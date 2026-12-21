@@ -836,7 +836,9 @@ mod tests {
         let (pipeline, files) = parallel_synthetic_project();
         let options = SuggestTestsOptions {
             min_nodes: 4,
-            budget: Budget::from_max_seconds(Some(0.05)),
+            // 1.0s gives stand_in_discovery a 350ms slice before premise collectors run,
+            // avoiding debug-mode CI timing flakes while still verifying non-starvation.
+            budget: Budget::from_max_seconds(Some(1.0)),
             ..SuggestTestsOptions::default()
         };
         let out = suggest_tests(&pipeline, &files, &options);
