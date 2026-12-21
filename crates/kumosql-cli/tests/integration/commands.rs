@@ -1370,3 +1370,15 @@ fn to_sqlx_still_rejects_a_bare_separator_line() {
     let run = kumosql(&["to-sqlx", &fixture("to_sqlx/separator.sql")]);
     input_error(&run, "bad_input");
 }
+
+#[test]
+fn to_sqlx_says_why_sql_cannot_be_converted() {
+    let run = with_stdin(
+        &["to-sqlx"],
+        b"SELECT '${private_value}' AS s FROM private_table",
+    );
+    assert_ne!(run.code, 0);
+    let text = format!("{}{}", run.stdout, run.stderr);
+    assert!(text.contains("reserved SQLX syntax"), "{text}");
+    assert!(!text.contains("private_"), "{text}");
+}
