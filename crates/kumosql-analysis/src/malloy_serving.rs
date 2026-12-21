@@ -422,7 +422,8 @@ pub struct EquivalenceReport {
     pub columns: Option<ColumnScope>,
     /// BigQuery SQL settling `status`'s comparison: `equivalent` is TRUE when both results hold
     /// each row equally often (with no shared column: each side's row count). Nothing was run.
-    /// `None` when not every run was compiled or the target's SQL cannot be embedded.
+    /// When some run was not compiled: `run_rows_missing_from_target`, the rows of the compiled runs
+    /// the target lacks. `None` when no run was compiled or the target's SQL cannot be embedded.
     pub check_sql: Option<String>,
     /// The stacked runs (as an aligned `UNION ALL`) against the target's SQL.
     pub stacked: Option<Comparison>,
@@ -5484,11 +5485,20 @@ fn equivalence_report(
     };
     let no_sql = "the target has no SQL to compare with (pass the pipeline holding its model)";
     if compiled.is_empty() || compiled.iter().any(Option::is_none) {
-        report.reason = if target_sql.is_none() {
-            no_sql.into()
+        let done: Vec<&CompiledRun> = compiled.iter().flatten().collect();
+        report.reason = format!(
+            "{} of {} runs compiled (see runs[].reason), so the whole target is not compared",
+            done.len(),
+            compiled.len()
+        );
+        report.check_sql = target_columns
+            .filter(|_| target_complete)
+            .and_then(|t| partial_check(input, &done, per_column, t, target_sql, catalog));
+        report.reason.push_str(if report.check_sql.is_some() {
+            "; check_sql tests only that the compiled runs' rows are in the target"
         } else {
-            "not every run was compiled (see runs[].reason), so there is no SQL for the runs to compare or check".into()
-        };
+            "; to settle it, have Malloy compile the runs and compare that SQL with the target (kumosql prove or reconcile-sql)"
+        });
         return report;
     }
     let runs: Vec<&CompiledRun> = compiled.iter().flatten().collect();
@@ -5719,6 +5729,73 @@ fn equivalence_report(
         }
     }
     report
+}
+
+/// BigQuery SQL counting the rows of the compiled runs that the target lacks, on the columns both
+/// have: what can be checked when another run did not compile.
+fn partial_check(
+    input: &ServingInput<'_>,
+    runs: &[&CompiledRun],
+    per_column: &[ColumnSummary],
+    target_columns: &[String],
+    target_sql: Option<&str>,
+    catalog: &Catalog<'_>,
+) -> Option<String> {
+    let layout: Vec<(String, Option<String>)> = target_columns
+        .iter()
+        .filter_map(|t| {
+            let found = per_column.iter().find(|c| c.name.eq_ignore_ascii_case(t))?;
+            Some((t.clone(), found.column_type.clone()))
+        })
+        .collect();
+    if runs.is_empty() || layout.is_empty() {
+        return None;
+    }
+    let columns: Vec<String> = layout.iter().map(|(n, _)| n.clone()).collect();
+    let rows = runs
+        .iter()
+        .map(|r| {
+            // a run keeps every column of its own until it is wrapped, so its rows stay the same
+            format!(
+                "SELECT {} FROM (\n{}\n)",
+                layout
+                    .iter()
+                    .map(|(n, ty)| {
+                        if r.outputs.iter().any(|(o, _, _)| o.eq_ignore_ascii_case(n)) {
+                            quote(n)
+                        } else {
+                            let ty = ty.as_deref().unwrap_or("STRING");
+                            format!("CAST(NULL AS {ty}) AS {}", quote(n))
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                r.sql(None, false)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\nUNION ALL\n");
+    let target = match target_sql {
+        Some(sql) => without_semicolons(sql),
+        None => {
+            let name = catalog.schema.and_then(|s| s.resolve(&input.target));
+            format!(
+                "SELECT * FROM {}",
+                quote_table(name.unwrap_or(&input.target))
+            )
+        }
+    };
+    let counts = |sql: &str, side: &str| {
+        format!(
+            "(\nSELECT TO_JSON_STRING({side}) AS row_signature, COUNT(*) AS row_count\nFROM (\n{sql}\n) AS {side}\nGROUP BY row_signature\n)"
+        )
+    };
+    let sql = format!(
+        "SELECT COALESCE(SUM(GREATEST(run_counts.row_count - COALESCE(target_counts.row_count, 0), 0)), 0) AS run_rows_missing_from_target\nFROM {} AS run_counts\nLEFT JOIN {} AS target_counts USING (row_signature)",
+        counts(&rows, "run_row"),
+        counts(&select_from(&columns, &target, "target_rows"), "target_row"),
+    );
+    (!sql.contains("${") && kumosql_sql::validate_readonly_query(&sql).is_ok()).then_some(sql)
 }
 
 fn unmatched(scope: &ColumnScope) -> String {

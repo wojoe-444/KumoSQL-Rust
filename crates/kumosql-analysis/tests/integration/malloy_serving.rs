@@ -1653,3 +1653,22 @@ fn no_target_sql_and_no_shared_column_counts_the_table() {
     assert!(sql.contains("FROM `proj.core.summary`"), "{sql}");
     assert!(sql.contains("AS target_row_count"), "{sql}");
 }
+
+#[test]
+fn a_run_that_does_not_compile_leaves_a_check_for_the_others() {
+    let bad = "run: orders -> { group_by: status; aggregate: n is no_such_function(amount) }\n";
+    let target =
+        "SELECT status, COUNT(*) AS n, CURRENT_TIMESTAMP() AS loaded_at FROM `proj.raw.orders` GROUP BY status";
+    let eq = equivalence_json(&format!("{COUNTS}\n{bad}"), target);
+    assert_eq!(eq["status"], "unknown", "{eq:#}");
+    let reason = eq["reason"].as_str().unwrap();
+    assert!(reason.contains("1 of 2 runs compiled"), "{reason}");
+    let check = eq["check_sql"].as_str().unwrap();
+    assert!(check.contains("run_rows_missing_from_target"), "{check}");
+    assert!(!check.contains("`loaded_at`"), "{check}");
+
+    let none = equivalence_json(bad, target);
+    assert!(none["check_sql"].is_null(), "{none:#}");
+    let reason = none["reason"].as_str().unwrap();
+    assert!(reason.contains("to settle it"), "{reason}");
+}
