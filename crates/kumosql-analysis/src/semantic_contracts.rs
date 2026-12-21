@@ -8,6 +8,10 @@
 //!   [`entity_fds_to_table_facts`], [`apply_entity_fds_to_prover_schema`]): converts valid
 //!   [`FdKind::Entity`] contracts using [`FdContract::to_prover_fd`] so `simplify-fd` and `prove`
 //!   can consume `kumosql/fd-contract/v1` documents directly.
+//! * **FD contracts → consumers** ([`fd_contract_consumers`]): the models that read a dependent
+//!   of an FD contract from its owner table, a related owner or a table its scoped aliases name,
+//!   matching columns by name and alias. Table names resolve through
+//!   [`crate::contract_tables`] (the project's Dataform naming settings included).
 //! * **Stand-in contracts → consumer compliance** ([`check_stand_in_compliance`]): inspects every
 //!   downstream model reading a `stand_in` table and classifies it as `compliant` (only reads
 //!   columns covered by `keys` or `column_map`), `non_compliant` (reads unmapped columns or uses
@@ -19,6 +23,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kumosql_contracts::fd::{FdContract, FdContractError, FdKind, SortDirection};
+
+use crate::contract_tables::{resolve_contract_table, ContractTableResolver, TableResolution};
 use kumosql_contracts::stand_in::StandInContract;
 use kumosql_pipeline::Pipeline;
 use kumosql_prover::schema::{ProverSchema, TableFactsSpec, TableSchema};
@@ -77,6 +83,25 @@ pub fn check_pick_fd_ties(
         });
     }
 
+    if contract.tie_breaker.is_none() {
+        // a predicate pick: whether one row is picked is a fact about the data, which the
+        // contract's violation query checks; there is no ordering to analyse
+        return Ok(PickTieCheckResult {
+            contract_id: contract.id.clone(),
+            table: contract
+                .source_table
+                .clone()
+                .unwrap_or_else(|| contract.table.clone()),
+            query_sql: String::new(),
+            deterministic: false,
+            findings: Vec::new(),
+            judged_assuming: Vec::new(),
+            sites_checked: 0,
+            unsupported: Some(
+                "the picked row is chosen by pick_predicate, not ordered by a tie_breaker: it is unique only when at most one row per determinant satisfies the predicate, which the contract's violation query checks (multiple_picked_rows)".to_string(),
+            ),
+        });
+    }
     let query_sql = build_pick_dedup_query(contract)?;
     let query = kumosql_sql::parse_query(&query_sql).map_err(|_| FdContractError {
         field: "$".into(),
@@ -119,6 +144,19 @@ pub fn build_pick_dedup_query(contract: &FdContract) -> Result<String, FdContrac
             field: "tie_breaker".into(),
             message: "required and must be non-empty when kind is `pick`".into(),
         })?;
+    // with a source table the pick happens there: its columns are read as the contract maps
+    // them, and its scope filter (not the owner's filter) restricts the rows
+    let source_cols: BTreeMap<String, String> = contract
+        .source_columns()?
+        .into_iter()
+        .map(|(c, sql)| (c.to_ascii_lowercase(), sql))
+        .collect();
+    let read = |col: &str| -> String {
+        source_cols
+            .get(&col.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_else(|| quote_ident(col))
+    };
     let mut proj_cols: Vec<String> = Vec::new();
     let mut seen = BTreeSet::new();
     for col in contract
@@ -127,13 +165,17 @@ pub fn build_pick_dedup_query(contract: &FdContract) -> Result<String, FdContrac
         .chain(contract.dependents.iter())
     {
         if seen.insert(col.to_ascii_lowercase()) {
-            proj_cols.push(quote_ident(col));
+            if source_cols.is_empty() {
+                proj_cols.push(quote_ident(col));
+            } else {
+                proj_cols.push(format!("{} AS {}", read(col), quote_ident(col)));
+            }
         }
     }
     let partition = contract
         .determinant
         .iter()
-        .map(|c| quote_ident(c))
+        .map(|c| read(c))
         .collect::<Vec<_>>()
         .join(", ");
     let order = keys
@@ -152,10 +194,22 @@ pub fn build_pick_dedup_query(contract: &FdContract) -> Result<String, FdContrac
         })
         .collect::<Vec<_>>()
         .join(", ");
-    let table = quote_table_ident(&contract.table);
-    let where_clause = match &contract.filter {
-        Some(f) => format!("\nWHERE ({f})"),
-        None => String::new(),
+    let (table, filter) = match &contract.source_table {
+        Some(source) => (
+            quote_table_ident(source),
+            contract.rule.as_ref().and_then(|r| r.scope_filter.as_ref()),
+        ),
+        None => (quote_table_ident(&contract.table), contract.filter.as_ref()),
+    };
+    let conds: Vec<String> = filter
+        .into_iter()
+        .chain(contract.pick_predicate.as_ref())
+        .map(|f| format!("({f})"))
+        .collect();
+    let where_clause = if conds.is_empty() {
+        String::new()
+    } else {
+        format!("\nWHERE {}", conds.join(" AND "))
     };
     Ok(format!(
         "SELECT {}\nFROM {table}{where_clause}\nQUALIFY ROW_NUMBER() OVER (PARTITION BY {partition} ORDER BY {order}) = 1",
@@ -619,20 +673,13 @@ pub fn check_stand_in_compliance(
     report
 }
 
+/// The lower-case project key a contract table name resolves to ([`resolve_contract_table`]:
+/// the project's own resolution, then its Dataform naming settings, then a unique table name),
+/// or the cleaned name when it resolves to no one key.
 fn resolve_pipeline_table(name: &str, pipeline: &Pipeline) -> String {
-    let cleaned = name.replace('`', "").trim().to_ascii_lowercase();
-    if let Some(key) = pipeline.resolve(&cleaned) {
-        return key.to_ascii_lowercase();
-    }
-    let suffix = format!(".{cleaned}");
-    let mut matches = pipeline
-        .models
-        .keys()
-        .chain(pipeline.sources.keys())
-        .filter(|k| k.eq_ignore_ascii_case(&cleaned) || k.to_ascii_lowercase().ends_with(&suffix));
-    match (matches.next(), matches.next()) {
-        (Some(found), None) => found.to_ascii_lowercase(),
-        _ => cleaned,
+    match resolve_contract_table(pipeline, name).key {
+        Some(key) => key.to_ascii_lowercase(),
+        None => name.replace('`', "").trim().to_ascii_lowercase(),
     }
 }
 
@@ -797,4 +844,225 @@ fn collect_from_factor(
         }
         _ => {}
     }
+}
+
+// ------------------------------------------------------------------ FD contract consumers
+
+/// A model that reads at least one dependent of an FD contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FdConsumer {
+    pub contract_id: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// `owner`, `related_owner` or `alias_table`.
+    pub role: String,
+    /// The project key of the table it reads.
+    pub table: String,
+    /// The contract's columns it reads (determinant and dependents, by the contract's names).
+    pub columns: Vec<String>,
+    /// The aliases it reads them under, as `alias -> column`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub via_alias: Vec<String>,
+}
+
+/// How an FD contract's tables resolve in a project, and the models that read its dependents.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FdConsumerReport {
+    pub contract_id: String,
+    pub owner: TableResolution,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TableResolution>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub related_owners: Vec<TableResolution>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alias_tables: Vec<TableResolution>,
+    pub consumers: Vec<FdConsumer>,
+    /// Models left out because they build one of the contract's tables.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub builders: Vec<String>,
+}
+
+impl FdConsumerReport {
+    /// Every table resolution of the report (owner, source, related owners, alias tables).
+    pub fn resolutions(&self) -> impl Iterator<Item = &TableResolution> {
+        std::iter::once(&self.owner)
+            .chain(self.source.iter())
+            .chain(self.related_owners.iter())
+            .chain(self.alias_tables.iter())
+    }
+
+    /// The contract with every resolved table name replaced by its project key, for check SQL
+    /// that runs against the project's tables.
+    pub fn resolved_contract(&self, contract: &FdContract) -> FdContract {
+        let names: BTreeMap<String, String> = self
+            .resolutions()
+            .filter_map(|r| {
+                r.key
+                    .as_ref()
+                    .map(|k| (r.name.to_ascii_lowercase(), k.clone()))
+            })
+            .collect();
+        contract.with_table_names(|t| {
+            names
+                .get(&t.replace('`', "").trim().to_ascii_lowercase())
+                .cloned()
+        })
+    }
+}
+
+/// Resolve the tables of `contract` in `pipeline` and list the query models that read one of its
+/// dependents from the owner table, a related owner, or a table a scoped alias names, matching
+/// each column read by the contract's name and by its aliases ([`FdContract::names_in`]). Models
+/// that build one of those tables are left out (listed in `builders`); models reading only the
+/// source table or only determinant columns are not consumers.
+pub fn fd_contract_consumers(
+    contract: &FdContract,
+    pipeline: &Pipeline,
+    resolver: &ContractTableResolver<'_>,
+) -> FdConsumerReport {
+    let owner = resolver.resolve(&contract.table);
+    let source = contract
+        .source_table
+        .as_deref()
+        .map(|s| resolver.resolve(s));
+    let related: Vec<TableResolution> = contract
+        .related_owners
+        .iter()
+        .map(|o| resolver.resolve(o.table()))
+        .collect();
+    let alias_tables: Vec<TableResolution> = contract
+        .alias_tables()
+        .iter()
+        .map(|t| resolver.resolve(t))
+        .collect();
+
+    // (project key, role, the name the contract writes)
+    let mut tables: Vec<(String, &'static str, String)> = Vec::new();
+    let mut add = |r: &TableResolution, role: &'static str| {
+        if let Some(key) = &r.key {
+            if !tables.iter().any(|(k, _, _)| k.eq_ignore_ascii_case(key)) {
+                tables.push((key.clone(), role, r.name.clone()));
+            }
+        }
+    };
+    add(&owner, "owner");
+    for r in &related {
+        add(r, "related_owner");
+    }
+    for r in &alias_tables {
+        add(r, "alias_table");
+    }
+
+    let mut builders: BTreeSet<String> = BTreeSet::new();
+    let writes = pipeline.table_writes();
+    for (key, _, _) in &tables {
+        for model in pipeline.models.keys() {
+            if model.eq_ignore_ascii_case(key) {
+                builders.insert(model.clone());
+            }
+        }
+        for (model, written) in &writes {
+            if written.iter().any(|t| table_names_match(t, key)) {
+                builders.insert(model.clone());
+            }
+        }
+    }
+
+    let dependents: BTreeSet<String> = contract
+        .dependents
+        .iter()
+        .map(|d| d.to_ascii_lowercase())
+        .collect();
+    let consumed = pipeline.consumed_columns();
+    let mut consumers = Vec::new();
+    for (model_key, model) in &pipeline.models {
+        if !model.is_query() || builders.contains(model_key) {
+            continue;
+        }
+        let Some(refs) = consumed.get(model_key) else {
+            continue;
+        };
+        for (key, role, written) in &tables {
+            let read: BTreeSet<String> = refs
+                .iter()
+                .filter(|r| table_names_match(&r.table, key))
+                .map(|r| r.column.to_ascii_lowercase())
+                .collect();
+            if read.is_empty() {
+                continue;
+            }
+            let mut columns = Vec::new();
+            let mut via_alias = Vec::new();
+            for column in contract.determinant.iter().chain(&contract.dependents) {
+                let names = contract.names_in(column, written);
+                if let Some(hit) = names.iter().find(|n| read.contains(*n)) {
+                    columns.push(column.clone());
+                    if !hit.eq_ignore_ascii_case(column) {
+                        via_alias.push(format!("{hit} -> {column}"));
+                    }
+                }
+            }
+            if !columns
+                .iter()
+                .any(|c| dependents.contains(&c.to_ascii_lowercase()))
+            {
+                continue;
+            }
+            consumers.push(FdConsumer {
+                contract_id: contract.id.clone(),
+                model: model_key.clone(),
+                file: model.path.clone(),
+                role: (*role).to_string(),
+                table: key.clone(),
+                columns,
+                via_alias,
+            });
+        }
+    }
+    consumers.sort_by(|a, b| (&a.model, &a.table).cmp(&(&b.model, &b.table)));
+
+    FdConsumerReport {
+        contract_id: contract.id.clone(),
+        owner,
+        source,
+        related_owners: related,
+        alias_tables,
+        consumers,
+        builders: builders.into_iter().collect(),
+    }
+}
+
+/// Replace the `stand_in` and `canonical` of each contract by the project key it resolves to
+/// with `resolver` (logical names included), returning each resolution as
+/// `(contract id, side, resolution)`. A side that does not resolve keeps its name. Use it before
+/// [`check_stand_in_compliance`] when names are logical; Dataform naming is applied either way.
+pub fn resolve_stand_in_tables(
+    contracts: &mut [StandInContract],
+    resolver: &ContractTableResolver<'_>,
+) -> Vec<(String, &'static str, TableResolution)> {
+    let mut out = Vec::new();
+    for contract in contracts.iter_mut() {
+        if contract.stand_in_function.is_some() {
+            let r = resolver.resolve(&contract.canonical);
+            if let Some(key) = r.key.clone() {
+                contract.canonical = key;
+            }
+            out.push((contract.id.clone(), "canonical", r));
+            continue;
+        }
+        for side in ["stand_in", "canonical"] {
+            let name = if side == "stand_in" {
+                &mut contract.stand_in
+            } else {
+                &mut contract.canonical
+            };
+            let r = resolver.resolve(name);
+            if let Some(key) = r.key.clone() {
+                *name = key;
+            }
+            out.push((contract.id.clone(), side, r));
+        }
+    }
+    out
 }

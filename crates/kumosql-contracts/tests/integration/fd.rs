@@ -21,6 +21,7 @@ fn entity_contract() -> FdContract {
         filter: None,
         tie_breaker: None,
         as_of: None,
+        ..FdContract::default()
     }
 }
 
@@ -112,6 +113,7 @@ fn rollup_fd_emits_readonly_sql_for_all_null_semantics() {
             filter: None,
             tie_breaker: None,
             as_of: None,
+            ..FdContract::default()
         };
         let sql = c.violation_sql().unwrap();
         validate_generated_readonly_query(&sql).unwrap();
@@ -139,6 +141,7 @@ fn pick_fd_requires_non_empty_tie_breaker_and_emits_readonly_sql() {
         filter: None,
         tie_breaker: None,
         as_of: None,
+        ..FdContract::default()
     };
     assert_eq!(missing.validate().unwrap_err().field, "tie_breaker");
 
@@ -183,6 +186,7 @@ fn as_of_fd_requires_rule_and_emits_window_and_start_sql() {
         filter: None,
         tie_breaker: None,
         as_of: None,
+        ..FdContract::default()
     };
     assert_eq!(c.validate().unwrap_err().field, "as_of");
 

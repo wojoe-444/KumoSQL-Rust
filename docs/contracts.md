@@ -360,8 +360,37 @@ Lifting the project's own facts into the bridge's representation is separate wor
 | `tie_breaker` | required and non-empty when `kind: pick` (`column`, optional `direction: asc \| desc`, optional `nulls_first`); rejected for other kinds |
 | `as_of` | required when `kind: as_of` (`effective_from`, optional `effective_to`, optional `granularity`, optional `inclusive_end`); rejected for other kinds |
 | `owner`, `description` | optional metadata |
+| `source_table` | optional, `rollup` and `pick` only: the table the owner's dependents derive from (with `rule`, which it requires) |
+| `rule` | with `source_table`: `source_grain` (optional columns of one source row; they must include the source columns of the determinant), `method` (required for `rollup`, refused for `pick`), `scope_filter` (optional read-only predicate over the source), `order_by` (`latest`/`earliest` only) and `columns` (owner column to source column or scalar expression) |
+| `pick_predicate` | optional, `pick` only: a read-only predicate that marks the picked row, instead of or beside `tie_breaker` |
+| `dependent_null_semantics` | optional map of dependent to `null_is_value` (default), `ignore_nulls` or `not_null` |
+| `aliases` | optional map of determinant or dependent to other names: a name, or `{column, table}` for a name used in one table |
+| `related_owners` | optional list of other tables that carry the same FD: a table name, or `{table, filter, check}` (`check: false` only reports it) |
 
 Unfiltered `entity` contracts convert directly to `kumosql_facts::Fact` via `FdContract::to_fact`. `entity` contracts (with or without `filter`) convert to `kumosql_prover::FunctionalDependency` via `FdContract::to_prover_fd`. Every valid contract emits a read-only BigQuery violation query via `violation_sql()` (checked with `kumosql_sql::validate_generated_readonly_query`) and a Dataform `.sqlx` assertion via `dataform_assertion(name)`.
+
+Every field after `description` in the table is optional and additive: a contract without them parses, validates and emits exactly the SQL it did before (`FdContract::is_basic`).
+
+**Derived values (`source_table`, `rule`).** The check SQL recomputes each dependent from the source and compares it with the owner, besides the owner's own FD check. A `rollup` reduces the source rows of a determinant with `rule.method`: `sum`, `min`, `max`, `avg`, `count`, `count_distinct` (a determinant without source rows counts 0), `logical_or`, `logical_and`, `any_value` (every source row must hold one value, `ambiguous_source_value` otherwise), and `latest` / `earliest` (the value of the source row with the highest / lowest `rule.order_by`, nulls last). A `pick` with a source takes the picked row's value (`tie_breaker` or `pick_predicate`). Only rows within `rule.scope_filter` derive the owner. With `rule.source_grain`, a source that is not unique on it is reported (`source_grain_not_unique`). An owner value that differs from the derived one, or a determinant on one side only, is `derived_value_mismatch`. `rule.columns` names the source column (or scalar expression) of an owner column; an unlisted column is read under its alias for `source_table`, else under its own name. Derived values are checked, never used as proof premises.
+
+**Predicate picks (`pick_predicate`).** The picked row is the one row of a determinant within the predicate: the check SQL reports a determinant with more than one such row (`multiple_picked_rows`), and a picked value that disagrees with the rest as before. Without a `tie_breaker` there is no order to analyse, so `check_pick_fd_ties` reports it as `unsupported` (MCP `tie_status: predicate`) and the check SQL decides it. A pick with neither is refused.
+
+**Per-dependent nulls (`dependent_null_semantics`).** `null_is_value` (the default) treats `NULL` as one value: `NULL` beside a value violates, as before. `ignore_nulls` lets `NULL` mean "unknown": only the non-null values of a determinant must agree. `not_null` reports any `NULL` (`null_dependent`) and then agrees as `null_is_value`. A proof cannot rest on an `ignore_nulls` dependent, so `to_fact` and `to_prover_fd` leave it out of the FD; a contract whose every dependent is `ignore_nulls` does not convert (field `dependent_null_semantics`). The contract-wide `null_semantics` still governs the determinant.
+
+**Aliases.** A column with aliases is the same column under another name, in every table (a name) or in one table (`{column, table}`). The check SQL reads a table's columns under its scoped aliases, and `check_fd_contracts` matches consumers that read a dependent under any of its names. Aliases must not collide with other contract columns.
+
+**Related owners.** Each related owner (other than `table` and listed once) gets its own check query, the owner's FD over that table and its optional `filter`, with columns renamed by its scoped aliases (`FdContract::related_owner_checks`). `check: false` only lists the table as related and resolves its name.
+
+### Header-less contract files
+
+Semantic repositories often keep contracts without a `schema` header. Two such shapes are read and mapped onto v1 (`kumosql_contracts::contract_files`); a document that declares `schema` is always read strictly, unknown members refused, and any member a header-less shape does not know is refused too.
+
+* **FD specs**: `version: 1`, `id`, `kind`, `source` (the table), `determinant`, `dependent` (the dependents), and optionally `description`, `where` (the `filter`) and `tie_breaker` as an `ORDER BY` string (`updated_at DESC NULLS LAST, id`). A description over 1,024 characters is shortened, with a note. `check_fd_contracts` reads them (`shape: fd_spec`).
+* **Equivalence files**: `version: 1` and `contracts`, a list of entries with `id`, `stand_in`, `canonical`, `mode`, `keys`, `column_map` (stand-in column to canonical column), `rationale`, and optionally `key_coverage` (`both` = `exact`, `stand_in_in_canonical` = `subset`, `canonical_in_stand_in` = `superset`; `equivalent` defaults to `exact`), `grouped`, `stand_in_scope`, `canonical_scope` and `preconditions`. Each entry becomes one stand-in contract. A key mapped to another name becomes a renamed key; an `equivalent` entry with partial coverage, or with a scope written in prose (left out), is read as `consistent`; `preconditions` and `grouped: true` are kept as notes only. `check_stand_ins` and every `--stand-ins` / `stand_ins` / `semantic.contracts` reader take them, and FD tools skip them.
+
+### Contract table names
+
+A contract's table names resolve in the project in this order: the exact key (or the project's own resolution), then the target a model had before the Dataform naming settings (`datasetSuffix`, `namePrefix`: `core.orders` names the `core_dev.orders` a suffix builds), then the one model or declared source with that table name (`method: unqualified`). Several matches are `ambiguous` with their `candidates`; none is `unresolved` (`kumosql_analysis::contract_tables`). Logical names, such as a semantic layer's source names, resolve to their table first when the caller supplies them (MCP `logical_tables`). Rewrites (`replace_stand_in`) resolve strictly: a qualified name is never matched by its table name alone. `check_fd_contracts` emits its check SQL against the resolved keys.
 
 ## Typed stand-in contracts: `kumosql/stand-in/v1`
 

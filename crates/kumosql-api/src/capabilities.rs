@@ -131,7 +131,7 @@ pub const INPUT_FORMATS: [InputFormat; 28] = [
     },
     InputFormat {
         id: "stand-in-contracts",
-        description: "kumosql/stand-in/v1 contracts (YAML or JSON, one per file), as files or folders: a stand-in table, its canonical table, keys and mapped columns (names or expressions), with optional scopes, grouping, pivot or a stand-in function",
+        description: "kumosql/stand-in/v1 contracts (YAML or JSON, one per file) or header-less equivalence files (version: 1 and a contracts list), as files or folders: a stand-in table, its canonical table, keys and mapped columns (names or expressions), with optional scopes, grouping, pivot or a stand-in function",
     },
 ];
 

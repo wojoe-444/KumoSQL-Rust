@@ -17,6 +17,7 @@ Everything runs locally. Nothing here reads data, opens a connection or sends an
 
 * Prover schema: `TableSchema::with_functional_dependency(FunctionalDependency::new(["a"], ["b"]).scoped("c = 1"))`, or the `functional_dependencies` list in a schema JSON.
 * Contracts: a `functional_dependency` fact in a [contract manifest](contracts.md) is converted by the bridge when it is admitted under the policy, scope and matching included. A hypothesis is not admitted and licenses nothing.
+* Typed FD contracts: an `entity` [`kumosql/fd-contract/v1`](contracts.md#typed-fd-contracts-kumosqlfd-contractv1) contract converts with `FdContract::to_prover_fd`. A dependent declared `ignore_nulls` in `dependent_null_semantics` (its `NULL`s never conflict) is left out of the FD, because the null-safe agreement above does not hold for it; `null_is_value` and `not_null` dependents are kept. A contract whose every dependent is `ignore_nulls` gives no FD.
 
 ## What the prover derives
 

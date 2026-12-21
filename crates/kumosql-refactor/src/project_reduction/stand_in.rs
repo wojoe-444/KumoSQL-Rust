@@ -254,27 +254,15 @@ impl Refusal {
     }
 }
 
-/// The project key a contract's table names: a model or a declared source.
+/// The project key a contract's table names: a model or a declared source, through the
+/// project's defaults and Dataform naming settings
+/// ([`kumosql_analysis::contract_tables::ContractTableResolver::strict`]: a qualified name never
+/// resolves to a table in another dataset).
 fn resolve_table(project: &Project, name: &str) -> Option<String> {
-    let cleaned = name.replace('`', "");
-    if let Some(key) = project.pipeline.resolve(&cleaned) {
-        return Some(key);
-    }
-    let lower = cleaned.to_lowercase();
-    let suffix = format!(".{lower}");
-    let mut matches = project
-        .pipeline
-        .models
-        .keys()
-        .chain(project.pipeline.sources.keys())
-        .filter(|k| {
-            let k = k.to_lowercase();
-            k == lower || k.ends_with(&suffix)
-        });
-    match (matches.next(), matches.next()) {
-        (Some(found), None) => Some(found.clone()),
-        _ => None,
-    }
+    kumosql_analysis::contract_tables::ContractTableResolver::new(&project.pipeline)
+        .strict()
+        .resolve(name)
+        .key
 }
 
 /// The names `written_sql` needs to write a table read back as `${ref(...)}`.

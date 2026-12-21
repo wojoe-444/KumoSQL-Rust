@@ -54,6 +54,7 @@ pub mod assertion_audit;
 pub mod assertion_facts;
 pub mod audit_columns;
 pub mod baseline;
+pub mod contract_tables;
 pub mod cost;
 pub mod crosswalk;
 pub mod cube_existing;

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/requests/fd-contract.schema.json",
   "title": "kumosql typed functional dependency contract",
-  "description": "A typed functional dependency contract (entity, rollup, pick, or as_of). Validated offline; KumoSQL renders read-only BigQuery violation SQL and Dataform assertion SQLX without executing them.",
+  "description": "A typed functional dependency contract (entity, rollup, pick, or as_of), optionally derived from a source table, with per-dependent null semantics, column aliases and related owners. Validated offline; KumoSQL renders read-only BigQuery violation SQL and Dataform assertion SQLX without executing them.",
   "type": "object",
   "required": ["schema", "id", "table", "kind", "determinant", "dependents"],
   "additionalProperties": false,
@@ -60,7 +60,7 @@
       "maxLength": 4096
     },
     "tie_breaker": {
-      "description": "Deterministic ordering keys required when kind is pick.",
+      "description": "Deterministic ordering keys of a pick (required when kind is pick unless pick_predicate is given).",
       "type": "array",
       "minItems": 1,
       "items": {
@@ -70,40 +70,159 @@
     "as_of": {
       "description": "Temporal effective-window rule required when kind is as_of.",
       "$ref": "#/$defs/as_of_rule"
+    },
+    "source_table": {
+      "description": "The table the dependents derive from when it is not `table` (rollup and pick only; requires rule).",
+      "$ref": "#/$defs/table_ident"
+    },
+    "rule": {
+      "description": "How the dependents derive from source_table.",
+      "$ref": "#/$defs/derivation_rule"
+    },
+    "pick_predicate": {
+      "description": "Read-only SQL predicate that selects the picked row (pick only): at most one row per determinant may satisfy it. Over source_table when given, else over table.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "dependent_null_semantics": {
+      "description": "Null handling per dependent column (default null_is_value).",
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/column_ident"
+      },
+      "additionalProperties": {
+        "enum": ["null_is_value", "ignore_nulls", "not_null"]
+      }
+    },
+    "aliases": {
+      "description": "Other names of determinant and dependent columns: a bare name (matched when finding consumers) or {column, table} (also used by the check SQL of that table).",
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/column_ident"
+      },
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "$ref": "#/$defs/column_alias"
+        }
+      }
+    },
+    "related_owners": {
+      "description": "Other tables that carry the same FD: a table name, or {table, filter?, check?} (check: false only reports it).",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/related_owner"
+      }
     }
   },
   "allOf": [
     {
       "if": {
-        "properties": { "kind": { "const": "pick" } },
+        "properties": {
+          "kind": {
+            "const": "pick"
+          }
+        },
         "required": ["kind"]
       },
       "then": {
-        "required": ["tie_breaker"],
-        "not": { "required": ["as_of"] }
+        "anyOf": [
+          {
+            "required": ["tie_breaker"]
+          },
+          {
+            "required": ["pick_predicate"]
+          }
+        ],
+        "not": {
+          "required": ["as_of"]
+        }
       }
     },
     {
       "if": {
-        "properties": { "kind": { "const": "as_of" } },
+        "properties": {
+          "kind": {
+            "const": "as_of"
+          }
+        },
         "required": ["kind"]
       },
       "then": {
         "required": ["as_of"],
-        "not": { "required": ["tie_breaker"] }
+        "not": {
+          "anyOf": [
+            {
+              "required": ["tie_breaker"]
+            },
+            {
+              "required": ["source_table"]
+            },
+            {
+              "required": ["pick_predicate"]
+            }
+          ]
+        }
       }
     },
     {
       "if": {
-        "properties": { "kind": { "enum": ["entity", "rollup"] } },
+        "properties": {
+          "kind": {
+            "enum": ["entity", "rollup"]
+          }
+        },
         "required": ["kind"]
       },
       "then": {
         "not": {
           "anyOf": [
-            { "required": ["tie_breaker"] },
-            { "required": ["as_of"] }
+            {
+              "required": ["tie_breaker"]
+            },
+            {
+              "required": ["as_of"]
+            }
           ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "entity"
+          }
+        },
+        "required": ["kind"]
+      },
+      "then": {
+        "not": {
+          "anyOf": [
+            {
+              "required": ["source_table"]
+            },
+            {
+              "required": ["pick_predicate"]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "rollup"
+          }
+        },
+        "required": ["kind"]
+      },
+      "then": {
+        "not": {
+          "required": ["pick_predicate"]
         }
       }
     }
@@ -160,6 +279,113 @@
           "default": false
         }
       }
+    },
+    "derivation_rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "source_grain": {
+          "description": "Columns identifying one source row; the source must be unique on them and they must include the determinant's source columns.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/column_ident"
+          }
+        },
+        "method": {
+          "description": "How the source rows of a determinant reduce to the owner's value (required for rollup, refused for pick).",
+          "enum": [
+            "sum",
+            "min",
+            "max",
+            "avg",
+            "count",
+            "count_distinct",
+            "logical_or",
+            "logical_and",
+            "any_value",
+            "latest",
+            "earliest"
+          ]
+        },
+        "scope_filter": {
+          "description": "Read-only SQL predicate over the source: only these rows derive the owner.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "order_by": {
+          "description": "Source columns ordering rows for latest (highest first) and earliest (lowest first); required for them only.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/column_ident"
+          }
+        },
+        "columns": {
+          "description": "Owner column (determinant or dependent) to the source column or scalar SQL expression it derives from.",
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/column_ident"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        }
+      }
+    },
+    "column_alias": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/column_ident"
+        },
+        {
+          "type": "object",
+          "required": ["column", "table"],
+          "additionalProperties": false,
+          "properties": {
+            "column": {
+              "$ref": "#/$defs/column_ident"
+            },
+            "table": {
+              "$ref": "#/$defs/table_ident"
+            }
+          }
+        }
+      ]
+    },
+    "related_owner": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/table_ident"
+        },
+        {
+          "type": "object",
+          "required": ["table"],
+          "additionalProperties": false,
+          "properties": {
+            "table": {
+              "$ref": "#/$defs/table_ident"
+            },
+            "filter": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            "check": {
+              "type": "boolean",
+              "default": true
+            }
+          }
+        }
+      ]
     }
+  },
+  "dependentRequired": {
+    "source_table": ["rule"],
+    "rule": ["source_table"]
   }
 }

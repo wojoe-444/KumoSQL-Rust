@@ -353,3 +353,164 @@ fn stand_in_schema_and_parser_agree_on_extended_shapes() {
         );
     }
 }
+
+#[test]
+fn fd_contract_schema_and_parser_agree_on_extended_shapes() {
+    let (_, schema) = load_schema("crates/kumosql-api/schemas/v1/requests/fd-contract.schema.json");
+    let v = jsonschema::validator_for(&schema).unwrap();
+    let base = |extra: Value| {
+        let mut doc = json!({
+            "schema": "kumosql/fd-contract/v1",
+            "id": "customer_region",
+            "table": "shop.customers",
+            "kind": "entity",
+            "determinant": ["customer_id"],
+            "dependents": ["region"]
+        });
+        for (k, val) in extra.as_object().unwrap() {
+            if val.is_null() {
+                doc.as_object_mut().unwrap().remove(k);
+            } else {
+                doc[k] = val.clone();
+            }
+        }
+        doc
+    };
+    let rollup = |rule: Value| {
+        base(json!({
+            "id": "customer_total",
+            "table": "shop.customer_totals",
+            "kind": "rollup",
+            "dependents": ["total"],
+            "source_table": "shop.orders",
+            "rule": rule
+        }))
+    };
+    let cases: Vec<(&str, Value, bool)> = vec![
+        ("basic", base(json!({})), true),
+        (
+            "null semantics",
+            base(json!({"dependent_null_semantics": {"region": "ignore_nulls"}})),
+            true,
+        ),
+        (
+            "aliases",
+            base(
+                json!({"aliases": {"region": ["cust_region", {"column": "region_code", "table": "shop.legacy_customers"}]}}),
+            ),
+            true,
+        ),
+        (
+            "related owners",
+            base(
+                json!({"related_owners": ["shop.customer_profiles", {"table": "shop.customer_archive", "filter": "is_current", "check": false}]}),
+            ),
+            true,
+        ),
+        (
+            "rollup from source",
+            rollup(
+                json!({"source_grain": ["order_id", "customer_id"], "method": "sum", "columns": {"total": "amount"}, "scope_filter": "status = 'paid'"}),
+            ),
+            true,
+        ),
+        (
+            "latest from source",
+            rollup(
+                json!({"source_grain": ["order_id", "customer_id"], "method": "latest", "order_by": ["updated_at"], "columns": {"total": "amount"}}),
+            ),
+            true,
+        ),
+        (
+            "predicate pick",
+            base(json!({"kind": "pick", "pick_predicate": "is_primary"})),
+            true,
+        ),
+        (
+            "predicate pick from source",
+            base(json!({
+                "kind": "pick",
+                "source_table": "shop.addresses",
+                "rule": {"source_grain": ["address_id", "customer_id"]},
+                "pick_predicate": "is_primary"
+            })),
+            true,
+        ),
+        (
+            "source without rule",
+            base(json!({"kind": "rollup", "source_table": "shop.orders"})),
+            false,
+        ),
+        (
+            "rule without source",
+            base(
+                json!({"kind": "rollup", "rule": {"source_grain": ["customer_id"], "method": "sum"}}),
+            ),
+            false,
+        ),
+        (
+            "unknown null semantics",
+            base(json!({"dependent_null_semantics": {"region": "maybe"}})),
+            false,
+        ),
+        (
+            "predicate on an entity",
+            base(json!({"pick_predicate": "is_primary"})),
+            false,
+        ),
+        (
+            "source on an entity",
+            base(json!({"source_table": "shop.orders", "rule": {"source_grain": ["customer_id"]}})),
+            false,
+        ),
+        (
+            "unknown rule member",
+            rollup(
+                json!({"source_grain": ["order_id", "customer_id"], "method": "sum", "weight": 2}),
+            ),
+            false,
+        ),
+        (
+            "unknown method",
+            rollup(json!({"source_grain": ["order_id", "customer_id"], "method": "median"})),
+            false,
+        ),
+        (
+            "pick without tie_breaker or predicate",
+            base(json!({"kind": "pick"})),
+            false,
+        ),
+    ];
+    for (name, doc, valid) in &cases {
+        assert_eq!(v.is_valid(doc), *valid, "schema: {name}");
+    }
+
+    let docs: Vec<Value> = cases.iter().map(|(_, doc, _)| doc.clone()).collect();
+    let args = json!({
+        "text": Value::Array(docs).to_string(),
+        "source": "contracts.json",
+        "max_bytes": 500000
+    });
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("fd-shapes-arguments.json");
+    std::fs::write(&path, args.to_string()).unwrap();
+    let project = workspace_root().join("crates/kumosql-cli/tests/fixtures/dataform");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_kumosql"))
+        .args(["mcp", "call"])
+        .arg(&project)
+        .args(["check_fd_contracts", "--arguments"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let doc: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let result = &doc["result"];
+    let items = result["lists"]["results"]["items"]
+        .as_array()
+        .or_else(|| result["results"].as_array())
+        .unwrap_or_else(|| panic!("no results: {result}"));
+    assert_eq!(items.len(), cases.len(), "{result}");
+    for (item, (name, _, valid)) in items.iter().zip(&cases) {
+        assert_eq!(item["valid"], json!(*valid), "parser: {name}: {item}");
+    }
+}

@@ -276,3 +276,52 @@ fn the_model_that_builds_the_canonical_table_is_not_a_reader() {
         json!(["acme.analytics.eu_active"])
     );
 }
+
+fn run_files(files: BTreeMap<String, String>, contract: StandInContract) -> PlanRun {
+    apply_plan_with(
+        files,
+        &plan(),
+        &[],
+        &options(),
+        &PlanInputs {
+            stand_ins: StandInContracts {
+                shared: vec![contract],
+                ..StandInContracts::default()
+            },
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn contract_tables_resolve_through_the_dataset_suffix() {
+    // The project builds `analytics_dev.*`; the contract names the tables before the suffix.
+    let mut files = project(READER);
+    files.insert(
+        "workflow_settings.yaml".into(),
+        format!("{SETTINGS}datasetSuffix: dev\n"),
+    );
+    let run = run_files(files, contract(json!({})));
+    let step = &run.steps[0];
+    assert_eq!(step.status, "applied", "{:?} {:#}", step.notes, step.detail);
+    let reader = &run.result["definitions/marts/eu_active.sqlx"];
+    assert!(reader.contains("${ref(\"orders_core\")}"), "{reader}");
+    assert!(!reader.contains("legacy_orders"), "{reader}");
+}
+
+#[test]
+fn a_contract_table_in_another_dataset_is_not_found_and_says_why() {
+    // Strict resolution: a table name that is unique but in another dataset is not taken.
+    let run = run(
+        READER,
+        contract(json!({"stand_in": "archive.legacy_orders"})),
+    );
+    let step = &run.steps[0];
+    assert_ne!(step.status, "applied", "{:?} {:#}", step.notes, step.detail);
+    let said = format!("{:?} {}", step.notes, step.detail);
+    assert!(
+        said.contains("archive.legacy_orders matches no model"),
+        "{said}"
+    );
+    assert!(run.result["definitions/marts/eu_active.sqlx"].contains("legacy_orders"));
+}

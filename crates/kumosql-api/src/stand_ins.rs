@@ -3,8 +3,10 @@
 //! the `stand_ins` of a plan's `replace_stand_in` step). The public entry is
 //! [`crate::load_stand_in_contracts`].
 //!
-//! A path is a contract file (JSON or YAML) or a folder of them. A file that declares another
-//! `schema` (an FD contract, a manifest, ...) is skipped, so a shared contracts folder can be
+//! A path is a contract file (JSON or YAML) or a folder of them. A header-less equivalence file
+//! (`version: 1` and a `contracts` list, see [`kumosql_contracts::contract_files`]) is read too,
+//! each entry as one contract. A file that declares another `schema` (an FD contract, a
+//! manifest, ...) or holds a header-less FD spec is skipped, so a shared contracts folder can be
 //! named as it is; in a folder, a file that is not a kumosql document is skipped too. A named file
 //! that is not a kumosql document, and a stand-in contract that does not validate, are input
 //! errors that name the file and the field, never the file's text. Only the named files and the
@@ -12,6 +14,7 @@
 
 use std::path::{Path, PathBuf};
 
+use kumosql_contracts::contract_files::{document_shape, read_stand_in_document, DocumentShape};
 use kumosql_contracts::stand_in::{StandInContract, STAND_IN_SCHEMA};
 use serde_json::Value;
 
@@ -50,13 +53,35 @@ fn declared_schema(name: &str, text: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// One file: `Some` contract, `None` for a document of another schema (or, in a folder, a file
+/// One file: its contracts; none for a document of another schema (or, in a folder, a file
 /// that is not a kumosql document).
-fn read_file(path: &Path, in_folder: bool) -> Result<Option<StandInContract>, CliError> {
+fn read_file(path: &Path, in_folder: bool) -> Result<Vec<StandInContract>, CliError> {
     let name = display_name(path);
     let text = crate::reduce_keep::read_text(path, "stand-in contract")?;
-    match declared_schema(&name, &text) {
-        Some(schema) if schema == STAND_IN_SCHEMA => StandInContract::from_str_auto(&name, &text)
+    match document_shape(&name, &text) {
+        DocumentShape::StandInEquivalences => {
+            return read_stand_in_document(&name, &text)
+                .map(|loaded| loaded.into_iter().map(|l| l.contract).collect())
+                .map_err(|e| {
+                    bad_input(format!(
+                        "the stand-in contracts of {name} are not valid: {}",
+                        e.to_string().chars().take(300).collect::<String>()
+                    ))
+                });
+        }
+        DocumentShape::FdSpec => return Ok(Vec::new()),
+        _ => {}
+    }
+    Ok(read_v1_file(&name, &text, in_folder)?.into_iter().collect())
+}
+
+fn read_v1_file(
+    name: &str,
+    text: &str,
+    in_folder: bool,
+) -> Result<Option<StandInContract>, CliError> {
+    match declared_schema(name, text) {
+        Some(schema) if schema == STAND_IN_SCHEMA => StandInContract::from_str_auto(name, text)
             .map(Some)
             .map_err(|e| {
                 bad_input(format!(
@@ -67,7 +92,7 @@ fn read_file(path: &Path, in_folder: bool) -> Result<Option<StandInContract>, Cl
         Some(_) => Ok(None),
         None if in_folder => Ok(None),
         None => Err(bad_input(format!(
-            "{name} is not a {STAND_IN_SCHEMA} contract (a JSON or YAML document with a schema member)"
+            "{name} is not a {STAND_IN_SCHEMA} contract (a JSON or YAML document with a schema member) or an equivalence file (version and contracts)"
         ))),
     }
 }
@@ -166,5 +191,53 @@ mod tests {
         assert!(err.message.contains("key_coverage"), "{}", err.message);
         let missing = load_stand_ins(&[dir.join("nope.json")]).unwrap_err();
         assert_eq!(missing.kind, ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn equivalence_files_are_read_and_fd_specs_skipped() {
+        let root = std::env::temp_dir().join(format!(
+            "kumosql-equivalences-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        std::fs::write(
+            root.join("equivalences.yaml"),
+            "version: 1\ncontracts:\n  - id: summary\n    stand_in: rpt.summary\n    canonical: core.items\n    mode: equivalent\n    keys: [item_id]\n    column_map: {item_id: item_id, label: name}\n    rationale: same rows\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("fd.yaml"),
+            "version: 1\nid: f\nkind: entity\nsource: core.items\ndeterminant: [item_id]\ndependent: [name]\n",
+        )
+        .unwrap();
+        let loaded = load_stand_ins(std::slice::from_ref(&root)).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].id, "summary");
+        assert_eq!(loaded[0].column_map[0].canonical, "name");
+        // named directly, the equivalence file reads the same; the FD spec holds no stand-in
+        assert_eq!(
+            load_stand_ins(&[root.join("equivalences.yaml")]).unwrap(),
+            loaded
+        );
+        assert!(load_stand_ins(&[root.join("fd.yaml")]).unwrap().is_empty());
+        // an invalid entry names its index and field
+        std::fs::write(
+            root.join("equivalences.yaml"),
+            "version: 1\ncontracts:\n  - id: summary\n    stand_in: rpt.summary\n    canonical: core.items\n    mode: same\n    keys: [item_id]\n    column_map: {label: name}\n    rationale: r\n",
+        )
+        .unwrap();
+        let err = load_stand_ins(&[root.join("equivalences.yaml")]).unwrap_err();
+        assert!(err.message.contains("contracts[0].mode"), "{}", err.message);
     }
 }

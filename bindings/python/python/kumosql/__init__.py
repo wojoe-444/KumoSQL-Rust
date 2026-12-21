@@ -1936,8 +1936,9 @@ def reduce(
     ``RAND()``, ``GENERATE_UUID()``, ``TABLESAMPLE``, ``ANY_VALUE``, unordered ``ARRAY_AGG`` or
     ``STRING_AGG`` and ``LIMIT`` stay refused. ``user`` is refused; the default admits none.
 
-    ``stand_ins`` names ``kumosql/stand-in/v1`` contract files (JSON or YAML) or folders of them
-    (other contract kinds in a folder are skipped). A reader of a contract's ``stand_in`` table
+    ``stand_ins`` names ``kumosql/stand-in/v1`` contract files (JSON or YAML), header-less
+    equivalence files (``version: 1`` and a ``contracts`` list) or folders of them (other contract
+    kinds in a folder are skipped). A reader of a contract's ``stand_in`` table
     that reads only its ``keys`` and ``column_map`` columns is rewritten onto its ``canonical``
     table (mapped columns renamed, output names kept; a contract with expression mappings, renamed
     keys or a ``canonical_scope`` reads a derived table over the canonical table), so a stand-in
@@ -2392,8 +2393,8 @@ def apply_plan(
     apply-plan``, ``.plan``). The verdicts of the steps are information only. Nothing is written
     unless ``write`` is true, and then only when every kept output is proved. ``admit`` is as for
     :func:`reduce` and applies to the reduce steps and the final proof; ``replace_stand_in`` steps
-    apply only with ``"data"``. ``stand_ins`` are ``kumosql/stand-in/v1`` contract files or folders
-    (as for :func:`reduce`) every ``replace_stand_in`` and reduce step reads; the final proof rests
+    apply only with ``"data"``. ``stand_ins`` are ``kumosql/stand-in/v1`` contract files, equivalence
+    files or folders (as for :func:`reduce`) every ``replace_stand_in`` and reduce step reads; the final proof rests
     on the ones the plan applied, and ``stand_in_rewrites`` and ``stand_in_checks`` list what moved
     and what was refused. ``max_seconds`` is one wall-clock deadline for the whole run (every step
     and every proof): steps it leaves no time for are skipped (``status: "skipped"``, listed in
