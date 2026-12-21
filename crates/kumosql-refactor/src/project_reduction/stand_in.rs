@@ -2125,8 +2125,9 @@ pub(super) fn load_rewritten(
         },
     )
     .map_err(|e| ReductionError(e.to_string()))?;
+    let mut outside_reads = BTreeSet::new();
     if let Some(graph) = &options.compiled_graph {
-        kumosql_pipeline::compiled_input::adopt_structure(
+        outside_reads = kumosql_pipeline::compiled_input::adopt_structure(
             &mut pipeline,
             graph,
             &kumosql_pipeline::LoadOptions::default(),
@@ -2153,13 +2154,15 @@ pub(super) fn load_rewritten(
             pipeline.invalidate();
         }
     }
-    load_project_with_graph(
+    let mut project = load_project_with_graph(
         pass.files.clone(),
         Some(pipeline),
         None,
         options.generated_marker.as_deref(),
         options.generated_header_lines,
-    )
+    )?;
+    project.outside_reads = outside_reads;
+    Ok(project)
 }
 
 #[cfg(test)]

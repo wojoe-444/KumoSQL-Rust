@@ -1,0 +1,3 @@
+### Fixed
+
+- **`reduce` no longer deletes tables that surviving actions read.** A table read by an action kept as written (incremental, operations, pre or post operations, not a single query, unmovable expressions, project variables, pinned or generated), by a declared dependency, or only through what the compiled graph shows (`--compiled`), including actions only the graph defines, was dropped as `proven` while its readers stayed untouched. Such tables and declarations now stay. A deletion group `no_longer_read` replaces "read only by removed actions" for a reader that survives because it was rewritten.

@@ -454,12 +454,16 @@ pub(crate) fn derive(
     })
 }
 
-const GROUPS: [(&str, &str); 6] = [
+const GROUPS: [(&str, &str); 7] = [
     ("no_readers", "Nothing reads it"),
     ("only_assertion_readers", "Only assertions read it"),
     (
         "unneeded_by_kept_outputs",
         "Read only by actions that are also removed",
+    ),
+    (
+        "no_longer_read",
+        "The actions that read it were rewritten and no longer do",
     ),
     ("folded", "Folded into another action"),
     (
@@ -481,6 +485,11 @@ pub(crate) fn deletion_groups(
     dropped_assertions: &[Value],
 ) -> Vec<Value> {
     let mut groups: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+    let gone: BTreeSet<&str> = removed
+        .iter()
+        .chain(dropped_assertions)
+        .filter_map(|e| e["model"].as_str())
+        .collect();
     let entries = removed
         .iter()
         .map(|e| (e, false))
@@ -500,6 +509,8 @@ pub(crate) fn deletion_groups(
             "no_readers"
         } else if plain.is_empty() {
             "only_assertion_readers"
+        } else if plain.iter().any(|r| !gone.contains(r.as_str())) {
+            "no_longer_read"
         } else {
             "unneeded_by_kept_outputs"
         };
@@ -515,6 +526,15 @@ pub(crate) fn deletion_groups(
             "unneeded_by_kept_outputs" => evidence.push(format!(
                 "read only by removed actions: {}",
                 plain.join(", ")
+            )),
+            "no_longer_read" => evidence.push(format!(
+                "no longer read by the rewritten actions: {}",
+                plain
+                    .iter()
+                    .filter(|r| !gone.contains(r.as_str()))
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )),
             _ => {}
         }

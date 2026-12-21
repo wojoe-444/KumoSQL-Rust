@@ -29,6 +29,7 @@ mod near_dup_subsumption;
 mod opaque_model_reduce;
 mod project_admission;
 mod proof_tiers;
+mod reduce_kept_reads;
 mod refactors;
 mod schema_casing;
 mod scopes_and_catalogs;

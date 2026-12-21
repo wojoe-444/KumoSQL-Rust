@@ -253,27 +253,72 @@ pub(crate) fn overlay(raw: Pipeline, graph: &Value, options: &LoadOptions) -> Pi
     compiled
 }
 
-/// Give `raw` what `graph` knows about the actions both list, without touching their text: the
-/// graph's dependencies replace the ones read from the files, and its declarations become known
-/// sources. For callers that edit the raw SQLX and must write it back unchanged where they do not
-/// edit (the project reducer).
-pub fn adopt_structure(raw: &mut Pipeline, graph: &Value, options: &LoadOptions) {
+/// Give `raw` what `graph` knows about the actions both list, without touching their text: every
+/// table the graph shows an action reading (its `dependencyTargets` and the tables its SQL names)
+/// joins the dependencies read from the files, and the graph's declarations become known sources.
+/// For callers that edit the raw SQLX and must write it back unchanged where they do not edit
+/// (the project reducer).
+///
+/// Returns the keys of `raw`'s models and sources that actions only the graph lists read (a
+/// `.js` definition, say): no edit of the files covers those actions, so what they read has to
+/// stay.
+pub fn adopt_structure(
+    raw: &mut Pipeline,
+    graph: &Value,
+    options: &LoadOptions,
+) -> BTreeSet<String> {
+    let mut outside = BTreeSet::new();
     let Ok(compiled) = load_compiled_graph_value(graph, options.source_schema.clone()) else {
-        return;
+        return outside;
     };
     let by_path: BTreeMap<String, String> = raw
         .models
         .iter()
         .filter_map(|(k, m)| m.path.as_ref().map(|p| (normalize(p), k.clone())))
         .collect();
-    let mut adopted: BTreeSet<String> = BTreeSet::new();
-    for model in compiled.models.values() {
-        let Some(raw_key) = raw_match(raw, &by_path, &model.target, model.path.as_deref()) else {
-            continue;
-        };
-        if let Some(target) = raw.models.get_mut(&raw_key) {
-            target.dependencies = model.dependencies.clone();
-            adopted.insert(raw_key);
+    // graph key -> the raw model it is
+    let of_raw: BTreeMap<&String, String> = compiled
+        .models
+        .iter()
+        .filter_map(|(key, model)| {
+            raw_match(raw, &by_path, &model.target, model.path.as_deref()).map(|r| (key, r))
+        })
+        .collect();
+    let table_reads = compiled.table_reads();
+    let mut found: BTreeMap<String, Vec<Target>> = BTreeMap::new();
+    for (key, model) in &compiled.models {
+        let mut names: BTreeSet<String> = table_reads.get(key).cloned().unwrap_or_default();
+        names.extend(model.dependencies.iter().map(Target::key));
+        let reads = names
+            .iter()
+            .flat_map(|name| raw_reads(raw, &compiled, &of_raw, name));
+        let own = of_raw.get(key);
+        // one `.sqlx` file is one action and its inline assertions; anything else that only
+        // shares a file with a raw model survives an edit of that model
+        let alone = own.is_none_or(|raw_key| {
+            !model.path.as_deref().is_some_and(|p| p.ends_with(".sqlx"))
+                && !raw.models[raw_key]
+                    .target
+                    .name
+                    .eq_ignore_ascii_case(&model.target.name)
+        });
+        for (read, target) in reads {
+            if alone {
+                outside.insert(read.clone());
+            }
+            if let Some(raw_key) = own.filter(|own| **own != read) {
+                found.entry(raw_key.clone()).or_default().push(target);
+            }
+        }
+    }
+    let mut adopted: BTreeSet<String> = of_raw.values().cloned().collect();
+    for (raw_key, targets) in found {
+        if let Some(model) = raw.models.get_mut(&raw_key) {
+            for target in targets {
+                if !model.dependencies.iter().any(|d| d.key() == target.key()) {
+                    model.dependencies.push(target);
+                }
+            }
         }
     }
     let known: BTreeSet<String> = raw
@@ -301,4 +346,59 @@ pub fn adopt_structure(raw: &mut Pipeline, graph: &Value, options: &LoadOptions)
     }
     raw.compiled_keys.extend(adopted);
     raw.invalidate();
+    outside
+}
+
+/// The models and sources of `raw` (key and target) that `name`, a table an action of the
+/// compiled graph reads, may be. A graph compiled under another project or dataset names a model
+/// differently from the files, so every table that fits is returned.
+fn raw_reads(
+    raw: &Pipeline,
+    compiled: &Pipeline,
+    of_raw: &BTreeMap<&String, String>,
+    name: &str,
+) -> Vec<(String, Target)> {
+    let key = compiled.resolve(name).unwrap_or_else(|| name.to_string());
+    let model = |key: &String| (key.clone(), raw.models[key].target.clone());
+    if let Some(raw_key) = of_raw.get(&key) {
+        return vec![model(raw_key)];
+    }
+    let target = compiled
+        .models
+        .get(&key)
+        .map(|m| m.target.clone())
+        .or_else(|| compiled.sources.get(&key).cloned());
+    let Some(target) = target else {
+        let Some(found) = raw.resolve(name) else {
+            return Vec::new();
+        };
+        if raw.models.contains_key(&found) {
+            return vec![model(&found)];
+        }
+        return raw
+            .sources
+            .get(&found)
+            .map(|t| vec![(found.clone(), t.clone())])
+            .unwrap_or_default();
+    };
+    let tables: Vec<(&String, &Target)> = raw
+        .models
+        .iter()
+        .map(|(k, m)| (k, &m.target))
+        .chain(raw.sources.iter())
+        .collect();
+    let fitting = |same: &dyn Fn(&Target) -> bool| -> Vec<(String, Target)> {
+        tables
+            .iter()
+            .filter(|(_, t)| same(t))
+            .map(|(k, t)| ((*k).clone(), (*t).clone()))
+            .collect()
+    };
+    let exact = fitting(&|t| t.canonical_key() == target.canonical_key());
+    if !exact.is_empty() {
+        return exact;
+    }
+    fitting(&|t| {
+        t.schema.eq_ignore_ascii_case(&target.schema) && t.name.eq_ignore_ascii_case(&target.name)
+    })
 }

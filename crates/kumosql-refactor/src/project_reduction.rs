@@ -522,6 +522,8 @@ struct Project {
     declarations: BTreeMap<String, String>,
     js_words: BTreeSet<String>,
     include_words: BTreeSet<String>,
+    /// Models and sources read by actions that only the compiled graph lists.
+    outside_reads: BTreeSet<String>,
 }
 
 fn config_block(text: &str) -> String {
@@ -775,6 +777,7 @@ fn load_project_from_pipeline(pipeline: &Pipeline) -> Project {
         declarations: BTreeMap::new(),
         js_words: BTreeSet::new(),
         include_words: BTreeSet::new(),
+        outside_reads: BTreeSet::new(),
     }
 }
 
@@ -795,6 +798,7 @@ fn load_project_with_graph(
     generated_marker: Option<&str>,
     generated_header_lines: Option<usize>,
 ) -> Result<Project, ReductionError> {
+    let mut outside_reads = BTreeSet::new();
     let pipeline = match pipeline {
         Some(p) => p,
         None => {
@@ -808,7 +812,7 @@ fn load_project_with_graph(
             )
             .map_err(|e| ReductionError(e.to_string()))?;
             if let Some(graph) = graph {
-                kumosql_pipeline::compiled_input::adopt_structure(
+                outside_reads = kumosql_pipeline::compiled_input::adopt_structure(
                     &mut loaded,
                     graph,
                     &kumosql_pipeline::LoadOptions::default(),
@@ -903,6 +907,7 @@ fn load_project_with_graph(
         declarations,
         js_words,
         include_words,
+        outside_reads,
     })
 }
 
@@ -1056,6 +1061,69 @@ fn fixed_reason(project: &Project, leave: &BTreeMap<String, String>, key: &str) 
 }
 
 // ---------------------------------------------------------------------------------- what is needed
+
+/// The tables `sql` names, case-folded, as the rewrite search reads them: by their whole name.
+fn tables_named(sql: &str) -> BTreeSet<String> {
+    single_query(sql)
+        .map(|q| {
+            crate::sqltools::physical_reads(&q)
+                .iter()
+                .map(|t| kumosql_core::names::fold(t))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Every table a surviving action still reads as the project is written after the patch, each
+/// with one action that does. `sql` is what each needed action says after the patch; `changed`
+/// lists the actions the patch rewrites. A read the SQL names goes where the SQL goes: a
+/// rewritten or folded action keeps only the reads its text never named.
+fn reads_that_remain(
+    project: &Project,
+    needed: &BTreeSet<String>,
+    sql: &BTreeMap<String, String>,
+    changed: &[String],
+) -> BTreeMap<String, String> {
+    let table_reads = project.pipeline.table_reads();
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    for key in needed {
+        let mut reads = project.reads.get(key).cloned().unwrap_or_default();
+        let declared = project.pipeline.models[key]
+            .dependencies
+            .iter()
+            .map(Target::key);
+        for name in declared.chain(table_reads.get(key).into_iter().flatten().cloned()) {
+            reads.insert(project.pipeline.resolve(&name).unwrap_or(name));
+        }
+        let expanded_elsewhere = project.pipeline.compiled_keys.contains(key)
+            && global_token().is_match(&project.sql[key]);
+        if (changed.contains(key) || !sql.contains_key(key)) && !expanded_elsewhere {
+            let named = tables_named(&project.sql[key]);
+            reads.retain(|r| !named.contains(&kumosql_core::names::fold(r)));
+            if let Some(after) = sql.get(key) {
+                let after = tables_named(after);
+                reads.extend(
+                    project
+                        .pipeline
+                        .models
+                        .keys()
+                        .filter(|k| after.contains(&kumosql_core::names::fold(k)))
+                        .cloned(),
+                );
+            }
+        }
+        for read in reads {
+            if read != *key {
+                out.entry(read).or_insert_with(|| key.clone());
+            }
+        }
+    }
+    for read in &project.outside_reads {
+        out.entry(read.clone())
+            .or_insert_with(|| "an action only the compiled graph defines".to_string());
+    }
+    out
+}
 
 struct Effects {
     writes: BTreeSet<String>,
@@ -2284,7 +2352,7 @@ fn reduce_state(
     if let (Some(path), Some(m)) = (&options.resume, &minimized) {
         resume::save(path, &m.search)?;
     }
-    let (mut result, final_sql, added) = build_with_state(
+    let (mut result, mut final_sql, added) = build_with_state(
         project,
         &plan,
         minimized.as_ref(),
@@ -2325,9 +2393,10 @@ fn reduce_state(
         let timed_out_before = result.timed_out;
         // without the moves every table with inline assertions stays
         plan.settlement = migration::Settlement::default();
-        let (rebuilt, final_sql, added) =
+        let (rebuilt, rebuilt_sql, added) =
             build_with_state(project, &plan, None, &options.new_table_type, &notes, false);
         result = rebuilt;
+        final_sql = rebuilt_sql;
         if in_memory_pipeline {
             verify_pipeline(
                 project,
@@ -2342,6 +2411,7 @@ fn reduce_state(
         }
         result.timed_out |= timed_out_before;
     }
+    refuse_removed_reads(project, &plan, &final_sql, &mut result);
     if let (true, Some(limit)) = (result.timed_out, options.timeout) {
         result.notes.push(format!(
             "at least one proof attempt reached the {} ms time limit and counted as not proved",
@@ -2435,8 +2505,20 @@ fn plan_in(
             .collect()
     };
     let generated = project.pipeline.generated_files.clone();
-    // a generated file stays as written, so everything it reads stays too
-    let roots: Vec<String> = kept.iter().chain(leave.keys()).cloned().collect();
+    // a generated file stays as written, so everything it reads stays too, as does everything an
+    // action only the compiled graph lists reads
+    let outside: Vec<String> = project
+        .outside_reads
+        .iter()
+        .filter(|k| models.contains_key(*k))
+        .cloned()
+        .collect();
+    let roots: Vec<String> = kept
+        .iter()
+        .chain(leave.keys())
+        .chain(&outside)
+        .cloned()
+        .collect();
     let strict_assertions = options.assertions == AssertionMode::Strict;
     let table_reads = project.pipeline.table_reads();
     let reads_of = |key: &str| -> BTreeSet<String> {
@@ -2779,6 +2861,37 @@ fn plan_in(
     // acyclic remainder of the project instead of aborting the whole run.
     for key in cyclic_models(&needed, &fixed_why, project) {
         fixed_why.insert(key, "part of a dependency cycle; stays as written".into());
+    }
+    // The search only sees the tables a model's SQL names, so it must not remove or fold what it
+    // cannot see: every read of an action that stays as written, the other reads a model's SQL
+    // does not name (a declared dependency, a helper only the compiled graph expands, a pre or
+    // post operation), and the reads of actions the files do not define.
+    for key in &needed {
+        // an expression the files alone cannot expand may read any table the graph shows the
+        // model reading, the ones its SQL also names included
+        let expanded_elsewhere = project.pipeline.compiled_keys.contains(key)
+            && global_token().is_match(&project.sql[key]);
+        let named = if fixed_why.contains_key(key) || expanded_elsewhere {
+            BTreeSet::new()
+        } else {
+            tables_named(&project.sql[key])
+        };
+        for read in project.reads.get(key).into_iter().flatten() {
+            if read != key
+                && !named.contains(&kumosql_core::names::fold(read))
+                && !fixed_why.contains_key(read)
+            {
+                crate::util::push_unique(&mut protected, read.clone());
+            }
+        }
+    }
+    for key in outside {
+        operation_why
+            .entry(key.clone())
+            .or_insert_with(|| "an action only the compiled graph defines reads it".into());
+        if !fixed_why.contains_key(&key) {
+            crate::util::push_unique(&mut protected, key);
+        }
     }
     // a candidate something else pinned since stays, as any table with config assertions
     let mut config_candidates: BTreeMap<String, Vec<migration::Check>> = BTreeMap::new();
@@ -3406,14 +3519,25 @@ fn build_with_state(
         .collect::<Vec<_>>()
         .join(" ")
         .to_lowercase();
+    // and while anything that stays reads it in a way no text shows
+    let last_part = |key: &str| key.rsplit('.').next().unwrap_or(key).to_lowercase();
+    let read_names: BTreeSet<String> =
+        reads_that_remain(project, &plan.needed, &final_sql, &result.changed)
+            .keys()
+            .map(|k| last_part(k))
+            .collect();
     for (key, path) in &project.declarations {
         if plan.generated_paths.contains(path) {
             continue;
         }
-        let name = key.rsplit('.').next().unwrap_or(key).to_lowercase();
+        let name = last_part(key);
         let named = Regex::new(&format!(r"(?:^|[^\w]){}(?:[^\w]|$)", regex::escape(&name)))
             .is_ok_and(|r| r.is_match(&surviving));
-        if project.js_words.contains(&name) || project.include_words.contains(&name) || named {
+        if project.js_words.contains(&name)
+            || project.include_words.contains(&name)
+            || read_names.contains(&name)
+            || named
+        {
             continue;
         }
         let Some(before) = project.files.get(path) else {
@@ -3532,6 +3656,31 @@ fn build_with_state(
     result.dropped_assertions = dropped;
     result.files = files;
     (result, final_sql, added)
+}
+
+/// The last word on a patch: no table it removes may still be read by an action that stays.
+fn refuse_removed_reads(
+    project: &Project,
+    plan: &Plan,
+    final_sql: &BTreeMap<String, String>,
+    result: &mut ProjectReduction,
+) {
+    let remaining = reads_that_remain(project, &plan.needed, final_sql, &result.changed);
+    let broken: Vec<String> = result
+        .removed
+        .iter()
+        .filter_map(|e| e["model"].as_str())
+        .filter_map(|table| {
+            let reader = remaining.get(table)?;
+            Some(format!(
+                "{table} would be removed although {reader} still reads it"
+            ))
+        })
+        .collect();
+    if !broken.is_empty() {
+        result.verified = false;
+        result.notes.extend(broken);
+    }
 }
 
 fn verify_pipeline(
@@ -4051,6 +4200,7 @@ mod tests {
             declarations: BTreeMap::new(),
             js_words: BTreeSet::new(),
             include_words: BTreeSet::new(),
+            outside_reads: BTreeSet::new(),
         };
         let written = |key: &str| ref_for(&project, key, &names, &BTreeSet::new());
         assert_eq!(
