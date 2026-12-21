@@ -1466,3 +1466,190 @@ fn a_null_test_in_a_pick_keeps_the_whole_dimension() {
     assert!(sql(0).contains("ELSE 0"), "{}", sql(0));
     assert!(sql(1).contains("base.score IS NULL"), "{}", sql(1));
 }
+
+/// The equivalence part of the report as JSON, for `runs` against the model `sql`.
+fn equivalence_json(runs: &str, sql: &str) -> serde_json::Value {
+    let p = pipeline(&[("t", sql)]);
+    check(runs, "t", Some(&p), None, proving()).to_json()["equivalence"].clone()
+}
+
+/// Assert that the report's check SQL is a runnable bag comparison.
+fn assert_bag_check(eq: &serde_json::Value) -> String {
+    let sql = eq["check_sql"].as_str().expect("check SQL").to_string();
+    kumosql_sql::validate_readonly_query(&sql).unwrap_or_else(|e| panic!("{e}\n{sql}"));
+    assert!(sql.contains("COUNT(*) AS row_count"), "{sql}");
+    assert!(sql.contains("FULL OUTER JOIN"), "{sql}");
+    sql
+}
+
+const COUNTS: &str = "run: orders -> { group_by: status; aggregate: n is count() }";
+const TOTALS: &str =
+    "run: orders -> { group_by: status; aggregate: n is count(), total is customer_id.sum() }";
+
+#[test]
+fn an_extra_target_column_is_compared_on_the_shared_columns() {
+    let eq = equivalence_json(
+        COUNTS,
+        "SELECT status, COUNT(*) AS n, CURRENT_TIMESTAMP() AS loaded_at FROM `proj.raw.orders` GROUP BY status;",
+    );
+    assert_eq!(eq["status"], "proved_on_shared_columns", "{eq:#}");
+    assert_eq!(
+        eq["columns"],
+        serde_json::json!({"shared": ["status", "n"], "only_in_runs": [], "only_in_target": ["loaded_at"]})
+    );
+    assert!(eq["reason"].as_str().unwrap().contains("not full equality"));
+    assert!(!assert_bag_check(&eq).contains("SELECT *"));
+}
+
+#[test]
+fn an_extra_run_column_is_compared_on_the_shared_columns() {
+    // reordered as well: the shared columns are compared in the target's order
+    let eq = equivalence_json(
+        TOTALS,
+        "SELECT COUNT(*) AS n, status FROM `proj.raw.orders` GROUP BY status",
+    );
+    assert_eq!(eq["status"], "proved_on_shared_columns", "{eq:#}");
+    assert_eq!(
+        eq["columns"],
+        serde_json::json!({"shared": ["n", "status"], "only_in_runs": ["total"], "only_in_target": []})
+    );
+    assert_bag_check(&eq);
+}
+
+#[test]
+fn a_shared_column_difference_is_refuted_with_its_counterexample() {
+    let eq = equivalence_json(
+        TOTALS,
+        "SELECT status, COUNT(*) AS n, MAX(customer_id) AS total, CURRENT_TIMESTAMP() AS loaded_at FROM `proj.raw.orders` GROUP BY status",
+    );
+    assert_eq!(eq["status"], "refuted", "{eq:#}");
+    let example = &eq["stacked"]["counterexample"];
+    assert!(example["tables"].is_object(), "{eq:#}");
+    assert_ne!(example["left_rows"], example["right_rows"]);
+    assert_eq!(
+        eq["columns"]["only_in_target"],
+        serde_json::json!(["loaded_at"])
+    );
+    assert_bag_check(&eq);
+}
+
+#[test]
+fn dropping_a_column_keeps_row_multiplicity() {
+    // DISTINCT inside the target covers `id` too: projected to `status` it still repeats rows,
+    // which the runs (one row per status) do not.
+    let eq = equivalence_json(
+        "run: orders -> { group_by: status }",
+        "SELECT DISTINCT status, id FROM `proj.raw.orders`",
+    );
+    assert_eq!(eq["status"], "refuted", "{eq:#}");
+    assert!(eq["stacked"]["counterexample"].is_object());
+}
+
+#[test]
+fn no_shared_columns_give_a_row_count_check() {
+    let eq = equivalence_json(COUNTS, "SELECT id AS other FROM `proj.raw.orders`");
+    assert_eq!(eq["status"], "unknown", "{eq:#}");
+    assert_eq!(eq["columns"]["shared"], serde_json::json!([]));
+    assert_eq!(
+        eq["columns"]["only_in_runs"],
+        serde_json::json!(["status", "n"])
+    );
+    assert!(eq["reason"]
+        .as_str()
+        .unwrap()
+        .contains("no column is shared"));
+    let sql = eq["check_sql"].as_str().unwrap();
+    kumosql_sql::validate_readonly_query(sql).unwrap();
+    assert!(sql.contains("AS compiled_row_count"), "{sql}");
+}
+
+#[test]
+fn a_target_without_sql_is_checked_against_the_table() {
+    let s = schema();
+    let r = check(
+        "run: orders -> { group_by: region_name; aggregate: revenue, biggest }",
+        "proj.core.summary",
+        None,
+        Some(&s),
+        proving(),
+    );
+    let eq = r.to_json()["equivalence"].clone();
+    assert_eq!(eq["status"], "unknown", "{eq:#}");
+    assert_eq!(
+        eq["columns"],
+        serde_json::json!({"shared": ["region_name", "revenue"], "only_in_runs": ["biggest"], "only_in_target": ["order_count", "extra"]})
+    );
+    assert!(assert_bag_check(&eq).contains("FROM `proj.core.summary`"));
+}
+
+#[test]
+fn merged_rows_and_synthetic_data_use_the_shared_columns() {
+    let p = pipeline(&[(
+        "t",
+        "SELECT status, COUNT(*) AS n, COUNT(DISTINCT customer_id) AS customers, MAX(id) AS last_id FROM `proj.raw.orders` GROUP BY status",
+    )]);
+    let options = ServingOptions {
+        equivalence: true,
+        synthetic: true,
+        ..ServingOptions::default()
+    };
+    let runs = "run: orders -> { group_by: status; aggregate: n is count() }\nrun: orders -> { group_by: status; aggregate: customers }";
+    let eq = check(runs, "t", Some(&p), None, options)
+        .equivalence
+        .unwrap();
+    // the stacked rows repeat each status; merged, they match on the shared columns
+    assert_eq!(eq.status, EquivalenceLevel::Refuted, "{eq:?}");
+    assert!(eq.stacked.as_ref().unwrap().counterexample.is_some());
+    let merged = eq.merged.unwrap();
+    assert!(
+        !merged.right_sql.contains("last_id"),
+        "{}",
+        merged.right_sql
+    );
+    assert_eq!(merged.synthetic.unwrap().status, "equivalent");
+    assert_ne!(merged.status, EquivalenceLevel::Refuted);
+
+    // synthetic data alone refutes a shared-column difference, with the database that shows it
+    let options = ServingOptions {
+        synthetic: true,
+        ..ServingOptions::default()
+    };
+    let p = pipeline(&[(
+        "t",
+        "SELECT status, MIN(customer_id) AS total, 1 AS extra FROM `proj.raw.orders` GROUP BY status",
+    )]);
+    let biggest = "run: orders -> { group_by: status; aggregate: total is customer_id.max() }";
+    let eq = check(biggest, "t", Some(&p), None, options)
+        .equivalence
+        .unwrap();
+    assert_eq!(eq.status, EquivalenceLevel::Refuted, "{eq:?}");
+    assert!(eq.stacked.unwrap().counterexample.is_some());
+}
+
+#[test]
+fn an_aggregate_only_target_keeps_its_single_row() {
+    // dropping `n` would turn this one-row query into one row per order: it must be wrapped
+    let eq = equivalence_json(
+        "run: orders -> { aggregate: total is amount.sum() }",
+        "SELECT CURRENT_DATE() AS total, COUNT(*) AS n FROM `proj.raw.orders`",
+    );
+    let right = eq["stacked"]["right_sql"].as_str().unwrap();
+    assert!(right.ends_with("AS target_rows"), "{right}");
+}
+
+#[test]
+fn no_target_sql_and_no_shared_column_counts_the_table() {
+    let s = schema();
+    let r = check(
+        "run: orders -> { group_by: status }",
+        "proj.core.summary",
+        None,
+        Some(&s),
+        proving(),
+    );
+    let eq = r.equivalence.unwrap();
+    assert_eq!(eq.status, EquivalenceLevel::Unknown);
+    let sql = eq.check_sql.unwrap();
+    assert!(sql.contains("FROM `proj.core.summary`"), "{sql}");
+    assert!(sql.contains("AS target_row_count"), "{sql}");
+}

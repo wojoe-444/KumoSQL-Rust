@@ -90,7 +90,11 @@
 //! when [`ServingOptions::equivalence`] or [`ServingOptions::synthetic`] is set, a static proof
 //! attempt by `kumosql-prover` and a comparison over seeded synthetic data. Neither claims more
 //! than it found: only the prover can say `proved`, a disagreement on synthetic data is a
-//! refutation, an agreement only evidence.
+//! refutation, an agreement only evidence. Every `refuted` comparison carries the counterexample
+//! database. When the two column lists differ, only the columns they share are compared (each side
+//! wrapped in a subquery, so its rows are unchanged), the unmatched columns are listed per side,
+//! and equality is reported as `proved_on_shared_columns`, never `proved`. `check_sql` is BigQuery
+//! SQL that compares the same two results as bags; KumoSQL does not run it.
 //!
 //! Additivity tells whether a measure can be summed across stacked rows: `additive` (`sum`,
 //! `count`, and sums, differences and constant multiples of those), `non_additive` (distinct
@@ -121,8 +125,10 @@ use kumosql_prover::synthetic::{
     QueryRunner, ResultEquivalenceStatus, RunnerError, SyntheticDataset,
 };
 use kumosql_prover::{
-    prove_equivalent, EquivalenceStatus, ProveOptions, ProverSchema, TableSchema,
+    build_bag_verifier_sql, prove_equivalent, EquivalenceStatus, ProveOptions, ProverSchema,
+    TableSchema,
 };
+use kumosql_sql::{Expr, GroupBy, GroupByItem, SelectItem, SetExpr};
 use serde::{Deserialize, Serialize};
 
 use crate::malloy_timeframe::{ExtractUnit, Offset, TimeUnit};
@@ -344,11 +350,14 @@ pub struct LayoutDifference {
     pub columns: Vec<String>,
 }
 
-/// `proved`, `refuted` or `unknown`.
+/// `proved`, `proved_on_shared_columns`, `refuted` or `unknown`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EquivalenceLevel {
     Proved,
+    /// The column lists differ and the columns both sides have are proved equal as bags of rows.
+    /// Not full equality.
+    ProvedOnSharedColumns,
     Refuted,
     Unknown,
 }
@@ -386,6 +395,20 @@ pub struct Comparison {
     pub right_sql: String,
     pub prover: Option<ProverOutcome>,
     pub synthetic: Option<SyntheticOutcome>,
+    /// A database on which the two queries return different rows (`tables`, `columns`,
+    /// `left_rows`, `right_rows`, `description`), when the prover or the synthetic data found one.
+    pub counterexample: Option<serde_json::Value>,
+}
+
+/// How the column lists match when they differ: only `shared` is compared.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColumnScope {
+    /// Columns both sides have, in the target's order (names ignore case).
+    pub shared: Vec<String>,
+    /// Columns only the runs produce.
+    pub only_in_runs: Vec<String>,
+    /// Columns only the target has.
+    pub only_in_target: Vec<String>,
 }
 
 /// Equivalence of the stacked runs and the target.
@@ -394,6 +417,13 @@ pub struct EquivalenceReport {
     /// The result for the stacked rows as they are.
     pub status: EquivalenceLevel,
     pub reason: String,
+    /// Set when the column lists differ: `status` and both comparisons are about the shared
+    /// columns.
+    pub columns: Option<ColumnScope>,
+    /// BigQuery SQL settling `status`'s comparison: `equivalent` is TRUE when both results hold
+    /// each row equally often (with no shared column: each side's row count). Nothing was run.
+    /// `None` when not every run was compiled or the target's SQL cannot be embedded.
+    pub check_sql: Option<String>,
     /// The stacked runs (as an aligned `UNION ALL`) against the target's SQL.
     pub stacked: Option<Comparison>,
     /// The stacked rows merged to one row per key (`MAX` of each measure), when the layout
@@ -3979,6 +4009,16 @@ struct CompiledRun {
 }
 
 impl CompiledRun {
+    /// Whether rendering only `columns` of this run keeps its rows.
+    fn can_drop_columns(&self, columns: &[String]) -> bool {
+        let has = |name: &str| columns.iter().any(|c| c.eq_ignore_ascii_case(name));
+        (self.limit.is_none() || self.order_by.iter().all(|(n, _)| has(n)))
+            && self
+                .outputs
+                .iter()
+                .any(|(n, kind, _)| *kind == ColumnKind::Dimension || has(n))
+    }
+
     /// The run's SQL; with `layout`, every column of the layout in its order (a NULL of the
     /// given type for one the run lacks); without, its own columns.
     fn sql(&self, layout: Option<&[(String, Option<String>)]>, ordered: bool) -> String {
@@ -5283,6 +5323,10 @@ fn compare(left: &str, right: &str, options: &ServingOptions, facts: &ProverSche
         right_sql: right.to_string(),
         prover: None,
         synthetic: None,
+        counterexample: None,
+    };
+    let example = |found: &Option<kumosql_prover::smt::Counterexample>| {
+        found.as_ref().and_then(|c| serde_json::to_value(c).ok())
     };
     if options.equivalence {
         let prove = ProveOptions {
@@ -5291,9 +5335,19 @@ fn compare(left: &str, right: &str, options: &ServingOptions, facts: &ProverSche
             ..ProveOptions::default()
         };
         let r = prove_equivalent(left, right, &prove);
+        out.counterexample = example(&r.counterexample);
+        let mut status = level(r.status);
+        let mut reason = r.reason.clone();
+        // e.g. the queries name or count their columns differently: nothing shows other rows
+        if status == EquivalenceLevel::Refuted && out.counterexample.is_none() {
+            status = EquivalenceLevel::Unknown;
+            reason.push_str(
+                "; no counterexample database shows it, so it is not counted as a refutation",
+            );
+        }
         out.prover = Some(ProverOutcome {
-            status: level(r.status),
-            reason: r.reason.clone(),
+            status,
+            reason,
             method: r.proof_method.clone(),
             assumptions: r.assumptions.clone(),
             timed_out: r.timed_out,
@@ -5329,6 +5383,9 @@ fn compare(left: &str, right: &str, options: &ServingOptions, facts: &ProverSche
                             engine = "kumosql-eval";
                             result = second;
                         }
+                    }
+                    if out.counterexample.is_none() {
+                        out.counterexample = example(&result.counterexample);
                     }
                     SyntheticOutcome {
                         status: match result.status {
@@ -5419,17 +5476,19 @@ fn equivalence_report(
     let mut report = EquivalenceReport {
         status: EquivalenceLevel::Unknown,
         reason: String::new(),
+        columns: None,
+        check_sql: None,
         stacked: None,
         merged: None,
         notes: Vec::new(),
     };
-    let Some(target_sql) = target_sql else {
-        report.reason =
-            "the target has no SQL to compare with (pass the pipeline holding its model)".into();
-        return report;
-    };
+    let no_sql = "the target has no SQL to compare with (pass the pipeline holding its model)";
     if compiled.is_empty() || compiled.iter().any(Option::is_none) {
-        report.reason = "not every run was compiled".into();
+        report.reason = if target_sql.is_none() {
+            no_sql.into()
+        } else {
+            "not every run was compiled (see runs[].reason), so there is no SQL for the runs to compare or check".into()
+        };
         return report;
     }
     let runs: Vec<&CompiledRun> = compiled.iter().flatten().collect();
@@ -5439,7 +5498,9 @@ fn equivalence_report(
         .map(|c| (c.name.clone(), c.column_type.clone()))
         .collect();
     if let (Some(target), true) = (target_columns, target_complete) {
-        if lower_set(order.iter().map(|(n, _)| n)) == lower_set(target) {
+        let produced = lower_set(order.iter().map(|(n, _)| n));
+        let wanted = lower_set(target);
+        if produced == wanted {
             order = target
                 .iter()
                 .map(|t| {
@@ -5450,21 +5511,99 @@ fn equivalence_report(
                     (t.clone(), ty)
                 })
                 .collect();
+        } else {
+            report.columns = Some(ColumnScope {
+                shared: target
+                    .iter()
+                    .filter(|t| produced.contains(&t.to_ascii_lowercase()))
+                    .cloned()
+                    .collect(),
+                only_in_runs: order
+                    .iter()
+                    .filter(|(n, _)| !wanted.contains(&n.to_ascii_lowercase()))
+                    .map(|(n, _)| n.clone())
+                    .collect(),
+                only_in_target: target
+                    .iter()
+                    .filter(|t| !produced.contains(&t.to_ascii_lowercase()))
+                    .cloned()
+                    .collect(),
+            });
         }
     }
-    let branch = |r: &CompiledRun| {
-        let sql = r.sql(Some(&order), false);
-        if r.limit.is_some() {
-            format!("({sql})")
-        } else {
-            sql
-        }
+    let align = |layout: &[(String, Option<String>)]| {
+        runs.iter()
+            .map(|r| {
+                let sql = r.sql(Some(layout), false);
+                if r.limit.is_some() {
+                    format!("({sql})")
+                } else {
+                    sql
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\nUNION ALL\n")
     };
-    let aligned = runs
-        .iter()
-        .map(|r| branch(r))
-        .collect::<Vec<_>>()
-        .join("\nUNION ALL\n");
+    let aligned = align(&order);
+    // What is compared: every column, or only the shared ones (in the target's order).
+    let shared: Option<Vec<String>> = report.columns.as_ref().map(|c| c.shared.clone());
+    let kept: Vec<(String, Option<String>)> = match &shared {
+        Some(columns) => columns
+            .iter()
+            .map(|s| {
+                let found = order.iter().find(|(n, _)| n.eq_ignore_ascii_case(s));
+                (s.clone(), found.and_then(|(_, ty)| ty.clone()))
+            })
+            .collect(),
+        None => order.clone(),
+    };
+    // Each run's own select list can drop the other columns when its rows stay the same: its
+    // GROUP BY does not read the select list. Otherwise the whole union is wrapped.
+    let runs_side = match &shared {
+        Some(columns) if runs.iter().all(|r| r.can_drop_columns(columns)) => align(&kept),
+        Some(columns) => select_from(columns, &aligned, "compiled_rows"),
+        None => aligned.clone(),
+    };
+    // A target without SQL is a table: nothing to prove against, but the check can read it.
+    let table = target_sql.is_none().then(|| {
+        let name = catalog.schema.and_then(|s| s.resolve(&input.target));
+        format!(
+            "SELECT * FROM {}",
+            quote_table(name.unwrap_or(&input.target))
+        )
+    });
+    // a `;` cannot follow the query inside a subquery
+    let target_sql = match (target_sql, &shared) {
+        (None, _) => table.clone().unwrap_or_default(),
+        (Some(sql), Some(_)) => without_semicolons(sql),
+        (Some(sql), None) => sql.to_string(),
+    };
+    if let Some(scope) = report.columns.as_ref().filter(|c| c.shared.is_empty()) {
+        report.reason = format!(
+            "no column is shared, so no values can be compared ({}); check_sql only counts each side's rows",
+            unmatched(scope)
+        );
+        let count = format!(
+            "SELECT\n  (SELECT COUNT(*) FROM (\n{aligned}\n) AS compiled_rows) AS compiled_row_count,\n  (SELECT COUNT(*) FROM (\n{target_sql}\n) AS target_rows) AS target_row_count"
+        );
+        report.check_sql = (!count.contains("${")
+            && kumosql_sql::validate_readonly_query(&count).is_ok())
+        .then_some(count);
+        return report;
+    }
+    if table.is_some() {
+        report.reason = format!("{no_sql}; check_sql compares the runs with the table itself");
+        let columns = shared.clone().unwrap_or_else(|| {
+            target_columns
+                .map(<[String]>::to_vec)
+                .unwrap_or_else(|| order.iter().map(|(n, _)| n.clone()).collect())
+        });
+        report.check_sql = build_bag_verifier_sql(
+            &runs_side,
+            &select_from(&columns, &target_sql, "target_rows"),
+        );
+        return report;
+    }
     if runs.len() > 1 {
         report.notes.push(
             "UNION ALL BY NAME is compared as an aligned UNION ALL (every run NULL-filled to the same columns in the same order), which the prover reads".into(),
@@ -5482,9 +5621,27 @@ fn equivalence_report(
             "the joined tables' primary keys are declared unique to the prover and the synthetic data, as Malloy assumes".into(),
         );
     }
-    let stacked = compare(&aligned, target_sql, &input.options, &facts);
+    let target_side = match &shared {
+        Some(columns) => prune_select(&target_sql, columns)
+            .unwrap_or_else(|| select_from(columns, &target_sql, "target_rows")),
+        None => target_sql.clone(),
+    };
+    let compared = |left: &str| {
+        let mut out = compare(left, &target_side, &input.options, &facts);
+        if shared.is_some() {
+            if out.status == EquivalenceLevel::Proved {
+                out.status = EquivalenceLevel::ProvedOnSharedColumns;
+                out.reason = format!("equal on shared columns only: {}", out.reason);
+            } else if out.status == EquivalenceLevel::Refuted {
+                out.reason = format!("the shared columns differ: {}", out.reason);
+            }
+        }
+        out
+    };
+    let stacked = compared(&runs_side);
     report.status = stacked.status;
     report.reason = stacked.reason.clone();
+    report.check_sql = build_bag_verifier_sql(&stacked.left_sql, &stacked.right_sql);
     // One row per key: each measure from the one run producing it.
     let merged_layout = layout.iter().any(|l| l.kind == "rows_per_run");
     if merged_layout {
@@ -5499,7 +5656,7 @@ fn equivalence_report(
             .filter(|c| !keys_of.contains(&c.name.to_ascii_lowercase()))
             .all(|c| c.runs.len() == 1);
         if single_source {
-            let items: Vec<String> = order
+            let items: Vec<String> = kept
                 .iter()
                 .map(|(n, _)| {
                     if keys_of.contains(&n.to_ascii_lowercase()) {
@@ -5514,17 +5671,28 @@ fn equivalence_report(
                 .filter(|(n, _)| keys_of.contains(&n.to_ascii_lowercase()))
                 .map(|(n, _)| quote(n))
                 .collect();
-            let merged_sql = format!(
-                "SELECT\n  {}\nFROM (\n{aligned}\n) AS stacked\nGROUP BY {}",
-                items.join(",\n  "),
-                group.join(", ")
+            let mut merged_sql = format!(
+                "SELECT\n  {}\nFROM (\n{aligned}\n) AS stacked",
+                items.join(",\n  ")
             );
-            let merged = compare(&merged_sql, target_sql, &input.options, &facts);
-            if merged.status == EquivalenceLevel::Proved
-                && report.status != EquivalenceLevel::Proved
-            {
+            if !group.is_empty() {
+                merged_sql.push_str(&format!("\nGROUP BY {}", group.join(", ")));
+            }
+            let merged = compared(&merged_sql);
+            let equal = |status| {
+                matches!(
+                    status,
+                    EquivalenceLevel::Proved | EquivalenceLevel::ProvedOnSharedColumns
+                )
+            };
+            if equal(merged.status) && !equal(report.status) {
+                let on = if shared.is_some() {
+                    " on the shared columns"
+                } else {
+                    ""
+                };
                 report.reason = format!(
-                    "{}; merged to one row per key the runs equal the target, so the difference is layout only",
+                    "{}; merged to one row per key the runs equal the target{on}, so the difference there is layout only",
                     report.reason
                 );
             }
@@ -5532,7 +5700,156 @@ fn equivalence_report(
         }
     }
     report.stacked = Some(stacked);
+    if let Some(scope) = &report.columns {
+        report.reason = format!(
+            "{}; the column lists differ, so this is not full equality ({})",
+            report.reason,
+            unmatched(scope)
+        );
+        let dimensions: Vec<&str> = per_column
+            .iter()
+            .filter(|c| c.kind == ColumnKind::Dimension && scope.only_in_runs.contains(&c.name))
+            .map(|c| c.name.as_str())
+            .collect();
+        if !dimensions.is_empty() {
+            report.notes.push(format!(
+                "the runs group by columns the target lacks ({}): their extra rows stay when only the shared columns are compared",
+                dimensions.join(", ")
+            ));
+        }
+    }
     report
+}
+
+fn unmatched(scope: &ColumnScope) -> String {
+    let list = |columns: &[String]| {
+        if columns.is_empty() {
+            "none".to_string()
+        } else {
+            columns.join(", ")
+        }
+    };
+    format!(
+        "only in the runs: {}; only in the target: {}",
+        list(&scope.only_in_runs),
+        list(&scope.only_in_target)
+    )
+}
+
+/// `sql` selecting only `columns` by dropping the other items of its own select list, when that
+/// cannot change its rows; `None` when it might (then wrap it instead).
+fn prune_select(sql: &str, columns: &[String]) -> Option<String> {
+    let mut query = kumosql_sql::parse_query(sql).ok()?;
+    if query.limit.is_some() || !query.pipes.is_empty() {
+        return None;
+    }
+    let SetExpr::Select(select) = &mut query.body else {
+        return None;
+    };
+    if select.distinct || select.select_as.is_some() {
+        return None;
+    }
+    let mut items = Vec::new();
+    for item in &select.projection {
+        let SelectItem::Expr { expr, alias } = item else {
+            return None;
+        };
+        let name = match (alias, expr) {
+            (Some(a), _) => Some(&a.value),
+            (None, Expr::Identifier(i)) => Some(&i.value),
+            (None, Expr::CompoundIdentifier(parts)) => parts.last().map(|p| &p.value),
+            _ => None,
+        };
+        items.push((name.map(|n| n.to_ascii_lowercase()), item.clone()));
+    }
+    let mut kept = Vec::new();
+    for column in columns {
+        let wanted = column.to_ascii_lowercase();
+        let mut found = items
+            .iter()
+            .filter(|(n, _)| n.as_deref() == Some(wanted.as_str()));
+        match (found.next(), found.next()) {
+            (Some((_, item)), None) => kept.push(item.clone()),
+            _ => return None,
+        }
+    }
+    let dropped: Vec<&(Option<String>, SelectItem)> = items
+        .iter()
+        .filter(|(_, item)| !kept.contains(item))
+        .collect();
+    let group = match &select.group_by {
+        None => Vec::new(),
+        Some(GroupBy::All) => return None,
+        Some(GroupBy::Items(group)) => group.iter().collect(),
+    };
+    // positions would shift, and an alias of a dropped item would no longer be defined
+    let aliases: BTreeSet<String> = dropped
+        .iter()
+        .filter_map(|(_, item)| match item {
+            SelectItem::Expr { alias: Some(a), .. } => Some(a.value.to_ascii_lowercase()),
+            _ => None,
+        })
+        .collect();
+    let reads_dropped = |e: &Expr| {
+        kumosql_sql::expr_any(e, true, |x| match x {
+            Expr::Identifier(i) => aliases.contains(&i.value.to_ascii_lowercase()),
+            _ => false,
+        })
+    };
+    if group.iter().any(|g| match g {
+        GroupByItem::Expr(Expr::Literal(_)) => true,
+        GroupByItem::Expr(e) => reads_dropped(e),
+        _ => true,
+    }) || [&select.having, &select.qualify]
+        .into_iter()
+        .flatten()
+        .any(reads_dropped)
+    {
+        return None;
+    }
+    // without GROUP BY, the last aggregate leaving would turn one row into one per input row
+    let aggregates = |item: &SelectItem| match item {
+        SelectItem::Expr { expr, .. } => kumosql_prover::util::contains_aggregate(expr),
+        _ => false,
+    };
+    let may_aggregate = |item: &SelectItem| match item {
+        SelectItem::Expr { expr, .. } => kumosql_sql::expr_any(expr, false, |x| match x {
+            // a qualified name may be a user-defined aggregate
+            Expr::Function(f) => f.over.is_none() && f.upper_name().contains('.'),
+            _ => false,
+        }),
+        _ => true,
+    };
+    if group.is_empty()
+        && !kept.iter().any(aggregates)
+        && dropped
+            .iter()
+            .any(|(_, item)| aggregates(item) || may_aggregate(item))
+    {
+        return None;
+    }
+    select.projection = kept;
+    query.order_by.clear(); // row order is not compared
+    Some(kumosql_sql::query_to_sql(&query))
+}
+
+fn select_from(columns: &[String], sql: &str, alias: &str) -> String {
+    let items: Vec<String> = columns.iter().map(|c| quote(c)).collect();
+    format!(
+        "SELECT\n  {}\nFROM (\n{sql}\n) AS {alias}",
+        items.join(",\n  ")
+    )
+}
+
+/// `sql` with its statement delimiters blanked (not the `;` of strings or comments).
+fn without_semicolons(sql: &str) -> String {
+    let mut out = sql.to_string();
+    for token in kumosql_sql::tokenize(sql).unwrap_or_default().iter().rev() {
+        if token.text == ";" {
+            out.replace_range(token.span.start..token.span.end, " ");
+        }
+    }
+    out
 }
 
 // ================================================================================ files
