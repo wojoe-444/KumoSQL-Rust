@@ -599,3 +599,182 @@ fn nested_field_meaning() {
     );
     assert_eq!(meaning(p, "kind"), meaning(p, "kind2"));
 }
+
+#[test]
+fn union_by_name_reads_each_column_by_its_name_in_any_order_and_case() {
+    let p = profiles(&[
+        (
+            "u",
+            "SELECT customer_id, SUM(amount) AS total FROM proj.raw.orders WHERE status = 'a' \
+             GROUP BY customer_id \
+             UNION ALL BY NAME \
+             SELECT SUM(qty) AS TOTAL, order_id AS Customer_Id FROM proj.raw.order_items \
+             WHERE sku = 'x' GROUP BY order_id",
+        ),
+        (
+            "d",
+            "SELECT id, amount FROM proj.raw.orders UNION DISTINCT BY NAME \
+             SELECT amount, id FROM proj.raw.orders",
+        ),
+        (
+            "down",
+            "WITH c AS (SELECT * FROM proj.core.u) SELECT total AS t FROM proj.core.u",
+        ),
+    ]);
+    let total = "union(agg:SUM(col:proj.raw.order_items.qty)|agg:SUM(col:proj.raw.orders.amount))";
+    assert_eq!(meaning(&p["u"], "total").unwrap(), total);
+    assert_eq!(
+        meaning(&p["u"], "customer_id").unwrap(),
+        "union(col:proj.raw.order_items.order_id|col:proj.raw.orders.customer_id)"
+    );
+    assert_eq!(meaning(&p["down"], "t").unwrap(), total);
+    assert_eq!(p["u"].grain.reason.as_deref(), Some("union_mixed_grain"));
+    assert_eq!(p["d"].grain.keys, vec!["amount", "id"]);
+    // swapped order, same columns: each name has one meaning
+    assert_eq!(
+        meaning(&p["d"], "amount").unwrap(),
+        "col:proj.raw.orders.amount"
+    );
+}
+
+#[test]
+fn union_by_name_modes_pad_or_drop_the_columns_a_branch_lacks() {
+    let branches = |operator: &str| {
+        format!(
+            "SELECT id, amount FROM proj.raw.orders {operator} \
+             SELECT qty, order_id AS id FROM proj.raw.order_items"
+        )
+    };
+    let id = "union(col:proj.raw.order_items.order_id|col:proj.raw.orders.id)";
+    let amount = "union(col:proj.raw.orders.amount|const:NULL)";
+    let qty = "union(col:proj.raw.order_items.qty|const:NULL)";
+    let full = branches("FULL OUTER UNION ALL BY NAME");
+    let through = format!("WITH u AS ({full}) SELECT id, amount, qty FROM u");
+    let left = branches("LEFT UNION ALL BY NAME");
+    let listed = branches("FULL UNION ALL BY NAME ON (qty, id)");
+    let inner = branches("INNER UNION ALL BY NAME");
+    let common = branches("UNION ALL CORRESPONDING");
+    let p = profiles(&[
+        ("full_", full.as_str()),
+        ("through", through.as_str()),
+        ("left_", left.as_str()),
+        ("listed", listed.as_str()),
+        ("inner_", inner.as_str()),
+        ("common", common.as_str()),
+    ]);
+    let names = |table: &str| -> Vec<&str> {
+        p[table]
+            .attributes
+            .iter()
+            .map(|a| a.column.as_str())
+            .collect()
+    };
+    for table in ["full_", "through"] {
+        assert_eq!(names(table), ["id", "amount", "qty"], "{table}");
+        assert_eq!(meaning(&p[table], "id").unwrap(), id, "{table}");
+        assert_eq!(meaning(&p[table], "amount").unwrap(), amount, "{table}");
+        assert_eq!(meaning(&p[table], "qty").unwrap(), qty, "{table}");
+    }
+    assert_eq!(names("left_"), ["id", "amount"]);
+    assert_eq!(meaning(&p["left_"], "amount").unwrap(), amount);
+    assert_eq!(meaning(&p["listed"], "qty").unwrap(), qty);
+    assert_eq!(meaning(&p["listed"], "id").unwrap(), id);
+    for table in ["inner_", "common"] {
+        assert_eq!(names(table), ["id"], "{table}");
+        assert_eq!(meaning(&p[table], "id").unwrap(), id, "{table}");
+    }
+}
+
+#[test]
+fn union_by_name_that_bigquery_rejects_is_unknown() {
+    let p = profiles(&[
+        (
+            "plain",
+            "SELECT id, amount FROM proj.raw.orders UNION ALL BY NAME SELECT id FROM proj.raw.orders",
+        ),
+        (
+            "strict",
+            "SELECT id FROM proj.raw.orders UNION DISTINCT STRICT CORRESPONDING \
+             SELECT order_id FROM proj.raw.order_items",
+        ),
+        (
+            "twice",
+            "SELECT id, amount AS ID FROM proj.raw.orders UNION ALL BY NAME \
+             SELECT id, amount AS ID FROM proj.raw.orders",
+        ),
+    ]);
+    for table in ["plain", "strict", "twice"] {
+        for attribute in &p[table].attributes {
+            assert_eq!(attribute.meaning, None, "{table}: {attribute:?}");
+            assert_eq!(
+                attribute.reason.as_deref(),
+                Some("by_name_set_operation"),
+                "{table}"
+            );
+        }
+    }
+    assert_eq!(
+        p["strict"].grain.reason.as_deref(),
+        Some("by_name_set_operation")
+    );
+}
+
+#[test]
+fn union_by_name_nested_with_positional_unions() {
+    let p = profiles(&[
+        (
+            "after",
+            "SELECT id, amount FROM proj.raw.orders UNION ALL \
+             SELECT order_id, qty FROM proj.raw.order_items UNION ALL BY NAME \
+             SELECT 0 AS amount, 1 AS id",
+        ),
+        (
+            // the last branch is positional and unnamed
+            "before",
+            "SELECT id, amount FROM proj.raw.orders UNION ALL BY NAME \
+             SELECT qty AS amount, order_id AS id FROM proj.raw.order_items UNION ALL \
+             SELECT 1, 0",
+        ),
+        (
+            "parens",
+            "SELECT 1 AS id, 0 AS amount UNION ALL BY NAME \
+             (SELECT id, amount FROM proj.raw.orders UNION ALL \
+              SELECT order_id, qty FROM proj.raw.order_items)",
+        ),
+    ]);
+    let id = "col:proj.raw.order_items.order_id|col:proj.raw.orders.id";
+    let amount = "col:proj.raw.order_items.qty|col:proj.raw.orders.amount";
+    for table in ["after", "before"] {
+        assert_eq!(
+            meaning(&p[table], "id").unwrap(),
+            format!("union({id}|const:1)"),
+            "{table}"
+        );
+        assert_eq!(
+            meaning(&p[table], "amount").unwrap(),
+            format!("union({amount}|const:0)"),
+            "{table}"
+        );
+    }
+    // a parenthesized union keeps its own `union(...)`, as between positional ones
+    assert_eq!(
+        meaning(&p["parens"], "id").unwrap(),
+        format!("union(const:1|union({id}))")
+    );
+    assert_eq!(
+        meaning(&p["parens"], "amount").unwrap(),
+        format!("union(const:0|union({amount}))")
+    );
+}
+
+#[test]
+fn a_constant_branch_is_not_dropped_by_a_column_passed_through() {
+    let p = profiles(&[(
+        "m",
+        "WITH u AS (SELECT amount FROM proj.raw.orders UNION ALL SELECT 0) SELECT amount FROM u",
+    )]);
+    assert_eq!(
+        meaning(&p["m"], "amount").unwrap(),
+        "union(col:proj.raw.orders.amount|const:0)"
+    );
+}

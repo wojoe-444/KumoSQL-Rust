@@ -24,6 +24,8 @@ use super::MetricDefinitionOptions;
 
 /// How many columns a definition is followed through before it is called too deep.
 const MAX_DEPTH: usize = 12;
+/// The most `UNION` branches one column is read as separately.
+const MAX_BRANCHES: usize = 128;
 
 /// What is known about the rows a `SELECT` reads, shared by every column it writes.
 struct SelectFacts {
@@ -317,6 +319,59 @@ impl<'a> Deriver<'a> {
         }
     }
 
+    // ------------------------------------------------------ union branches
+
+    /// The definition of `column` once per branch of the `UNION` it is passed through from, in
+    /// written order; one definition when there is none.
+    pub fn describe_branches(&mut self, model: &str, column: &str) -> Vec<MetricDefinition> {
+        let mut out = Vec::new();
+        let mut waiting: Vec<Vec<(usize, usize)>> = vec![Vec::new()];
+        while let Some(choices) = waiting.pop() {
+            self.choose(&choices);
+            match self.union_of(model, column) {
+                Some((union, count)) if waiting.len() + out.len() + count <= MAX_BRANCHES => {
+                    waiting.extend((0..count).rev().map(|branch| {
+                        let mut next = choices.clone();
+                        next.push((union, branch));
+                        next
+                    }));
+                }
+                // Too many to list: the column as a whole.
+                Some(_) => {
+                    self.choose(&[]);
+                    return vec![self.describe(model, column)];
+                }
+                None => out.push(self.describe(model, column)),
+            }
+        }
+        out
+    }
+
+    fn choose(&mut self, choices: &[(usize, usize)]) {
+        self.resolver.choose_branches(choices);
+        // the rows of a `SELECT` over a union depend on the branch
+        self.facts.clear();
+    }
+
+    /// The `UNION` with no branch chosen yet that `column` of `model` is passed through from.
+    fn union_of(&mut self, model: &str, column: &str) -> Option<(usize, usize)> {
+        let mut found = self.resolver.output(model, column);
+        for _ in 0..MAX_DEPTH {
+            match found {
+                Resolved::Item { select, expr, .. } => {
+                    let core = self.peel(expr, &mut Layers::new()).unnested();
+                    column_parts(core)?;
+                    found = self.resolver.follow(&select, core);
+                }
+                Resolved::Opaque { reason, .. } if reason == "set_operation" => {
+                    return self.resolver.pending_union();
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
     // ------------------------------------------------------- select facts
 
     fn facts(&mut self, sel: &SelectRef<'a>) -> Rc<SelectFacts> {
@@ -506,6 +561,9 @@ impl<'a> Deriver<'a> {
         expr: &Expr,
         column: &str,
     ) -> Option<SourceLocation> {
+        if MetricResolver::is_padding(expr) {
+            return None;
+        }
         let printed = expr_to_sql(expr);
         self.locator.find_any(
             sel.model(),
@@ -1104,7 +1162,11 @@ impl<'a> Deriver<'a> {
         expr: &Expr,
         def: &mut MetricDefinition,
     ) -> Measure {
-        let location = self.locator.find(sel.model(), &expr_to_sql(expr));
+        let location = if MetricResolver::is_padding(expr) {
+            None
+        } else {
+            self.locator.find(sel.model(), &expr_to_sql(expr))
+        };
         match self.resolver.meaning(sel, expr) {
             Ok(meaning) => {
                 let mut m = self.measure_from_text(&meaning);
