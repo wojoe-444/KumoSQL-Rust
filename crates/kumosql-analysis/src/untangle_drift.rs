@@ -23,13 +23,16 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use kumosql_eval::{evaluate, Database, EvalOptions, Value as EvalValue};
+use kumosql_eval::{
+    datetime, evaluate_query, Database, EvalOptions, EvalType, Table, Value as EvalValue,
+};
 use kumosql_pipeline::sqlutil::{and_all, column_parts, columns_of};
 use kumosql_prover::logic::{disjoint, implies};
 use kumosql_prover::{PredicateFacts, RowAxiom};
-use kumosql_sql::ast::{Expr, Literal};
+use kumosql_sql::ast::{
+    Expr, Ident, Literal, ObjectName, Query, Select, SelectItem, SetExpr, TableWithJoins,
+};
 use kumosql_sql::parse_expr;
-use kumosql_sql::printer::expr_to_sql;
 use serde::{Deserialize, Serialize};
 
 /// How two branches' filters relate.
@@ -139,7 +142,7 @@ fn conjunction(conjuncts: &BTreeSet<String>) -> Option<Expr> {
     for c in conjuncts {
         parts.push(unwrap_atoms(parse_expr(c).ok()?));
     }
-    Some(and_all(parts).unwrap_or_else(|| parse_expr("TRUE").expect("TRUE parses")))
+    Some(and_all(parts).unwrap_or(Expr::Literal(Literal::Bool(true))))
 }
 
 /// What the prover may assume: nothing about the data. The always-true row condition only
@@ -182,6 +185,8 @@ impl Verdict {
 pub(crate) struct DriftMemo {
     /// Each filter set seen, numbered in order of first sight.
     ids: HashMap<BTreeSet<String>, usize>,
+    /// Parsed conjunction AST per filter set id, so each set is parsed and unwrapped once.
+    exprs: Vec<Option<Expr>>,
     /// `(lower id, higher id)` to the verdict with the lower-numbered set as `first`.
     verdicts: HashMap<(usize, usize), Verdict>,
 }
@@ -199,19 +204,40 @@ impl DriftMemo {
         }
         let id = self.ids.len();
         self.ids.insert(set.clone(), id);
+        self.exprs.push(conjunction(set));
         id
     }
 
-    /// [`classify_branches`], remembered.
+    /// [`classify_branches`], remembered (and reusing cached conjunction ASTs).
     pub(crate) fn classify(
         &mut self,
         first: &BTreeSet<String>,
         second: &BTreeSet<String>,
     ) -> Verdict {
-        self.classify_with(first, second, classify_branches)
+        if first == second {
+            return Verdict::plain("equivalent");
+        }
+        let (a, b) = (self.id_of(first), self.id_of(second));
+        let key = (a.min(b), a.max(b));
+        if let Some(found) = self.verdicts.get(&key) {
+            return if a < b {
+                found.clone()
+            } else {
+                found.swapped()
+            };
+        }
+        let verdict = classify_conjunctions(self.exprs[a].as_ref(), self.exprs[b].as_ref());
+        let stored = if a < b {
+            verdict.clone()
+        } else {
+            verdict.swapped()
+        };
+        self.verdicts.insert(key, stored);
+        verdict
     }
 
     /// The memo around any `decide` (the tests count its calls).
+    #[cfg(test)]
     fn classify_with(
         &mut self,
         first: &BTreeSet<String>,
@@ -242,23 +268,30 @@ impl DriftMemo {
 }
 
 /// Compare two branches' normalized filter conjuncts.
+#[cfg(test)]
 pub(crate) fn classify_branches(first: &BTreeSet<String>, second: &BTreeSet<String>) -> Verdict {
     if first == second {
         return Verdict::plain("equivalent");
     }
-    let (Some(a), Some(b)) = (conjunction(first), conjunction(second)) else {
+    let a = conjunction(first);
+    let b = conjunction(second);
+    classify_conjunctions(a.as_ref(), b.as_ref())
+}
+
+fn classify_conjunctions(a: Option<&Expr>, b: Option<&Expr>) -> Verdict {
+    let (Some(a), Some(b)) = (a, b) else {
         return Verdict::undecided("a filter could not be read as a plain predicate");
     };
     let facts = drift_facts();
-    let a_in_b = implies(&a, &b, facts).holds();
-    let b_in_a = implies(&b, &a, facts).holds();
+    let a_in_b = implies(a, b, facts).holds();
+    let b_in_a = implies(b, a, facts).holds();
     if a_in_b && b_in_a {
         return Verdict::plain("equivalent");
     }
-    if disjoint(&a, &b, facts).holds() {
+    if disjoint(a, b, facts).holds() {
         return Verdict::plain("disjoint");
     }
-    let Some(scan) = scan_rows(&a, &b) else {
+    let Some(scan) = scan_rows(a, b) else {
         return Verdict::undecided(
             "no example row could be built from the filters' literals, so no claim is made",
         );
@@ -306,8 +339,80 @@ struct Scan {
     both: bool,
 }
 
-/// A candidate value of a column: its SQL literal and a type tag (`num`, `str`, `bool`, `date`).
-type Cand = (&'static str, String);
+/// A candidate value of a column: its type tag (`null`, `num`, `str`, `bool`, `date`), SQL literal,
+/// and raw value so row evaluation never builds or parses a giant `UNION ALL` query.
+#[derive(Clone)]
+struct Cand {
+    tag: &'static str,
+    sql: String,
+    raw: RawCand,
+}
+
+#[derive(Clone)]
+enum RawCand {
+    Null,
+    Num,
+    Str(String),
+    Bool(bool),
+    Date(String),
+}
+
+impl Cand {
+    fn null() -> Self {
+        Cand {
+            tag: "null",
+            sql: "NULL".into(),
+            raw: RawCand::Null,
+        }
+    }
+    fn num(sql: String) -> Self {
+        Cand {
+            tag: "num",
+            sql,
+            raw: RawCand::Num,
+        }
+    }
+    fn str(sql: String, raw: String) -> Self {
+        Cand {
+            tag: "str",
+            sql,
+            raw: RawCand::Str(raw),
+        }
+    }
+    fn bool(b: bool) -> Self {
+        Cand {
+            tag: "bool",
+            sql: b.to_string().to_uppercase(),
+            raw: RawCand::Bool(b),
+        }
+    }
+    fn date(s: String) -> Self {
+        Cand {
+            tag: "date",
+            sql: format!("DATE '{s}'"),
+            raw: RawCand::Date(s),
+        }
+    }
+}
+
+impl PartialEq for Cand {
+    fn eq(&self, other: &Self) -> bool {
+        self.tag == other.tag && self.sql == other.sql
+    }
+}
+impl Eq for Cand {}
+impl PartialOrd for Cand {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for Cand {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.tag
+            .cmp(other.tag)
+            .then_with(|| self.sql.cmp(&other.sql))
+    }
+}
 
 /// Candidate values per column, from the literals the filters compare the column with.
 fn candidates(exprs: [&Expr; 2]) -> Option<BTreeMap<String, Vec<Cand>>> {
@@ -339,13 +444,13 @@ fn candidates(exprs: [&Expr; 2]) -> Option<BTreeMap<String, Vec<Cand>>> {
                         if (v - v.trunc()).abs() > 0.0 && matches!(l, Literal::Int(_)) {
                             continue;
                         }
-                        slot.push(("num", format!("{v:?}")));
+                        slot.push(Cand::num(format!("{v:?}")));
                     }
                 }
             }
-            Literal::String(s) => slot.push(("str", quote(&s.value))),
-            Literal::Bool(b) => slot.push(("bool", b.to_string().to_uppercase())),
-            Literal::Date(s) => slot.push(("date", format!("DATE '{s}'"))),
+            Literal::String(s) => slot.push(Cand::str(quote(&s.value), s.value.clone())),
+            Literal::Bool(b) => slot.push(Cand::bool(*b)),
+            Literal::Date(s) => slot.push(Cand::date(s.clone())),
             _ => {}
         }
     };
@@ -374,7 +479,7 @@ fn candidates(exprs: [&Expr; 2]) -> Option<BTreeMap<String, Vec<Cand>>> {
                     add(expr, &Expr::Literal(Literal::String(s.clone())), &mut cols);
                     if let Some(parts) = column_parts(expr.unnested()) {
                         if let Some(slot) = parts.first().and_then(|p| cols.get_mut(p)) {
-                            slot.push(("str", quote(&plain)));
+                            slot.push(Cand::str(quote(&plain), plain));
                         }
                     }
                 }
@@ -384,18 +489,18 @@ fn candidates(exprs: [&Expr; 2]) -> Option<BTreeMap<String, Vec<Cand>>> {
     }
     for list in cols.values_mut() {
         // One type per column; mixed types give no candidates (the column stays NULL-only).
-        let tag = list.first().map(|c| c.0);
-        if list.iter().any(|c| Some(c.0) != tag) {
+        let tag = list.first().map(|c| c.tag);
+        if list.iter().any(|c| Some(c.tag) != tag) {
             list.clear();
         }
         match tag {
-            Some("str") => list.push(("str", "'other_value'".into())),
-            Some("num") => list.push(("num", "0".into())),
+            Some("str") => list.push(Cand::str("'other_value'".into(), "other_value".into())),
+            Some("num") => list.push(Cand::num("0".into())),
             _ => {}
         }
         list.sort();
         list.dedup();
-        list.insert(0, ("null", "NULL".into()));
+        list.insert(0, Cand::null());
     }
     Some(cols)
 }
@@ -404,10 +509,44 @@ fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
+/// Convert one column's deduplicated candidate list into its `kumosql_eval` supertype and values,
+/// matching the types `UNION ALL` literal widening would produce.
+fn cand_column(list: &[Cand]) -> Option<(EvalType, Vec<EvalValue>)> {
+    let col_type = match list.iter().find(|c| c.tag != "null").map(|c| c.tag) {
+        Some("num") => EvalType::Float64,
+        Some("str") => EvalType::String,
+        Some("bool") => EvalType::Bool,
+        Some("date") => EvalType::Date,
+        _ => EvalType::Int64,
+    };
+    let mut vals = Vec::with_capacity(list.len());
+    for c in list {
+        let v = match &c.raw {
+            RawCand::Null => EvalValue::Null,
+            RawCand::Num => {
+                let x: f64 = c.sql.parse().ok()?;
+                if !x.is_finite() {
+                    return None;
+                }
+                EvalValue::Float64(x)
+            }
+            RawCand::Str(s) => EvalValue::String(s.clone()),
+            RawCand::Bool(b) => EvalValue::Bool(*b),
+            RawCand::Date(s) => EvalValue::Date(datetime::parse_date(s).ok()?),
+        };
+        vals.push(v);
+    }
+    Some((col_type, vals))
+}
+
 /// The most candidate rows evaluated for one pair of filters.
 const MAX_ROWS: usize = 512;
 
-/// Evaluate both filters on candidate rows built from their literals (one local query).
+/// Internal table name used when evaluating candidate rows in memory.
+const DRIFT_TABLE: &str = "__kumosql_drift_rows";
+
+/// Evaluate both filters on candidate rows built from their literals (one local query over an
+/// in-memory table, avoiding SQL formatting and parsing of up to 512 `UNION ALL` branches).
 fn scan_rows(a: &Expr, b: &Expr) -> Option<Scan> {
     let cols = candidates([a, b])?;
     let names: Vec<&String> = cols.keys().collect();
@@ -415,63 +554,80 @@ fn scan_rows(a: &Expr, b: &Expr) -> Option<Scan> {
         .values()
         .try_fold(1usize, |acc, v| acc.checked_mul(v.len()))?;
     let n = total.min(MAX_ROWS);
-    let mut rows: Vec<Vec<&Cand>> = Vec::new();
-    for k in 0..n {
-        // Spread a capped sample over the whole product, deterministically.
-        let mut idx = if total <= MAX_ROWS {
-            k
-        } else {
-            k * (total / MAX_ROWS)
-        };
-        let mut row = Vec::new();
-        for name in &names {
-            let list = &cols[*name];
-            row.push(&list[idx % list.len()]);
-            idx /= list.len();
-        }
-        rows.push(row);
+    let stride = if total <= MAX_ROWS {
+        1
+    } else {
+        total / MAX_ROWS
+    };
+    let mut table_cols: Vec<(String, EvalType)> = Vec::with_capacity(names.len());
+    let mut col_vals: Vec<Vec<EvalValue>> = Vec::with_capacity(names.len());
+    let mut radices: Vec<usize> = Vec::with_capacity(names.len());
+    for name in &names {
+        let list = &cols[*name];
+        let (ty, vals) = cand_column(list)?;
+        table_cols.push(((*name).clone(), ty));
+        col_vals.push(vals);
+        radices.push(list.len());
     }
-    let union: Vec<String> = rows
-        .iter()
-        .enumerate()
-        .map(|(i, row)| {
-            let mut items = vec![format!("{i} AS idx")];
-            items.extend(
-                names
-                    .iter()
-                    .zip(row)
-                    .map(|(name, c)| format!("{} AS `{name}`", c.1)),
-            );
-            format!("SELECT {}", items.join(", "))
-        })
-        .collect();
-    let sql = format!(
-        "SELECT idx, COALESCE({}, FALSE) AS a, COALESCE({}, FALSE) AS b FROM ({})",
-        expr_to_sql(a),
-        expr_to_sql(b),
-        union.join(" UNION ALL ")
-    );
-    let result = evaluate(&sql, &Database::new(), &EvalOptions::default()).ok()?;
+    if table_cols.is_empty() {
+        table_cols.push(("__kumosql_drift_dummy".to_string(), EvalType::Int64));
+    }
+    let mut table_rows: Vec<Vec<EvalValue>> = Vec::with_capacity(n);
+    if names.is_empty() {
+        for _ in 0..n {
+            table_rows.push(vec![EvalValue::Null]);
+        }
+    } else {
+        for k in 0..n {
+            let mut idx = k * stride;
+            let mut row = Vec::with_capacity(names.len());
+            for (vals, &radix) in col_vals.iter().zip(&radices) {
+                row.push(vals[idx % radix].clone());
+                idx /= radix;
+            }
+            table_rows.push(row);
+        }
+    }
+    let mut db = Database::new();
+    db.add(DRIFT_TABLE, Table::new(table_cols, table_rows));
+
+    let coalesce_false = |e: &Expr, alias: &str| SelectItem::Expr {
+        expr: Expr::function(
+            "COALESCE",
+            vec![e.clone(), Expr::Literal(Literal::Bool(false))],
+        ),
+        alias: Some(Ident::new(alias)),
+    };
+    let mut select = Select::new(vec![coalesce_false(a, "a"), coalesce_false(b, "b")]);
+    select
+        .from
+        .push(TableWithJoins::table(ObjectName::new([DRIFT_TABLE])));
+    let query = Query::from_body(SetExpr::Select(Box::new(select)));
+    let result = evaluate_query(&query, &db, &EvalOptions::default()).ok()?;
+    if result.rows.len() != n {
+        return None;
+    }
+    let shown = |k: usize| -> BTreeMap<String, String> {
+        let mut idx = k * stride;
+        let mut map = BTreeMap::new();
+        for (name, &radix) in names.iter().zip(&radices) {
+            map.insert((*name).clone(), cols[*name][idx % radix].sql.clone());
+            idx /= radix;
+        }
+        map
+    };
     let mut scan = Scan {
         a_not_b: None,
         b_not_a: None,
         both: false,
     };
-    for out in &result.rows {
-        let [EvalValue::Int64(i), EvalValue::Bool(x), EvalValue::Bool(y)] = out.as_slice() else {
+    for (i, out) in result.rows.iter().enumerate() {
+        let [EvalValue::Bool(x), EvalValue::Bool(y)] = out.as_slice() else {
             return None;
         };
-        let row = rows.get(usize::try_from(*i).ok()?)?;
-        let shown = || -> BTreeMap<String, String> {
-            names
-                .iter()
-                .zip(row)
-                .map(|(n, c)| ((*n).clone(), c.1.clone()))
-                .collect()
-        };
         match (*x, *y) {
-            (true, false) if scan.a_not_b.is_none() => scan.a_not_b = Some(shown()),
-            (false, true) if scan.b_not_a.is_none() => scan.b_not_a = Some(shown()),
+            (true, false) if scan.a_not_b.is_none() => scan.a_not_b = Some(shown(i)),
+            (false, true) if scan.b_not_a.is_none() => scan.b_not_a = Some(shown(i)),
             (true, true) => scan.both = true,
             _ => {}
         }
