@@ -93,17 +93,26 @@ fn rounded(x: f64) -> f64 {
     (x * 1000.0).round() / 1000.0
 }
 
-/// Plan cubes over `state` and apply the patch. See the module documentation.
-pub(super) fn apply_cube_plan(
+/// Plan cubes over `state` and apply the patch, reusing `cached` when the caller already loaded
+/// `state`. See the module documentation.
+pub(super) fn apply_cube_plan_with_pipeline(
     state: &BTreeMap<String, String>,
+    cached: Option<&Pipeline>,
     input: &CubeStepInput<'_>,
 ) -> Result<CubeOutcome, ReductionError> {
     let mut out = CubeOutcome::default();
-    let pipeline = kumosql_pipeline::load_from_files(state, None)
-        .map_err(|e| ReductionError(e.to_string()))?;
+    let loaded;
+    let pipeline: &Pipeline = match cached {
+        Some(p) => p,
+        None => {
+            loaded = kumosql_pipeline::load_from_files(state, None)
+                .map_err(|e| ReductionError(e.to_string()))?;
+            &loaded
+        }
+    };
     let (request, derived) = match input.request {
         Some(value) => (parse_request(value).map_err(ReductionError)?, false),
-        None => (derived_request(&pipeline, &input.existing), true),
+        None => (derived_request(pipeline, &input.existing), true),
     };
     if request.outputs.is_empty() {
         out.notes
@@ -117,7 +126,7 @@ pub(super) fn apply_cube_plan(
         .transpose()
         .map_err(ReductionError)?;
     let names = NameContext::from_request(&request);
-    let found = read_existing_cubes(&pipeline, &input.existing, &names);
+    let found = read_existing_cubes(pipeline, &input.existing, &names);
     let asked = !input.existing.is_empty();
     let plan = match plan_cubes_against(&request, &found.cubes, &found.unread, &[], asked) {
         Ok(plan) => plan,
@@ -134,7 +143,7 @@ pub(super) fn apply_cube_plan(
     let sqlx = crate::cube_sqlx::emit_sqlx(&crate::cube_sqlx::EmitInput {
         request: &request,
         plan: &plan,
-        pipeline: &pipeline,
+        pipeline,
         conventions: conventions.as_ref(),
         docs: crate::sqlx_project::Documentation::default(),
         schedules: input.schedules,
@@ -145,13 +154,18 @@ pub(super) fn apply_cube_plan(
         .filter(|c| c.verdict == "proven")
         .collect();
     // the cubes a rewritten consumer reads, and the cubes those read
+    let intermediate_ids: BTreeSet<&str> = plan
+        .intermediates
+        .iter()
+        .map(|o| o.spec.id.as_str())
+        .collect();
     let mut needed: BTreeSet<String> = proven.iter().filter_map(|c| c.cube.clone()).collect();
     loop {
         let more: Vec<String> = plan
             .intermediates
             .iter()
             .filter(|c| needed.contains(&c.spec.id) && c.source != c.spec.id)
-            .filter(|c| plan.intermediates.iter().any(|o| o.spec.id == c.source))
+            .filter(|c| intermediate_ids.contains(c.source.as_str()))
             .map(|c| c.source.clone())
             .filter(|id| !needed.contains(id))
             .collect();

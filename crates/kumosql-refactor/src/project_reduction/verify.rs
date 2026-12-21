@@ -330,11 +330,20 @@ fn verify_base(
     options: &ReduceOptions,
 ) -> Result<Verification, ReductionError> {
     let files = file_changes(&project.files, &head);
-    let loaded = load_project(head, None);
+    let unchanged_project = !project.files.is_empty() && files.is_empty();
+    let loaded = if unchanged_project {
+        None
+    } else {
+        Some(load_project(head, None))
+    };
     // a fact is assumed only when an assertion that states it also runs in the head
-    let head_assertions = match &loaded {
-        Ok(p) => assertions::enabled_suppliers(&p.pipeline),
-        Err(_) => BTreeSet::new(),
+    let head_assertions = if unchanged_project {
+        assertions::enabled_suppliers(&project.pipeline)
+    } else {
+        match loaded.as_ref().expect("loaded") {
+            Ok(p) => assertions::enabled_suppliers(&p.pipeline),
+            Err(_) => BTreeSet::new(),
+        }
     };
     // Every table with inline assertions the head may have removed is a candidate: whether its
     // checks went is checked against the head below, whatever the run that made the head allowed.
@@ -365,30 +374,51 @@ fn verify_base(
             .collect();
         out.diagnostics.push(why);
     };
-    let reloaded = match loaded {
-        Ok(p) => p,
-        Err(error) => {
-            fail_all(&mut out, format!("the head project does not load: {error}"));
-            return Ok(out);
+    let owned_reloaded;
+    let reloaded: &Project = if unchanged_project {
+        project
+    } else {
+        match loaded.expect("loaded") {
+            Ok(p) => {
+                owned_reloaded = p;
+                &owned_reloaded
+            }
+            Err(error) => {
+                fail_all(&mut out, format!("the head project does not load: {error}"));
+                return Ok(out);
+            }
         }
     };
     out.actions_head = reloaded.pipeline.models.len();
-    let before_codes: BTreeSet<(String, String)> = project
-        .pipeline
-        .diagnostics
-        .iter()
-        .map(|d| (d.code.clone(), d.model.clone()))
-        .collect();
-    if let Some(d) = reloaded.pipeline.diagnostics.iter().find(|d| {
-        !before_codes.contains(&(d.code.clone(), d.model.clone())) && d.code != "duplicate_model"
-    }) {
-        fail_all(
-            &mut out,
-            format!(
-                "the head project has new load problems: {} in {}",
-                d.code, d.model
-            ),
-        );
+    if !unchanged_project {
+        let before_codes: BTreeSet<(String, String)> = project
+            .pipeline
+            .diagnostics
+            .iter()
+            .map(|d| (d.code.clone(), d.model.clone()))
+            .collect();
+        if let Some(d) = reloaded.pipeline.diagnostics.iter().find(|d| {
+            !before_codes.contains(&(d.code.clone(), d.model.clone()))
+                && d.code != "duplicate_model"
+        }) {
+            fail_all(
+                &mut out,
+                format!(
+                    "the head project has new load problems: {} in {}",
+                    d.code, d.model
+                ),
+            );
+            return Ok(out);
+        }
+    }
+    if unchanged_project && unchanged_fast_path(project, &plan, &mut out) {
+        let proof_notes: BTreeMap<String, Vec<String>> = out
+            .outputs
+            .iter()
+            .filter(|o| o.holds())
+            .map(|o| (o.model.clone(), o.assumptions.clone()))
+            .collect();
+        out.fact_dependencies = fact_dependencies(project, &plan, &proof_notes);
         return Ok(out);
     }
     let after: Vec<(String, String)> = reloaded
@@ -461,7 +491,7 @@ fn verify_base(
                 // `unchanged` says the output and everything it reads are as given. A kept
                 // action is checked as an opaque table, so what it reads is checked here.
                 Some(v) if v.label == "unchanged" => {
-                    upstream_checked(name, v, project, &reloaded, &verdicts)
+                    upstream_checked(name, v, project, reloaded, &verdicts)
                 }
                 Some(v) => v,
                 None => OutputVerdict::plain(
@@ -516,7 +546,7 @@ fn verify_base(
             &plan,
             source,
             checks,
-            &reloaded,
+            reloaded,
             &after,
             options.timeout,
         ) {
@@ -536,6 +566,87 @@ fn verify_base(
         .collect();
     out.fact_dependencies = fact_dependencies(project, &plan, &proof_notes);
     Ok(out)
+}
+
+/// Fast path when `base` and `head` have byte-for-byte identical files: every kept and checked
+/// output is `unchanged` without reloading or invoking `verify_tables`, as long as every table in
+/// `plan.kept` and `plan.checked` exists and parses cleanly (or is fixed/opaque without unreadable
+/// non-opaque dependencies). Returns `false` to fall back to `verify_tables` on any edge case.
+fn unchanged_fast_path(project: &Project, plan: &Plan, out: &mut Verification) -> bool {
+    let models = &project.pipeline.models;
+    let table_map: BTreeMap<&str, &str> = plan
+        .tables
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
+    let mut single_cache: BTreeMap<String, bool> = BTreeMap::new();
+    let mut is_single = |k: &str| -> bool {
+        if let Some(&ok) = single_cache.get(k) {
+            return ok;
+        }
+        let ok = table_map
+            .get(k)
+            .is_some_and(|sql| crate::sqltools::single_query(sql).is_some());
+        single_cache.insert(k.to_string(), ok);
+        ok
+    };
+    for name in plan.kept.iter().chain(plan.checked.iter()) {
+        if !models.contains_key(name) {
+            return false;
+        }
+        // Check that no non-fixed entry is unreadable; fixed/opaque entries are unchanged verbatim.
+        if !plan.fixed.contains_key(name) && !is_single(name) {
+            return false;
+        }
+    }
+    // Also ensure no model read transitively by a kept/checked model is non-fixed & unreadable.
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut todo: Vec<&str> = plan
+        .kept
+        .iter()
+        .chain(plan.checked.iter())
+        .filter(|n| !plan.fixed.contains_key(*n))
+        .map(String::as_str)
+        .collect();
+    while let Some(node) = todo.pop() {
+        if !seen.insert(node) {
+            continue;
+        }
+        if !table_map.contains_key(node) {
+            continue;
+        }
+        if !plan.fixed.contains_key(node) && !is_single(node) {
+            return false;
+        }
+        if let Some(parents) = project.reads.get(node) {
+            for parent in parents {
+                if !plan.fixed.contains_key(parent) && table_map.contains_key(parent.as_str()) {
+                    todo.push(parent.as_str());
+                }
+            }
+        }
+    }
+    for name in &plan.kept {
+        out.outputs.push(OutputVerdict::plain(
+            name,
+            "kept",
+            "unchanged",
+            "its SQL and every table it reads are as given",
+        ));
+    }
+    for name in &plan.checked {
+        if plan.kept.contains(name) {
+            continue;
+        }
+        let reason = if is_single(name) {
+            "its SQL and every table it reads are as given"
+        } else {
+            "not a single query: the candidate has it exactly as given"
+        };
+        out.outputs
+            .push(OutputVerdict::plain(name, "checked", "unchanged", reason));
+    }
+    true
 }
 
 /// The models `name` reads, through the project's graph, down to the declared sources.

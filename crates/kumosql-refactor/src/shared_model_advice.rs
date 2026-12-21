@@ -685,10 +685,19 @@ pub fn find_reuse(
             continue;
         }
         let matched = by_fingerprint.contains(key);
-        let columns: Option<BTreeSet<String>> =
-            select_names(&model.sql).map(|n| n.into_iter().map(|c| c.to_lowercase()).collect());
-        if matched || columns.is_some_and(|c| wanted.is_subset(&c)) {
-            candidates.push((!matched, key.clone()));
+        if matched {
+            candidates.push((false, key.clone()));
+        } else {
+            let output_names = match before.model_query(key) {
+                Some(q) => q.output_names(),
+                None => select_names(&model.sql),
+            };
+            if output_names.is_some_and(|names| {
+                let cols: BTreeSet<String> = names.into_iter().map(|c| c.to_lowercase()).collect();
+                wanted.is_subset(&cols)
+            }) {
+                candidates.push((true, key.clone()));
+            }
         }
     }
     candidates.sort();
