@@ -132,7 +132,7 @@ pub(super) fn is_own_id(table: &str, column: &str) -> bool {
     let suffix = words.pop().unwrap_or_default();
     ["id", "key", "code", "sk", "uuid"].contains(&suffix.as_str())
         && !words.is_empty()
-        && words == strip(last_part(table))
+        && strip(last_part(table)).ends_with(&words)
 }
 
 fn side_columns(pairs: &[(Expr, Expr)], mine: bool) -> BTreeSet<String> {

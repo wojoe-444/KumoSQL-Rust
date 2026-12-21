@@ -172,6 +172,15 @@ impl Rel {
         !self.qualify.is_empty() || self.columns.iter().any(|(_, e)| has_window(e))
     }
 
+    fn outer_joined_only(&self) -> bool {
+        let mut rest = self.nodes.iter().skip(1);
+        rest.all(|n| matches!(&n.step, Some(s) if s.kind == JoinKind::Left))
+    }
+
+    fn fits_outer_join(mut self) -> bool {
+        self.seal(true) && self.outer_joined_only()
+    }
+
     /// Whether this is one row per row of the joined tables, moving a single table's own
     /// conditions into its node when that makes it so. `outer`: it is about to be joined by an
     /// outer join, so its filters may not float up.
@@ -536,6 +545,21 @@ impl<'a> Tracer<'a> {
         self.leaf(&key, self.known_columns(&key))
     }
 
+    /// The model a table reference names, as a table instead of its query.
+    fn model_leaf(&self, factor: &TableFactor, env: &Env) -> Option<Rel> {
+        let TableFactor::Table { name, .. } = factor else {
+            return None;
+        };
+        let parts = name.parts();
+        if parts.len() == 1 && env.contains_key(&parts[0].to_lowercase()) {
+            return None;
+        }
+        let key = self.pipeline.resolve(&parts.join("."))?;
+        let rel = self.models.get(&key)?;
+        let names = rel.columns.iter().map(|(n, _)| n.clone()).collect();
+        Some(self.leaf(&key, names))
+    }
+
     /// Something that is not rows of a table we can follow.
     fn opaque(&self, what: &str) -> Rel {
         let mut rel = self.leaf("", Vec::new());
@@ -602,7 +626,15 @@ impl<'a> Tracer<'a> {
             let (rel, alias) = self.factor(&item.relation, env);
             self.attach(&mut acc, &mut sources, rel, alias, JoinKind::Cross, None);
             for join in &item.joins {
-                let (rel, alias) = self.factor(&join.relation, env);
+                let (mut rel, alias) = self.factor(&join.relation, env);
+                if matches!(join.kind, JoinKind::Left | JoinKind::Full)
+                    && !rel.clone().fits_outer_join()
+                {
+                    // a model of its own is then joined as the table it is
+                    if let Some(leaf) = self.model_leaf(&join.relation, env) {
+                        rel = leaf;
+                    }
+                }
                 if join.natural {
                     acc.blockers.insert("uses a natural join".into());
                 }
@@ -635,8 +667,7 @@ impl<'a> Tracer<'a> {
                     .insert("filters a joined subquery under an outer join".into());
             }
         }
-        let all_left = |n: &Node| matches!(&n.step, Some(s) if s.kind == JoinKind::Left);
-        if outer && !rel.nodes.iter().skip(1).all(all_left) {
+        if outer && !rel.outer_joined_only() {
             acc.blockers
                 .insert("outer joins an inner-joined subquery".into());
         }
