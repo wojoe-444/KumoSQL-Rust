@@ -152,7 +152,7 @@ Every assumption of a `prove`, `query-containment` or `semantic-parity` response
 | --- | --- |
 | `equivalent` | Proven, and admitted under the policy. |
 | `parity_with_assumptions` | Proven or derived under the listed assumptions. |
-| `broken` | A difference is demonstrated: `counterexample` holds a database on which the two sides return different rows, or a `breaks` entry names a structural difference in queries the comparison reads completely (a column the replacement does not output, a lost grain, a filter on a column the other side never filters). |
+| `broken` | A difference is demonstrated: `counterexample` holds a database on which the two sides return different rows, or a `breaks` entry names a structural difference in queries the comparison reads completely (a column or grouping key the replacement does not output and cannot rebuild). A filter, grain or formula that is only written differently needs a counterexample. |
 | `known_difference` | The pair differs only inside a [known-differences file](known-differences.md). |
 | `unproven` | A difference is suspected and listed in `breaks`, but neither the prover nor the structural comparison demonstrates it. Run `reconciliation_sql` to settle it. |
 | `unknown` | The pair could not be compared; `unknown_reason` says why. `reconciliation_sql` is still written when both sides are single queries and the request is valid (not for a star specification). |
