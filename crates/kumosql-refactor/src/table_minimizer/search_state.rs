@@ -161,7 +161,7 @@ pub(super) fn restore_names(setup: &Setup, added: &[AddedTable]) {
             .back
             .borrow_mut()
             .insert(table.key.clone(), table.parts.clone());
-        setup.known.borrow_mut().insert(table.key.clone());
+        setup.add_known(table.key.clone());
         setup.tables.borrow_mut().insert(table.key.clone());
         setup
             .new_tables
