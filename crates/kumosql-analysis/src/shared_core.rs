@@ -308,6 +308,12 @@ fn cluster(models: &[Traced<'_>]) -> Vec<Vec<usize>> {
             let entry = readers.entry((0, &join.1)).or_insert((JOIN_WEIGHT, vec![]));
             entry.1.push(i);
         }
+        for join in m.own.near_joins.iter().filter(|j| is_shared_logic(j)) {
+            if !m.own.joins.contains(join) {
+                let entry = readers.entry((0, &join.1)).or_insert((JOIN_WEIGHT, vec![]));
+                entry.1.push(i);
+            }
+        }
         for (text, e) in &m.own.expressions {
             let weight = if e.branches > 0 {
                 case_weight(e.branches)
@@ -483,6 +489,20 @@ impl<'a> Engine<'a> {
             })
     }
 
+    /// The tables a node reads.
+    fn reads(&self, node: &Node) -> Vec<String> {
+        match &node.derived {
+            None => vec![node.read.clone()],
+            Some(d) => {
+                let tables = d.query.referenced_tables();
+                tables
+                    .iter()
+                    .map(|t| resolve_key(self.pipeline, &t.dotted()))
+                    .collect()
+            }
+        }
+    }
+
     /// The core joins of `members`: written by at least two, with their columns.
     fn shapes(&self, members: &[usize]) -> Vec<JoinShape> {
         let mut writers: BTreeMap<&JoinKey, BTreeSet<usize>> = BTreeMap::new();
@@ -582,6 +602,11 @@ impl<'a> Engine<'a> {
             filters,
             qualify,
             step: None,
+            derived: members
+                .iter()
+                .flat_map(|&i| &self.models[i].rel.nodes)
+                .find(|n| n.table == table)
+                .and_then(|n| n.derived.clone()),
         }
     }
 
@@ -738,14 +763,16 @@ impl<'a> Engine<'a> {
             model
                 .map(|i| self.models[i].key.clone())
                 .into_iter()
-                .chain(base.nodes.iter().map(|n| n.read.clone())),
+                .chain(base.nodes.iter().flat_map(|n| self.reads(n))),
         );
         if let Some(i) = model {
             let own = &self.models[i].key;
             while base.nodes.len() > base.own_nodes
                 && models_reached(
                     self.pipeline,
-                    base.nodes[base.own_nodes..].iter().map(|n| n.read.clone()),
+                    base.nodes[base.own_nodes..]
+                        .iter()
+                        .flat_map(|n| self.reads(n)),
                 )
                 .contains(own)
             {

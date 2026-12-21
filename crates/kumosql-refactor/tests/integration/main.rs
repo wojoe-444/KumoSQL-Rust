@@ -32,6 +32,7 @@ mod proof_tiers;
 mod refactors;
 mod schema_casing;
 mod scopes_and_catalogs;
+mod shared_core_advice;
 mod shared_ctes;
 mod shared_model_advice;
 mod size_cap_and_rejections;

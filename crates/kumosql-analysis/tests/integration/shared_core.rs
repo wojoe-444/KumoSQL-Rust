@@ -178,3 +178,36 @@ fn a_model_the_base_is_built_from_is_never_told_to_read_it() {
     assert!(!reads_the_base("p.rpt.late_shipments"));
     assert!(reads_the_base("p.rpt.daily_revenue"));
 }
+
+#[test]
+fn a_stand_in_and_a_joined_rollup_stay_in_the_cluster() {
+    let mut models = project();
+    models.push((
+        "rpt",
+        "legacy",
+        sql("SELECT c.region, {late} AS delivery_state {joins} WHERE o.status = 'open'")
+            .replace("p.raw.shipments", "p.old.shipments"),
+    ));
+    models.push((
+        "rpt",
+        "with_totals",
+        sql("SELECT s.shipment_id, t.total_kg, {late} AS delivery_state {joins} LEFT JOIN (SELECT order_id, SUM(weight_kg) AS total_kg FROM p.raw.shipments GROUP BY order_id) AS t ON t.order_id = o.order_id"),
+    ));
+    let pairs = [("p.old.shipments".to_string(), "p.raw.shipments".to_string())];
+    let report = find_shared_cores(
+        &pipeline(models),
+        &SharedCoreOptions {
+            stand_in_equivalences: &pairs,
+            ..SharedCoreOptions::default()
+        },
+    );
+    let consumer = |name: &str| {
+        let all = &report.clusters[0].consumers;
+        all.iter().find(|c| c.model == name).unwrap().clone()
+    };
+    let legacy = consumer("p.rpt.legacy");
+    assert!(legacy.rewrite_sql.is_some());
+    assert!(legacy.notes.iter().any(|n| n.contains("p.old.shipments")));
+    let totals = consumer("p.rpt.with_totals").rewrite_sql.unwrap();
+    assert!(totals.contains("LEFT JOIN (") && totals.contains("p.mart.shipment_core"));
+}

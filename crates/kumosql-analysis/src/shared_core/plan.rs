@@ -124,7 +124,8 @@ pub(super) fn is_own_id(table: &str, column: &str) -> bool {
             .into_iter()
             .map(|t| singular(&t))
             .filter(|t| {
-                !["dim", "fact", "fct", "stg", "raw", "src", "d", "f"].contains(&t.as_str())
+                !t.chars().all(|c| c.is_ascii_digit())
+                    && !["dim", "fact", "fct", "stg", "raw", "src", "d", "f"].contains(&t.as_str())
             })
             .collect()
     };
@@ -145,10 +146,13 @@ fn side_columns(pairs: &[(Expr, Expr)], mine: bool) -> BTreeSet<String> {
 
 /// Whether joining `node` (by its own step) can repeat rows, as far as names and keys tell.
 pub(super) fn may_repeat(nodes: &[Node], node: usize, facts: &Facts<'_>) -> bool {
-    nodes[node]
-        .step
-        .as_ref()
-        .is_none_or(|s| !facts.looks_unique(&nodes[node].read, &side_columns(&s.on, true)))
+    nodes[node].step.as_ref().is_none_or(|s| {
+        let columns = side_columns(&s.on, true);
+        if let Some(d) = &nodes[node].derived {
+            return !d.unique.as_ref().is_some_and(|u| u.is_subset(&columns));
+        }
+        !facts.looks_unique(&nodes[node].read, &columns)
+    })
 }
 
 fn short(table: &str) -> &str {
@@ -358,7 +362,7 @@ pub(super) fn fit(rel: &Rel, base: &Base, facts: &Facts<'_>) -> Result<Fit, BTre
             ));
         } else {
             let columns = side_columns(&step.on, true);
-            if !(facts.declared_unique)(&node.read, &columns) {
+            if node.derived.is_none() && !(facts.declared_unique)(&node.read, &columns) {
                 notes.insert(format!(
                     "takes {} to be unique on {}",
                     short(&node.table),
@@ -545,6 +549,13 @@ pub(super) struct Thin {
 fn table_factor(node: &Node, alias: &str) -> TableFactor {
     let name = ObjectName(vec![Ident::quoted(node.read.clone())]);
     let ident = Some(Ident::new(alias));
+    if let Some(derived) = &node.derived {
+        return TableFactor::Derived {
+            subquery: Box::new(derived.query.clone()),
+            alias: ident,
+            sample: None,
+        };
+    }
     if node.filters.is_empty() && node.qualify.is_empty() {
         return TableFactor::table(name, ident);
     }
@@ -821,70 +832,94 @@ impl Base {
 
     /// The base as one query, or `None` when it could not be followed whole.
     pub fn query(&self) -> Option<Query> {
-        if !self.blockers.is_empty() || self.nodes.is_empty() || self.columns.is_empty() {
-            return None;
-        }
-        let aliases = aliases_of(self.nodes.iter().enumerate());
-        let write = |e: &Expr| {
-            let mut e = e.clone();
-            let _ = kumosql_pipeline::sqlutil::replace_columns::<()>(&mut e, &mut |c| {
-                Ok(match column_of(c) {
-                    Some((node, path)) => {
-                        let mut parts = vec![Ident::new(aliases[&node].clone())];
-                        parts.extend(path.iter().cloned());
-                        Expr::CompoundIdentifier(parts)
-                    }
-                    None => c.clone(),
-                })
-            });
-            e
-        };
-        let mut projection: Vec<SelectItem> = Vec::new();
-        for o in self.open.iter().filter(|o| !o.known) {
-            projection.push(SelectItem::QualifiedWildcard {
-                qualifier: Expr::Identifier(Ident::new(aliases[&o.node].clone())),
-                options: WildcardOptions {
-                    except: o.except.iter().map(|c| Ident::new(c.clone())).collect(),
-                    replace: Vec::new(),
-                },
-            });
-        }
-        for (name, e) in &self.columns {
-            let same = matches!(column_of(e), Some((_, path)) if path_text(path) == *name);
-            projection.push(SelectItem::Expr {
-                expr: write(e),
-                alias: (!same).then(|| Ident::new(name.clone())),
-            });
-        }
-        let mut from = TableWithJoins {
-            relation: table_factor(&self.nodes[0], &aliases[&0]),
-            joins: Vec::new(),
-        };
-        for (i, node) in self.nodes.iter().enumerate().skip(1) {
-            let step = node.step.as_ref()?;
-            let mut on: Vec<Expr> = step
-                .on
-                .iter()
-                .map(|(a, b)| eq(write(a), write(b)))
-                .collect();
-            on.extend(step.extra.iter().map(write));
-            let on = conjunction(on);
-            from.joins.push(Join {
-                kind: if on.is_none() {
-                    JoinKind::Cross
-                } else {
-                    step.kind
-                },
-                natural: false,
-                relation: table_factor(node, &aliases[&i]),
-                constraint: on.map_or(JoinConstraint::None, JoinConstraint::On),
-            });
-        }
-        let mut select = Select::new(projection);
-        select.from = vec![from];
-        select.where_clause = conjunction(self.filters.iter().map(write).collect());
-        Some(Query::from_select(select))
+        relation_query(&Rel {
+            nodes: self.nodes.clone(),
+            filters: self.filters.clone(),
+            columns: self.columns.clone(),
+            open: self.open.clone(),
+            blockers: self.blockers.clone(),
+            ..Rel::default()
+        })
     }
+}
+
+/// A relation as one query on the tables it reads, or `None` when it could not be followed whole.
+pub(super) fn relation_query(rel: &Rel) -> Option<Query> {
+    if !rel.blockers.is_empty() || rel.limited || rel.nodes.is_empty() || rel.columns.is_empty() {
+        return None;
+    }
+    let aliases = aliases_of(rel.nodes.iter().enumerate());
+    let write = |e: &Expr| {
+        let mut e = e.clone();
+        let _ = kumosql_pipeline::sqlutil::replace_columns::<()>(&mut e, &mut |c| {
+            Ok(match column_of(c) {
+                Some((node, path)) => {
+                    let mut parts = vec![Ident::new(aliases[&node].clone())];
+                    parts.extend(path.iter().cloned());
+                    Expr::CompoundIdentifier(parts)
+                }
+                None => c.clone(),
+            })
+        });
+        e
+    };
+    let mut projection: Vec<SelectItem> = Vec::new();
+    for o in rel.open.iter().filter(|o| !o.known) {
+        projection.push(SelectItem::QualifiedWildcard {
+            qualifier: Expr::Identifier(Ident::new(aliases[&o.node].clone())),
+            options: WildcardOptions {
+                except: o.except.iter().map(|c| Ident::new(c.clone())).collect(),
+                replace: Vec::new(),
+            },
+        });
+    }
+    for (name, e) in &rel.columns {
+        let same = matches!(column_of(e), Some((_, path)) if path_text(path) == *name);
+        projection.push(SelectItem::Expr {
+            expr: write(e),
+            alias: (!same).then(|| Ident::new(name.clone())),
+        });
+    }
+    let mut from = TableWithJoins {
+        relation: table_factor(&rel.nodes[0], &aliases[&0]),
+        joins: Vec::new(),
+    };
+    for (i, node) in rel.nodes.iter().enumerate().skip(1) {
+        let step = node.step.as_ref()?;
+        let mut on: Vec<Expr> = step
+            .on
+            .iter()
+            .map(|(a, b)| eq(write(a), write(b)))
+            .collect();
+        on.extend(step.extra.iter().map(write));
+        let on = conjunction(on);
+        from.joins.push(Join {
+            kind: if on.is_none() {
+                JoinKind::Cross
+            } else {
+                step.kind
+            },
+            natural: false,
+            relation: table_factor(node, &aliases[&i]),
+            constraint: on.map_or(JoinConstraint::None, JoinConstraint::On),
+        });
+    }
+    let mut select = Select::new(projection);
+    select.from = vec![from];
+    select.where_clause = conjunction(rel.filters.iter().map(write).collect());
+    let keys = rel
+        .group
+        .iter()
+        .flatten()
+        .filter(|g| !nodes_of(g).is_empty());
+    let keys: Vec<GroupByItem> = keys.map(|g| GroupByItem::Expr(write(g))).collect();
+    select.group_by = (!keys.is_empty()).then_some(GroupBy::Items(keys));
+    select.having = conjunction(rel.having.iter().map(write).collect());
+    select.qualify = conjunction(rel.qualify.iter().map(write).collect());
+    if select.qualify.is_some() && select.where_clause.is_none() {
+        select.where_clause = Some(Expr::Literal(Literal::Bool(true)));
+    }
+    Some(Query::from_select(select))
 }
 
 /// Counts the rows a model's old query and its rewrite do not share, duplicates included.
