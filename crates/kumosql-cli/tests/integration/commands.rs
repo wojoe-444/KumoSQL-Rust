@@ -473,6 +473,11 @@ fn serve_checks_runs_against_a_project_target() {
 
     let doc = serve(&fixture("schema.json"));
     assert_eq!(doc["equivalence"]["status"], "proved");
+    assert_eq!(doc["equivalence"]["columns"], Value::Null);
+    assert!(doc["equivalence"]["check_sql"]
+        .as_str()
+        .unwrap()
+        .contains("FULL OUTER JOIN"));
     let prover = &doc["equivalence"]["stacked"]["prover"];
     assert_eq!(prover["status"], "proved");
     assert!(prover["assumptions"]
@@ -518,6 +523,42 @@ fn serve_checks_runs_against_a_project_target() {
         doc["columns"]["target_columns"],
         serde_json::json!(["region_name", "revenue", "order_count"])
     );
+}
+
+#[test]
+fn serve_compares_shared_columns_when_the_column_lists_differ() {
+    let serve = |target_sql: &str| {
+        let run = kumosql(&[
+            "serve",
+            &fixture("serve/runs.malloy"),
+            "--target-sql",
+            target_sql,
+            "--equivalence",
+        ]);
+        compact(&run);
+        checked(&run, "serve")["equivalence"].clone()
+    };
+    let eq = serve(
+        "SELECT COUNT(*) AS order_count, CURRENT_TIMESTAMP() AS loaded_at FROM `proj.raw.orders`",
+    );
+    assert_eq!(eq["status"], "refuted", "{eq:#}");
+    assert!(eq["stacked"]["counterexample"].is_object());
+    assert_eq!(eq["columns"]["shared"], serde_json::json!(["order_count"]));
+    assert_eq!(
+        eq["columns"]["only_in_runs"],
+        serde_json::json!(["region_name", "revenue"])
+    );
+    assert_eq!(
+        eq["columns"]["only_in_target"],
+        serde_json::json!(["loaded_at"])
+    );
+    assert!(eq["notes"].to_string().contains("region_name"));
+    assert!(eq["check_sql"].is_string());
+
+    let eq = serve("SELECT 1 AS other");
+    assert_eq!(eq["status"], "unknown", "{eq:#}");
+    assert_eq!(eq["stacked"], Value::Null);
+    assert!(eq["check_sql"].is_string());
 }
 
 #[test]

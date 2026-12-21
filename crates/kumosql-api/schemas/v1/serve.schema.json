@@ -85,7 +85,7 @@
     "indexes": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
     "column_kind": { "enum": ["dimension", "measure"] },
     "additivity": { "description": "null for dimensions.", "enum": [null, "additive", "non_additive", "reaggregable", "unknown"] },
-    "level": { "enum": ["proved", "refuted", "unknown"] },
+    "level": { "description": "proved_on_shared_columns: the column lists differ and only the columns both have are proved equal; not full equality. refuted always comes with a counterexample.", "enum": ["proved", "proved_on_shared_columns", "refuted", "unknown"] },
     "run": {
       "type": "object",
       "required": ["index", "source", "line", "status", "reason", "compiled_sql", "output_columns", "outputs_complete", "group_by"],
@@ -191,11 +191,28 @@
     },
     "equivalence": {
       "type": "object",
-      "required": ["status", "reason", "stacked", "merged", "notes"],
+      "required": ["status", "reason", "columns", "check_sql", "stacked", "merged", "notes"],
       "additionalProperties": false,
       "properties": {
         "status": { "$ref": "#/$defs/level" },
         "reason": { "type": "string" },
+        "columns": {
+          "description": "Set when the column lists differ: status and both comparisons are about the shared columns.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["shared", "only_in_runs", "only_in_target"],
+              "additionalProperties": false,
+              "properties": {
+                "shared": { "$ref": "#/$defs/strings" },
+                "only_in_runs": { "$ref": "#/$defs/strings" },
+                "only_in_target": { "$ref": "#/$defs/strings" }
+              }
+            }
+          ]
+        },
+        "check_sql": { "description": "BigQuery SQL settling the comparison of status: equivalent is TRUE when both results hold each row equally often (with no shared column: each side's row count). Not run.", "$ref": "#/$defs/nullable_string" },
         "stacked": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/comparison" }] },
         "merged": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/comparison" }] },
         "notes": { "$ref": "#/$defs/strings" }
@@ -203,13 +220,31 @@
     },
     "comparison": {
       "type": "object",
-      "required": ["status", "reason", "left_sql", "right_sql", "prover", "synthetic"],
+      "required": ["status", "reason", "left_sql", "right_sql", "prover", "synthetic", "counterexample"],
       "additionalProperties": false,
       "properties": {
         "status": { "$ref": "#/$defs/level" },
         "reason": { "type": "string" },
         "left_sql": { "type": "string" },
         "right_sql": { "type": "string" },
+        "counterexample": {
+          "description": "A database on which the two queries return different rows, when one was found.",
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "required": ["tables", "columns", "left_rows", "right_rows", "description"],
+              "additionalProperties": false,
+              "properties": {
+                "tables": { "type": "object" },
+                "columns": { "type": "object" },
+                "left_rows": { "type": "array", "items": { "type": "array" } },
+                "right_rows": { "type": "array", "items": { "type": "array" } },
+                "description": { "type": "string" }
+              }
+            }
+          ]
+        },
         "prover": {
           "oneOf": [
             { "type": "null" },
