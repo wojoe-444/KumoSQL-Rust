@@ -124,6 +124,41 @@ fn inline_parity_matches_api_and_schema_is_strict() {
 }
 
 #[test]
+fn nested_queries_are_compared_through_their_ctes() {
+    let parity = |legacy: &str, replacement: &str| -> Value {
+        let out = cli(&["semantic-parity", legacy, replacement], b"");
+        assert_eq!(out.code, Some(0), "{}", out.stderr);
+        let doc: Value = serde_json::from_str(&out.stdout).unwrap();
+        assert_matches_schema(&doc);
+        doc
+    };
+    let legacy = "WITH paid AS (SELECT order_id, amount FROM orders WHERE status = 'paid') SELECT order_id, amount FROM paid";
+
+    let same = parity(
+        legacy,
+        "SELECT order_id, amount FROM orders WHERE status = 'paid'",
+    );
+    assert_eq!(same["status"], "equivalent", "{same:#}");
+    assert_eq!(same["breaks"], json!([]));
+    assert!(same.get("counterexample").is_none());
+
+    let different = parity(legacy, "SELECT order_id, amount FROM orders");
+    assert_eq!(different["status"], "broken", "{different:#}");
+    assert!(
+        different["counterexample"]["tables"].is_object(),
+        "{different:#}"
+    );
+
+    let suspected = parity(
+        "SELECT order_id FROM orders WHERE REGEXP_CONTAINS(status, 'a|b')",
+        "SELECT order_id FROM orders WHERE REGEXP_CONTAINS(status, 'b|a')",
+    );
+    assert_eq!(suspected["status"], "unproven", "{suspected:#}");
+    assert!(!suspected["breaks"].as_array().unwrap().is_empty());
+    assert!(suspected["reconciliation_sql"].is_string(), "{suspected:#}");
+}
+
+#[test]
 fn column_mask_and_file_and_stdin_inputs() {
     let dir = TempDir::new("mask");
     let legacy_path = dir.path().join("legacy.sql");

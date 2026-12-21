@@ -25,7 +25,7 @@
     "schema": {"const": "kumosql/semantic-parity/v1"},
     "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
     "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
-    "status": {"enum": ["equivalent", "parity_with_assumptions", "broken", "known_difference", "unknown"]},
+    "status": {"enum": ["equivalent", "parity_with_assumptions", "broken", "known_difference", "unproven", "unknown"]},
     "derivation_sql": {"type": ["string", "null"]},
     "derivations": {"type": "array", "items": {"$ref": "#/$defs/derivation_step"}},
     "masked_columns": {"type": "array", "items": {"type": "string"}},
@@ -41,6 +41,7 @@
     "reconciliation_sql": {"type": ["string", "null"]},
     "assumption_sql": {"type": "array", "items": {"$ref": "#/$defs/assumption_check"}},
     "unknown": {"type": "array", "items": {"type": "string"}},
+    "counterexample": {"$ref": "#/$defs/counterexample"},
     "congruence": {"$ref": "#/$defs/congruence"},
     "unknown_reason": {"$ref": "#/$defs/unknown_reason"},
     "known_differences": {"$ref": "#/$defs/known_differences"},
@@ -88,6 +89,19 @@
         "sql": {"type": "string", "description": "The model's query with ref() resolved to table names and the inlined models folded in as WITH tables."},
         "revision": {"type": "string", "description": "The git revision the side was read from."},
         "inlined": {"type": "array", "items": {"type": "string"}, "description": "The intermediate models folded into sql (--inline-left, --inline-right)."}
+      }
+    },
+    "counterexample": {
+      "type": "object",
+      "description": "For broken: a database on which the two sides return different rows, checked by evaluation.",
+      "required": ["tables", "columns", "left_rows", "right_rows", "description"],
+      "additionalProperties": false,
+      "properties": {
+        "tables": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "object"}}, "description": "Table to its rows (column to value)."},
+        "columns": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}}},
+        "left_rows": {"type": "array", "items": {"type": "array"}, "description": "What the replacement side returns."},
+        "right_rows": {"type": "array", "items": {"type": "array"}, "description": "What the legacy query returns."},
+        "description": {"type": "string"}
       }
     },
     "known_differences": {

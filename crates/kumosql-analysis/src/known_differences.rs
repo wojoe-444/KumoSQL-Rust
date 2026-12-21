@@ -551,7 +551,7 @@ pub fn check_with_known_differences(request: &ParityRequest, known: &KnownSet) -
             kd.stale.clear();
             kd.unchecked = applicable.iter().map(|e| e.id.clone()).collect();
         }
-        ParityStatus::Broken => {
+        ParityStatus::Broken | ParityStatus::Unproven => {
             settle_broken(request, &mut report, &mut kd, &column_entries, &output);
         }
     }

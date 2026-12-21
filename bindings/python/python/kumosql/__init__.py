@@ -1073,7 +1073,9 @@ def semantic_parity(
     intermediate models (or ``"all"``) into a side. The resolved SQL, file and revision of each
     side are in ``left`` and ``right``; ``old_model`` and ``new_model`` default to the models.
 
-    Returns a ``kumosql/semantic-parity/v1`` document.
+    Returns a ``kumosql/semantic-parity/v1`` document. ``broken`` means a demonstrated difference
+    (with a ``counterexample`` when the prover found one); a suspected one is ``unproven``, to be
+    settled by running ``reconciliation_sql``.
     """
     if isinstance(columns, str):
         raise TypeError("columns must be a list of strings, not a single string")
