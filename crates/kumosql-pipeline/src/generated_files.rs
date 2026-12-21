@@ -355,9 +355,14 @@ pub(crate) fn detect(marker: Option<&Marker>, ctx: &Detection<'_>) -> Vec<Genera
     };
     let mut found = Vec::new();
     for (path, text) in ctx.files {
-        let lower = path.to_lowercase();
-        let is_sqlx = lower.ends_with(".sqlx");
-        if !(is_sqlx || lower.ends_with(".sql")) || path.contains("node_modules/") {
+        let is_sqlx = path.len() >= 5
+            && path.is_char_boundary(path.len() - 5)
+            && path[path.len() - 5..].eq_ignore_ascii_case(".sqlx");
+        let is_sql = !is_sqlx
+            && path.len() >= 4
+            && path.is_char_boundary(path.len() - 4)
+            && path[path.len() - 4..].eq_ignore_ascii_case(".sql");
+        if !(is_sqlx || is_sql) || path.contains("node_modules/") {
             continue;
         }
         let Some(raw_spec) = marker.find(text) else {

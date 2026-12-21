@@ -225,8 +225,9 @@ struct Patterns {
 }
 
 impl Patterns {
-    fn new() -> Self {
-        Patterns {
+    fn get() -> &'static Self {
+        static PATTERNS: std::sync::OnceLock<Patterns> = std::sync::OnceLock::new();
+        PATTERNS.get_or_init(|| Patterns {
             calls: Regex::new(r"\b(ref|resolve)\s*\(([^)]*)\)").expect("valid regex"),
             literal: Regex::new(r#""([^"]*)"|'([^']*)'"#).expect("valid regex"),
             entry: Regex::new(
@@ -234,7 +235,7 @@ impl Patterns {
             )
             .expect("valid regex"),
             self_call: Regex::new(r"\bself\s*\(\s*\)").expect("valid regex"),
-        }
+        })
     }
 }
 
@@ -347,16 +348,25 @@ struct CallTarget {
 
 struct Finder<'a> {
     pipeline: &'a Pipeline,
-    patterns: Patterns,
+    patterns: &'static Patterns,
     scans: HashMap<String, Scan>,
+    bare_counts: HashMap<String, usize>,
 }
 
 impl<'a> Finder<'a> {
     fn new(pipeline: &'a Pipeline) -> Self {
+        let mut bare_counts: HashMap<String, usize> = HashMap::new();
+        for m in pipeline.models.values() {
+            *bare_counts.entry(m.target.name.to_lowercase()).or_insert(0) += 1;
+        }
+        for t in pipeline.sources.values() {
+            *bare_counts.entry(t.name.to_lowercase()).or_insert(0) += 1;
+        }
         Finder {
             pipeline,
-            patterns: Patterns::new(),
+            patterns: Patterns::get(),
             scans: HashMap::new(),
+            bare_counts,
         }
     }
 
@@ -473,13 +483,18 @@ impl<'a> Finder<'a> {
     /// Whether the bare name `name` also names a model or a declaration other than `target`, in
     /// which case a bare name alone cannot say which one is meant.
     fn other_table_named(&self, name: &str, target: &str) -> bool {
-        self.pipeline.models.iter().any(|(k, m)| {
-            !k.eq_ignore_ascii_case(target) && m.target.name.eq_ignore_ascii_case(name)
-        }) || self
-            .pipeline
-            .sources
-            .iter()
-            .any(|(k, t)| !k.eq_ignore_ascii_case(target) && t.name.eq_ignore_ascii_case(name))
+        let lower = name.to_lowercase();
+        let count = self.bare_counts.get(&lower).copied().unwrap_or(0);
+        if count == 0 {
+            return false;
+        }
+        if count > 1 {
+            return true;
+        }
+        // Exactly one table has this bare name; check if it is `target`.
+        !self
+            .target_of(target)
+            .is_some_and(|t| t.name.eq_ignore_ascii_case(name))
     }
 
     /// Every origin of the edge `child` -> `parent` that the source text shows, or what the
@@ -491,6 +506,16 @@ impl<'a> Finder<'a> {
     /// Like [`Self::origins`]; without `fallback`, only what the source text shows (possibly
     /// nothing).
     fn origins_with(&mut self, child: &str, parent: &str, fallback: bool) -> Vec<EdgeOrigin> {
+        self.origins_inner(child, parent, fallback, false)
+    }
+
+    fn origins_inner(
+        &mut self,
+        child: &str,
+        parent: &str,
+        fallback: bool,
+        only_self_ref_kinds: bool,
+    ) -> Vec<EdgeOrigin> {
         let Some(model) = self.model(child) else {
             return vec![EdgeOrigin {
                 kind: OriginKind::SqlRead,
@@ -510,8 +535,12 @@ impl<'a> Finder<'a> {
             self.scans.insert(child.to_string(), scanned);
         }
         let scanned = &self.scans[child];
-        let word = Regex::new(&format!(r"(?i)\b{}\b", regex::escape(&name))).ok();
-        let self_read_regex = if own {
+        let need_word = !own || fallback;
+        let word = need_word
+            .then(|| Regex::new(&format!(r"(?i)\b{}\b", regex::escape(&name))).ok())
+            .flatten();
+        let need_self_read = own && (!only_self_ref_kinds || model.kind == ModelKind::Incremental);
+        let self_read_regex = if need_self_read {
             let escaped_name = regex::escape(&name);
             let schema = if model.target.schema.is_empty() {
                 &self.pipeline.default_dataset
@@ -867,12 +896,18 @@ pub(crate) fn build(
     }
     // A model that reads itself is not an edge of `upstream`; find it in the source.
     for (key, model) in &pipeline.models {
-        let own_text = (model.raw_text.contains("self(")
-            || model
-                .raw_text
-                .contains(&format!("\"{}\"", model.target.name)))
+        let may_have_call = model.raw_text.contains("self(")
+            || model.raw_text.contains("self ")
+            || model.raw_text.contains("ref(")
+            || model.raw_text.contains("ref ")
+            || model.raw_text.contains("resolve(")
+            || model.raw_text.contains("resolve ");
+        let own_text = (may_have_call
+            || (model.kind == ModelKind::Incremental && !model.target.name.is_empty()))
+            && (model.raw_text.contains("self(")
+                || contains_quoted(&model.raw_text, &model.target.name))
             && {
-                let origins = finder.origins_with(key, key, false);
+                let origins = finder.origins_inner(key, key, false, true);
                 origins.iter().any(|o| {
                     matches!(
                         o.kind,
@@ -903,6 +938,23 @@ pub(crate) fn build(
             max_edges_per_cycle: MAX_EDGES_PER_CYCLE,
         },
     }
+}
+
+/// Whether `haystack` contains `"{name}"` without allocating a formatted string.
+fn contains_quoted(haystack: &str, name: &str) -> bool {
+    let mut start = 0;
+    while let Some(pos) = haystack[start..].find(name) {
+        let at = start + pos;
+        let end = at + name.len();
+        if at > 0
+            && haystack.as_bytes()[at - 1] == b'"'
+            && haystack.as_bytes().get(end) == Some(&b'"')
+        {
+            return true;
+        }
+        start = at + 1;
+    }
+    false
 }
 
 /// A short statement of one cycle: `a -> b -> a` (cut when long).

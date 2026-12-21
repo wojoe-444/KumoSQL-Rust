@@ -47,12 +47,17 @@ impl Target {
 
     /// `database.schema.name` without the empty parts, spelled as written.
     pub fn key(&self) -> String {
-        [&self.database, &self.schema, &self.name]
-            .iter()
-            .filter(|p| !p.is_empty())
-            .map(|p| p.as_str())
-            .collect::<Vec<_>>()
-            .join(".")
+        let cap = self.database.len() + self.schema.len() + self.name.len() + 2;
+        let mut out = String::with_capacity(cap);
+        for part in [&self.database, &self.schema, &self.name] {
+            if !part.is_empty() {
+                if !out.is_empty() {
+                    out.push('.');
+                }
+                out.push_str(part);
+            }
+        }
+        out
     }
 
     /// The lower-cased key, which tables are compared by.
@@ -774,10 +779,17 @@ impl ColumnRef {
 
     /// The column with its field path, `widget.asset.id`.
     pub fn dotted(&self) -> String {
-        std::iter::once(self.column.as_str())
-            .chain(self.path.iter().map(String::as_str))
-            .collect::<Vec<_>>()
-            .join(".")
+        if self.path.is_empty() {
+            return self.column.clone();
+        }
+        let cap = self.column.len() + self.path.iter().map(|p| p.len() + 1).sum::<usize>();
+        let mut out = String::with_capacity(cap);
+        out.push_str(&self.column);
+        for part in &self.path {
+            out.push('.');
+            out.push_str(part);
+        }
+        out
     }
 
     /// Whether the two read the same stored value: same column, and one path is a prefix of the other.

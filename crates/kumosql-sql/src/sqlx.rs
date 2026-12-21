@@ -166,12 +166,22 @@ impl SqlScanner {
     }
 
     fn next_block<'a>(&mut self, text: &'a str) -> Result<Option<regex::Captures<'a>>> {
-        while self.pos < text.len() {
-            if self.in_code()
-                && (self.pos == 0 || matches!(text.as_bytes()[self.pos - 1], b'\n' | b'\r'))
-            {
-                if let Some(header) = block_re().captures(&text[self.pos..]) {
-                    return Ok(Some(header));
+        let bytes = text.as_bytes();
+        while self.pos < bytes.len() {
+            if self.in_code() && (self.pos == 0 || matches!(bytes[self.pos - 1], b'\n' | b'\r')) {
+                let mut probe = self.pos;
+                while probe < bytes.len() && matches!(bytes[probe], b' ' | b'\t') {
+                    probe += 1;
+                }
+                if probe < bytes.len()
+                    && matches!(
+                        bytes[probe],
+                        b'c' | b'C' | b'j' | b'J' | b'p' | b'P' | b'i' | b'I'
+                    )
+                {
+                    if let Some(header) = block_re().captures(&text[self.pos..]) {
+                        return Ok(Some(header));
+                    }
                 }
             }
             self.step(text)?;
@@ -226,13 +236,13 @@ pub fn split_sqlx_sections(text: &str) -> Result<Vec<SqlxSection>> {
                 span: Span::new(cursor, start),
             });
         }
-        let kind = match caps.get(1).map(|m| m.as_str().to_ascii_lowercase()) {
-            Some(word) => match word.as_str() {
-                "config" => SqlxSectionKind::Config,
-                "js" => SqlxSectionKind::Js,
-                "pre_operations" => SqlxSectionKind::PreOperations,
-                _ => SqlxSectionKind::PostOperations,
-            },
+        let kind = match caps.get(1).map(|m| m.as_str()) {
+            Some(word) if word.eq_ignore_ascii_case("config") => SqlxSectionKind::Config,
+            Some(word) if word.eq_ignore_ascii_case("js") => SqlxSectionKind::Js,
+            Some(word) if word.eq_ignore_ascii_case("pre_operations") => {
+                SqlxSectionKind::PreOperations
+            }
+            Some(_) => SqlxSectionKind::PostOperations,
             None => SqlxSectionKind::Input(
                 caps.get(2)
                     .or(caps.get(3))
@@ -278,7 +288,8 @@ pub fn sql_comment_spans(sql: &str) -> Vec<(usize, usize)> {
 }
 
 fn in_spans(spans: &[(usize, usize)], at: usize) -> bool {
-    spans.iter().any(|(s, e)| *s <= at && at < *e)
+    let idx = spans.partition_point(|(_, e)| *e <= at);
+    spans.get(idx).is_some_and(|(s, e)| *s <= at && at < *e)
 }
 
 /// The matches of `pattern` in `sql` that do not start inside a `--` or `/* */` comment.
@@ -296,11 +307,19 @@ pub fn defuse_comment_templates(sql: &str) -> String {
     if !sql.contains("${") {
         return sql.to_string();
     }
+    let spans = sql_comment_spans(sql);
+    if !spans.iter().any(|&(s, e)| sql[s..e].contains("${")) {
+        return sql.to_string();
+    }
     let mut out = String::with_capacity(sql.len());
     let mut cursor = 0;
-    for (start, end) in sql_comment_spans(sql) {
+    for (start, end) in spans {
         out.push_str(&sql[cursor..start]);
-        out.push_str(&sql[start..end].replace("${", "$ {"));
+        if sql[start..end].contains("${") {
+            out.push_str(&sql[start..end].replace("${", "$ {"));
+        } else {
+            out.push_str(&sql[start..end]);
+        }
         cursor = end;
     }
     out.push_str(&sql[cursor..]);

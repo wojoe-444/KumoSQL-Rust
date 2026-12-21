@@ -14,6 +14,8 @@
 //! constant, or an `includes/` module member) is read once per item. Anything computed — a name
 //! from a variable, a config from a call — makes the reading incomplete, never guessed.
 
+use std::sync::OnceLock;
+
 use indexmap::IndexMap;
 use kumosql_sql::js::{
     local_constants, parse_lenient, required_bindings, source_items, strip_comments, substitute,
@@ -46,15 +48,19 @@ pub struct JsReading {
     pub complete: bool,
 }
 
-fn call_re() -> Regex {
-    Regex::new(r"\b(declare|publish|assert|operate)\s*\(").expect("valid regex")
+fn call_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\b(declare|publish|assert|operate)\s*\(").expect("valid regex"))
 }
 
-fn loop_res() -> [Regex; 2] {
-    [
-        Regex::new(r"([A-Za-z_$][\w$.]*|\[[^\]]*\])\s*\.forEach\s*\(\s*(?:\(\s*([A-Za-z_$][\w$]*)[^)]*\)\s*=>|([A-Za-z_$][\w$]*)\s*=>|function\s*[\w$]*\s*\(\s*([A-Za-z_$][\w$]*)[^)]*\))").expect("valid regex"),
-        Regex::new(r"\bfor\s*\(\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s+of\s+([^)]+)\)").expect("valid regex"),
-    ]
+fn loop_res() -> &'static [Regex; 2] {
+    static RE: OnceLock<[Regex; 2]> = OnceLock::new();
+    RE.get_or_init(|| {
+        [
+            Regex::new(r"([A-Za-z_$][\w$.]*|\[[^\]]*\])\s*\.forEach\s*\(\s*(?:\(\s*([A-Za-z_$][\w$]*)[^)]*\)\s*=>|([A-Za-z_$][\w$]*)\s*=>|function\s*[\w$]*\s*\(\s*([A-Za-z_$][\w$]*)[^)]*\))").expect("valid regex"),
+            Regex::new(r"\bfor\s*\(\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s+of\s+([^)]+)\)").expect("valid regex"),
+        ]
+    })
 }
 
 /// The text a query argument stands for: a string/template, an arrow function or a function
@@ -64,12 +70,19 @@ pub fn query_text(argument: &str) -> Option<String> {
     if let Some((value, _)) = string_literal(arg) {
         return Some(value);
     }
-    let arrow = Regex::new(r"(?s)^(?:async\s+)?(?:\(\s*[\w$]*\s*\)|[\w$]+)\s*=>\s*(.*)$")
-        .expect("valid regex");
-    let block = Regex::new(r"(?s)^\{\s*return\s+(.*?);?\s*\}$").expect("valid regex");
-    let function =
+    static ARROW: OnceLock<Regex> = OnceLock::new();
+    static BLOCK: OnceLock<Regex> = OnceLock::new();
+    static FUNCTION: OnceLock<Regex> = OnceLock::new();
+    let arrow = ARROW.get_or_init(|| {
+        Regex::new(r"(?s)^(?:async\s+)?(?:\(\s*[\w$]*\s*\)|[\w$]+)\s*=>\s*(.*)$")
+            .expect("valid regex")
+    });
+    let block =
+        BLOCK.get_or_init(|| Regex::new(r"(?s)^\{\s*return\s+(.*?);?\s*\}$").expect("valid regex"));
+    let function = FUNCTION.get_or_init(|| {
         Regex::new(r"(?s)^function\s*[\w$]*\s*\(\s*[\w$]*\s*\)\s*\{\s*return\s+(.*?);?\s*\}$")
-            .expect("valid regex");
+            .expect("valid regex")
+    });
     if let Some(caps) = arrow.captures(arg) {
         let body = caps[1].trim();
         if let Some(inner) = block.captures(body) {
@@ -91,8 +104,10 @@ fn statements(argument: &str) -> Option<Vec<String>> {
         let inner = &arg[1..arg.len().saturating_sub(1)];
         return split_args(inner).iter().map(|s| query_text(s)).collect();
     }
-    let arrow =
-        Regex::new(r"(?s)^(?:\(\s*[\w$]*\s*\)|[\w$]+)\s*=>\s*(\[.*\])$").expect("valid regex");
+    static ARROW: OnceLock<Regex> = OnceLock::new();
+    let arrow = ARROW.get_or_init(|| {
+        Regex::new(r"(?s)^(?:\(\s*[\w$]*\s*\)|[\w$]+)\s*=>\s*(\[.*\])$").expect("valid regex")
+    });
     if let Some(caps) = arrow.captures(arg) {
         return statements(&caps[1]);
     }

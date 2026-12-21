@@ -16,8 +16,9 @@
 //!
 //! Nothing a single file does fails the load: it becomes a diagnostic.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use indexmap::IndexMap;
 use kumosql_sql::js::{module_exports, JsValue};
@@ -38,7 +39,7 @@ use crate::lineage::LineageLimits;
 use crate::pipeline::Pipeline;
 use crate::policy_tags::{compiled_policy_tags, policy_tags_from_js};
 pub use crate::project_discovery::{IgnoreRules, IgnoredFolder};
-use crate::templates::{defuse_comment_templates, render, RefResolver};
+use crate::templates::{defuse_comment_templates, render_with, RefLookup};
 use crate::types::*;
 use crate::warehouse_schema::WarehouseSchema;
 pub use crate::warehouse_schema::{
@@ -126,11 +127,22 @@ fn describe_io(error: &std::io::Error) -> &'static str {
     }
 }
 
+fn ends_with_ascii_ci(s: &str, suffix: &str) -> bool {
+    s.len() >= suffix.len()
+        && s.is_char_boundary(s.len() - suffix.len())
+        && s[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+}
+
 /// Whether the loaders read a file of this relative path (a SQL, JS or settings file).
 pub fn wanted_file(relative: &str) -> bool {
-    let lower = relative.to_lowercase();
-    let name = lower.rsplit('/').next().unwrap_or(&lower);
-    ALLOWED_SUFFIXES.iter().any(|s| lower.ends_with(s)) || CONFIG_FILES.contains(&name)
+    if ALLOWED_SUFFIXES
+        .iter()
+        .any(|s| ends_with_ascii_ci(relative, s))
+    {
+        return true;
+    }
+    let name = relative.rsplit('/').next().unwrap_or(relative);
+    CONFIG_FILES.iter().any(|c| name.eq_ignore_ascii_case(c))
 }
 
 /// File contents by relative posix path, with the gaps found reading them.
@@ -193,8 +205,7 @@ pub fn collect_folder_with(root: &Path, rules: &IgnoreRules) -> Result<Collected
         }
         let name = entry.file_name().to_string_lossy().to_string();
         let relative = relative_of(entry.path());
-        let linked = entry.path_is_symlink()
-            || std::fs::symlink_metadata(entry.path()).is_ok_and(|m| m.file_type().is_symlink());
+        let linked = entry.path_is_symlink();
         if entry.file_type().is_dir() || (linked && entry.path().is_dir()) {
             if let Some(reason) = rules.reason(&relative, &name) {
                 if !rules.is_minimal() {
@@ -392,6 +403,7 @@ struct Project {
     models: BTreeMap<String, Model>,
     sources: BTreeMap<String, Target>,
     known: HashMap<String, Vec<Target>>,
+    known_targets: HashSet<Target>,
     renamed: HashMap<Target, Target>,
     book: ColumnBook,
     source_keys: BTreeMap<String, Vec<Vec<String>>>,
@@ -411,16 +423,42 @@ struct Project {
 
 /// Whether `text` declares `name` itself (`const name`, `let name`, `var name`, `function name`).
 fn declares_name(text: &str, name: &str) -> bool {
-    Regex::new(&format!(
-        r"\b(?:const|let|var|function)\s+{}\b",
-        regex::escape(name)
-    ))
-    .is_ok_and(|re| re.is_match(text))
+    if name.is_empty() || !text.contains(name) {
+        return false;
+    }
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        for kw in [b"const".as_slice(), b"let", b"var", b"function"] {
+            if bytes[i..].starts_with(kw)
+                && (i == 0 || !is_word(bytes[i - 1]))
+                && bytes
+                    .get(i + kw.len())
+                    .is_some_and(|b| b.is_ascii_whitespace())
+            {
+                let mut j = i + kw.len();
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if bytes[j..].starts_with(name.as_bytes())
+                    && !bytes.get(j + name.len()).is_some_and(|b| is_word(*b))
+                {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
 }
 
-fn placeholder_re() -> Regex {
-    Regex::new(r#"^([A-Za-z_$][\w$]*)(?:\.[A-Za-z_$][\w$]*)+(?:\((?:(?:"[\w\- ]*"|'[\w\- ]*'|\d+)(?:,(?:"[\w\- ]*"|'[\w\- ]*'|\d+))*)?\))?$"#)
-        .expect("valid regex")
+fn placeholder_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"^([A-Za-z_$][\w$]*)(?:\.[A-Za-z_$][\w$]*)+(?:\((?:(?:"[\w\- ]*"|'[\w\- ]*'|\d+)(?:,(?:"[\w\- ]*"|'[\w\- ]*'|\d+))*)?\))?$"#)
+            .expect("valid regex")
+    })
 }
 
 impl Project {
@@ -443,20 +481,22 @@ impl Project {
         ))
     }
 
-    fn resolver(&self) -> RefResolver {
-        RefResolver {
-            known: self.known.clone(),
-            logical: self.renamed.clone(),
-            default_database: self.settings.default_project.clone(),
-            default_schema: self.settings.default_dataset.clone(),
+    fn lookup<'a>(&'a self, shadowed: &'a [String]) -> RefLookup<'a> {
+        RefLookup {
+            known: &self.known,
+            known_targets: Some(&self.known_targets),
+            logical: &self.renamed,
+            default_database: &self.settings.default_project,
+            default_schema: &self.settings.default_dataset,
             names_may_be_missing: self.incomplete_js || self.computed_identities,
-            vars: self.settings.vars.clone(),
-            includes: self.includes.clone(),
-            shadowed: Vec::new(),
+            vars: &self.settings.vars,
+            includes: self.includes.as_ref(),
+            shadowed,
         }
     }
 
     fn add_known(&mut self, name: &str, target: Target) {
+        self.known_targets.insert(target.clone());
         let listed = self.known.entry(name.to_string()).or_default();
         if !listed.contains(&target) {
             listed.push(target);
@@ -536,7 +576,7 @@ impl Project {
                 );
             }
         }
-        let resolver = self.resolver();
+        let resolver = self.lookup(&[]);
         let mut computed: Vec<&str> = Vec::new();
         let mut placed: Vec<&str> = Vec::new();
         // identity keys read from the project's `vars` (a release with other vars may differ)
@@ -709,15 +749,16 @@ impl Project {
 
     /// The second pass of one action: refs resolved, the model built.
     fn second_step(&mut self, asset: Asset) {
-        let mut resolver = self.resolver();
-        if let Some(includes) = &resolver.includes {
-            resolver.shadowed = includes
+        let shadowed: Vec<String> = match &self.includes {
+            Some(includes) => includes
                 .module_names()
                 .iter()
                 .filter(|name| !name.contains('/') && declares_name(&asset.raw, name))
                 .cloned()
-                .collect();
-        }
+                .collect(),
+            None => Vec::new(),
+        };
+        let resolver = self.lookup(&shadowed);
         let key = asset.target.key();
         let mut problems: Vec<(String, String)> = Vec::new();
         let mut dependencies: Vec<Target> = Vec::new();
@@ -725,9 +766,9 @@ impl Project {
         // ref() and resolve() read a table's output. A config dependency only orders execution.
         let mut output_reads: Vec<(Target, &'static str)> = Vec::new();
         let mut render_variants = |text: &str, allow_incremental: bool| {
-            let full = render(text, &resolver, &asset.target, false);
+            let full = render_with(text, &resolver, &asset.target, false);
             let incremental = (allow_incremental && full.has_incremental)
-                .then(|| render(text, &resolver, &asset.target, true));
+                .then(|| render_with(text, &resolver, &asset.target, true));
             for rendered in std::iter::once(&full).chain(&incremental) {
                 for target in &rendered.refs {
                     if !dependencies.contains(target) {
@@ -1016,10 +1057,20 @@ fn mask(sql: &str) -> (String, Vec<String>, Vec<String>) {
     }
 }
 
+fn ident_word_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"[A-Za-z_][A-Za-z0-9_]*").expect("valid regex"))
+}
+
+fn backtick_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"`([^`]+)`").expect("valid regex"))
+}
+
 /// Lower-case words of config values that read the table's own columns, and computed keys.
 fn config_column_reads(config: &SqlxConfig) -> (Vec<String>, Vec<String>) {
-    let word = Regex::new(r"[A-Za-z_][A-Za-z0-9_]*").expect("valid regex");
-    let quoted = Regex::new(r"`([^`]+)`").expect("valid regex");
+    let word = ident_word_re();
+    let quoted = backtick_re();
     let mut words: Vec<String> = Vec::new();
     let mut add = |text: &str| {
         let mut push = |w: String| {
@@ -1086,15 +1137,42 @@ pub(crate) struct SectionTexts {
 /// A config read with regular expressions when the config is not a readable object.
 fn regex_config(text: &str) -> SqlxConfig {
     let mut config = SqlxConfig::default();
-    let literal = |key: &str| -> Option<String> {
-        let re = Regex::new(&format!(r#"\b{key}\s*:\s*(?:"([^"]*)"|'([^']*)')"#)).ok()?;
+    let match_key = |re: &Regex| -> Option<String> {
         let caps = re.captures(text)?;
         caps.get(1).or(caps.get(2)).map(|m| m.as_str().to_string())
     };
-    config.action_type = literal("type");
-    config.schema = literal("schema").or_else(|| literal("dataset"));
-    config.database = literal("database").or_else(|| literal("project"));
-    config.name = literal("name");
+    static TYPE_RE: OnceLock<Regex> = OnceLock::new();
+    static SCHEMA_RE: OnceLock<Regex> = OnceLock::new();
+    static DATASET_RE: OnceLock<Regex> = OnceLock::new();
+    static DATABASE_RE: OnceLock<Regex> = OnceLock::new();
+    static PROJECT_RE: OnceLock<Regex> = OnceLock::new();
+    static NAME_RE: OnceLock<Regex> = OnceLock::new();
+    config.action_type = match_key(
+        TYPE_RE
+            .get_or_init(|| Regex::new(r#"\btype\s*:\s*(?:"([^"]*)"|'([^']*)')"#).expect("valid")),
+    );
+    config.schema =
+        match_key(SCHEMA_RE.get_or_init(|| {
+            Regex::new(r#"\bschema\s*:\s*(?:"([^"]*)"|'([^']*)')"#).expect("valid")
+        }))
+        .or_else(|| {
+            match_key(DATASET_RE.get_or_init(|| {
+                Regex::new(r#"\bdataset\s*:\s*(?:"([^"]*)"|'([^']*)')"#).expect("valid")
+            }))
+        });
+    config.database =
+        match_key(DATABASE_RE.get_or_init(|| {
+            Regex::new(r#"\bdatabase\s*:\s*(?:"([^"]*)"|'([^']*)')"#).expect("valid")
+        }))
+        .or_else(|| {
+            match_key(PROJECT_RE.get_or_init(|| {
+                Regex::new(r#"\bproject\s*:\s*(?:"([^"]*)"|'([^']*)')"#).expect("valid")
+            }))
+        });
+    config.name = match_key(
+        NAME_RE
+            .get_or_init(|| Regex::new(r#"\bname\s*:\s*(?:"([^"]*)"|'([^']*)')"#).expect("valid")),
+    );
     config
 }
 
@@ -1106,7 +1184,7 @@ pub(crate) fn read_sqlx(
     let mut problem = None;
     let mut out = SectionTexts::default();
     let mut offset = 0usize;
-    for section in &sections {
+    for section in sections {
         let section_offset = offset;
         offset += section.text.len();
         match &section.kind {
@@ -1121,7 +1199,13 @@ pub(crate) fn read_sqlx(
                     }
                 }
             }
-            SqlxSectionKind::Sql => out.body.push_str(&section.text),
+            SqlxSectionKind::Sql => {
+                if out.body.is_empty() {
+                    out.body = section.text;
+                } else {
+                    out.body.push_str(&section.text);
+                }
+            }
             SqlxSectionKind::PreOperations => out.pre.push(section.body().to_string()),
             SqlxSectionKind::PostOperations => out.post.push(section.body().to_string()),
             SqlxSectionKind::Js | SqlxSectionKind::Input(_) => {}
@@ -1253,13 +1337,12 @@ fn build(
         .collect();
     let inside_nested = |p: &str| nested.iter().any(|n| p.starts_with(n.as_str()));
     let use_definitions = files.keys().any(|p| p.starts_with("definitions/"));
-    let lower = |p: &str| p.to_lowercase();
     project.include_modules = files
         .keys()
         .filter(|p| {
             !inside_nested(p)
                 && p.starts_with("includes/")
-                && lower(p).ends_with(".js")
+                && ends_with_ascii_ci(p, ".js")
                 && !p.contains("/node_modules/")
                 && p.len() > 12
         })
@@ -1275,7 +1358,7 @@ fn build(
     let modules: IndexMap<String, IndexMap<String, JsValue>> = files
         .iter()
         .filter(|(p, t)| {
-            lower(p).ends_with(".js") && (t.contains("module.exports") || t.contains("exports."))
+            ends_with_ascii_ci(p, ".js") && (t.contains("module.exports") || t.contains("exports."))
         })
         .map(|(p, t)| (p[..p.len() - 3].to_string(), module_exports(t)))
         .collect();
@@ -1283,7 +1366,8 @@ fn build(
     // JavaScript actions and declarations
     let mut js_assets: Vec<(String, JsAction)> = Vec::new();
     for (path, text) in &files {
-        if !lower(path).ends_with(".js") || path.contains("node_modules/") || inside_nested(path) {
+        if !ends_with_ascii_ci(path, ".js") || path.contains("node_modules/") || inside_nested(path)
+        {
             continue;
         }
         if use_definitions && !(path.starts_with("definitions/") || path.starts_with("includes/")) {
@@ -1347,14 +1431,15 @@ fn build(
 
     // first pass: list every action
     let mut pending: Vec<Asset> = Vec::new();
-    let block = Regex::new(r"(?im)^[ \t]*(?:config|js|pre_operations|post_operations)\s*\{")
-        .expect("valid regex");
+    static BLOCK_RE: OnceLock<Regex> = OnceLock::new();
+    let block = BLOCK_RE.get_or_init(|| {
+        Regex::new(r"(?im)^[ \t]*(?:config|js|pre_operations|post_operations)\s*\{")
+            .expect("valid regex")
+    });
     for (path, text) in &files {
-        let l = lower(path);
-        if !(l.ends_with(".sqlx") || l.ends_with(".sql"))
-            || inside_nested(path)
-            || path.contains("node_modules/")
-        {
+        let is_sqlx = ends_with_ascii_ci(path, ".sqlx");
+        let is_sql = !is_sqlx && ends_with_ascii_ci(path, ".sql");
+        if !(is_sqlx || is_sql) || inside_nested(path) || path.contains("node_modules/") {
             continue;
         }
         if use_definitions && !path.starts_with("definitions/") {
@@ -1365,7 +1450,7 @@ fn build(
             .rsplit_once('.')
             .map_or(file_name, |(s, _)| s)
             .to_string();
-        if l.ends_with(".sql") && !block.is_match(text) {
+        if is_sql && !block.is_match(text) {
             if project.read_ddl(path, text) {
                 continue;
             }
@@ -1523,10 +1608,13 @@ fn finish(mut project: Project, options: &LoadOptions) -> Pipeline {
             }
         }
     }
+    let model_keys_lower: HashSet<String> =
+        project.models.keys().map(|k| k.to_lowercase()).collect();
+    let mut source_keys_lower: HashSet<String> =
+        project.sources.keys().map(|k| k.to_lowercase()).collect();
     for key in project.ddl_schema.keys() {
-        if !project.models.keys().any(|m| m.eq_ignore_ascii_case(key))
-            && !project.sources.keys().any(|s| s.eq_ignore_ascii_case(key))
-        {
+        let lower = key.to_lowercase();
+        if !model_keys_lower.contains(&lower) && source_keys_lower.insert(lower) {
             project.sources.insert(key.clone(), Target::from_key(key));
         }
     }
@@ -2244,7 +2332,7 @@ fn compiled_column_reads(item: &serde_json::Map<String, Value>) -> (Vec<String>,
         "clusterBy",
         "updatePartitionFilter",
     ];
-    let word = Regex::new(r"[A-Za-z_][A-Za-z0-9_]*").expect("valid regex");
+    let word = ident_word_re();
     let mut words: Vec<String> = Vec::new();
     let mut unread: Vec<String> = Vec::new();
     fn add(
@@ -2286,7 +2374,7 @@ fn compiled_column_reads(item: &serde_json::Map<String, Value>) -> (Vec<String>,
     for block in blocks.into_iter().flatten() {
         for key in keys {
             if let Some(value) = block.get(key) {
-                add(value, key, &word, &mut words, &mut unread);
+                add(value, key, word, &mut words, &mut unread);
             }
         }
     }

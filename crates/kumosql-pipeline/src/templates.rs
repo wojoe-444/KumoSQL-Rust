@@ -13,7 +13,7 @@
 //! Anything else is left as written; the loader masks it with [`kumosql_sql::mask_sqlx`] so the
 //! SQL still parses, and keeps the original in the model's `masked_expressions`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use kumosql_sql::js::{parse_lenient, JsValue};
 use kumosql_sql::sqlx::sql_comment_spans;
@@ -57,12 +57,53 @@ pub struct RefResolver {
     pub shadowed: Vec<String>,
 }
 
+/// Borrowed view used by the loader to avoid cloning project maps for every action.
+pub(crate) struct RefLookup<'a> {
+    pub known: &'a HashMap<String, Vec<Target>>,
+    pub known_targets: Option<&'a HashSet<Target>>,
+    pub logical: &'a HashMap<Target, Target>,
+    pub default_database: &'a str,
+    pub default_schema: &'a str,
+    pub names_may_be_missing: bool,
+    pub vars: &'a BTreeMap<String, String>,
+    pub includes: Option<&'a std::sync::Arc<crate::includes_eval::Includes>>,
+    pub shadowed: &'a [String],
+}
+
 impl RefResolver {
-    fn coordinates(&self, target: &Target) -> Target {
-        self.logical
-            .get(target)
-            .cloned()
-            .unwrap_or_else(|| target.clone())
+    fn as_lookup(&self) -> RefLookup<'_> {
+        RefLookup {
+            known: &self.known,
+            known_targets: None,
+            logical: &self.logical,
+            default_database: &self.default_database,
+            default_schema: &self.default_schema,
+            names_may_be_missing: self.names_may_be_missing,
+            vars: &self.vars,
+            includes: self.includes.as_ref(),
+            shadowed: &self.shadowed,
+        }
+    }
+
+    /// Whether the project defines this target.
+    pub fn is_known(&self, target: &Target) -> bool {
+        self.as_lookup().is_known(target)
+    }
+
+    /// The table a `ref()`/`resolve()` call's argument text names.
+    pub fn resolve_args(&self, args: &str) -> Result<Target, String> {
+        self.as_lookup().resolve_args(args)
+    }
+
+    /// `dataform.projectConfig.defaultSchema`, `...defaultDatabase` or `...vars.NAME`.
+    pub fn project_value(&self, expression: &str, key: &str) -> Option<String> {
+        self.as_lookup().project_value(expression, key)
+    }
+}
+
+impl RefLookup<'_> {
+    fn coordinates<'a>(&'a self, target: &'a Target) -> &'a Target {
+        self.logical.get(target).unwrap_or(target)
     }
 
     fn candidates(&self, name: &str, schema: Option<&str>, database: Option<&str>) -> Vec<Target> {
@@ -79,7 +120,10 @@ impl RefResolver {
     }
 
     /// Whether the project defines this target.
-    pub fn is_known(&self, target: &Target) -> bool {
+    pub(crate) fn is_known(&self, target: &Target) -> bool {
+        if let Some(targets) = self.known_targets {
+            return targets.contains(target);
+        }
         self.known.values().any(|ts| ts.contains(target))
     }
 
@@ -102,14 +146,14 @@ impl RefResolver {
             );
         }
         Ok(Target::new(
-            database.unwrap_or(&self.default_database),
-            schema.unwrap_or(&self.default_schema),
+            database.unwrap_or(self.default_database),
+            schema.unwrap_or(self.default_schema),
             name,
         ))
     }
 
     /// The table a `ref()`/`resolve()` call's argument text names.
-    pub fn resolve_args(&self, args: &str) -> Result<Target, String> {
+    pub(crate) fn resolve_args(&self, args: &str) -> Result<Target, String> {
         let trimmed = args.trim();
         if trimmed.starts_with('{') {
             let Some((JsValue::Object(map), _)) = parse_lenient(trimmed, 0) else {
@@ -165,7 +209,7 @@ impl RefResolver {
     }
 
     /// `dataform.projectConfig.defaultSchema`, `...defaultDatabase` or `...vars.NAME`.
-    pub fn project_value(&self, expression: &str, key: &str) -> Option<String> {
+    pub(crate) fn project_value(&self, expression: &str, key: &str) -> Option<String> {
         let compact: String = expression.chars().filter(|c| !c.is_whitespace()).collect();
         let rest = compact.strip_prefix("dataform.projectConfig.")?;
         if let Some(var) = rest.strip_prefix("vars.") {
@@ -175,12 +219,12 @@ impl RefResolver {
             ("defaultSchema" | "defaultDataset", "schema" | "dataset")
                 if !self.default_schema.is_empty() =>
             {
-                Some(self.default_schema.clone())
+                Some(self.default_schema.to_string())
             }
             ("defaultDatabase" | "defaultProject", "database" | "project")
                 if !self.default_database.is_empty() =>
             {
-                Some(self.default_database.clone())
+                Some(self.default_database.to_string())
             }
             _ => None,
         }
@@ -283,25 +327,44 @@ fn is_incremental_call(text: &str) -> Option<bool> {
 
 /// Resolve the interpolations of `sql` for one run (`incremental` or full refresh).
 pub fn render(sql: &str, resolver: &RefResolver, own: &Target, incremental: bool) -> Rendered {
+    render_with(sql, &resolver.as_lookup(), own, incremental)
+}
+
+pub(crate) fn render_with(
+    sql: &str,
+    resolver: &RefLookup<'_>,
+    own: &Target,
+    incremental: bool,
+) -> Rendered {
     let mut out = Rendered::default();
+    if !sql.contains("${") {
+        out.sql = sql.to_string();
+        return out;
+    }
     out.sql = render_into(sql, resolver, own, incremental, &mut out, true);
     out
 }
 
 fn render_into(
     sql: &str,
-    resolver: &RefResolver,
+    resolver: &RefLookup<'_>,
     own: &Target,
     incremental: bool,
     out: &mut Rendered,
     sql_text: bool,
 ) -> String {
+    if !sql.contains("${") {
+        return sql.to_string();
+    }
     let comments = if sql_text {
         sql_comment_spans(sql)
     } else {
         Vec::new()
     };
-    let in_comment = |at: usize| comments.iter().any(|(s, e)| at >= *s && at < *e);
+    let in_comment = |at: usize| {
+        let idx = comments.partition_point(|(_, e)| *e <= at);
+        comments.get(idx).is_some_and(|(s, e)| at >= *s && at < *e)
+    };
     let mut result = String::with_capacity(sql.len());
     let mut cursor = 0;
     let mut search = 0;
@@ -327,7 +390,7 @@ fn render_into(
 
 fn branch_text(
     arg: Option<&String>,
-    resolver: &RefResolver,
+    resolver: &RefLookup<'_>,
     own: &Target,
     incremental: bool,
     out: &mut Rendered,
@@ -346,7 +409,7 @@ fn branch_text(
 fn replace(
     body: &str,
     original: &str,
-    resolver: &RefResolver,
+    resolver: &RefLookup<'_>,
     own: &Target,
     incremental: bool,
     out: &mut Rendered,
@@ -433,7 +496,7 @@ fn replace(
         }
     }
     if let Some(includes) = &resolver.includes {
-        match includes.evaluate(body, &resolver.shadowed) {
+        match includes.evaluate(body, resolver.shadowed) {
             Some(Ok(text)) => return text,
             Some(Err(failure)) => out
                 .problems

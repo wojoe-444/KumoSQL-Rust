@@ -116,6 +116,8 @@ pub struct Pipeline {
     pub(crate) analysis: OnceLock<Arc<Analysis>>,
     #[serde(skip)]
     pub(crate) resolver: OnceLock<Arc<TargetResolver>>,
+    #[serde(skip)]
+    pub(crate) cycle_report: OnceLock<Arc<crate::cycles::CycleReport>>,
 }
 
 impl Clone for Pipeline {
@@ -149,6 +151,7 @@ impl Clone for Pipeline {
             cache: self.cache.clone(),
             analysis: self.analysis.clone(),
             resolver: self.resolver.clone(),
+            cycle_report: self.cycle_report.clone(),
         }
     }
 }
@@ -787,6 +790,7 @@ impl Pipeline {
     pub fn invalidate(&mut self) {
         self.analysis = OnceLock::new();
         self.resolver = OnceLock::new();
+        self.cycle_report = OnceLock::new();
     }
 
     pub(crate) fn analysis(&self) -> &Analysis {
@@ -812,11 +816,48 @@ impl Pipeline {
     /// The model or declared source a table reference names: the exact key, the key with the
     /// project defaults, or a unique match on trailing parts. `None` when it names none or several.
     pub fn resolve(&self, reference: &str) -> Option<String> {
+        let trimmed = reference.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let resolver = self.resolver();
+        // Fast path for clean dotted identifiers without quotes, decorators or project colons.
+        if !trimmed.contains(['`', ':', '$', '@', ' ', '\t', '\n', '\r']) {
+            if let Some(key) = resolver.exact(trimmed) {
+                return Some(key);
+            }
+            if !trimmed.contains("..") && !trimmed.starts_with('.') && !trimmed.ends_with('.') {
+                let dot_count = trimmed.bytes().filter(|&b| b == b'.').count();
+                let with_defaults = match dot_count {
+                    0 if !self.default_dataset.is_empty() => {
+                        if self.default_project.is_empty() {
+                            Some(format!("{}.{trimmed}", self.default_dataset))
+                        } else {
+                            Some(format!(
+                                "{}.{}.{trimmed}",
+                                self.default_project, self.default_dataset
+                            ))
+                        }
+                    }
+                    1 if !self.default_project.is_empty() => {
+                        Some(format!("{}.{trimmed}", self.default_project))
+                    }
+                    _ => None,
+                };
+                if let Some(key) = with_defaults.and_then(|k| resolver.exact(&k)) {
+                    return Some(key);
+                }
+                if dot_count == 0 {
+                    return resolver.resolve_slices(&[trimmed]);
+                }
+                let parts: Vec<&str> = trimmed.split('.').collect();
+                return resolver.resolve_slices(&parts);
+            }
+        }
         let parts = split_reference(reference);
         if parts.is_empty() {
             return None;
         }
-        let resolver = self.resolver();
         let full = parts.join(".");
         if let Some(key) = resolver.exact(&full) {
             return Some(key);
@@ -946,8 +987,13 @@ impl Pipeline {
     /// Every dependency cycle with its edges in order, where each edge comes from (file and line)
     /// and its class; true cycles apart from benign patterns (see [`crate::cycles`]).
     pub fn cycle_report(&self) -> crate::cycles::CycleReport {
-        let a = self.analysis();
-        crate::cycles::build(self, &a.upstream, &a.statement_reads)
+        self.cycle_report
+            .get_or_init(|| {
+                let a = self.analysis();
+                Arc::new(crate::cycles::build(self, &a.upstream, &a.statement_reads))
+            })
+            .as_ref()
+            .clone()
     }
 
     /// Models on a dependency cycle.
@@ -1053,12 +1099,23 @@ impl Pipeline {
         column: &ColumnRef,
         ends: Option<&crate::lineage_status::EndClassifier<'_>>,
     ) -> ColumnTrace {
+        self.trace_column_mode(column, ends, true)
+    }
+
+    fn trace_column_mode(
+        &self,
+        column: &ColumnRef,
+        ends: Option<&crate::lineage_status::EndClassifier<'_>>,
+        collect_details: bool,
+    ) -> ColumnTrace {
         let a = self.analysis();
         let mut root_ends: BTreeSet<ColumnRef> = BTreeSet::new();
         let mut seen: BTreeSet<ColumnRef> = BTreeSet::new();
         let mut sources = BTreeSet::new();
         let mut unknown: BTreeMap<ColumnRef, String> = BTreeMap::new();
         let mut filters: Vec<(String, ColumnFilter)> = Vec::new();
+        let mut seen_filters: std::collections::HashSet<(String, ColumnFilter)> =
+            std::collections::HashSet::new();
         let mut filters_unknown = BTreeSet::new();
         let mut hops: Vec<TraceHop> = Vec::new();
         let mut pending: VecDeque<ColumnRef> = VecDeque::from([column.clone()]);
@@ -1069,10 +1126,12 @@ impl Pipeline {
             if item != *column && ends.is_some_and(|e| e.is_root(&item.table)) {
                 // a caller root: the trace ends here, whatever builds the table
                 root_ends.insert(item.clone());
-                sources.insert(item);
+                if collect_details {
+                    sources.insert(item);
+                }
                 continue;
             }
-            let (record, hop) = one_hop(&a.records, &item);
+            let (record, hop) = one_hop_cow(&a.records, &item);
             let model = self.models.get(&item.table);
             let Some(record) = record else {
                 let mut reason = a.untraced_reason(&item, &self.models);
@@ -1085,22 +1144,27 @@ impl Pipeline {
                 }
                 match reason {
                     Some(reason) => {
-                        let mut stop = TraceHop::unknown(item.clone(), reason.clone());
-                        stop.job_id = model.and_then(|m| m.job_id.clone());
-                        stop.step = model.and_then(|m| m.job_step);
-                        stop.statements =
-                            model.map(|m| m.job_statements.clone()).unwrap_or_default();
-                        stop.lifecycle = model.map(|m| m.lifecycle).unwrap_or_default();
-                        hops.push(stop);
+                        if collect_details || model.is_some_and(|m| m.job_id.is_some()) {
+                            let mut stop = TraceHop::unknown(item.clone(), reason.clone());
+                            stop.job_id = model.and_then(|m| m.job_id.clone());
+                            stop.step = model.and_then(|m| m.job_step);
+                            stop.statements =
+                                model.map(|m| m.job_statements.clone()).unwrap_or_default();
+                            stop.lifecycle = model.map(|m| m.lifecycle).unwrap_or_default();
+                            hops.push(stop);
+                        }
                         unknown.insert(item, reason);
                     }
                     None => {
-                        sources.insert(item);
+                        if collect_details || ends.is_some() {
+                            sources.insert(item);
+                        }
                     }
                 }
                 continue;
             };
-            if record.status == LineageStatus::Unknown {
+            let is_unknown = record.status == LineageStatus::Unknown;
+            if is_unknown {
                 unknown.insert(
                     item.clone(),
                     record.reason.clone().unwrap_or_else(|| "unknown".into()),
@@ -1110,31 +1174,38 @@ impl Pipeline {
                 None => {
                     filters_unknown.insert(item.table.clone());
                 }
-                Some(found) => {
+                Some(found) if collect_details => {
                     for f in found {
                         let entry = (item.table.clone(), f.clone());
-                        if !filters.contains(&entry) {
+                        if seen_filters.insert(entry.clone()) {
                             filters.push(entry);
                         }
                     }
                 }
+                Some(_) => {}
             }
-            let branches = writer_branches(self, a, &item);
-            if branches.is_empty() {
-                hops.push(trace_hop(&item, record, &hop, model));
-            } else {
-                // a table with several job writers: one hop per writer that writes the column
-                for (writer, own, own_sources) in branches {
-                    let mut branch = trace_hop(&item, &own, &own_sources, None);
-                    branch.job_id = Some(writer.job_id.clone());
-                    branch.step = Some(writer.step);
-                    hops.push(branch);
-                }
-            }
-            if !unknown.contains_key(&item) && self.writers_untraced(&item.table) {
+            let untraced_writer = self.writers_untraced(&item.table);
+            if !is_unknown && untraced_writer {
                 unknown.insert(item.clone(), "job_writer_untraced".into());
             }
-            pending.extend(hop);
+            if collect_details
+                || record.filters.is_none()
+                || ((is_unknown || untraced_writer) && model.is_some_and(|m| m.job_id.is_some()))
+            {
+                let branches = writer_branches(self, a, &item);
+                if branches.is_empty() {
+                    hops.push(trace_hop(&item, record, hop.as_ref(), model));
+                } else {
+                    // a table with several job writers: one hop per writer that writes the column
+                    for (writer, own, own_sources) in branches {
+                        let mut branch = trace_hop(&item, &own, &own_sources, None);
+                        branch.job_id = Some(writer.job_id.clone());
+                        branch.step = Some(writer.step);
+                        hops.push(branch);
+                    }
+                }
+            }
+            pending.extend(hop.iter().cloned());
         }
         seen.remove(column);
         sources.remove(column);
@@ -1154,7 +1225,11 @@ impl Pipeline {
         };
         ColumnTrace {
             column: column.clone(),
-            upstream: seen,
+            upstream: if collect_details {
+                seen
+            } else {
+                BTreeSet::new()
+            },
             sources,
             unknown: unknown.into_iter().collect(),
             filters,
@@ -1305,7 +1380,7 @@ impl Pipeline {
     /// ([`ColumnTrace::incompleteness`]), unknown filters included; each is sorted, and empty when
     /// there is no gap. [`Self::lineage_report_with`] traces with the caller's roots.
     pub fn lineage_report(&self) -> Vec<Value> {
-        self.lineage_rows(|r| self.trace_column(r))
+        self.lineage_rows(|r| self.trace_column_mode(r, None, false))
     }
 
     /// The rows of [`Self::lineage_report`], each column traced by `trace`.
@@ -1655,10 +1730,34 @@ impl TargetResolver {
     }
 
     pub(crate) fn exact(&self, name: &str) -> Option<String> {
-        match self.exact.get(&name.to_lowercase()) {
+        let hit = if name.bytes().any(|b| b.is_ascii_uppercase()) || !name.is_ascii() {
+            self.exact.get(&name.to_lowercase())
+        } else {
+            self.exact.get(name)
+        };
+        match hit {
             Some(keys) if keys.len() == 1 => Some(keys[0].clone()),
             _ => None,
         }
+    }
+
+    fn matches_slices(&self, parts: &[&str], start: usize) -> Vec<&String> {
+        let suffix = if start + 1 == parts.len() {
+            if parts[start].bytes().any(|b| b.is_ascii_uppercase()) || !parts[start].is_ascii() {
+                std::borrow::Cow::Owned(parts[start].to_lowercase())
+            } else {
+                std::borrow::Cow::Borrowed(parts[start])
+            }
+        } else {
+            std::borrow::Cow::Owned(parts[start..].join(".").to_lowercase())
+        };
+        let Some(found) = self.by_suffix.get(suffix.as_ref()) else {
+            return Vec::new();
+        };
+        found
+            .iter()
+            .filter(|key| start == 0 || key.split('.').count() <= parts.len() - start)
+            .collect()
     }
 
     fn matches(&self, parts: &[String], start: usize) -> Vec<&String> {
@@ -1670,6 +1769,19 @@ impl TargetResolver {
             .iter()
             .filter(|key| start == 0 || key.split('.').count() <= parts.len() - start)
             .collect()
+    }
+
+    pub(crate) fn resolve_slices(&self, parts: &[&str]) -> Option<String> {
+        for start in 0..parts.len() {
+            let found = self.matches_slices(parts, start);
+            if found.len() == 1 {
+                return Some(found[0].clone());
+            }
+            if !found.is_empty() {
+                return None;
+            }
+        }
+        None
     }
 
     /// Most specific spelling first, then dropping leading qualifiers. A dropped qualifier only
@@ -1750,28 +1862,43 @@ pub(crate) fn narrows(record: Option<&ColumnLineage>) -> bool {
     })
 }
 
+/// Borrowing variant of [`one_hop`] that avoids cloning `record.sources` on direct hits.
+pub(crate) fn one_hop_cow<'a>(
+    records: &'a BTreeMap<ColumnRef, ColumnLineage>,
+    r: &ColumnRef,
+) -> (
+    Option<&'a ColumnLineage>,
+    std::borrow::Cow<'a, BTreeSet<ColumnRef>>,
+) {
+    if let Some(record) = records.get(r) {
+        return (Some(record), std::borrow::Cow::Borrowed(&record.sources));
+    }
+    if r.path.is_empty() {
+        return (None, std::borrow::Cow::Owned(BTreeSet::new()));
+    }
+    let Some(record) = records.get(&r.root()) else {
+        return (None, std::borrow::Cow::Owned(BTreeSet::new()));
+    };
+    if narrows(Some(record)) {
+        let source = record.sources.iter().next().expect("one source");
+        let narrowed =
+            ColumnRef::with_path(source.table.clone(), source.column.clone(), r.path.clone());
+        return (
+            Some(record),
+            std::borrow::Cow::Owned([narrowed].into_iter().collect()),
+        );
+    }
+    (Some(record), std::borrow::Cow::Borrowed(&record.sources))
+}
+
 /// The record of `r` and the columns it is built from, one hop back. A struct field of a model
 /// column takes its root column's record, narrowed when that column is a plain copy.
 pub(crate) fn one_hop<'a>(
     records: &'a BTreeMap<ColumnRef, ColumnLineage>,
     r: &ColumnRef,
 ) -> (Option<&'a ColumnLineage>, BTreeSet<ColumnRef>) {
-    if let Some(record) = records.get(r) {
-        return (Some(record), record.sources.clone());
-    }
-    if r.path.is_empty() {
-        return (None, BTreeSet::new());
-    }
-    let Some(record) = records.get(&r.root()) else {
-        return (None, BTreeSet::new());
-    };
-    if narrows(Some(record)) {
-        let source = record.sources.iter().next().expect("one source");
-        let narrowed =
-            ColumnRef::with_path(source.table.clone(), source.column.clone(), r.path.clone());
-        return (Some(record), [narrowed].into_iter().collect());
-    }
-    (Some(record), record.sources.clone())
+    let (record, sources) = one_hop_cow(records, r);
+    (record, sources.into_owned())
 }
 
 pub(crate) type ReverseIndex = HashMap<(String, String), Vec<ColumnRef>>;

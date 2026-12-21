@@ -266,9 +266,12 @@ impl Catalog for SchemaCatalog<'_> {
 
     /// Known columns (loaded SQL, declared sources), then the warehouse schema snapshot.
     fn columns(&self, key: &str) -> Option<Vec<String>> {
-        self.schema
-            .get(&key.to_lowercase())
-            .cloned()
+        let hit = if key.bytes().any(|b| b.is_ascii_uppercase()) || !key.is_ascii() {
+            self.schema.get(&key.to_lowercase())
+        } else {
+            self.schema.get(key)
+        };
+        hit.cloned()
             .or_else(|| warehouse_columns(self.pipeline, key))
     }
 
@@ -279,7 +282,12 @@ impl Catalog for SchemaCatalog<'_> {
     /// Declared source columns, then the warehouse schema snapshot's for a table it alone knows:
     /// model outputs have no declared types here.
     fn column_type(&self, key: &str, column: &str) -> Option<String> {
-        if !self.schema.contains_key(&key.to_lowercase()) {
+        let owned_key = if key.bytes().any(|b| b.is_ascii_uppercase()) || !key.is_ascii() {
+            key.to_lowercase()
+        } else {
+            key.to_string()
+        };
+        if !self.schema.contains_key(&owned_key) {
             let snapshot = self.pipeline.warehouse_schema.as_ref()?;
             let columns = snapshot.columns(
                 key,
@@ -514,13 +522,17 @@ fn last_part(name: &str) -> String {
     name.rsplit('.').next().unwrap_or(name).to_lowercase()
 }
 
-fn word_re() -> Regex {
-    Regex::new(r"[A-Za-z_][A-Za-z0-9_]*").expect("valid regex")
+fn word_re() -> &'static Regex {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"[A-Za-z_][A-Za-z0-9_]*").expect("valid regex"))
 }
 
-fn string_re() -> Regex {
-    Regex::new(r#"'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"|`([^`]*)`"#)
-        .expect("valid regex")
+fn string_re() -> &'static Regex {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r#"'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"|`([^`]*)`"#)
+            .expect("valid regex")
+    })
 }
 
 /// Identifiers inside the string literals of masked JavaScript: SQL text a template may add.
@@ -1032,8 +1044,12 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             .or_default()
             .extend(records.iter().cloned());
     }
-    let procedure_word = Regex::new(r"(?i)\bprocedure\b").expect("valid regex");
-    let function_word = Regex::new(r"(?i)\btable\s+function\b").expect("valid regex");
+    static PROCEDURE_WORD: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    static FUNCTION_WORD: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let procedure_word =
+        PROCEDURE_WORD.get_or_init(|| Regex::new(r"(?i)\bprocedure\b").expect("valid regex"));
+    let function_word =
+        FUNCTION_WORD.get_or_init(|| Regex::new(r"(?i)\btable\s+function\b").expect("valid regex"));
     let texts: Vec<&str> = pipeline
         .models
         .values()
@@ -1559,19 +1575,24 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
     let mut schema: HashMap<String, Vec<String>> = HashMap::new();
     // where a list in `schema` came from, when not from a model's outputs
     let mut origins: HashMap<String, SchemaOrigin> = HashMap::new();
+    let script_col_keys_lower: std::collections::HashSet<String> = pipeline
+        .script_columns
+        .keys()
+        .map(|t| t.to_lowercase())
+        .collect();
     for (name, columns) in &pipeline.source_schema {
         let key = pipeline.resolve(name).unwrap_or_else(|| name.clone());
         let cols: Vec<String> = columns.keys().cloned().collect();
-        let origin = if pipeline
-            .script_columns
-            .keys()
-            .any(|t| t.eq_ignore_ascii_case(name) || t.eq_ignore_ascii_case(&key))
+        let key_lower = key.to_lowercase();
+        let name_lower = name.to_lowercase();
+        let origin = if script_col_keys_lower.contains(&name_lower)
+            || script_col_keys_lower.contains(&key_lower)
         {
             SchemaOrigin::Script
         } else {
             SchemaOrigin::Declared
         };
-        for lower in [key.to_lowercase(), name.to_lowercase()] {
+        for lower in [key_lower, name_lower] {
             origins.insert(lower.clone(), origin);
             schema.insert(lower, cols.clone());
         }
@@ -1594,6 +1615,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                 .or_insert_with(|| columns.clone());
         }
     }
+    // Note: clone `a.order` once so we can mutate `a` while iterating.
     for key in a.order.clone() {
         if scope
             .as_ref()
@@ -1608,10 +1630,12 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             .get(&key)
             .is_some_and(|m| m.job_id.is_some())
             && pipeline.job_writers.contains_key(&key);
-        if let Some(p) = prepared_by_key.get(&key) {
+        let own_prepared = prepared_by_key.remove(&key);
+        let own_into_existing = own_prepared.as_ref().is_none_or(|p| p.into_existing);
+        if let Some(p) = own_prepared {
             units.push(Unit {
                 writer: key.clone(),
-                prepared: p.clone(),
+                prepared: p,
                 job: job_model.then_some(0),
                 hidden: None,
             });
@@ -1629,10 +1653,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
         units.extend(job_units.remove(&key).unwrap_or_default());
         // A table its CREATE TABLE gives columns to, filled by INSERT or MERGE (or not filled
         // here at all), has those columns whichever of them the statements here write.
-        let shape: Option<Vec<String>> = declared
-            .get(&key)
-            .filter(|_| prepared_by_key.get(&key).is_none_or(|p| p.into_existing))
-            .cloned();
+        let shape: Option<Vec<String>> = declared.get(&key).filter(|_| own_into_existing).cloned();
         if let Some(columns) = &shape {
             schema.insert(key.to_lowercase(), columns.clone());
             origins.insert(key.to_lowercase(), SchemaOrigin::Script);
