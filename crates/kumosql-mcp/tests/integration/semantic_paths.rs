@@ -95,6 +95,7 @@ fn configured(f: &Fixture) -> SemanticInputs {
         output_specs: vec![root.join("semantic/output_specs")],
         contracts: vec![root.join("semantic/contracts")],
         catalog: None,
+        logical_tables: Vec::new(),
         ignore: Vec::new(),
         roots: Vec::new(),
     }

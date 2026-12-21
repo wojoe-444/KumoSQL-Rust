@@ -1,0 +1,20 @@
+config {
+  type: "table",
+  schema: "retail",
+  description: "Conformed store dimension: one row per store.",
+  uniqueKey: ["store_id"],
+  tags: ["marts", "conformed"],
+  assertions: {
+    uniqueKey: ["store_id"],
+    nonNull: ["store_id", "region"]
+  }
+}
+
+SELECT
+  store_id,
+  store_name,
+  region,
+  city,
+  opened_on,
+  floor_area_m2
+FROM ${ref("stg_stores")}

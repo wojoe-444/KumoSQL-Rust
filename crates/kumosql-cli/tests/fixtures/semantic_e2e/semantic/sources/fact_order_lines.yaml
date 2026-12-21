@@ -1,0 +1,8 @@
+version: 1
+source: fact_order_lines
+table: retail.order_lines
+kind: fact
+primary_key:
+  - order_id
+  - line_number
+owner: sales_analytics

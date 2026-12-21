@@ -43,6 +43,7 @@ fn permitted(p: &Project) -> Vec<PathBuf> {
     out.extend(semantic.output_specs.iter().cloned());
     out.extend(semantic.contracts.iter().cloned());
     out.extend(semantic.catalog.iter().cloned());
+    out.extend(semantic.logical_tables.iter().cloned());
     out.into_iter()
         .map(|r| r.canonicalize().unwrap_or(r))
         .collect()

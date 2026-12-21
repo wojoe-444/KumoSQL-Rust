@@ -71,8 +71,8 @@ pub fn tools() -> Vec<Tool> {
 
 const PATHS_ARG: &str = "Contract files or folders, relative to the project folder (or inside a configured semantic path). A folder's .json, .yaml and .yml files are read; documents that declare another schema are skipped. Default: the configured semantic.contracts.";
 const PROJECT_DIR_ARG: &str = "A Dataform project folder inside the project folder to read models from instead of the loaded project.";
-const LOGICAL_TABLES_ARG: &str = "Files or folders of logical table names (relative to the project folder): semantic source documents with `source` (the name contracts use) and `table`, or a mapping of name to table. Contract tables named this way resolve to that table.";
-const LOGICAL_TABLES_TEXT_ARG: &str = "Inline logical table names: `---`-separated YAML or JSON documents, each {source, table} or a mapping of name to table.";
+const LOGICAL_TABLES_ARG: &str = "Files or folders of logical table names (relative to the project folder): semantic source documents with `source` (the name contracts use) and `table`, or a mapping of name to table. Contract tables named this way resolve to that table. Default (when neither this nor logical_tables_text is given): the configured semantic.logical_tables.";
+const LOGICAL_TABLES_TEXT_ARG: &str = "Inline logical table names: `---`-separated YAML or JSON documents, each {source, table} or a mapping of name to table. Replaces the configured semantic.logical_tables.";
 
 fn check_fd_contracts_tool() -> Tool {
     Tool {
@@ -362,11 +362,27 @@ fn contract_docs(
     Ok(Some((docs, origin, skipped)))
 }
 
+/// Where a call's logical table names came from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LogicalOrigin {
+    /// None were given or configured.
+    None,
+    /// `logical_tables` and/or `logical_tables_text` of the call.
+    Call,
+    /// The configured `semantic.logical_tables`.
+    Config,
+}
+
 /// Logical table names of a call: `logical_tables_text` plus the documents of the
-/// `logical_tables` files and folders, read with [`logical_names_from_documents`].
-fn logical_tables(p: &Project, args: &Args) -> Result<Vec<(String, String)>, ToolError> {
+/// `logical_tables` files and folders, read with [`logical_names_from_documents`]. When the call
+/// gives neither, the configured `semantic.logical_tables` are read instead.
+fn logical_tables(
+    p: &Project,
+    args: &Args,
+) -> Result<(Vec<(String, String)>, LogicalOrigin), ToolError> {
     let mut documents = Vec::new();
-    if let Some(text) = args.str("logical_tables_text") {
+    let text = args.str("logical_tables_text");
+    if let Some(text) = text {
         check_size("logical_tables_text", text)?;
         documents.extend(split_contract_docs(
             "logical_tables.yaml",
@@ -375,15 +391,40 @@ fn logical_tables(p: &Project, args: &Args) -> Result<Vec<(String, String)>, Too
         )?);
     }
     let paths = args.strings("logical_tables").unwrap_or_default();
-    if !paths.is_empty() {
-        let resolved = files::resolve_all(p, &paths)?;
-        for Listed { path, .. } in files::list_documents(&resolved)? {
-            let name = files::name(&path);
-            let text = files::read_text(&path)?;
-            documents.extend(split_contract_docs(&name, &text, MAX_FILE_CONTRACTS)?);
+    let (resolved, origin) = if !paths.is_empty() {
+        (files::resolve_all(p, &paths)?, LogicalOrigin::Call)
+    } else if text.is_some() {
+        (Vec::new(), LogicalOrigin::Call)
+    } else {
+        let configured = &files::defaults(p).logical_tables;
+        if configured.is_empty() {
+            return Ok((Vec::new(), LogicalOrigin::None));
         }
+        if configured.iter().any(|c| !c.exists()) {
+            return Err(
+                ToolError::new("a configured semantic.logical_tables path does not exist")
+                    .with_next("Fix semantic.logical_tables in kumosql.yaml, or pass logical_tables=... or logical_tables_text=..."),
+            );
+        }
+        (configured.clone(), LogicalOrigin::Config)
+    };
+    for Listed { path, .. } in files::list_documents(&resolved)? {
+        let name = files::name(&path);
+        let text = files::read_text(&path)?;
+        documents.extend(split_contract_docs(&name, &text, MAX_FILE_CONTRACTS)?);
     }
-    Ok(logical_names_from_documents(&documents))
+    Ok((logical_names_from_documents(&documents), origin))
+}
+
+/// Record how many logical table names a call used and where they came from.
+fn add_logical_origin(answer: &mut Answer, names: usize, origin: LogicalOrigin) {
+    let from = match origin {
+        LogicalOrigin::None => return,
+        LogicalOrigin::Call => "logical_tables",
+        LogicalOrigin::Config => "semantic.logical_tables",
+    };
+    answer.field("logical_tables_from", from);
+    answer.count("logical_tables", names);
 }
 
 fn resolution_json(r: &TableResolution) -> Value {
@@ -444,6 +485,31 @@ fn build_tie_facts_from_project(
     Ok((schema, extra))
 }
 
+/// The project's unique keys with those of the table the pick reads (its `source_table`, else
+/// its `table`) also filed under the name the contract writes, so a table written as a logical
+/// name or before the Dataform naming settings keeps the keys of the model it resolves to.
+fn facts_for_written_table(
+    contract: &kumosql_contracts::fd::FdContract,
+    resolver: &ContractTableResolver<'_>,
+    facts: &TieFacts,
+) -> TieFacts {
+    let written = contract
+        .source_table
+        .as_deref()
+        .unwrap_or(contract.table.as_str());
+    let Some(key) = resolver.resolve(written).key else {
+        return facts.clone();
+    };
+    let Some(keys) = facts.unique_keys.get(&key.to_ascii_lowercase()).cloned() else {
+        return facts.clone();
+    };
+    let mut out = facts.clone();
+    out.unique_keys
+        .entry(written.replace('`', "").trim().to_ascii_lowercase())
+        .or_insert(keys);
+    out
+}
+
 fn add_origin(answer: &mut Answer, origin: Origin, skipped: usize) {
     answer.field("contracts_from", origin.as_str());
     if skipped > 0 {
@@ -469,13 +535,15 @@ fn run_check_fd_contracts(p: &Project, args: &Args) -> Result<Answer, ToolError>
         return Ok(answer);
     };
     let pipeline = pipeline_for(p, args)?;
-    let logical = logical_tables(p, args)?;
+    let (logical, logical_origin) = logical_tables(p, args)?;
+    let logical_count = logical.len();
     let resolver = ContractTableResolver::new(&pipeline).with_logical_names(logical);
     let (schema, extra_facts) = build_tie_facts_from_project(&pipeline, args.str("facts"))?;
     if docs.is_empty() {
         let mut answer = Answer::new("No FD contracts found in the supplied input.");
         answer.count("contracts_checked", 0);
         add_origin(&mut answer, origin, skipped);
+        add_logical_origin(&mut answer, logical_count, logical_origin);
         answer.next("Pass at least one kumosql/fd-contract/v1 contract in text= or paths=.");
         return Ok(answer);
     }
@@ -506,7 +574,9 @@ fn run_check_fd_contracts(p: &Project, args: &Args) -> Result<Answer, ToolError>
 
                 match contract.kind {
                     FdKind::Pick => {
-                        match check_pick_fd_ties(&contract, schema.as_ref(), Some(&extra_facts)) {
+                        let pick_facts =
+                            facts_for_written_table(&contract, &resolver, &extra_facts);
+                        match check_pick_fd_ties(&contract, schema.as_ref(), Some(&pick_facts)) {
                             Ok(res) if res.unsupported.is_some() => {
                                 pick_predicate += 1;
                                 tie_status = Some("predicate");
@@ -683,6 +753,7 @@ fn run_check_fd_contracts(p: &Project, args: &Args) -> Result<Answer, ToolError>
     answer.count("consumers", consumer_count);
     if origin != Origin::Inline {
         add_origin(&mut answer, origin, skipped);
+        add_logical_origin(&mut answer, logical_count, logical_origin);
     }
     answer.list(
         "results",
@@ -731,12 +802,14 @@ fn run_check_stand_ins(p: &Project, args: &Args) -> Result<Answer, ToolError> {
         return Ok(answer);
     };
     let pipeline = pipeline_for(p, args)?;
-    let logical = logical_tables(p, args)?;
+    let (logical, logical_origin) = logical_tables(p, args)?;
+    let logical_count = logical.len();
     let resolver = ContractTableResolver::new(&pipeline).with_logical_names(logical);
     if docs.is_empty() {
         let mut answer = Answer::new("No stand-in contracts found in the supplied input.");
         answer.count("contracts_checked", 0);
         add_origin(&mut answer, origin, skipped);
+        add_logical_origin(&mut answer, logical_count, logical_origin);
         answer.next("Pass at least one kumosql/stand-in/v1 contract in text= or paths=.");
         return Ok(answer);
     }
@@ -833,6 +906,7 @@ fn run_check_stand_ins(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     answer.count("unresolved_tables", unresolved_tables);
     if origin != Origin::Inline {
         add_origin(&mut answer, origin, skipped);
+        add_logical_origin(&mut answer, logical_count, logical_origin);
     }
     answer.list(
         "findings",

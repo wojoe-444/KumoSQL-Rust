@@ -955,6 +955,12 @@ pub enum ParityAnalysis {
         /// otherwise it is refused and stand_in_checks carries the contract's read-only check SQL.
         #[arg(long = "stand-ins", value_name = "PATH")]
         stand_ins: Vec<PathBuf>,
+        /// Logical table names (repeatable): files or folders of semantic source documents with
+        /// `source` and `table`, or mappings of name to table. A contract's stand_in or canonical
+        /// written as such a name resolves to that table. Default: `semantic.logical_tables` of
+        /// kumosql.yaml.
+        #[arg(long = "logical-tables", value_name = "PATH")]
+        logical_tables: Vec<PathBuf>,
         #[command(flatten)]
         admission: crate::RefactorAdmissionArgs,
         #[command(flatten)]
@@ -1021,6 +1027,12 @@ pub enum ParityAnalysis {
         /// rests on the contracts the steps applied.
         #[arg(long = "stand-ins", value_name = "PATH")]
         stand_ins: Vec<PathBuf>,
+        /// Logical table names (repeatable): files or folders of semantic source documents with
+        /// `source` and `table`, or mappings of name to table. A contract's stand_in or canonical
+        /// written as such a name resolves to that table. Default: `semantic.logical_tables` of
+        /// kumosql.yaml.
+        #[arg(long = "logical-tables", value_name = "PATH")]
+        logical_tables: Vec<PathBuf>,
         #[command(flatten)]
         admission: crate::RefactorAdmissionArgs,
         #[command(flatten)]
@@ -1034,7 +1046,7 @@ pub enum ParityAnalysis {
     /// `kumosql apply-plan --plan -`) with the final proof. Never writes.
     PlanRefactor {
         /// The original: a Dataform project folder or a git revision.
-        #[arg(value_name = "PROJECT_DIR")]
+        #[arg(id = "project_dir", value_name = "PROJECT_DIR")]
         project: PathBuf,
         /// Output model to keep (repeatable). `auto` also keeps every action that no action reads.
         /// Give this or `--keep-file`.
@@ -1073,6 +1085,12 @@ pub enum ParityAnalysis {
         /// kumosql.yaml). The plan's replace_stand_in step names these paths.
         #[arg(long = "stand-ins", value_name = "PATH")]
         stand_ins: Vec<PathBuf>,
+        /// Logical table names (repeatable): files or folders of semantic source documents with
+        /// `source` and `table`, or mappings of name to table. A contract's stand_in or canonical
+        /// written as such a name resolves to that table. Default: `semantic.logical_tables` of
+        /// kumosql.yaml.
+        #[arg(long = "logical-tables", value_name = "PATH")]
+        logical_tables: Vec<PathBuf>,
         /// A kumosql/cube-plan-request/v1 file for the cube stage (written into the plan).
         /// Default: the outputs are the project's aggregate models.
         #[arg(long = "cube-request", value_name = "FILE")]
@@ -1900,6 +1918,7 @@ impl ParityAnalysis {
                 admit,
                 admission,
                 stand_ins,
+                logical_tables,
                 common,
             } => (
                 Request::Verify {
@@ -1918,6 +1937,7 @@ impl ParityAnalysis {
                         },
                         timeout_seconds: parse_float(timeout_seconds)?,
                         stand_ins,
+                        logical_tables,
                         admission: admission.admission(None),
                     },
                     schema: common.schema,
@@ -1938,6 +1958,7 @@ impl ParityAnalysis {
                 write,
                 admit,
                 stand_ins,
+                logical_tables,
                 admission,
                 common,
             } => {
@@ -1964,6 +1985,7 @@ impl ParityAnalysis {
                             },
                             timeout_seconds: parse_float(timeout_seconds)?,
                             stand_ins,
+                            logical_tables,
                             admission: admission.admission(None),
                         },
                         max_seconds: parse_float(max_seconds)?,
@@ -1985,6 +2007,7 @@ impl ParityAnalysis {
                 max_seconds,
                 admit,
                 stand_ins,
+                logical_tables,
                 cube_request,
                 existing_schema,
                 existing_name,
@@ -2010,6 +2033,7 @@ impl ParityAnalysis {
                             },
                             timeout_seconds: parse_float(timeout_seconds)?,
                             stand_ins,
+                            logical_tables,
                             // plan-refactor keeps only stages proved without assumed assertions
                             admission: kumosql_cli::RefactorAdmission::without_assumed_assertions(
                                 kumosql_api::project_edit_admission(admit.as_deref())?.data,

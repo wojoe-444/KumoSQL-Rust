@@ -1,0 +1,19 @@
+// Conformed customer dimension: one row per customer.
+
+import "dim_store.malloy"
+
+# "Loyalty-programme customers and the store they signed up in."
+source: dim_customer is bigquery.table('acme-retail.retail.customers') extend {
+  primary_key: customer_id
+  join_one: home_store is dim_store with home_store_id
+
+  dimension:
+    # "Display label of the loyalty tier."
+    tier_label is loyalty_tier ? pick 'Gold' when 'gold' pick 'Silver' when 'silver' else 'Standard'
+
+  measure:
+    # "Number of customers."
+    customer_count is count()
+    # "Customers whose account is open."
+    active_customers is count() { where: is_active }
+}

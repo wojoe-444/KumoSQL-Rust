@@ -1,0 +1,21 @@
+config {
+  type: "table",
+  schema: "retail",
+  description: "Conformed customer dimension: one row per customer.",
+  uniqueKey: ["customer_id"],
+  tags: ["marts", "conformed"],
+  assertions: {
+    uniqueKey: ["customer_id"],
+    nonNull: ["customer_id", "loyalty_tier"]
+  }
+}
+
+SELECT
+  customer_id,
+  full_name,
+  email,
+  loyalty_tier,
+  home_store_id,
+  signup_date,
+  is_active
+FROM ${ref("stg_customers")}

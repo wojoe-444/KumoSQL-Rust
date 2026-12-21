@@ -1,0 +1,17 @@
+spec: kumosql/output-spec/v1
+outputs:
+  - id: revenue_by_region_day
+    source: fact_orders
+    group_by: [store.region, order_date]
+    measures:
+      - revenue
+      - order_count
+      - avg_order_value
+  - id: web_revenue_by_store
+    source: fact_orders
+    group_by: [store_id, order_date]
+    where:
+      - {column: channel, op: "=", value: web}
+    measures:
+      - revenue
+      - large_order_revenue

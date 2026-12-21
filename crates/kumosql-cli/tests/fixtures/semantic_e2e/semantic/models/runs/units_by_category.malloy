@@ -1,0 +1,5 @@
+// Serves the units_by_category dashboard tile.
+
+import "../queries/store_queries.malloy"
+
+run: units_by_category

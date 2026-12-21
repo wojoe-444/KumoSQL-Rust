@@ -2344,6 +2344,7 @@ def verify(
     contracts: StrPath | None = None,
     assume_assertions: bool = True,
     stand_ins: Sequence[StrPath] | None = None,
+    logical_tables: Sequence[StrPath] | None = None,
 ) -> dict[str, Any]:
     """Re-prove every kept output of ``head`` against ``base``, one verdict per output.
 
@@ -2353,7 +2354,10 @@ def verify(
     ``unchanged``, ``unknown`` or ``missing``. Nothing is written. ``admit`` is as for
     :func:`reduce`. With ``stand_ins`` (as for :func:`reduce`) and ``data`` in ``admit``, an
     output that does not hold against ``base`` is proved against ``base`` with its stand-in readers
-    rewritten, and lists the contract as a data assumption.
+    rewritten, and lists the contract as a data assumption. ``logical_tables`` are files or
+    folders of logical table names (semantic source documents with ``source`` and ``table``, or
+    mappings of name to table): a contract's ``stand_in`` or ``canonical`` written as such a name
+    resolves to that table.
     """
     if isinstance(keep, str):
         raise TypeError("keep must be a sequence of strings")
@@ -2378,6 +2382,7 @@ def verify(
             contracts=contracts,
             assume_assertions=bool(assume_assertions),
             stand_ins=None if stand_ins is None else list(stand_ins),
+            logical_tables=None if logical_tables is None else list(logical_tables),
         )
     )
 
@@ -2402,6 +2407,7 @@ def apply_plan(
     data: str | None = None,
     contracts: StrPath | None = None,
     assume_assertions: bool = True,
+    logical_tables: Sequence[StrPath] | None = None,
 ) -> dict[str, Any]:
     """Apply a plan of steps (``reduce``, ``extract_shared_model``, ``edit``, ``apply_cube_plan``,
     ``replace_stand_in``) in memory and prove the final state against the original, one final
@@ -2417,6 +2423,7 @@ def apply_plan(
     and what was refused. ``max_seconds`` is one wall-clock deadline for the whole run (every step
     and every proof): steps it leaves no time for are skipped (``status: "skipped"``, listed in
     ``skipped_steps``), the result has ``budget_exhausted: True``, and ``write`` then writes nothing.
+    ``logical_tables`` are as for :func:`verify`; give the ones the plan was made with.
     """
     if isinstance(keep, str):
         raise TypeError("keep must be a sequence of strings")
@@ -2444,6 +2451,7 @@ def apply_plan(
             data=data,
             contracts=contracts,
             assume_assertions=bool(assume_assertions),
+            logical_tables=None if logical_tables is None else list(logical_tables),
         )
     )
 
@@ -2469,6 +2477,7 @@ def plan_refactor(
     existing_tags: Sequence[str] | None = None,
     conventions: StrPath | None = None,
     schedules: Mapping[str, str] | None = None,
+    logical_tables: Sequence[StrPath] | None = None,
 ) -> dict[str, Any]:
     """Plan an architectural refactoring as a ``kumosql/plan/v1`` plan (dry run; never writes).
 
@@ -2481,6 +2490,8 @@ def plan_refactor(
     ``max_seconds`` is one wall-clock deadline for the whole run (every stage, every proof and the
     final run): stages it leaves no time for are listed in ``skipped_stages``, a stage it cuts short
     has ``reason: "budget_exhausted"``, and the partial plan has ``budget_exhausted: True``.
+    ``logical_tables`` are as for :func:`verify`: a contract written against semantic source names
+    (``canonical: dim_store``) resolves to the tables they name.
     """
     if isinstance(keep, str):
         raise TypeError("keep must be a sequence of strings")
@@ -2506,6 +2517,7 @@ def plan_refactor(
             None if existing_tags is None else list(existing_tags),
             conventions,
             None if schedules is None else dict(schedules),
+            logical_tables=None if logical_tables is None else list(logical_tables),
         )
     )
 

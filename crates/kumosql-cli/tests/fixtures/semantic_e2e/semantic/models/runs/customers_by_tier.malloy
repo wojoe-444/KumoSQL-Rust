@@ -1,0 +1,5 @@
+// Serves the customers_by_tier dashboard tile.
+
+import "../queries/store_queries.malloy"
+
+run: customers_by_tier

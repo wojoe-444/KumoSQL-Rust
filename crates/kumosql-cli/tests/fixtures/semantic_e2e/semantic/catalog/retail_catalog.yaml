@@ -1,0 +1,43 @@
+schema: kumosql/catalog/v1
+domains:
+  - name: sales
+    display_name: Sales
+    description: Orders, revenue and store performance.
+    owner: sales_analytics
+glossary:
+  - name: net_revenue
+    description: Order revenue after line discounts.
+    domain: sales
+    owner: sales_analytics
+tables:
+  - name: retail.orders
+    display_name: Orders
+    domain: sales
+    owner: sales_analytics
+    tier: certified
+    tags: [facts]
+    glossary_terms: [net_revenue]
+  - name: retail.stores
+    display_name: Stores
+    domain: sales
+    owner: store_operations
+    tier: certified
+metrics:
+  - name: revenue
+    display_name: Net Revenue
+    domain: sales
+    owner: sales_analytics
+    tier: certified
+    source_ref: fact_orders.revenue
+  - name: order_count
+    display_name: Orders
+    domain: sales
+    owner: sales_analytics
+    source_ref: fact_orders.order_count
+dashboards:
+  - name: store_performance
+    display_name: Store Performance
+    domain: sales
+    owner: sales_analytics
+    tables: [retail.orders, retail.stores]
+    metrics: [revenue, order_count]

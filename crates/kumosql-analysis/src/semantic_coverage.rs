@@ -5,6 +5,11 @@
 //! and catalog cross-check findings (`missing_source_ref` / `missing_table`) without touching the
 //! warehouse or modifying YAML specs. Measured baselines can be attached from a separate JSON
 //! file via [`load_coverage_profile_json`].
+//!
+//! A Malloy or catalog table name also covers the model it names through the project's Dataform
+//! naming settings (`datasetSuffix`, `namePrefix`, ...; see [`crate::contract_tables`], strict
+//! form), so a semantic layer written against the deployed table names covers a project compiled
+//! with a development suffix.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -234,12 +239,26 @@ pub fn compute_semantic_coverage(
         }
     }
 
+    // Model keys the Malloy and catalog table names resolve to through the project's Dataform
+    // naming settings (a qualified name never resolves to a table in another dataset).
+    let resolver = crate::contract_tables::ContractTableResolver::new(pipeline).strict();
+    let resolved_keys = |names: &BTreeSet<String>| -> BTreeSet<String> {
+        names
+            .iter()
+            .filter_map(|n| resolver.resolve(n).key)
+            .map(|k| k.to_ascii_lowercase())
+            .collect()
+    };
+    let malloy_keys = resolved_keys(&malloy_tables);
+    let catalog_keys = resolved_keys(&catalog_tables);
+
     // Layer 1: SQLX models -> Malloy sources.
     let mut uncovered_tables = Vec::new();
     let mut sqlx_covered_by_malloy = 0usize;
     let mut sqlx_covered_by_catalog = 0usize;
     for model in &sqlx_models {
-        let covered_malloy = malloy_tables.iter().any(|t| table_names_match(model, t))
+        let covered_malloy = malloy_keys.contains(model)
+            || malloy_tables.iter().any(|t| table_names_match(model, t))
             || malloy_source_names
                 .iter()
                 .any(|s| table_names_match(model, s));
@@ -249,7 +268,9 @@ pub fn compute_semantic_coverage(
             uncovered_tables.push(model.clone());
         }
 
-        if catalog_tables.iter().any(|t| table_names_match(model, t)) {
+        if catalog_keys.contains(model)
+            || catalog_tables.iter().any(|t| table_names_match(model, t))
+        {
             sqlx_covered_by_catalog += 1;
         }
     }
@@ -319,7 +340,8 @@ pub fn compute_semantic_coverage(
         }
         for table in &catalog.tables {
             let norm = normalize_table(table);
-            let known = sqlx_set.iter().any(|m| table_names_match(m, &norm))
+            let known = resolver.resolve(&norm).key.is_some()
+                || sqlx_set.iter().any(|m| table_names_match(m, &norm))
                 || malloy_tables.iter().any(|m| table_names_match(m, &norm));
             if !known {
                 catalog_findings.push(CatalogCrossCheckFinding {

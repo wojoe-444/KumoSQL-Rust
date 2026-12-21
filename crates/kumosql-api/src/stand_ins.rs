@@ -11,7 +11,14 @@
 //! that is not a kumosql document, and a stand-in contract that does not validate, are input
 //! errors that name the file and the field, never the file's text. Only the named files and the
 //! direct entries of the named folders are read; nothing is written.
+//!
+//! A contract's `stand_in` or `canonical` written as a logical table name (a semantic layer's
+//! source name) is replaced by the table it names: the logical names come from the run's
+//! `semantic.logical_tables` of `kumosql.yaml`, or from the files a caller passes instead
+//! ([`load_stand_ins_with_logical_tables`]). The table is then resolved in the project as any
+//! contract table is.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use kumosql_contracts::contract_files::{document_shape, read_stand_in_document, DocumentShape};
@@ -97,9 +104,30 @@ fn read_v1_file(
     }
 }
 
-/// Read the stand-in contracts of `paths` (files or folders), in order. The same id twice is read
-/// once when both are identical and refused when they differ.
+/// Read the stand-in contracts of `paths` (files or folders), in order, with the logical table
+/// names of the run (`semantic.logical_tables`). The same id twice is read once when both are
+/// identical and refused when they differ.
 pub(crate) fn load_stand_ins(paths: &[PathBuf]) -> Result<Vec<StandInContract>, CliError> {
+    load_stand_ins_with_logical_tables(paths, &[])
+}
+
+/// [`load_stand_ins`] with the logical table names of `logical_tables` (files or folders); when
+/// it is empty, those of the run's `semantic.logical_tables`.
+pub(crate) fn load_stand_ins_with_logical_tables(
+    paths: &[PathBuf],
+    logical_tables: &[PathBuf],
+) -> Result<Vec<StandInContract>, CliError> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let configured;
+    let logical_tables = if logical_tables.is_empty() {
+        configured = crate::project_scan::configured_semantic().logical_tables;
+        &configured
+    } else {
+        logical_tables
+    };
+    let names = read_logical_tables(logical_tables)?;
     let mut out = Vec::new();
     for path in paths {
         let meta = crate::fs_paths::metadata(path).map_err(|_| {
@@ -133,7 +161,58 @@ pub(crate) fn load_stand_ins(paths: &[PathBuf]) -> Result<Vec<StandInContract>, 
             out.extend(read_file(path, false)?);
         }
     }
+    apply_logical_names(&mut out, &names);
     kumosql_refactor::project_reduction::merge_stand_in_contracts(out).map_err(|e| bad_input(e.0))
+}
+
+/// The logical table names of `paths` (files or folders of semantic source documents with
+/// `source` and `table`, or mappings of name to table; `---` separates YAML documents), read
+/// with [`kumosql_analysis::contract_tables::logical_names_from_documents`]. Documents of other
+/// shapes are skipped.
+pub(crate) fn read_logical_tables(paths: &[PathBuf]) -> Result<Vec<(String, String)>, CliError> {
+    let mut documents = Vec::new();
+    for file in crate::semantic_files(paths, "logical table")? {
+        let text = crate::reduce_keep::read_text(&file, "logical table")?;
+        let mut current: Vec<&str> = Vec::new();
+        for line in text.lines() {
+            if line.trim() == "---" {
+                documents.push(current.join("\n"));
+                current.clear();
+            } else {
+                current.push(line);
+            }
+        }
+        documents.push(current.join("\n"));
+    }
+    documents.retain(|d| !d.trim().is_empty());
+    Ok(kumosql_analysis::contract_tables::logical_names_from_documents(&documents))
+}
+
+fn clean_name(name: &str) -> String {
+    name.replace('`', "").trim().to_owned()
+}
+
+/// Replace each contract table written as a logical name with the table it names (a stand-in
+/// function keeps its name).
+fn apply_logical_names(contracts: &mut [StandInContract], names: &[(String, String)]) {
+    if names.is_empty() {
+        return;
+    }
+    let map: BTreeMap<String, String> = names
+        .iter()
+        .map(|(name, table)| (clean_name(name).to_ascii_lowercase(), clean_name(table)))
+        .collect();
+    let table_of = |name: &str| map.get(&clean_name(name).to_ascii_lowercase()).cloned();
+    for contract in contracts {
+        if contract.stand_in_function.is_none() {
+            if let Some(table) = table_of(&contract.stand_in) {
+                contract.stand_in = table;
+            }
+        }
+        if let Some(table) = table_of(&contract.canonical) {
+            contract.canonical = table;
+        }
+    }
 }
 
 #[cfg(test)]

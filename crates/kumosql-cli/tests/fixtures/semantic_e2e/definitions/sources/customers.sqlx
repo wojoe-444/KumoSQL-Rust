@@ -1,0 +1,16 @@
+config {
+  type: "declaration",
+  database: "acme-retail",
+  schema: "crm",
+  name: "customers",
+  description: "Customer master records exported from the loyalty system.",
+  columns: {
+    customer_id: "Stable customer identifier.",
+    full_name: "Customer display name.",
+    email: "Contact address.",
+    loyalty_tier: "bronze, silver or gold.",
+    home_store_id: "Store the customer signed up in.",
+    signup_date: "Date the customer joined the loyalty programme.",
+    is_active: "Whether the customer account is open."
+  }
+}

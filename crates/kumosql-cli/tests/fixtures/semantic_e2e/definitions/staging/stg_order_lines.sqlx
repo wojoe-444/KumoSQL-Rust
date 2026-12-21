@@ -1,0 +1,17 @@
+config {
+  type: "view",
+  schema: "retail_staging",
+  description: "Order lines with their net amount.",
+  tags: ["staging"]
+}
+
+SELECT
+  order_id,
+  line_number,
+  product_id,
+  quantity,
+  unit_price,
+  discount,
+  quantity * unit_price - discount AS line_amount
+FROM ${ref("pos", "order_lines")}
+WHERE quantity > 0

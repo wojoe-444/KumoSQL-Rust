@@ -1,0 +1,8 @@
+config {
+  type: "view",
+  schema: "retail_staging",
+  tags: ["staging"]
+}
+
+SELECT product_id, product_name, category, list_price
+FROM ${ref("merch", "products")}

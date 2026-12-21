@@ -1,0 +1,16 @@
+config {
+  type: "view",
+  schema: "retail_staging",
+  description: "Customers with normalised loyalty tiers.",
+  tags: ["staging"]
+}
+
+SELECT
+  customer_id,
+  full_name,
+  email,
+  LOWER(loyalty_tier) AS loyalty_tier,
+  home_store_id,
+  signup_date,
+  is_active
+FROM ${ref("crm", "customers")}

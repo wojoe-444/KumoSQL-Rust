@@ -113,11 +113,14 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
         return command;
     }
     let settings = &config.settings;
+    // Positional indexes are assigned only when the command is built, so the order is the
+    // definition order: `PROJECT_DIR` may become optional only when no required positional
+    // follows it (`mcp call PROJECT_DIR TOOL` keeps it required).
     let last_required = command
         .get_positionals()
         .filter(|p| p.is_required_set())
-        .filter_map(|p| p.get_index())
-        .max();
+        .last()
+        .map(|p| p.get_id().as_str().to_string());
     // `baseline write` and `baseline update` score as `untangle` does: they read its defaults.
     let baseline_sub = depth == 2 && (name == "write" || name == "update");
     let top = depth == 1 || baseline_sub;
@@ -131,7 +134,7 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
         if arg.is_positional() && id == "project_dir" {
             if let (Some(dir), true) = (
                 &settings.project_dir,
-                arg.is_required_set() && arg.get_index() == last_required,
+                arg.is_required_set() && last_required.as_deref() == Some("project_dir"),
             ) {
                 let value = config.resolve_path(dir).to_string_lossy().into_owned();
                 return arg.required(false).default_value(leak(value));

@@ -1,0 +1,9 @@
+config {
+  type: "table",
+  schema: "retail_reporting",
+  description: "Store list kept for the reporting team; the same rows and values as retail.stores.",
+  tags: ["reporting"]
+}
+
+SELECT store_id, store_name, region
+FROM ${ref("stg_stores")}

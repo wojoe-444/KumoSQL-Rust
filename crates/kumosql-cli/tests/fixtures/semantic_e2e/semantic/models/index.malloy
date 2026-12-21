@@ -1,0 +1,11 @@
+// Retail semantic model: every conformed dimension and fact source, each defined once.
+
+// Dimensions
+import "dimensions/dim_store.malloy"
+import "dimensions/dim_customer.malloy"
+import "dimensions/dim_product.malloy"
+
+// Facts
+import "facts/fact_order_lines.malloy"
+import "facts/fact_orders.malloy"
+import "facts/fact_daily_store_sales.malloy"

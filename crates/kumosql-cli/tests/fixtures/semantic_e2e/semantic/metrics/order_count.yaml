@@ -1,0 +1,10 @@
+version: 1
+metric: order_count
+display_name: "Orders"
+description: "Number of non-test orders."
+kind: base
+source: fact_orders
+measure: "COUNT(*)"
+type: INT64
+aggregation: count
+owner: sales_analytics

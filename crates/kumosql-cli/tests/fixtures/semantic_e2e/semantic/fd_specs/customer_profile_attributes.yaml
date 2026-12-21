@@ -1,0 +1,12 @@
+version: 1
+id: customer_profile_attributes
+kind: entity
+source: dim_customer
+determinant:
+  - customer_id
+dependent:
+  - loyalty_tier
+  - home_store_id
+  - signup_date
+description: >-
+  A customer has one loyalty tier, one home store and one signup date.

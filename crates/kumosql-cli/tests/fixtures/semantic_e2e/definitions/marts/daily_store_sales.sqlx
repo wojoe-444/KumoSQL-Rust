@@ -1,0 +1,14 @@
+config {
+  type: "table",
+  schema: "retail",
+  description: "Aggregate: revenue and orders per store and day.",
+  tags: ["marts", "aggregates"]
+}
+
+SELECT
+  store_id,
+  order_date,
+  SUM(order_amount) AS revenue,
+  COUNT(*) AS order_count
+FROM ${ref("retail", "orders")}
+GROUP BY store_id, order_date

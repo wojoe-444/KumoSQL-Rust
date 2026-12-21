@@ -1,0 +1,16 @@
+// Conformed store dimension: one row per store.
+
+# "Stores with their sales region and opening date."
+source: dim_store is bigquery.table('acme-retail.retail.stores') extend {
+  primary_key: store_id
+
+  dimension:
+    # "Coastal or inland, by sales region."
+    region_group is pick 'coastal' when region = 'east' pick 'coastal' when region = 'west' else 'inland'
+
+  measure:
+    # "Number of stores."
+    store_count is count()
+    # "Total sales floor area in square metres."
+    total_floor_area is floor_area_m2.sum()
+}

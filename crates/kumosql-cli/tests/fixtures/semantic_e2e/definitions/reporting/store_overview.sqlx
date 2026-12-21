@@ -1,0 +1,9 @@
+config {
+  type: "view",
+  schema: "retail_reporting",
+  description: "Everything the store list has, for ad-hoc browsing.",
+  tags: ["reporting"]
+}
+
+SELECT *
+FROM ${ref("store_directory")}

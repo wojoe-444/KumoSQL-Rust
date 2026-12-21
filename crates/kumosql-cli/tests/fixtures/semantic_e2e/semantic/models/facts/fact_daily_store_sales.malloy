@@ -1,0 +1,17 @@
+// Daily store sales aggregate: one row per store and day.
+
+import "../dimensions/dim_store.malloy"
+
+source: fact_daily_store_sales is bigquery.table('acme-retail.retail.daily_store_sales') extend {
+  join_one: store is dim_store with store_id
+
+  dimension:
+    # "Composite key: store and day."
+    store_day_key is concat(store_id::string, '|', order_date::string)
+
+  primary_key: store_day_key
+
+  measure:
+    daily_revenue is revenue.sum()
+    daily_orders is order_count.sum()
+}

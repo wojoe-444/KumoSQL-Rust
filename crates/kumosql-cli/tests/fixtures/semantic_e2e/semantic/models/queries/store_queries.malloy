@@ -1,0 +1,36 @@
+// Named queries the store dashboards run.
+
+import "../index.malloy"
+
+query: revenue_by_region is fact_orders -> {
+  where: order_date ~ f'last 12 months'
+  group_by: store.region
+  aggregate: revenue, order_count
+}
+
+query: web_orders_this_year is fact_orders -> {
+  where: channel ? 'web' | 'app', order_date ~ f'this year'
+  group_by: order_size
+  aggregate: order_count, avg_order_value
+}
+
+query: units_by_region is fact_orders -> {
+  group_by: store.region
+  aggregate: revenue, units
+}
+
+query: customers_by_tier is dim_customer -> {
+  group_by: tier_label, home_store.region_group
+  aggregate: customer_count, active_customers
+}
+
+query: orders_placed_so_far is fact_orders -> {
+  where: order_ts < now
+  group_by: channel
+  aggregate: order_count
+}
+
+query: units_by_category is fact_order_lines -> {
+  group_by: product.category
+  aggregate: units_sold, line_revenue
+}

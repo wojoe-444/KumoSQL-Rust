@@ -963,7 +963,7 @@ fn duplicate_drift(
 }
 
 #[pyfunction]
-#[pyo3(signature = (base, head, keep, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, schema=None, schema_text=None, admit=None, data=None, contracts=None, assume_assertions=true, stand_ins=None))]
+#[pyo3(signature = (base, head, keep, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, schema=None, schema_text=None, admit=None, data=None, contracts=None, assume_assertions=true, stand_ins=None, logical_tables=None))]
 #[allow(clippy::too_many_arguments)]
 fn verify(
     py: Python<'_>,
@@ -983,6 +983,7 @@ fn verify(
     contracts: Option<PathBuf>,
     assume_assertions: bool,
     stand_ins: Option<Vec<PathBuf>>,
+    logical_tables: Option<Vec<PathBuf>>,
 ) -> (i32, String) {
     let admit = match edit_admission(admit.as_deref()) {
         Ok(v) => v,
@@ -1011,6 +1012,7 @@ fn verify(
                 admission: refactor_admission(assume_assertions, None, data, contracts),
                 timeout_seconds,
                 stand_ins: stand_ins.unwrap_or_default(),
+                logical_tables: logical_tables.unwrap_or_default(),
             },
             schema,
         },
@@ -1019,7 +1021,7 @@ fn verify(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project, plan, keep=None, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, max_seconds=None, write=false, schema=None, schema_text=None, admit=None, stand_ins=None, data=None, contracts=None, assume_assertions=true))]
+#[pyo3(signature = (project, plan, keep=None, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, max_seconds=None, write=false, schema=None, schema_text=None, admit=None, stand_ins=None, data=None, contracts=None, assume_assertions=true, logical_tables=None))]
 #[allow(clippy::too_many_arguments)]
 fn apply_plan(
     py: Python<'_>,
@@ -1041,6 +1043,7 @@ fn apply_plan(
     data: Option<String>,
     contracts: Option<PathBuf>,
     assume_assertions: bool,
+    logical_tables: Option<Vec<PathBuf>>,
 ) -> (i32, String) {
     let admit = match edit_admission(admit.as_deref()) {
         Ok(v) => v,
@@ -1073,6 +1076,7 @@ fn apply_plan(
                 admission: refactor_admission(assume_assertions, None, data, contracts),
                 timeout_seconds,
                 stand_ins: stand_ins.unwrap_or_default(),
+                logical_tables: logical_tables.unwrap_or_default(),
             },
             max_seconds,
             write,
@@ -1083,7 +1087,7 @@ fn apply_plan(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project, keep, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, max_seconds=None, schema=None, schema_text=None, admit=None, stand_ins=None, cube_request=None, existing_schemas=None, existing_names=None, existing_tags=None, conventions=None, schedules=None))]
+#[pyo3(signature = (project, keep, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, max_seconds=None, schema=None, schema_text=None, admit=None, stand_ins=None, cube_request=None, existing_schemas=None, existing_names=None, existing_tags=None, conventions=None, schedules=None, logical_tables=None))]
 #[allow(clippy::too_many_arguments)]
 fn plan_refactor(
     py: Python<'_>,
@@ -1106,6 +1110,7 @@ fn plan_refactor(
     existing_tags: Option<Vec<String>>,
     conventions: Option<PathBuf>,
     schedules: Option<std::collections::BTreeMap<String, String>>,
+    logical_tables: Option<Vec<PathBuf>>,
 ) -> (i32, String) {
     let admit = match edit_admission(admit.as_deref()) {
         Ok(v) => v,
@@ -1137,6 +1142,7 @@ fn plan_refactor(
                     },
                     timeout_seconds,
                     stand_ins: stand_ins.unwrap_or_default(),
+                    logical_tables: logical_tables.unwrap_or_default(),
                     // plan-refactor keeps only stages proved without assumed assertions
                     admission: kumosql_api::RefactorAdmission::without_assumed_assertions(
                         admit.data,

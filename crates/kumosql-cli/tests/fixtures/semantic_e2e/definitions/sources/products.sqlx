@@ -1,0 +1,13 @@
+config {
+  type: "declaration",
+  database: "acme-retail",
+  schema: "merch",
+  name: "products",
+  description: "Product catalogue.",
+  columns: {
+    product_id: "Stable product identifier.",
+    product_name: "Product display name.",
+    category: "Merchandise category.",
+    list_price: "Current list price."
+  }
+}

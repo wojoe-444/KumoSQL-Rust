@@ -811,8 +811,37 @@ impl<'a> Evidence<'a> {
 
     fn key(&self, table: &str) -> Option<String> {
         let pipeline = self.pipeline?;
-        let key = pipeline.resolve(table)?;
-        (pipeline.models.contains_key(&key) || pipeline.sources.contains_key(&key)).then_some(key)
+        if let Some(key) = pipeline.resolve(table) {
+            if pipeline.models.contains_key(&key) || pipeline.sources.contains_key(&key) {
+                return Some(key);
+            }
+        }
+        Self::deployed_name_key(pipeline, table)
+    }
+
+    /// The model a Malloy table names when the model is written as deployed and the project
+    /// renames it (`datasetSuffix`, `namePrefix`, ...): its target before the naming settings
+    /// matches every part written. Only a unique match counts.
+    fn deployed_name_key(pipeline: &Pipeline, table: &str) -> Option<String> {
+        let cleaned = table.replace('`', "");
+        let parts: Vec<&str> = cleaned.trim().split('.').collect();
+        let n = parts.len();
+        if n > 3 || parts.iter().any(|p| p.is_empty()) {
+            return None;
+        }
+        let mut found = pipeline.models.iter().filter(|(_, model)| {
+            let Some(origin) = &model.target_origin else {
+                return false;
+            };
+            let logical = &origin.logical;
+            let have = [&logical.database, &logical.schema, &logical.name];
+            parts
+                .iter()
+                .zip(&have[3 - n..])
+                .all(|(p, h)| !h.is_empty() && p.eq_ignore_ascii_case(h))
+        });
+        let (key, _) = found.next()?;
+        found.next().is_none().then(|| key.clone())
     }
 
     fn names(&self, table: &str) -> Vec<String> {

@@ -1,0 +1,314 @@
+{
+  "acme-retail.pos.orders": {
+    "fields": [
+      {
+        "name": "order_id",
+        "type": "INT64"
+      },
+      {
+        "name": "customer_id",
+        "type": "INT64"
+      },
+      {
+        "name": "store_id",
+        "type": "INT64"
+      },
+      {
+        "name": "channel",
+        "type": "STRING"
+      },
+      {
+        "name": "status",
+        "type": "STRING"
+      },
+      {
+        "name": "order_ts",
+        "type": "TIMESTAMP"
+      }
+    ]
+  },
+  "acme-retail.pos.order_lines": {
+    "fields": [
+      {
+        "name": "order_id",
+        "type": "INT64"
+      },
+      {
+        "name": "line_number",
+        "type": "INT64"
+      },
+      {
+        "name": "product_id",
+        "type": "INT64"
+      },
+      {
+        "name": "quantity",
+        "type": "INT64"
+      },
+      {
+        "name": "unit_price",
+        "type": "NUMERIC"
+      },
+      {
+        "name": "discount",
+        "type": "NUMERIC"
+      }
+    ]
+  },
+  "acme-retail.crm.customers": {
+    "fields": [
+      {
+        "name": "customer_id",
+        "type": "INT64"
+      },
+      {
+        "name": "full_name",
+        "type": "STRING"
+      },
+      {
+        "name": "email",
+        "type": "STRING"
+      },
+      {
+        "name": "loyalty_tier",
+        "type": "STRING"
+      },
+      {
+        "name": "home_store_id",
+        "type": "INT64"
+      },
+      {
+        "name": "signup_date",
+        "type": "DATE"
+      },
+      {
+        "name": "is_active",
+        "type": "BOOL"
+      }
+    ]
+  },
+  "acme-retail.ops.stores": {
+    "fields": [
+      {
+        "name": "store_id",
+        "type": "INT64"
+      },
+      {
+        "name": "store_name",
+        "type": "STRING"
+      },
+      {
+        "name": "region",
+        "type": "STRING"
+      },
+      {
+        "name": "city",
+        "type": "STRING"
+      },
+      {
+        "name": "opened_on",
+        "type": "DATE"
+      },
+      {
+        "name": "floor_area_m2",
+        "type": "FLOAT64"
+      }
+    ]
+  },
+  "acme-retail.merch.products": {
+    "fields": [
+      {
+        "name": "product_id",
+        "type": "INT64"
+      },
+      {
+        "name": "product_name",
+        "type": "STRING"
+      },
+      {
+        "name": "category",
+        "type": "STRING"
+      },
+      {
+        "name": "list_price",
+        "type": "NUMERIC"
+      }
+    ]
+  },
+  "acme-retail.retail.stores": {
+    "fields": [
+      {
+        "name": "store_id",
+        "type": "INT64"
+      },
+      {
+        "name": "store_name",
+        "type": "STRING"
+      },
+      {
+        "name": "region",
+        "type": "STRING"
+      },
+      {
+        "name": "city",
+        "type": "STRING"
+      },
+      {
+        "name": "opened_on",
+        "type": "DATE"
+      },
+      {
+        "name": "floor_area_m2",
+        "type": "FLOAT64"
+      }
+    ]
+  },
+  "acme-retail.retail.customers": {
+    "fields": [
+      {
+        "name": "customer_id",
+        "type": "INT64"
+      },
+      {
+        "name": "full_name",
+        "type": "STRING"
+      },
+      {
+        "name": "email",
+        "type": "STRING"
+      },
+      {
+        "name": "loyalty_tier",
+        "type": "STRING"
+      },
+      {
+        "name": "home_store_id",
+        "type": "INT64"
+      },
+      {
+        "name": "signup_date",
+        "type": "DATE"
+      },
+      {
+        "name": "is_active",
+        "type": "BOOL"
+      }
+    ]
+  },
+  "acme-retail.retail.products": {
+    "fields": [
+      {
+        "name": "product_id",
+        "type": "INT64"
+      },
+      {
+        "name": "product_name",
+        "type": "STRING"
+      },
+      {
+        "name": "category",
+        "type": "STRING"
+      },
+      {
+        "name": "list_price",
+        "type": "NUMERIC"
+      }
+    ]
+  },
+  "acme-retail.retail.order_lines": {
+    "fields": [
+      {
+        "name": "order_id",
+        "type": "INT64"
+      },
+      {
+        "name": "line_number",
+        "type": "INT64"
+      },
+      {
+        "name": "product_id",
+        "type": "INT64"
+      },
+      {
+        "name": "store_id",
+        "type": "INT64"
+      },
+      {
+        "name": "order_date",
+        "type": "DATE"
+      },
+      {
+        "name": "quantity",
+        "type": "INT64"
+      },
+      {
+        "name": "line_amount",
+        "type": "NUMERIC"
+      }
+    ]
+  },
+  "acme-retail.retail.orders": {
+    "fields": [
+      {
+        "name": "order_id",
+        "type": "INT64"
+      },
+      {
+        "name": "customer_id",
+        "type": "INT64"
+      },
+      {
+        "name": "store_id",
+        "type": "INT64"
+      },
+      {
+        "name": "channel",
+        "type": "STRING"
+      },
+      {
+        "name": "channel_label",
+        "type": "STRING"
+      },
+      {
+        "name": "order_ts",
+        "type": "TIMESTAMP"
+      },
+      {
+        "name": "order_date",
+        "type": "DATE"
+      },
+      {
+        "name": "order_amount",
+        "type": "FLOAT64"
+      },
+      {
+        "name": "line_count",
+        "type": "INT64"
+      },
+      {
+        "name": "is_large_order",
+        "type": "BOOL"
+      }
+    ]
+  },
+  "acme-retail.retail.daily_store_sales": {
+    "fields": [
+      {
+        "name": "store_id",
+        "type": "INT64"
+      },
+      {
+        "name": "order_date",
+        "type": "DATE"
+      },
+      {
+        "name": "revenue",
+        "type": "FLOAT64"
+      },
+      {
+        "name": "order_count",
+        "type": "INT64"
+      }
+    ]
+  }
+}

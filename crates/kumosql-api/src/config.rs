@@ -128,6 +128,11 @@ pub struct SemanticConfig {
     /// Semantic catalog file or directory (`kumosql/catalog/v1`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog: Option<String>,
+    /// Files or directories of logical table names (semantic source documents with `source` and
+    /// `table`, or a mapping of name to table): a contract table written as a logical name
+    /// resolves to that table.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub logical_tables: Vec<String>,
     /// Malloy ignore globs merged with top-level `malloy_ignore`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignore: Vec<String>,
@@ -391,6 +396,7 @@ impl LoadedConfig {
             for (field, entries) in [
                 ("output_specs", &semantic.output_specs),
                 ("contracts", &semantic.contracts),
+                ("logical_tables", &semantic.logical_tables),
             ] {
                 if entries
                     .iter()
@@ -540,6 +546,11 @@ pub struct SemanticPaths {
     /// The semantic catalog file or folder (`semantic.catalog`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub catalog: Option<PathBuf>,
+    /// Files or folders of logical table names (`semantic.logical_tables`): how contract tables
+    /// written as semantic source names resolve (`check_fd_contracts`, `check_stand_ins` and the
+    /// stand-in contracts of `reduce`, `verify`, `apply-plan` and `plan-refactor`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub logical_tables: Vec<PathBuf>,
     /// Malloy file globs left out of model folders: top-level `malloy_ignore` followed by
     /// `semantic.ignore` (see [`ProjectConfig::effective_malloy_ignore`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -554,6 +565,7 @@ pub struct SemanticOverrides {
     pub output_specs: Vec<PathBuf>,
     pub contracts: Vec<PathBuf>,
     pub catalog: Option<PathBuf>,
+    pub logical_tables: Vec<PathBuf>,
 }
 
 /// Combine the `semantic:` key of `file` with `overrides`: a flag or request field beats the
@@ -588,6 +600,10 @@ pub fn resolve_semantic(
             .catalog
             .clone()
             .or_else(|| semantic.and_then(|s| s.catalog.as_ref()).map(resolve)),
+        logical_tables: list(
+            &overrides.logical_tables,
+            semantic.map(|s| &s.logical_tables),
+        ),
         ignore: file
             .map(|f| f.settings.effective_malloy_ignore())
             .unwrap_or_default(),
@@ -601,6 +617,7 @@ impl SemanticPaths {
             && self.output_specs.is_empty()
             && self.contracts.is_empty()
             && self.catalog.is_none()
+            && self.logical_tables.is_empty()
     }
 
     /// The models folder, as the folder bounding relative (`../`) Malloy imports of `path`, when
@@ -1253,6 +1270,7 @@ semantic:
   output_specs: [semantic/specs]
   contracts: [semantic/contracts]
   catalog: semantic/catalog
+  logical_tables: [semantic/sources]
   ignore: ["comparison/**", "scratch/*.malloy"]
 "#,
         )
@@ -1262,6 +1280,33 @@ semantic:
         assert_eq!(sem.output_specs, vec!["semantic/specs"]);
         assert_eq!(sem.contracts, vec!["semantic/contracts"]);
         assert_eq!(sem.catalog.as_deref(), Some("semantic/catalog"));
+        assert_eq!(sem.logical_tables, vec!["semantic/sources"]);
+        let paths = loaded.semantic_paths();
+        assert_eq!(
+            paths.logical_tables,
+            vec![loaded.resolve_path("semantic/sources")]
+        );
+        // a given list replaces the file's whole list
+        let given = resolve_semantic(
+            Some(&loaded),
+            &SemanticOverrides {
+                logical_tables: vec![PathBuf::from("elsewhere/names.yaml")],
+                ..SemanticOverrides::default()
+            },
+        );
+        assert_eq!(
+            given.logical_tables,
+            vec![PathBuf::from("elsewhere/names.yaml")]
+        );
+        assert!(!SemanticPaths {
+            logical_tables: vec![PathBuf::from("names")],
+            ..SemanticPaths::default()
+        }
+        .is_empty());
+        assert!(parse("semantic:\n  logical_tables: [\"\"]\n")
+            .unwrap_err()
+            .message
+            .contains("semantic.logical_tables"));
         assert_eq!(
             loaded.settings.effective_malloy_ignore(),
             vec!["comparison/**", "scratch/*.malloy"]

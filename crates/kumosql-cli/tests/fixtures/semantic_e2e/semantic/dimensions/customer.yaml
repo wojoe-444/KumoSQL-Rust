@@ -1,0 +1,12 @@
+version: 1
+family: customer
+description: "Loyalty-programme customers."
+canonical_source: retail.customers
+grain_columns:
+  - customer_id
+owner: crm_analytics
+attributes:
+  - name: customer_id
+    type: INT64
+  - name: loyalty_tier
+    type: STRING

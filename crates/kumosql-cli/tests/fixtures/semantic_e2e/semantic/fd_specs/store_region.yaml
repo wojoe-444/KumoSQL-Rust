@@ -1,0 +1,11 @@
+version: 1
+id: store_region
+kind: entity
+source: retail.stores
+determinant:
+  - store_id
+dependent:
+  - region
+  - city
+description: >-
+  Each store sits in exactly one region and city.
