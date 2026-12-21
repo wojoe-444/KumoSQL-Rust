@@ -19,6 +19,9 @@
 //! 4. **Attribute.** For each difference of the diff, one query turns that difference off alone
 //!    and compares the adjusted metric with the other side.
 //!
+//! One output column of one model, named on both sides, is `equivalent` to itself: there is
+//! nothing to prove or search for, whether or not a grain is known.
+//!
 //! Differences the facts make vacuous (a condition that holds for every row, a `COALESCE` on a
 //! column that is never `NULL`) are marked, each with the facts used.
 //!
@@ -103,6 +106,17 @@ pub fn prove_metric_pair(
         attribution: Vec::new(),
         withheld_facts: facts.withheld.clone(),
     };
+    // One column of one model is the same metric as itself, known grain or not. Both sides
+    // read one project under one set of options, so nothing else can tell them apart.
+    let itself = (&left_key, &left_column) == (&right_key, &right_column)
+        && is_output_column(pipeline, &left_key, &left_column);
+    if itself {
+        proof.verdict = MetricVerdict::Equivalent {
+            facts: Vec::new(),
+            assumptions: vec![SAME_COLUMN_PREMISE.into()],
+            method: Some("identical".into()),
+        };
+    }
 
     let GrainPlan::Comparable {
         keys,
@@ -112,11 +126,13 @@ pub fn prove_metric_pair(
     } = &plan
     else {
         if let GrainPlan::Not { reason, .. } = &plan {
-            proof.verdict = MetricVerdict::Unknown {
-                reason: reason.clone(),
-                detail: "the two metrics have no grain both can be compared at".into(),
-                no_counterexample: None,
-            };
+            if !itself {
+                proof.verdict = MetricVerdict::Unknown {
+                    reason: reason.clone(),
+                    detail: "the two metrics have no grain both can be compared at".into(),
+                    no_counterexample: None,
+                };
+            }
             proof.gap_sql_unavailable = Some(reason.clone());
         }
         proof.attribution = attribution::queries(&attribution::Inputs {
@@ -142,30 +158,32 @@ pub fn prove_metric_pair(
     let left_side = side(keys.iter().map(|k| &k.left).collect(), &left_column);
     let right_side = side(keys.iter().map(|k| &k.right).collect(), &right_column);
 
-    let queries = (|| -> Result<(String, String), VerdictReason> {
-        let l = inline_side(pipeline, &left_key)?;
-        let r = inline_side(pipeline, &right_key)?;
-        Ok((
-            sqlgen::metric_select(&format!("({l}) AS kumo_model"), &left_side, *left_roll),
-            sqlgen::metric_select(&format!("({r}) AS kumo_model"), &right_side, *right_roll),
-        ))
-    })();
-    match queries {
-        Err(reason) => {
-            proof.verdict = MetricVerdict::Unknown {
-                detail: reason.resolution.detail.clone(),
-                reason,
-                no_counterexample: None,
-            };
+    if !itself {
+        let queries = (|| -> Result<(String, String), VerdictReason> {
+            let l = inline_side(pipeline, &left_key)?;
+            let r = inline_side(pipeline, &right_key)?;
+            Ok((
+                sqlgen::metric_select(&format!("({l}) AS kumo_model"), &left_side, *left_roll),
+                sqlgen::metric_select(&format!("({r}) AS kumo_model"), &right_side, *right_roll),
+            ))
+        })();
+        match queries {
+            Err(reason) => {
+                proof.verdict = MetricVerdict::Unknown {
+                    detail: reason.resolution.detail.clone(),
+                    reason,
+                    no_counterexample: None,
+                };
+            }
+            Ok((left_sql, right_sql)) => decide(
+                &mut proof,
+                &facts,
+                &left_sql,
+                &right_sql,
+                keys.len(),
+                options,
+            ),
         }
-        Ok((left_sql, right_sql)) => decide(
-            &mut proof,
-            &facts,
-            &left_sql,
-            &right_sql,
-            keys.len(),
-            options,
-        ),
     }
 
     // the gap over the real tables
@@ -189,6 +207,19 @@ pub fn prove_metric_pair(
         options: &options.gap,
     });
     proof
+}
+
+const SAME_COLUMN_PREMISE: &str = "both sides name the same output column of the same model, so the metric is compared with itself; this says nothing about two builds of the model";
+
+/// Whether `key` is a model of the project that writes exactly one column called `column`.
+fn is_output_column(pipeline: &Pipeline, key: &str, column: &str) -> bool {
+    pipeline.models.contains_key(key)
+        && pipeline
+            .output_columns(key)
+            .iter()
+            .filter(|c| c.eq_ignore_ascii_case(column))
+            .count()
+            == 1
 }
 
 fn not_started() -> VerdictReason {

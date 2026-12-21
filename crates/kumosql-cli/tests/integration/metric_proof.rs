@@ -74,6 +74,15 @@ fn a_vacuous_filter_is_proven_equivalent_with_its_facts() {
 }
 
 #[test]
+fn a_column_with_itself_is_equivalent() {
+    let (out, code, err) = run("units_all.units", "units_all.units", &[]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc = assert_valid(&out);
+    assert_eq!(doc["verdict"]["status"], "equivalent");
+    assert_eq!(doc["verdict"]["method"], "identical");
+}
+
+#[test]
 fn a_real_difference_has_a_counterexample_and_read_only_sql() {
     let (out, code, err) = run("units_all.units", "units_paid.units", &["--top", "3"]);
     assert_eq!(code, Some(0), "{err}\n{out}");
@@ -161,6 +170,9 @@ fn bad_input_is_rejected() {
     for (left, right, extra) in [
         ("no_such_model.units", "units_open.units", vec![]),
         ("units_all.nope", "units_open.units", vec![]),
+        // a model or column that is not there is not equal to itself
+        ("no_such_model.units", "no_such_model.units", vec![]),
+        ("units_all.nope", "units_all.nope", vec![]),
         ("units_all", "units_open.units", vec![]),
         ("units_all.units", "units_open.units", vec!["--top", "0"]),
         (

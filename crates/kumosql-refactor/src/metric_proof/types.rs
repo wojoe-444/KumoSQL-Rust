@@ -130,7 +130,8 @@ pub struct UsedFact {
 pub enum MetricVerdict {
     /// The prover proved the two metric queries return the same rows at the shared grain, under
     /// the listed facts and assumptions. Nothing else is claimed: not that the facts hold in the
-    /// data, and not that the two definitions are written alike.
+    /// data, and not that the two definitions are written alike. Both sides naming one column
+    /// of one model is also `equivalent` (method `identical`), with or without a shared grain.
     Equivalent {
         /// The declared facts the proof used (a subset of `assumptions` that has a source).
         facts: Vec<UsedFact>,
