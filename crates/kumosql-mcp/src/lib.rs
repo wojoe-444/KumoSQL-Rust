@@ -59,7 +59,7 @@ pub mod warehouse;
 pub use answer::{render, Answer, Listing, ToolError};
 pub use index::{Gate, Options, Session, Source};
 pub use json::J;
-pub use project::{Inputs, Project, Settings};
+pub use project::{CubePlanCall, CubePlanner, Inputs, Project, SemanticInputs, Settings};
 pub use protocol::{serve, Server};
 pub use registry::{Args, Tool};
 pub use warehouse::Warehouse;

@@ -81,7 +81,7 @@ fn mcp_tools(py: Python<'_>) -> (i32, String) {
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, tool, arguments, schema=None, schema_text=None))]
+#[pyo3(signature = (project_dir, tool, arguments, schema=None, schema_text=None, config=None))]
 fn mcp_call(
     py: Python<'_>,
     project_dir: PathBuf,
@@ -89,8 +89,14 @@ fn mcp_call(
     arguments: String,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    config: Option<PathBuf>,
 ) -> (i32, String) {
-    run(
+    // the semantic tools read the config's `semantic:` paths when a call names none
+    let config = match crate::load_config(config) {
+        Ok(config) => config,
+        Err(result) => return result,
+    };
+    crate::run_with_config(
         py,
         Request::McpCall {
             project_dir,
@@ -99,6 +105,7 @@ fn mcp_call(
             schema,
         },
         schema_text,
+        config.as_ref(),
     )
 }
 

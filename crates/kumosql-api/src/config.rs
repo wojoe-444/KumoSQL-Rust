@@ -511,6 +511,168 @@ impl LoadedConfig {
             self.dir.join(path)
         }
     }
+
+    /// The `semantic:` paths of the file, relative to the file's folder resolved as usable from
+    /// the search folder, with no flag over them ([`resolve_semantic`]).
+    pub fn semantic_paths(&self) -> SemanticPaths {
+        resolve_semantic(Some(self), &SemanticOverrides::default())
+    }
+}
+
+/// The semantic-layer inputs of one run: the `semantic:` key of `kumosql.yaml` with the flags
+/// or request fields of the command over it (see [`resolve_semantic`]).
+///
+/// Paths are usable from the folder the config search started in (the file's own paths are
+/// relative to the file's folder). Nothing here is read until a command reads it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct SemanticPaths {
+    /// The folder of Malloy models (`semantic.models`; `MODELS_DIR`, `check-malloy PATH`,
+    /// `cube-plan --model`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub models: Option<PathBuf>,
+    /// Output-spec files or folders (`semantic.output_specs`; `cube-plan --outputs`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub output_specs: Vec<PathBuf>,
+    /// FD and stand-in contract files or folders (`semantic.contracts`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub contracts: Vec<PathBuf>,
+    /// The semantic catalog file or folder (`semantic.catalog`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<PathBuf>,
+    /// Malloy file globs left out of model folders: top-level `malloy_ignore` followed by
+    /// `semantic.ignore` (see [`ProjectConfig::effective_malloy_ignore`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ignore: Vec<String>,
+}
+
+/// Semantic-layer values given as flags or request fields. Each one that is set replaces the
+/// file's value for that key; a list replaces the file's whole list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SemanticOverrides {
+    pub models: Option<PathBuf>,
+    pub output_specs: Vec<PathBuf>,
+    pub contracts: Vec<PathBuf>,
+    pub catalog: Option<PathBuf>,
+}
+
+/// Combine the `semantic:` key of `file` with `overrides`: a flag or request field beats the
+/// file, the file beats nothing. The file's paths are resolved against the file's folder
+/// ([`LoadedConfig::resolve_path`]); override paths are kept as given.
+pub fn resolve_semantic(
+    file: Option<&LoadedConfig>,
+    overrides: &SemanticOverrides,
+) -> SemanticPaths {
+    let semantic = file.and_then(|f| f.settings.semantic.as_ref());
+    let resolve = |value: &String| {
+        file.map(|f| f.resolve_path(value))
+            .unwrap_or_else(|| PathBuf::from(value))
+    };
+    let list = |flag: &Vec<PathBuf>, from_file: Option<&Vec<String>>| {
+        if flag.is_empty() {
+            from_file
+                .map(|values| values.iter().map(resolve).collect())
+                .unwrap_or_default()
+        } else {
+            flag.clone()
+        }
+    };
+    SemanticPaths {
+        models: overrides
+            .models
+            .clone()
+            .or_else(|| semantic.and_then(|s| s.models.as_ref()).map(resolve)),
+        output_specs: list(&overrides.output_specs, semantic.map(|s| &s.output_specs)),
+        contracts: list(&overrides.contracts, semantic.map(|s| &s.contracts)),
+        catalog: overrides
+            .catalog
+            .clone()
+            .or_else(|| semantic.and_then(|s| s.catalog.as_ref()).map(resolve)),
+        ignore: file
+            .map(|f| f.settings.effective_malloy_ignore())
+            .unwrap_or_default(),
+    }
+}
+
+impl SemanticPaths {
+    /// Whether no semantic input is set.
+    pub fn is_empty(&self) -> bool {
+        self.models.is_none()
+            && self.output_specs.is_empty()
+            && self.contracts.is_empty()
+            && self.catalog.is_none()
+    }
+
+    /// The models folder, as the folder bounding relative (`../`) Malloy imports of `path`, when
+    /// `path` (a `.malloy` file or folder) lies inside it. `None` when no models folder is set or
+    /// `path` is outside it, so an explicit path elsewhere keeps its own default root.
+    pub fn models_root_for(&self, path: &Path) -> Option<PathBuf> {
+        let models = self.models.as_ref()?;
+        let canonical = |p: &Path| {
+            std::fs::canonicalize(kumosql_pipeline::fs_paths::long_path(p))
+                .ok()
+                .map(|c| PathBuf::from(kumosql_pipeline::fs_paths::display_path(&c)))
+        };
+        let inside = match (canonical(models), canonical(path)) {
+            (Some(root), Some(target)) => target.starts_with(root),
+            _ => path.starts_with(models),
+        };
+        inside.then(|| models.clone())
+    }
+}
+
+/// The most files one semantic folder may hold.
+pub const MAX_SEMANTIC_FOLDER_FILES: usize = 1000;
+
+/// The files named by `paths`: each named file as it is, and the `.yaml`, `.yml` and `.json`
+/// files directly inside each named folder, sorted by name. `what` names the input in errors
+/// ("output spec", "contract"). A path that does not exist is a `not_found` error that names
+/// it; nothing is read but the folder listings.
+pub fn semantic_files(paths: &[PathBuf], what: &str) -> Result<Vec<PathBuf>, CliError> {
+    let mut out = Vec::new();
+    for path in paths {
+        let name = crate::display_name(path);
+        let meta = kumosql_pipeline::fs_paths::metadata(path).map_err(|_| {
+            CliError::new(
+                ErrorKind::NotFound,
+                format!("the {what} path {name} does not exist"),
+            )
+        })?;
+        if !meta.is_dir() {
+            out.push(path.clone());
+            continue;
+        }
+        let mut entries: Vec<PathBuf> = kumosql_pipeline::fs_paths::read_dir(path)
+            .map_err(|_| {
+                CliError::new(
+                    ErrorKind::NotReadable,
+                    format!("the {what} folder {name} could not be read"),
+                )
+            })?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| kumosql_pipeline::fs_paths::is_file(p) && is_semantic_document(p))
+            .collect();
+        if entries.len() > MAX_SEMANTIC_FOLDER_FILES {
+            return Err(CliError::new(
+                ErrorKind::BadInput,
+                format!(
+                    "the {what} folder {name} holds more than {MAX_SEMANTIC_FOLDER_FILES} files"
+                ),
+            ));
+        }
+        entries.sort();
+        out.extend(entries);
+    }
+    Ok(out)
+}
+
+fn is_semantic_document(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("json" | "yaml" | "yml")
+    )
 }
 
 fn bad(name: &str, detail: &str) -> CliError {

@@ -20,6 +20,7 @@ mod boundary;
 pub mod check_query;
 pub mod clean;
 pub mod compare;
+pub mod cube_plan;
 pub mod deployed;
 pub mod describe;
 pub mod find_existing;
@@ -34,6 +35,7 @@ pub mod project_checks;
 pub mod reconcile;
 pub mod rows;
 pub mod semantic_contracts;
+pub mod semantic_files;
 pub mod to_sqlx;
 pub mod trace;
 
@@ -67,6 +69,7 @@ pub fn all() -> Vec<Tool> {
     tools.extend(reconcile::tools());
     tools.push(metric_consistency::tool());
     tools.extend(semantic_contracts::tools());
+    tools.push(cube_plan::tool());
     tools
 }
 

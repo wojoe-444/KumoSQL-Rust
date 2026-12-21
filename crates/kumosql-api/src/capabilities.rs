@@ -293,7 +293,14 @@ fn entry(command: Command) -> Option<Entry> {
             "mcp call",
             "mcp_call",
             "kumosql_mcp::tools",
-            &["dataform-project", "json-input", "table-schema"],
+            &[
+                "dataform-project",
+                "json-input",
+                "table-schema",
+                "malloy-dir",
+                "output-spec",
+                "stand-in-contracts",
+            ],
         ),
         Command::Facts => e(
             "facts",
@@ -320,6 +327,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "malloy-dir",
                 "output-spec",
                 "dataform-project",
+                "table-schema",
             ],
         ),
         Command::SemanticParity => e(
