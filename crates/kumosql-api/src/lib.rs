@@ -196,11 +196,13 @@ pub use ci_render::{OutputFormat, RenderedRequest};
 mod reduce_keep;
 mod refactor_admission;
 pub use refactor_admission::RefactorAdmission;
+mod shared_core;
 mod stack;
 mod stand_ins;
 mod suggest_tests;
 pub use parity_analysis::*;
 pub use reduce_keep::ReduceKeepArgs;
+pub use shared_core::{shared_core, SharedCoreArgs, SharedCoreOutput};
 pub use stack::{
     apply_plan, load_stand_in_contracts, load_stand_in_contracts_with_logical_tables,
     plan_refactor, verify, ApplyPlanOutput, PlanInput, PlanRefactorArgs, PlanRefactorOutput,
@@ -356,6 +358,7 @@ define_commands! {
     ApplyPlan => ("apply-plan", false),
     PlanRefactor => ("plan-refactor", false),
     SuggestTests => ("suggest-tests", false),
+    SharedCore => ("shared-core", false),
     Config => ("config", false),
     Assertions => ("assertions", false),
     Usage => ("usage", false),
@@ -2105,6 +2108,13 @@ pub enum Request {
         args: SuggestTestsArgs,
         schema: Option<PathBuf>,
     },
+    /// `kumosql shared-core`: models that repeat one core of joins and derived columns, and the
+    /// base they could share. Prints SQL; never runs a query and never writes a file.
+    SharedCore {
+        project: PathBuf,
+        args: SharedCoreArgs,
+        schema: Option<PathBuf>,
+    },
     /// `kumosql config`: the resolved settings (the loaded file, if any, and flag overrides).
     Config {
         config: Option<LoadedConfig>,
@@ -2293,6 +2303,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::ApplyPlan { schema, .. }
         | Request::PlanRefactor { schema, .. }
         | Request::SuggestTests { schema, .. }
+        | Request::SharedCore { schema, .. }
         | Request::JobLineageCompare { schema, .. } => schema.as_deref(),
         // handled above: the inner request runs through this function
         Request::Rendered(_) => {
@@ -3411,6 +3422,10 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         ),
         Request::SuggestTests { project, args, .. } => Output::document(
             suggest_tests::suggest_tests_with_schema(project, args, schema),
+            pretty,
+        ),
+        Request::SharedCore { project, args, .. } => Output::document(
+            shared_core::shared_core_with_schema(project, args, schema),
             pretty,
         ),
         Request::Config {

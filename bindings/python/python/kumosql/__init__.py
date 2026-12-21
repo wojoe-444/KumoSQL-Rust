@@ -105,6 +105,7 @@ __all__ = [
     "apply_plan",
     "plan_refactor",
     "suggest_tests",
+    "shared_core",
     "transforms",
     "untangle",
 ]
@@ -2597,6 +2598,44 @@ def suggest_tests(
             timeout_seconds,
             min_nodes,
             None if collectors is None else list(collectors),
+        )
+    )
+
+
+def shared_core(
+    project: StrPath,
+    *,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+    repo: StrPath | None = None,
+    compiled: StrPath | None = None,
+    stand_ins: Sequence[StrPath] | None = None,
+    top: int | None = None,
+    min_models: int | None = None,
+    discover_stand_ins: bool | None = None,
+    max_seconds: float | None = None,
+    timeout_seconds: float | None = None,
+) -> dict[str, Any]:
+    """Find models that repeat one core of joins and derived columns, and the base they could share.
+
+    Returns a ``kumosql/shared-core/v1`` document: ``clusters`` ranked by repeated logic removed,
+    each with the proposed base, what every consumer keeps (filters, date ranges, grain and extra
+    columns are residuals, never blockers), a rewrite, and a check that compares the rewrite with
+    that model's own old query. Every cluster is an unverified hypothesis. Strictly offline: never
+    runs a query and never writes a file.
+    """
+    return _document(
+        _native.shared_core(
+            project,
+            *_schema_args(schema, schema_text),
+            repo,
+            compiled,
+            None if stand_ins is None else list(stand_ins),
+            top,
+            min_models,
+            discover_stand_ins,
+            max_seconds,
+            timeout_seconds,
         )
     )
 

@@ -36,6 +36,7 @@ pub mod reconcile;
 pub mod rows;
 pub mod semantic_contracts;
 pub mod semantic_files;
+pub mod shared_core;
 pub mod suggest_tests;
 pub mod to_sqlx;
 pub mod trace;
@@ -71,6 +72,7 @@ pub fn all() -> Vec<Tool> {
     tools.push(metric_consistency::tool());
     tools.extend(semantic_contracts::tools());
     tools.push(suggest_tests::tool());
+    tools.push(shared_core::tool());
     tools.push(cube_plan::tool());
     tools
 }

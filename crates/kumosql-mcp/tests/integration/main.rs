@@ -11,6 +11,7 @@ mod parsecheck_sqlx;
 mod protocol;
 mod semantic_contracts;
 mod semantic_paths;
+mod shared_core;
 mod site_data;
 mod suggest_tests;
 mod sync;
