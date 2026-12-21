@@ -851,3 +851,116 @@ LEFT JOIN ${ref("countries")} AS c ON c.country_code = o.country_code"#,
     );
     assert!(!t.reshape_only);
 }
+
+#[test]
+fn a_set_operation_mixing_a_constant_with_a_column_is_not_a_literal() {
+    // columns match by position, so the branches name theirs differently
+    let constant = "SELECT 'none' AS tag FROM ${ref(\"orders\")}";
+    let read = "SELECT status AS state FROM ${ref(\"orders\")}";
+    let null = "SELECT NULL AS nothing FROM ${ref(\"orders\")}";
+    let typed_null = "SELECT CAST(NULL AS STRING) FROM ${ref(\"orders\")}";
+    let mut cases: Vec<(String, String)> = Vec::new();
+    for (name, sql) in [
+        ("constant_first", format!("{constant} UNION ALL {read}")),
+        ("constant_last", format!("{read} UNION ALL {constant}")),
+        (
+            "three_first",
+            format!("{constant} UNION ALL {read} UNION ALL {read}"),
+        ),
+        (
+            "three_middle",
+            format!("{read} UNION ALL {constant} UNION ALL {read}"),
+        ),
+        (
+            "three_last",
+            format!("{constant} UNION ALL {constant} UNION ALL {read}"),
+        ),
+        (
+            "nested",
+            format!(
+                "{constant} UNION ALL ({constant} UNION DISTINCT ({read} UNION ALL {constant}))"
+            ),
+        ),
+        (
+            "in_cte",
+            format!("WITH u AS ({constant} UNION ALL {read}) SELECT tag FROM u"),
+        ),
+        (
+            "in_subquery",
+            format!("SELECT x.state FROM ({read} UNION ALL {constant}) AS x"),
+        ),
+        (
+            "cast_outside",
+            format!(
+                "WITH u AS ({constant} UNION ALL {read}) SELECT CAST(tag AS STRING) AS tag FROM u"
+            ),
+        ),
+        ("null_first", format!("{null} UNION ALL {read}")),
+        ("null_last", format!("{read} UNION ALL {typed_null}")),
+        (
+            "union_distinct",
+            format!("{constant} UNION DISTINCT {read}"),
+        ),
+        ("intersect", format!("{constant} INTERSECT DISTINCT {read}")),
+        (
+            "intersect_reversed",
+            format!("{read} INTERSECT DISTINCT {constant}"),
+        ),
+        ("except", format!("{read} EXCEPT DISTINCT {constant}")),
+        (
+            "except_reversed",
+            format!("{constant} EXCEPT DISTINCT {read}"),
+        ),
+    ] {
+        cases.push((
+            name.to_string(),
+            format!("config {{ type: \"table\" }}\n{sql}"),
+        ));
+    }
+    let models: Vec<(&str, &str)> = cases
+        .iter()
+        .map(|(n, q)| (n.as_str(), q.as_str()))
+        .collect();
+    let p = project(&models);
+    for (name, _) in &models {
+        let t = one(&p, name);
+        let column = t
+            .columns
+            .first()
+            .unwrap_or_else(|| panic!("{name}: {t:#?}"));
+        assert_eq!(
+            column.class,
+            ColumnClass::DerivedExpression,
+            "{name}: {t:#?}"
+        );
+        assert!(!t.reshape_only, "{name}: {t:#?}");
+        assert!(t.unknown.is_empty(), "{name}: {t:#?}");
+        // the right side of EXCEPT only filters rows, so it is not a source of the values
+        let sources = if *name == "except_reversed" {
+            Vec::new()
+        } else {
+            vec![SourceColumn {
+                table: "p.raw.orders".into(),
+                column: "status".into(),
+            }]
+        };
+        assert_eq!(column.sources, sources, "{name}: {t:#?}");
+    }
+}
+
+#[test]
+fn a_set_operation_of_constants_stays_a_literal() {
+    let p = project(&[(
+        "constants",
+        r#"config { type: "table" }
+WITH u AS (
+  SELECT 'a' AS tag, NULL AS nothing
+  UNION ALL SELECT CAST('b' AS STRING) AS other, NULL
+  UNION DISTINCT SELECT CONCAT('c', 'd'), CAST(NULL AS STRING)
+)
+SELECT tag, nothing FROM u"#,
+    )]);
+    let t = one(&p, "constants");
+    assert_eq!(class_of(&t, "tag"), ColumnClass::Literal, "{t:#?}");
+    assert_eq!(class_of(&t, "nothing"), ColumnClass::Literal, "{t:#?}");
+}

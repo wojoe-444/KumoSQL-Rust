@@ -16,6 +16,10 @@
 //! * new values: `aggregate`, `window`, `derived_expression` and `literal`; and `unknown`, with
 //!   the reason.
 //!
+//! A set operation matches columns by position. A column that is a constant in one branch and a
+//! copy or reshape of an input in another is a `derived_expression`; it is a `literal` only when
+//! every branch is one.
+//!
 //! A `SUM` (or any aggregate but `MAX`, `MIN` and `ANY_VALUE`) of a conditional value is a pivot
 //! only when the `GROUP BY` keys and the pivot key cover a declared unique key of the one table
 //! they come from; otherwise it adds up rows and is an `aggregate`.
@@ -2493,6 +2497,15 @@ fn finish(item: &Item, mut shape: Shape, breaks: Option<&str>) -> Shape {
 /// A column of a set operation from its two branches.
 fn union_shape(a: &Shape, b: &Shape) -> Shape {
     let breaks = a.breaks.clone().or_else(|| b.breaks.clone());
+    // a constant in one branch and an input value in the other is neither a literal nor a copy
+    let literal = |s: &Shape| s.class == ColumnClass::Literal;
+    if (literal(a) && b.class.is_reshape()) || (literal(b) && a.class.is_reshape()) {
+        return Shape {
+            breaks,
+            ..Shape::new(ColumnClass::DerivedExpression)
+                .with_reason("a set operation mixes a constant with an input column")
+        };
+    }
     if a.class == b.class {
         return Shape {
             breaks,
