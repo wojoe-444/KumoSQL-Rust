@@ -14,7 +14,7 @@
 //! Only the BigQuery dialect is read (another dialect is refused rather than guessed).
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -432,6 +432,7 @@ struct Setup {
     fixed: BTreeSet<String>,
     tables: RefCell<BTreeSet<String>>,
     known: RefCell<BTreeSet<String>>,
+    known_folded: RefCell<HashMap<String, Option<String>>>,
     source_columns: BTreeMap<String, Vec<String>>,
     facts: Vec<Facts>,
     back: RefCell<BTreeMap<String, Vec<String>>>,
@@ -445,7 +446,7 @@ struct Setup {
     factor: bool,
     opaque_text: BTreeMap<String, String>,
     unscored: RefCell<usize>,
-    scores: RefCell<BTreeMap<String, f64>>,
+    scores: RefCell<HashMap<String, f64>>,
     proofs: RefCell<BTreeMap<(String, String), Checked>>,
     authority: Authority,
     timeout: Option<std::time::Duration>,
@@ -455,23 +456,32 @@ struct Setup {
     max_sql_bytes: usize,
     /// Why the last [`check`] rejected its candidate.
     rejection: std::cell::Cell<Option<RejectionCode>>,
-    forms: RefCell<BTreeMap<String, Vec<String>>>,
-    reads_cache: RefCell<BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)>>,
+    forms: RefCell<HashMap<String, Vec<String>>>,
+    reads_cache: RefCell<HashMap<String, (BTreeSet<String>, BTreeSet<String>)>>,
+    volatile_cache: RefCell<HashMap<String, bool>>,
+    original_columns: RefCell<Option<BTreeMap<String, Vec<String>>>>,
     new_tables: RefCell<BTreeMap<String, String>>,
     /// How the last successful check proved each table it proved (see [`Provenance`]).
     provenance: RefCell<BTreeMap<String, Provenance>>,
     /// `(table SQL, superset SQL)` -> the proved thin query over the superset (see
     /// [`subsume`]).
-    reuse: RefCell<BTreeMap<(String, String), Option<String>>>,
-    /// The near-duplicate clusters of a state, by its text (see [`subsume`]).
-    near: RefCell<BTreeMap<String, Vec<kumosql_analysis::duplicates::NearDuplicateCluster>>>,
+    reuse: RefCell<HashMap<(String, String), Option<String>>>,
+    /// The near-duplicate clusters of a state, by digest of editable `(key, sql)` (see [`subsume`]).
+    near: RefCell<HashMap<String, Vec<kumosql_analysis::duplicates::NearDuplicateCluster>>>,
 }
 
 impl Setup {
     /// Whether `sql` stays out of edits: nondeterministic (see [`crate::sqltools::volatile`]),
     /// except that stable-per-query calls do not count under an execution admission.
     fn volatile(&self, sql: &str) -> bool {
-        crate::sqltools::volatile_under(sql, self.authority.admit_execution)
+        if let Some(&hit) = self.volatile_cache.borrow().get(sql) {
+            return hit;
+        }
+        let value = crate::sqltools::volatile_under(sql, self.authority.admit_execution);
+        self.volatile_cache
+            .borrow_mut()
+            .insert(sql.to_string(), value);
+        value
     }
 
     /// Whether `sql` calls stable-per-query functions that an execution admission lets a proof
@@ -490,16 +500,28 @@ impl Setup {
         (false, Vec::new(), why)
     }
 
+    fn add_known(&self, key: String) {
+        if self.known.borrow_mut().insert(key.clone()) {
+            let folded = kumosql_core::names::fold(&key);
+            let mut map = self.known_folded.borrow_mut();
+            match map.get(&folded) {
+                None => {
+                    map.insert(folded, Some(key));
+                }
+                Some(Some(existing)) if existing == &key => {}
+                Some(_) => {
+                    map.insert(folded, None);
+                }
+            }
+        }
+    }
+
     fn resolve(&self, name: &str) -> Option<String> {
-        let known = self.known.borrow();
-        if known.contains(name) {
+        if self.known.borrow().contains(name) {
             return Some(name.to_string());
         }
-        let matches: Vec<&String> = known
-            .iter()
-            .filter(|k| kumosql_core::names::same(k, name))
-            .collect();
-        (matches.len() == 1).then(|| matches[0].clone())
+        let folded = kumosql_core::names::fold(name);
+        self.known_folded.borrow().get(&folded).cloned().flatten()
     }
 
     fn score(&self, sql: &str) -> f64 {
@@ -519,6 +541,86 @@ impl Setup {
             ),
             state.values().map(String::len).sum(),
         )
+    }
+
+    /// Score and byte length of `state` after applying `delta`, in O(changed).
+    /// Falls back to an exact `BTreeMap`-ordered sum over cached scores only near a half-way
+    /// rounding boundary so `round_to(..., 2)` matches `cost(&delta.apply(state))` identically.
+    fn delta_cost(
+        &self,
+        state: &BTreeMap<String, String>,
+        current_scores: &BTreeMap<String, f64>,
+        current_raw: f64,
+        current_bytes: usize,
+        delta: &MoveDelta,
+    ) -> (f64, usize) {
+        let mut raw = current_raw;
+        let mut count = state.len() as isize;
+        let mut bytes = current_bytes as isize;
+        for key in &delta.removed {
+            if let Some(old_sql) = state.get(key) {
+                raw -= current_scores[key];
+                count -= 1;
+                bytes -= old_sql.len() as isize;
+            }
+        }
+        let mut new_scores: Vec<(&String, f64)> = Vec::with_capacity(delta.changed.len());
+        for (key, new_sql) in &delta.changed {
+            let s = self.score(new_sql);
+            if let Some(old_sql) = state.get(key) {
+                raw -= current_scores[key];
+                bytes -= old_sql.len() as isize;
+            } else {
+                count += 1;
+            }
+            raw += s;
+            bytes += new_sql.len() as isize;
+            new_scores.push((key, s));
+        }
+        let total = raw + count as f64;
+        let frac = (total * 100.0).fract().abs();
+        let rounded = if (frac - 0.5).abs() < 1e-5 {
+            let removed: BTreeSet<&str> = delta.removed.iter().map(String::as_str).collect();
+            let mut exact = 0.0f64;
+            let mut base_iter = current_scores.iter().peekable();
+            let mut new_iter = new_scores.iter().peekable();
+            loop {
+                match (base_iter.peek(), new_iter.peek()) {
+                    (Some(&(bk, &bs)), Some(&(nk, ns))) => match bk.cmp(*nk) {
+                        std::cmp::Ordering::Less => {
+                            if !removed.contains(bk.as_str()) {
+                                exact += bs;
+                            }
+                            base_iter.next();
+                        }
+                        std::cmp::Ordering::Equal => {
+                            exact += ns;
+                            base_iter.next();
+                            new_iter.next();
+                        }
+                        std::cmp::Ordering::Greater => {
+                            exact += ns;
+                            new_iter.next();
+                        }
+                    },
+                    (Some(&(bk, &bs)), None) => {
+                        if !removed.contains(bk.as_str()) {
+                            exact += bs;
+                        }
+                        base_iter.next();
+                    }
+                    (None, Some(&(_, ns))) => {
+                        exact += ns;
+                        new_iter.next();
+                    }
+                    (None, None) => break,
+                }
+            }
+            crate::util::round_to(exact + count as f64, 2)
+        } else {
+            crate::util::round_to(total, 2)
+        };
+        (rounded, bytes.max(0) as usize)
     }
 
     /// `(tables read, tables and sources read)` of a query (WITH tables aside).
@@ -796,6 +898,18 @@ fn prepare(
         }
     }
     let known: BTreeSet<String> = back.keys().cloned().collect();
+    let mut known_folded: HashMap<String, Option<String>> = HashMap::with_capacity(known.len());
+    for key in &known {
+        let folded = kumosql_core::names::fold(key);
+        match known_folded.get(&folded) {
+            None => {
+                known_folded.insert(folded, Some(key.clone()));
+            }
+            Some(_) => {
+                known_folded.insert(folded, None);
+            }
+        }
+    }
     let protected_opaque: Vec<String> = protected_keys
         .iter()
         .filter(|k| opaque.contains(*k))
@@ -810,6 +924,7 @@ fn prepare(
         fixed: BTreeSet::new(),
         tables: RefCell::new(table_keys),
         known: RefCell::new(known),
+        known_folded: RefCell::new(known_folded),
         source_columns,
         facts,
         back: RefCell::new(back),
@@ -838,6 +953,8 @@ fn prepare(
         rejection: std::cell::Cell::new(None),
         forms: RefCell::default(),
         reads_cache: RefCell::default(),
+        volatile_cache: RefCell::default(),
+        original_columns: RefCell::default(),
         new_tables: RefCell::default(),
         provenance: RefCell::default(),
         reuse: RefCell::default(),
@@ -1073,30 +1190,126 @@ fn output_names(
 
 fn state_columns(setup: &Setup, state: &BTreeMap<String, String>) -> BTreeMap<String, Vec<String>> {
     let mut columns = setup.source_columns.clone();
-    let mut pending: BTreeMap<String, String> = state.clone();
+    let mut pending: BTreeMap<&str, &str> = state
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.as_str()))
+        .collect();
     let resolve = |n: &str| setup.resolve(n);
     for _ in 0..=pending.len() {
-        let ready: Vec<String> = pending
+        let ready: Vec<&str> = pending
             .iter()
             .filter(|(k, sql)| {
                 !setup
                     .reads(sql)
                     .iter()
-                    .any(|r| r != *k && pending.contains_key(r))
+                    .any(|r| r.as_str() != **k && pending.contains_key(r.as_str()))
             })
-            .map(|(k, _)| k.clone())
+            .map(|(k, _)| *k)
             .collect();
         if ready.is_empty() {
             break;
         }
         for key in ready {
-            let sql = pending.remove(&key).expect("pending");
+            let sql = pending.remove(key).expect("pending");
             if let Some(names) =
-                single_query(&sql).and_then(|q| output_names(&q, &columns, &resolve))
+                single_query(sql).and_then(|q| output_names(&q, &columns, &resolve))
             {
                 if !names.is_empty() {
-                    columns.insert(key, names);
+                    columns.insert(key.to_string(), names);
                 }
+            }
+        }
+        if pending.is_empty() {
+            break;
+        }
+    }
+    columns
+}
+
+fn state_columns_indexed(
+    setup: &Setup,
+    state: &BTreeMap<String, String>,
+    round: &RoundIndex,
+) -> BTreeMap<String, Vec<String>> {
+    let mut columns = setup.source_columns.clone();
+    let n = round.keys.len();
+    let mut indeg = vec![0usize; n];
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (i, reads) in round.reads.iter().enumerate() {
+        for r in reads {
+            if let Some(&ri) = round.index.get(r) {
+                if ri != i {
+                    indeg[i] += 1;
+                    dependents[ri].push(i);
+                }
+            }
+        }
+    }
+    let mut queue: std::collections::VecDeque<usize> = indeg
+        .iter()
+        .enumerate()
+        .filter(|(_, &d)| d == 0)
+        .map(|(i, _)| i)
+        .collect();
+    let resolve = |n: &str| setup.resolve(n);
+    while let Some(i) = queue.pop_front() {
+        let key = &round.keys[i];
+        let sql = &state[key];
+        if let Some(names) = single_query(sql).and_then(|q| output_names(&q, &columns, &resolve)) {
+            if !names.is_empty() {
+                columns.insert(key.clone(), names);
+            }
+        }
+        for &dep in &dependents[i] {
+            indeg[dep] -= 1;
+            if indeg[dep] == 0 {
+                queue.push_back(dep);
+            }
+        }
+    }
+    columns
+}
+
+fn columns_after_delta(
+    setup: &Setup,
+    base: &BTreeMap<String, Vec<String>>,
+    delta: &MoveDelta,
+) -> BTreeMap<String, Vec<String>> {
+    let mut columns = base.clone();
+    for key in &delta.removed {
+        columns.remove(key);
+    }
+    let mut pending: BTreeMap<&str, (&str, BTreeSet<String>)> = delta
+        .changed
+        .iter()
+        .map(|(k, sql)| (k.as_str(), (sql.as_str(), setup.reads(sql))))
+        .collect();
+    let resolve = |n: &str| setup.resolve(n);
+    for _ in 0..=pending.len() {
+        let ready: Vec<&str> = pending
+            .iter()
+            .filter(|(k, (_, reads))| {
+                !reads
+                    .iter()
+                    .any(|r| r.as_str() != **k && pending.contains_key(r.as_str()))
+            })
+            .map(|(k, _)| *k)
+            .collect();
+        if ready.is_empty() {
+            break;
+        }
+        for key in ready {
+            let (sql, _) = pending.remove(key).expect("pending");
+            if let Some(names) =
+                single_query(sql).and_then(|q| output_names(&q, &columns, &resolve))
+            {
+                if !names.is_empty() {
+                    columns.insert(key.to_string(), names);
+                } else {
+                    columns.remove(key);
+                }
+            } else {
+                columns.remove(key);
             }
         }
         if pending.is_empty() {
@@ -1460,10 +1673,16 @@ fn check_proved(
             format!("{who} reads {missing}, which no longer exists"),
         );
     }
-    let before = state_columns(setup, &setup.original);
+    let before = {
+        let mut cached = setup.original_columns.borrow_mut();
+        cached
+            .get_or_insert_with(|| state_columns(setup, &setup.original))
+            .clone()
+    };
     let after = state_columns(setup, state);
+    let unchanged_keys: BTreeSet<String> = shared(setup, state);
     for key in &keys {
-        if setup.unchanged(state, key) {
+        if unchanged_keys.contains(key) {
             continue;
         }
         if !setup.ambiguous.is_empty()
@@ -1504,7 +1723,7 @@ fn check_proved(
     let mut assumptions = Vec::new();
     let composition = compose::compose(setup, state, &before, &after, &keys, deadline);
     for key in &keys {
-        if setup.unchanged(state, key) {
+        if unchanged_keys.contains(key) {
             continue;
         }
         let narrowed: Option<Vec<String>> =
@@ -1530,7 +1749,7 @@ fn check_proved(
             );
             continue;
         }
-        let common = shared(setup, state);
+        let common = unchanged_keys.clone();
         let composed_stop = composition.stop();
         let mut outcome: Checked = (
             false,
@@ -1775,39 +1994,277 @@ fn prune(sql: &str, keep: &BTreeSet<String>) -> Option<String> {
     Some(print(&query))
 }
 
-fn depends_on(setup: &Setup, state: &BTreeMap<String, String>, model: &str, target: &str) -> bool {
-    let mut seen = BTreeSet::new();
-    let mut todo = vec![model.to_string()];
-    while let Some(key) = todo.pop() {
-        if key == target {
-            return true;
-        }
-        if !seen.insert(key.clone()) {
-            continue;
-        }
-        if let Some(sql) = state.get(&key) {
-            todo.extend(setup.reads(sql));
+/// A compact edit relative to a fixed `state` map.
+///
+/// Materializing a full `BTreeMap<String, String>` for every candidate clones every SQL string
+/// in the pipeline; storing only removed and changed/added keys keeps candidate generation and
+/// deduplication O(changed).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct MoveDelta {
+    /// Keys removed from `state` (sorted, deduped, disjoint from `changed`).
+    pub(super) removed: Vec<String>,
+    /// Keys inserted or replaced relative to `state`.
+    pub(super) changed: BTreeMap<String, String>,
+}
+
+impl MoveDelta {
+    pub(super) fn remove(key: String) -> Self {
+        MoveDelta {
+            removed: vec![key],
+            changed: BTreeMap::new(),
         }
     }
-    false
+
+    pub(super) fn replace(key: String, sql: String) -> Self {
+        let mut changed = BTreeMap::new();
+        changed.insert(key, sql);
+        MoveDelta {
+            removed: Vec::new(),
+            changed,
+        }
+    }
+
+    pub(super) fn remove_and_change(key: String, changed: BTreeMap<String, String>) -> Self {
+        MoveDelta {
+            removed: vec![key],
+            changed,
+        }
+    }
+
+    pub(super) fn canonical(mut self, state: &BTreeMap<String, String>) -> Self {
+        self.removed
+            .retain(|k| state.contains_key(k) && !self.changed.contains_key(k));
+        self.removed.sort();
+        self.removed.dedup();
+        self.changed.retain(|k, v| state.get(k) != Some(v));
+        self
+    }
+
+    pub(super) fn apply(&self, state: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+        let mut next = state.clone();
+        for key in &self.removed {
+            next.remove(key);
+        }
+        for (key, sql) in &self.changed {
+            next.insert(key.clone(), sql.clone());
+        }
+        next
+    }
+}
+
+/// Precomputed per-round read graph, volatility flags, and transitive ancestor bitsets.
+pub(super) struct RoundIndex {
+    pub(super) keys: Vec<String>,
+    pub(super) index: HashMap<String, usize>,
+    pub(super) reads: Vec<BTreeSet<String>>,
+    pub(super) all_reads: Vec<BTreeSet<String>>,
+    pub(super) volatile: Vec<bool>,
+    pub(super) has_oversized: bool,
+    ancestors: Vec<Vec<u64>>,
+    words: usize,
+}
+
+impl RoundIndex {
+    fn build(setup: &Setup, state: &BTreeMap<String, String>) -> Self {
+        let n = state.len();
+        let mut keys = Vec::with_capacity(n);
+        let mut index = HashMap::with_capacity(n);
+        let mut reads = Vec::with_capacity(n);
+        let mut all_reads = Vec::with_capacity(n);
+        let mut volatile = Vec::with_capacity(n);
+        let mut has_oversized = false;
+        for (i, (key, sql)) in state.iter().enumerate() {
+            if sql.len() > setup.max_sql_bytes {
+                has_oversized = true;
+            }
+            let (m, a) = setup.reads_both(sql);
+            keys.push(key.clone());
+            index.insert(key.clone(), i);
+            reads.push(m);
+            all_reads.push(a);
+            volatile.push(setup.volatile(sql));
+        }
+        let words = n.div_ceil(64);
+        let mut ancestors = vec![vec![0u64; words]; n];
+        let mut direct: Vec<Vec<usize>> = Vec::with_capacity(n);
+        let mut indeg = vec![0usize; n];
+        let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for (i, model_reads) in reads.iter().enumerate() {
+            if words > 0 {
+                ancestors[i][i / 64] |= 1u64 << (i % 64);
+            }
+            let mut deps = Vec::new();
+            for r in model_reads {
+                if let Some(&ri) = index.get(r) {
+                    if ri != i {
+                        deps.push(ri);
+                        indeg[i] += 1;
+                        dependents[ri].push(i);
+                    }
+                }
+            }
+            direct.push(deps);
+        }
+        let mut queue: std::collections::VecDeque<usize> = indeg
+            .iter()
+            .enumerate()
+            .filter(|(_, &d)| d == 0)
+            .map(|(i, _)| i)
+            .collect();
+        let mut visited = 0usize;
+        while let Some(u) = queue.pop_front() {
+            visited += 1;
+            for &v in &dependents[u] {
+                for w in 0..words {
+                    let bits = ancestors[u][w];
+                    ancestors[v][w] |= bits;
+                }
+                indeg[v] -= 1;
+                if indeg[v] == 0 {
+                    queue.push_back(v);
+                }
+            }
+        }
+        if visited < n {
+            // Cycle-safe fixed-point fallback (prepare rejects cycles, moves preserve acyclicity).
+            loop {
+                let mut changed = false;
+                for (i, deps) in direct.iter().enumerate() {
+                    for &d in deps {
+                        for w in 0..words {
+                            let before = ancestors[i][w];
+                            let after = before | ancestors[d][w];
+                            if after != before {
+                                ancestors[i][w] = after;
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+        }
+        RoundIndex {
+            keys,
+            index,
+            reads,
+            all_reads,
+            volatile,
+            has_oversized,
+            ancestors,
+            words,
+        }
+    }
+
+    pub(super) fn depends_on_idx(&self, model: usize, target: usize) -> bool {
+        self.words > 0 && (self.ancestors[model][target / 64] & (1u64 << (target % 64))) != 0
+    }
+
+    pub(super) fn depends_on(&self, model: &str, target: &str) -> bool {
+        if model == target {
+            return true;
+        }
+        match (self.index.get(model), self.index.get(target)) {
+            (Some(&mi), Some(&ti)) => self.depends_on_idx(mi, ti),
+            _ => false,
+        }
+    }
+
+    pub(super) fn readers(&self) -> BTreeMap<String, BTreeSet<String>> {
+        let mut out: BTreeMap<String, BTreeSet<String>> = self
+            .keys
+            .iter()
+            .map(|k| (k.clone(), BTreeSet::new()))
+            .collect();
+        for (i, key) in self.keys.iter().enumerate() {
+            for read in &self.reads[i] {
+                if read != key {
+                    if let Some(slot) = out.get_mut(read) {
+                        slot.insert(key.clone());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn subsume_eligible_index(
+        &self,
+        setup: &Setup,
+        columns: &BTreeMap<String, Vec<String>>,
+    ) -> HashMap<String, Vec<usize>> {
+        let mut read_to_tables: HashMap<String, Vec<usize>> = HashMap::new();
+        for (i, key) in self.keys.iter().enumerate() {
+            if setup.fixed.contains(key)
+                || self.volatile[i]
+                || columns.get(key).is_none_or(Vec::is_empty)
+            {
+                continue;
+            }
+            for r in &self.all_reads[i] {
+                read_to_tables.entry(r.clone()).or_default().push(i);
+            }
+        }
+        read_to_tables
+    }
+}
+
+fn count_ascii_ci(haystack: &str, needle: &str) -> usize {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return 0;
+    }
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    let mut count = 0usize;
+    let mut i = 0usize;
+    while i + n.len() <= h.len() {
+        if h[i..i + n.len()].eq_ignore_ascii_case(n) {
+            count += 1;
+            i += n.len();
+        } else {
+            i += 1;
+        }
+    }
+    count
+}
+
+fn may_read_twice(sql: &str, target_key: &str) -> bool {
+    let base = target_key.rsplit('.').next().unwrap_or(target_key);
+    if !base.is_ascii() || base.is_empty() {
+        return true;
+    }
+    count_ascii_ci(sql, base) >= 2
+}
+
+fn deadline_passed(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|d| Instant::now() >= d)
 }
 
 fn moves(
     setup: &Setup,
     state: &BTreeMap<String, String>,
     columns: &BTreeMap<String, Vec<String>>,
-) -> Vec<(String, BTreeMap<String, String>)> {
+    round: &RoundIndex,
+    deadline: Option<Instant>,
+) -> Option<Vec<(String, MoveDelta)>> {
     let resolve = |n: &str| setup.resolve(n);
-    let readers = readers(setup, state);
+    let readers = round.readers();
     let protected: BTreeSet<&String> = setup.protected.iter().chain(setup.pinned.iter()).collect();
-    let editable: Vec<&String> = state.keys().filter(|k| !protected.contains(k)).collect();
+    let editable: Vec<&String> = round
+        .keys
+        .iter()
+        .filter(|k| !protected.contains(k))
+        .collect();
     let mut out = Vec::new();
     for key in &editable {
+        if deadline_passed(deadline) {
+            return None;
+        }
         let users = &readers[*key];
         if users.is_empty() {
-            let mut next = state.clone();
-            next.remove(*key);
-            out.push((format!("drop {key}"), next));
+            out.push((format!("drop {key}"), MoveDelta::remove((*key).clone())));
             continue;
         }
         if setup.fixed.contains(*key) || users.iter().any(|u| setup.fixed.contains(u)) {
@@ -1815,66 +2272,106 @@ fn moves(
         }
         // a copy of the body at every read (the fold as it always was), and the same fold with
         // one shared WITH table where a reader reads the table more than once
-        let raw: Result<BTreeMap<String, String>, _> = users
-            .iter()
-            .map(|u| {
-                crate::sqltools::inline_into(&state[u], key, &state[*key], &resolve)
-                    .map(|s| (u.clone(), s))
-            })
-            .collect();
-        let Ok(raw) = raw else {
+        let mut raw: BTreeMap<String, String> = BTreeMap::new();
+        let mut ok = true;
+        for u in users {
+            if deadline_passed(deadline) {
+                return None;
+            }
+            match crate::sqltools::inline_into(&state[u], key, &state[*key], &resolve) {
+                Ok(s) => {
+                    raw.insert(u.clone(), s);
+                }
+                Err(_) => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if !ok {
             continue;
-        };
-        let shared: Option<BTreeMap<String, String>> = users
-            .iter()
-            .map(|u| {
-                crate::sqltools::inline_shared(&state[u], key, &state[*key], &resolve)
-                    .map(|s| (u.clone(), s))
-                    .ok()
-            })
-            .collect();
-        let shared = shared.filter(|with| *with != raw);
-        let mut rest = state.clone();
-        rest.remove(*key);
+        }
+        let shared: Option<BTreeMap<String, String>> =
+            if users.iter().any(|u| may_read_twice(&state[u], key)) {
+                let mut m = BTreeMap::new();
+                let mut shared_ok = true;
+                for u in users {
+                    if deadline_passed(deadline) {
+                        return None;
+                    }
+                    if !may_read_twice(&state[u], key) {
+                        m.insert(u.clone(), raw[u].clone());
+                        continue;
+                    }
+                    match crate::sqltools::inline_shared(&state[u], key, &state[*key], &resolve) {
+                        Ok(s) => {
+                            m.insert(u.clone(), s);
+                        }
+                        Err(_) => {
+                            shared_ok = false;
+                            break;
+                        }
+                    }
+                }
+                shared_ok.then_some(m).filter(|with| *with != raw)
+            } else {
+                None
+            };
         let users_text = users.iter().cloned().collect::<Vec<_>>().join(", ");
-        let mut simple = rest.clone();
+        let mut simple: BTreeMap<String, String> = BTreeMap::new();
         for (u, sql) in &raw {
+            if deadline_passed(deadline) {
+                return None;
+            }
             simple.insert(u.clone(), best(setup, sql, columns).remove(0));
         }
-        let mut plain = rest.clone();
-        plain.extend(raw);
-        let differs = plain != simple;
-        out.push((format!("fold {key} into {users_text}"), simple));
+        let differs = raw != simple;
+        let simple_clone = shared.is_some().then(|| simple.clone());
+        out.push((
+            format!("fold {key} into {users_text}"),
+            MoveDelta::remove_and_change((*key).clone(), simple),
+        ));
         if differs {
             out.push((
                 format!("fold {key} into {users_text} (unsimplified)"),
-                plain,
+                MoveDelta::remove_and_change((*key).clone(), raw.clone()),
             ));
         }
         if let Some(with) = shared {
-            let mut sharing = rest;
+            let simple_prev = simple_clone.expect("simple_clone");
+            let mut sharing: BTreeMap<String, String> = BTreeMap::new();
             for (u, sql) in &with {
-                sharing.insert(u.clone(), best(setup, sql, columns).remove(0));
+                if deadline_passed(deadline) {
+                    return None;
+                }
+                if raw.get(u) == Some(sql) {
+                    sharing.insert(u.clone(), simple_prev[u].clone());
+                } else {
+                    sharing.insert(u.clone(), best(setup, sql, columns).remove(0));
+                }
             }
             out.push((
                 format!("fold {key} into {users_text}{SHARED_WITH}"),
-                sharing,
+                MoveDelta::remove_and_change((*key).clone(), sharing),
             ));
         }
     }
     // merge a table into another that returns the same columns from the same tables
     let mut groups: BTreeMap<(Vec<String>, BTreeSet<String>), Vec<String>> = BTreeMap::new();
-    for (key, sql) in state {
+    for (i, key) in round.keys.iter().enumerate() {
         if let Some(names) = columns.get(key).filter(|n| !n.is_empty()) {
             if !setup.fixed.contains(key) {
                 groups
-                    .entry((names.clone(), setup.reads(sql)))
+                    .entry((names.clone(), round.reads[i].clone()))
                     .or_default()
                     .push(key.clone());
             }
         }
     }
     for members in groups.values() {
+        if deadline_passed(deadline) {
+            return None;
+        }
         for key in members {
             if protected.contains(key) {
                 continue;
@@ -1882,7 +2379,7 @@ fn moves(
             let mut others = members.clone();
             others.sort_by_key(|k| (!protected.contains(k), state[k] != state[key], k.clone()));
             for other in others {
-                if other == *key || depends_on(setup, state, &other, key) {
+                if other == *key || round.depends_on(&other, key) {
                     continue;
                 }
                 let users = &readers[key];
@@ -1899,18 +2396,23 @@ fn moves(
                 let Ok(changed) = changed else {
                     break;
                 };
-                let mut next = state.clone();
-                next.remove(key);
-                next.extend(changed);
-                out.push((format!("merge {key} into {other}"), next));
+                out.push((
+                    format!("merge {key} into {other}"),
+                    MoveDelta::remove_and_change(key.clone(), changed),
+                ));
                 break;
             }
         }
     }
     // merge a table onto a superset table that answers it through a proved thin query
-    out.extend(subsume::subsume_moves(setup, state, columns, &readers));
+    out.extend(subsume::subsume_moves(
+        setup, state, columns, &readers, round, deadline,
+    )?);
     // columns no reader uses
     for key in &editable {
+        if deadline_passed(deadline) {
+            return None;
+        }
         let users = &readers[*key];
         if users.is_empty() || setup.fixed.contains(*key) {
             continue;
@@ -1931,27 +2433,43 @@ fn moves(
         }
         used.extend(setup.keep_columns.get(*key).cloned().unwrap_or_default());
         if let Some(pruned) = prune(&state[*key], &used) {
-            let mut next = state.clone();
-            next.insert((*key).clone(), best(setup, &pruned, columns).remove(0));
-            out.push((format!("prune unused columns of {key}"), next));
+            out.push((
+                format!("prune unused columns of {key}"),
+                MoveDelta::replace((*key).clone(), best(setup, &pruned, columns).remove(0)),
+            ));
         }
     }
     // simpler SQL for one table
     for (key, sql) in state {
+        if deadline_passed(deadline) {
+            return None;
+        }
         if setup.fixed.contains(key) {
             continue;
         }
         for form in simplified(setup, sql, columns).into_iter().take(2) {
-            let mut next = state.clone();
-            next.insert(key.clone(), form);
-            out.push((format!("simplify {key}"), next));
+            out.push((
+                format!("simplify {key}"),
+                MoveDelta::replace(key.clone(), form),
+            ));
         }
     }
     if setup.factor {
-        out.extend(factor_moves(setup, state, columns));
-        out.extend(subsume::near_factor_moves(setup, state, columns));
+        let mut cached_words: Option<BTreeSet<String>> = None;
+        let (factored, cached_occurrences) =
+            factor_moves(setup, state, columns, round, deadline, &mut cached_words)?;
+        out.extend(factored);
+        out.extend(subsume::near_factor_moves(
+            setup,
+            state,
+            columns,
+            round,
+            deadline,
+            Some(&cached_occurrences),
+            &mut cached_words,
+        )?);
     }
-    out
+    Some(out)
 }
 
 // ---------------------------------------------------------------------------------- shared tables
@@ -2159,22 +2677,27 @@ fn fresh_name(
     hints: &[String],
     reader: &str,
     state: &BTreeMap<String, String>,
+    cached_words: &mut Option<BTreeSet<String>>,
 ) -> String {
+    static WORD: OnceLock<Regex> = OnceLock::new();
+    static CLEANER: OnceLock<Regex> = OnceLock::new();
+    let word = WORD.get_or_init(|| Regex::new(r"[A-Za-z_][A-Za-z0-9_]*").expect("regex"));
+    let cleaner = CLEANER.get_or_init(|| Regex::new(r"[^a-z0-9_]").expect("regex"));
     let back = setup.back.borrow();
     let tables: BTreeSet<String> = back
         .values()
         .filter_map(|p| p.last().map(|s| s.to_lowercase()))
         .collect();
-    let word = Regex::new(r"[A-Za-z_][A-Za-z0-9_]*").expect("regex");
-    let words: BTreeSet<String> = state
-        .values()
-        .flat_map(|s| {
-            word.find_iter(s)
-                .map(|m| m.as_str().to_lowercase())
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    let cleaner = Regex::new(r"[^a-z0-9_]").expect("regex");
+    let words = cached_words.get_or_insert_with(|| {
+        state
+            .values()
+            .flat_map(|s| {
+                word.find_iter(s)
+                    .map(|m| m.as_str().to_lowercase())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    });
     let mut base = String::new();
     for hint in hints {
         let hint = cleaner
@@ -2190,7 +2713,7 @@ fn fresh_name(
         base = format!("{reader}_shared");
     }
     let mut taken = tables.clone();
-    taken.extend(words.into_iter().filter(|w| *w != base));
+    taken.extend(words.iter().filter(|w| *w != &base).cloned());
     let mut name = base.clone();
     let mut n = 1;
     while taken.contains(&name) {
@@ -2209,6 +2732,7 @@ fn new_table(
     fingerprint: &str,
     occurrences: &[Occurrence],
     state: &BTreeMap<String, String>,
+    cached_words: &mut Option<BTreeSet<String>>,
 ) -> String {
     if let Some(key) = setup.new_tables.borrow().get(fingerprint) {
         return key.clone();
@@ -2236,13 +2760,14 @@ fn new_table(
         &hints,
         reader_parts.last().map(String::as_str).unwrap_or("table"),
         state,
+        cached_words,
     );
     let mut parts = reader_parts[..reader_parts.len() - 1].to_vec();
     parts.push(name);
     let internal = internal_name(&parts, &setup.catalogs);
     let key = key_of(&internal);
     setup.back.borrow_mut().insert(key.clone(), parts);
-    setup.known.borrow_mut().insert(key.clone());
+    setup.add_known(key.clone());
     setup.tables.borrow_mut().insert(key.clone());
     setup.reads_cache.borrow_mut().clear();
     setup
@@ -2252,23 +2777,42 @@ fn new_table(
     key
 }
 
+#[allow(clippy::type_complexity)]
 fn factor_moves(
     setup: &Setup,
     state: &BTreeMap<String, String>,
     columns: &BTreeMap<String, Vec<String>>,
-) -> Vec<(String, BTreeMap<String, String>)> {
+    round: &RoundIndex,
+    deadline: Option<Instant>,
+    cached_words: &mut Option<BTreeSet<String>>,
+) -> Option<(
+    Vec<(String, MoveDelta)>,
+    BTreeMap<String, Vec<(String, Occurrence)>>,
+)> {
     let mut groups: BTreeMap<String, Vec<Occurrence>> = BTreeMap::new();
+    let mut cached_occurrences: BTreeMap<String, Vec<(String, Occurrence)>> = BTreeMap::new();
     for (key, sql) in state {
+        if deadline_passed(deadline) {
+            return None;
+        }
         if setup.fixed.contains(key) {
             continue;
         }
-        for (fp, occurrence) in occurrences(setup, key, sql) {
-            groups.entry(fp).or_default().push(occurrence);
+        let occs = occurrences(setup, key, sql);
+        for (fp, occurrence) in &occs {
+            groups
+                .entry(fp.clone())
+                .or_default()
+                .push(occurrence.clone());
         }
+        cached_occurrences.insert(key.clone(), occs);
     }
     let protected: BTreeSet<&String> = setup.protected.iter().chain(setup.pinned.iter()).collect();
     let mut out = Vec::new();
     for (fingerprint, members) in groups {
+        if deadline_passed(deadline) {
+            return None;
+        }
         let inner: Vec<Occurrence> = members
             .iter()
             .filter(|m| m.kind != "table")
@@ -2286,7 +2830,7 @@ fn factor_moves(
         let (target, label) = match tables.first() {
             Some(t) => (t.clone(), format!("reuse {t} in")),
             None => {
-                let t = new_table(setup, &fingerprint, &inner, state);
+                let t = new_table(setup, &fingerprint, &inner, state, cached_words);
                 let label = format!("factor {t} out of");
                 (t, label)
             }
@@ -2298,7 +2842,7 @@ fn factor_moves(
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        if readers.is_empty() || readers.iter().any(|r| depends_on(setup, state, &target, r)) {
+        if readers.is_empty() || readers.iter().any(|r| round.depends_on(&target, r)) {
             continue;
         }
         let changed: Option<BTreeMap<String, String>> = readers
@@ -2310,26 +2854,35 @@ fn factor_moves(
         let Some(changed) = changed else {
             continue;
         };
-        let mut raw = state.clone();
+        let mut raw_changed = changed.clone();
         if tables.is_empty() {
-            raw.insert(target.clone(), inner[0].sql.clone());
+            raw_changed.insert(target.clone(), inner[0].sql.clone());
         }
-        raw.extend(changed.clone());
-        out.push((format!("{label} {}", readers.join(", ")), raw.clone()));
-        let after = state_columns(setup, &raw);
-        let mut simple = raw.clone();
+        let raw_delta = MoveDelta {
+            removed: Vec::new(),
+            changed: raw_changed.clone(),
+        };
+        let after = columns_after_delta(setup, columns, &raw_delta);
+        let mut simple_changed = raw_changed.clone();
         for (r, sql) in &changed {
-            simple.insert(r.clone(), best(setup, sql, &after).remove(0));
+            if deadline_passed(deadline) {
+                return None;
+            }
+            simple_changed.insert(r.clone(), best(setup, sql, &after).remove(0));
         }
-        if simple != raw {
+        let differs = simple_changed != raw_changed;
+        out.push((format!("{label} {}", readers.join(", ")), raw_delta));
+        if differs {
             out.push((
                 format!("{label} {} (simplified)", readers.join(", ")),
-                simple,
+                MoveDelta {
+                    removed: Vec::new(),
+                    changed: simple_changed,
+                },
             ));
         }
-        let _ = columns;
     }
-    out
+    Some((out, cached_occurrences))
 }
 
 /// The state after each move of `path`, found by taking the same moves again (no proofs: the
@@ -2348,11 +2901,12 @@ fn replay(
     let mut states: Vec<BTreeMap<String, String>> = Vec::new();
     let mut state = start.clone();
     for (index, label) in path.iter().enumerate() {
-        let columns = state_columns(setup, &state);
-        let next = moves(setup, &state, &columns)
+        let round = RoundIndex::build(setup, &state);
+        let columns = state_columns_indexed(setup, &state, &round);
+        let next = moves(setup, &state, &columns, &round, None)?
             .into_iter()
             .find(|(l, _)| l == label)
-            .map(|(_, candidate)| candidate)
+            .map(|(_, delta)| delta.apply(&state))
             .or_else(|| {
                 [true, false]
                     .into_iter()
@@ -2597,6 +3151,246 @@ fn proof_record(
     )
 }
 
+/// Fast, deterministic structural preview of drops and folds with **no** prover calls.
+///
+/// Used by `reduce --preview`, whose contract is: "deletions and folds are planned, not proved;
+/// nothing is patched". Returns empty `proofs`, `stopped: "preview"`, and the planned `moves` /
+/// `removed` list so callers can build `deletion_groups` without spending minutes proving moves
+/// that preview immediately discards.
+pub(crate) fn preview_plan(
+    tables: &[(String, String)],
+    protected: &[String],
+    options: &MinimizeOptions,
+) -> Result<TableMinimization, MinimizationError> {
+    let started = Instant::now();
+    let Prepared { setup, order } = prepare(tables, protected, options, &[])?;
+    let table_map: BTreeMap<String, String> = tables.iter().cloned().collect();
+    let resolve = |n: &str| setup.resolve(n);
+    let mut state = setup.original.clone();
+    let mut round = RoundIndex::build(&setup, &state);
+    let mut readers = round.readers();
+    let protected_set: BTreeSet<String> = setup
+        .protected
+        .iter()
+        .chain(setup.pinned.iter())
+        .cloned()
+        .collect();
+    let exclusions = exclusions::Exclusions::new(&options.exclude_moves);
+    let mut current_scores: BTreeMap<String, f64> = state
+        .iter()
+        .map(|(k, s)| (k.clone(), setup.score(s)))
+        .collect();
+    let mut current_raw: f64 = current_scores.values().sum();
+    let mut current_bytes: usize = state.values().map(String::len).sum();
+    let mut moves_taken: Vec<String> = Vec::new();
+    let mut columns = state_columns_indexed(&setup, &state, &round);
+    let keys: Vec<String> = round.keys.clone();
+
+    // Pass 1: drop unprotected tables with no readers (cascading in reverse dependency order).
+    let mut dropped_any = true;
+    while dropped_any {
+        dropped_any = false;
+        for key in &keys {
+            if !state.contains_key(key) || protected_set.contains(key) || setup.fixed.contains(key)
+            {
+                continue;
+            }
+            if readers.get(key).is_some_and(BTreeSet::is_empty) {
+                let label = format!("drop {key}");
+                if !exclusions.is_empty() && exclusions.skips_variant(&setup.label(&label)) {
+                    continue;
+                }
+                if let Some(old_sql) = state.remove(key) {
+                    current_raw -= current_scores.remove(key).unwrap_or(0.0);
+                    current_bytes -= old_sql.len();
+                    columns.remove(key);
+                    for r in setup.reads(&old_sql) {
+                        if let Some(slot) = readers.get_mut(&r) {
+                            slot.remove(key);
+                        }
+                    }
+                    readers.remove(key);
+                    moves_taken.push(label);
+                    dropped_any = true;
+                }
+            }
+        }
+    }
+
+    // Pass 2: greedily plan score-lowering folds without calling the prover.
+    let better = |a: (f64, usize), b: (f64, usize)| {
+        if options.lower_score_only {
+            a.0 < b.0
+        } else {
+            a.0 < b.0 || (a.0 == b.0 && a.1 < b.1)
+        }
+    };
+    let max_steps = options.max_steps.unwrap_or(200);
+    for key in &keys {
+        if moves_taken.len() >= max_steps {
+            break;
+        }
+        if !state.contains_key(key) || protected_set.contains(key) || setup.fixed.contains(key) {
+            continue;
+        }
+        let Some(users) = readers.get(key).cloned() else {
+            continue;
+        };
+        if users.is_empty() || users.iter().any(|u| setup.fixed.contains(u)) {
+            continue;
+        }
+        let body = state[key].clone();
+        let mut changed: BTreeMap<String, String> = BTreeMap::new();
+        let mut ok = true;
+        for u in &users {
+            let Some(user_sql) = state.get(u) else {
+                ok = false;
+                break;
+            };
+            match crate::sqltools::inline_into(user_sql, key, &body, &resolve) {
+                Ok(inlined) if inlined.len() <= setup.max_sql_bytes => {
+                    let candidate = best(&setup, &inlined, &columns).remove(0);
+                    if candidate.len() > setup.max_sql_bytes
+                        || captured(&setup, &candidate).is_some()
+                    {
+                        ok = false;
+                        break;
+                    }
+                    changed.insert(u.clone(), candidate);
+                }
+                _ => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if !ok {
+            continue;
+        }
+        let users_text = users.iter().cloned().collect::<Vec<_>>().join(", ");
+        let label = format!("fold {key} into {users_text}");
+        if !exclusions.is_empty() && exclusions.skips_variant(&setup.label(&label)) {
+            continue;
+        }
+        let delta = MoveDelta::remove_and_change(key.clone(), changed).canonical(&state);
+        let current = (
+            crate::util::round_to(current_raw + state.len() as f64, 2),
+            current_bytes,
+        );
+        let next_cost =
+            setup.delta_cost(&state, &current_scores, current_raw, current_bytes, &delta);
+        if !better(next_cost, current) {
+            continue;
+        }
+        // Apply fold delta to state, scores, readers, and columns.
+        for r in &delta.removed {
+            if let Some(old_sql) = state.remove(r) {
+                current_raw -= current_scores.remove(r).unwrap_or(0.0);
+                current_bytes -= old_sql.len();
+                columns.remove(r);
+                for read in setup.reads(&old_sql) {
+                    if let Some(slot) = readers.get_mut(&read) {
+                        slot.remove(r);
+                    }
+                }
+                readers.remove(r);
+            }
+        }
+        for (u, new_sql) in &delta.changed {
+            let new_score = setup.score(new_sql);
+            if let Some(old_sql) = state.insert(u.clone(), new_sql.clone()) {
+                current_raw -= current_scores.get(u).copied().unwrap_or(0.0);
+                current_bytes -= old_sql.len();
+                for read in setup.reads(&old_sql) {
+                    if let Some(slot) = readers.get_mut(&read) {
+                        slot.remove(u);
+                    }
+                }
+            }
+            current_scores.insert(u.clone(), new_score);
+            current_raw += new_score;
+            current_bytes += new_sql.len();
+            for read in setup.reads(new_sql) {
+                if read != *u {
+                    if let Some(slot) = readers.get_mut(&read) {
+                        slot.insert(u.clone());
+                    }
+                }
+            }
+        }
+        moves_taken.push(label);
+    }
+    let _ = &mut round;
+
+    let (out, out_order) = render(&setup, &state, &table_map, &order);
+    let (start_out, _) = render(&setup, &setup.original, &table_map, &order);
+    let original_score = pipeline_score(&start_out);
+    let mut removed: Vec<String> = setup
+        .original
+        .keys()
+        .filter(|k| !state.contains_key(*k))
+        .map(|k| setup.user_name(k))
+        .collect();
+    removed.sort();
+    let protected_names: Vec<String> = crate::util::dedup_keep_order(protected.iter().cloned())
+        .iter()
+        .filter_map(|p| parts_of(p).ok())
+        .filter_map(|parts| setup.names.get(&parts).cloned())
+        .collect();
+    let unscored = *setup.unscored.borrow();
+    Ok(TableMinimization {
+        tables: out,
+        order: out_order,
+        original: table_map,
+        protected: protected_names,
+        proofs: BTreeMap::new(),
+        score: original_score,
+        original_score,
+        moves: moves_taken.iter().map(|m| setup.label(m)).collect(),
+        removed,
+        changed: Vec::new(),
+        added: Vec::new(),
+        tried: 0,
+        rejected: 0,
+        rejected_moves: Vec::new(),
+        rejections: Rejections::default(),
+        max_sql_bytes: setup.max_sql_bytes,
+        stopped: "preview".into(),
+        seconds: started.elapsed().as_secs_f64(),
+        unscored,
+        timed_out_proofs: 0,
+        work_units: 0,
+        search: SearchState {
+            version: search_state::SEARCH_STATE_VERSION,
+            problem: search_state::problem_digest(&setup, options),
+            phase: "done".into(),
+            main: Branch {
+                tables: state,
+                moves: moves_taken.clone(),
+            },
+            folded: None,
+            skip: 0,
+            steps: moves_taken.len(),
+            tried: 0,
+            rejected: 0,
+            rejected_moves: Vec::new(),
+            rejection_counts: BTreeMap::new(),
+            added_tables: Vec::new(),
+            assumed: BTreeMap::new(),
+            refused: Vec::new(),
+        },
+        move_ids: moves_taken
+            .iter()
+            .map(|m| {
+                let text = setup.label(m);
+                json!({"id": move_id(&text), "move": text})
+            })
+            .collect(),
+        excluded_moves: exclusions.report(),
+        ranking: None,
+    })
+}
+
 /// The lowest-complexity set of tables found that keeps every protected table, with its proofs.
 /// `tables` are `(name, SQL)` pairs in input order.
 pub fn minimize_tables(
@@ -2762,24 +3556,47 @@ pub fn minimize_tables(
             if !stop.is_empty() {
                 return (state, path);
             }
-            let current = setup.cost(&state);
-            let columns = state_columns(&setup, &state);
-            let mut seen: BTreeSet<Vec<(String, String)>> = BTreeSet::new();
-            let mut candidates: Vec<((f64, usize), String, BTreeMap<String, String>)> = Vec::new();
-            for (label, candidate) in moves(&setup, &state, &columns) {
+            let current_scores: BTreeMap<String, f64> = state
+                .iter()
+                .map(|(k, s)| (k.clone(), setup.score(s)))
+                .collect();
+            let current_raw: f64 = current_scores.values().sum();
+            let current_bytes: usize = state.values().map(String::len).sum();
+            let current = (
+                crate::util::round_to(current_raw + state.len() as f64, 2),
+                current_bytes,
+            );
+            let round = RoundIndex::build(&setup, &state);
+            let columns = state_columns_indexed(&setup, &state, &round);
+            let Some(generated) = moves(&setup, &state, &columns, &round, search_deadline) else {
+                *stop = "time limit".into();
+                *position = 0;
+                return (state, path);
+            };
+            let mut seen: BTreeSet<MoveDelta> = BTreeSet::new();
+            let mut candidates: Vec<((f64, usize), String, MoveDelta)> = Vec::new();
+            for (label, delta) in generated {
+                if deadline_passed(search_deadline) {
+                    *stop = "time limit".into();
+                    *position = 0;
+                    return (state, path);
+                }
                 if !exclusions.is_empty() && exclusions.skips_variant(&setup.label(&label)) {
                     continue;
                 }
-                let signature: Vec<(String, String)> = candidate
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect();
-                if !seen.insert(signature) {
+                let canonical = delta.canonical(&state);
+                if !seen.insert(canonical.clone()) {
                     continue;
                 }
-                let cost = setup.cost(&candidate);
+                let cost = setup.delta_cost(
+                    &state,
+                    &current_scores,
+                    current_raw,
+                    current_bytes,
+                    &canonical,
+                );
                 if better(cost, current) {
-                    candidates.push((cost, label, candidate));
+                    candidates.push((cost, label, canonical));
                 }
             }
             candidates.sort_by(|a, b| {
@@ -2789,11 +3606,8 @@ pub fn minimize_tables(
                     .then(a.1.cmp(&b.1))
             });
             let mut moved = false;
-            for (index, (cost, label, candidate)) in candidates.into_iter().enumerate() {
+            for (index, (cost, label, delta)) in candidates.into_iter().enumerate() {
                 if index < skip {
-                    continue;
-                }
-                if refuses_move(&state, &label, &candidate) {
                     continue;
                 }
                 if work::remaining() == Some(0) {
@@ -2810,6 +3624,10 @@ pub fn minimize_tables(
                     *stop = "attempt limit".into();
                     *position = index;
                     return (state, path);
+                }
+                let candidate = delta.apply(&state);
+                if refuses_move(&state, &label, &candidate) {
+                    continue;
                 }
                 if attempt(&label, &candidate, tried, rejected) {
                     *steps += 1;
@@ -2958,17 +3776,25 @@ pub fn minimize_tables(
             answer_proofs(&setup, &start).unwrap_or_default()
         }
     };
-    let (mut out, mut out_order) = render(&setup, &result_state, &table_map, &order);
+    let (start_out, start_order) = render(&setup, &start, &table_map, &order);
+    let original_score = pipeline_score(&start_out);
+    let (mut out, mut out_order) = if result_state == start {
+        (start_out.clone(), start_order.clone())
+    } else {
+        render(&setup, &result_state, &table_map, &order)
+    };
     if result_state != start && !holds_together(&setup, &result_state, &out) {
         result_state = start.clone();
         moves_taken.clear();
         proofs = answer_proofs(&setup, &start).unwrap_or_default();
-        let rendered = render(&setup, &start, &table_map, &order);
-        out = rendered.0;
-        out_order = rendered.1;
+        out = start_out.clone();
+        out_order = start_order;
     }
-    let (start_out, _) = render(&setup, &start, &table_map, &order);
-    let original_score = pipeline_score(&start_out);
+    let score = if result_state == start {
+        original_score
+    } else {
+        pipeline_score(&out)
+    };
     let mut removed: Vec<String> = setup
         .original
         .keys()
@@ -2994,6 +3820,21 @@ pub fn minimize_tables(
         .filter_map(|parts| setup.names.get(&parts).cloned())
         .collect();
     let ranking = options.ranking.as_deref().and_then(|config| {
+        let start_measure = measurer.measure(&start_out, original_score);
+        let end_measure = if result_state == start {
+            start_measure.clone()
+        } else {
+            measurer.measure(&out, score)
+        };
+        if moves_taken.is_empty() {
+            return Some(ranking::build(
+                config,
+                &[],
+                &refused.borrow(),
+                &start_measure,
+                &end_measure,
+            ));
+        }
         let measure = |tables: &BTreeMap<String, String>| {
             let shown = render(&setup, tables, &table_map, &order).0;
             measurer.measure(&shown, pipeline_score(&shown))
@@ -3020,15 +3861,15 @@ pub fn minimize_tables(
             config,
             &steps,
             &refused.borrow(),
-            &measure(&start),
-            &measure(&result_state),
+            &start_measure,
+            &end_measure,
         ))
     });
     let unscored = *setup.unscored.borrow();
     let rejections = Rejections::from_counts(&rejection_counts.borrow());
     Ok(TableMinimization {
         ranking,
-        score: pipeline_score(&out),
+        score,
         tables: out,
         order: out_order,
         original: table_map,
@@ -3164,7 +4005,7 @@ pub fn verify_tables(
                             .back
                             .borrow_mut()
                             .insert(key_of(&internal), ref_parts.clone());
-                        setup.known.borrow_mut().insert(key_of(&internal));
+                        setup.add_known(key_of(&internal));
                     }
                 }
                 let map_now = setup.back.borrow().clone();

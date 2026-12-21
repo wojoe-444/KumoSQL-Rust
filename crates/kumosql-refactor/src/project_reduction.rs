@@ -2210,7 +2210,12 @@ fn reduce_state(
         };
         minimized = None;
         plan.settlement = migration::Settlement::default();
-        match minimize_tables(&plan.tables, &plan.protected, &minimize) {
+        let result = if options.keep_policy.preview && !resumed {
+            crate::table_minimizer::preview_plan(&plan.tables, &plan.protected, &minimize)
+        } else {
+            minimize_tables(&plan.tables, &plan.protected, &minimize)
+        };
+        match result {
             Ok(m) => minimized = Some(m),
             Err(error) => {
                 notes.push(format!("queries were not rewritten: {error}"));
@@ -2218,6 +2223,10 @@ fn reduce_state(
             }
         }
         let Some(m) = &minimized else { break };
+        if options.keep_policy.preview {
+            searching = false;
+            continue;
+        }
         let after: Vec<(String, String)> = m
             .tables
             .iter()
@@ -2261,6 +2270,7 @@ fn reduce_state(
         minimized.as_ref(),
         &options.new_table_type,
         &notes,
+        options.keep_policy.preview,
     );
     if options.keep_policy.preview {
         // plan only: nothing was proved and no patch is offered
@@ -2296,7 +2306,7 @@ fn reduce_state(
         // without the moves every table with inline assertions stays
         plan.settlement = migration::Settlement::default();
         let (rebuilt, final_sql, added) =
-            build_with_state(project, &plan, None, &options.new_table_type, &notes);
+            build_with_state(project, &plan, None, &options.new_table_type, &notes, false);
         result = rebuilt;
         if in_memory_pipeline {
             verify_pipeline(
@@ -3024,6 +3034,7 @@ fn build_with_state(
     minimized: Option<&TableMinimization>,
     table_type: &str,
     notes: &[String],
+    preview: bool,
 ) -> (
     ProjectReduction,
     BTreeMap<String, String>,
@@ -3127,40 +3138,42 @@ fn build_with_state(
         .cloned()
         .collect();
     let final_keys: BTreeSet<String> = final_sql.keys().cloned().collect();
-    for (key, sql) in &final_sql {
-        if *sql == project.sql[key] {
-            continue;
-        }
-        let model = &models[key];
-        let text = project.texts.get(key).cloned().unwrap_or_default();
-        let Ok(body) = written_sql(project, sql, &resolve, &names, &added_keys) else {
-            result.notes.push(format!(
-                "{key}: the rewritten query could not be written back"
-            ));
-            continue;
-        };
-        let mut new_text = with_body(&text, &body);
-        let inherited = inherited_dependencies(project, key, &folded, &final_keys);
-        let config = config_block(&new_text);
-        if !inherited.is_empty() && !config.is_empty() {
-            new_text = new_text.replacen(&config, &add_dependencies(&config, &inherited), 1);
-        }
-        if let Some(path) = &model.path {
-            files.push(FileChange {
-                path: path.clone(),
-                action: "modify".into(),
-                before: text,
-                after: new_text,
-            });
-            result.changed.push(key.clone());
-        } else if project.files.is_empty() {
-            files.push(FileChange {
-                path: format!("{key}.sql"),
-                action: "modify".into(),
-                before: text,
-                after: format!("{}\n", body.trim_end()),
-            });
-            result.changed.push(key.clone());
+    if !preview {
+        for (key, sql) in &final_sql {
+            if *sql == project.sql[key] {
+                continue;
+            }
+            let model = &models[key];
+            let text = project.texts.get(key).cloned().unwrap_or_default();
+            let Ok(body) = written_sql(project, sql, &resolve, &names, &added_keys) else {
+                result.notes.push(format!(
+                    "{key}: the rewritten query could not be written back"
+                ));
+                continue;
+            };
+            let mut new_text = with_body(&text, &body);
+            let inherited = inherited_dependencies(project, key, &folded, &final_keys);
+            let config = config_block(&new_text);
+            if !inherited.is_empty() && !config.is_empty() {
+                new_text = new_text.replacen(&config, &add_dependencies(&config, &inherited), 1);
+            }
+            if let Some(path) = &model.path {
+                files.push(FileChange {
+                    path: path.clone(),
+                    action: "modify".into(),
+                    before: text,
+                    after: new_text,
+                });
+                result.changed.push(key.clone());
+            } else if project.files.is_empty() {
+                files.push(FileChange {
+                    path: format!("{key}.sql"),
+                    action: "modify".into(),
+                    before: text,
+                    after: format!("{}\n", body.trim_end()),
+                });
+                result.changed.push(key.clone());
+            }
         }
     }
     for (key, sql) in &added {
@@ -3190,12 +3203,14 @@ fn build_with_state(
             &readers,
             table_type,
         );
-        files.push(FileChange {
-            path: path.clone(),
-            action: "add".into(),
-            before: String::new(),
-            after: text,
-        });
+        if !preview {
+            files.push(FileChange {
+                path: path.clone(),
+                action: "add".into(),
+                before: String::new(),
+                after: text,
+            });
+        }
         result
             .added
             .push(json!({"model": key, "path": path, "readers": readers}));
@@ -3324,26 +3339,28 @@ fn build_with_state(
             dropped.push(json!({"model": model, "path": null, "config": true, "code": "table_removed", "why": format!("config assertions: {text}")}));
         }
     }
-    for entry in removed.iter().chain(dropped.iter()) {
-        if entry["config"].as_bool().unwrap_or(false) {
-            continue;
-        }
-        let model = entry["model"].as_str().unwrap_or("");
-        let path = entry["path"].as_str().map(str::to_string).or_else(|| {
-            (!model.is_empty() && project.files.is_empty()).then(|| format!("{model}.sql"))
-        });
-        if let Some(path) = path {
-            files.push(FileChange {
-                path,
-                action: "delete".into(),
-                before: project
-                    .texts
-                    .get(model)
-                    .cloned()
-                    .or_else(|| project.sql.get(model).cloned())
-                    .unwrap_or_default(),
-                after: String::new(),
+    if !preview {
+        for entry in removed.iter().chain(dropped.iter()) {
+            if entry["config"].as_bool().unwrap_or(false) {
+                continue;
+            }
+            let model = entry["model"].as_str().unwrap_or("");
+            let path = entry["path"].as_str().map(str::to_string).or_else(|| {
+                (!model.is_empty() && project.files.is_empty()).then(|| format!("{model}.sql"))
             });
+            if let Some(path) = path {
+                files.push(FileChange {
+                    path,
+                    action: "delete".into(),
+                    before: project
+                        .texts
+                        .get(model)
+                        .cloned()
+                        .or_else(|| project.sql.get(model).cloned())
+                        .unwrap_or_default(),
+                    after: String::new(),
+                });
+            }
         }
     }
     // a declaration stays while anything that stays may name it
@@ -3382,12 +3399,14 @@ fn build_with_state(
         let Some(before) = project.files.get(path) else {
             continue;
         };
-        files.push(FileChange {
-            path: path.clone(),
-            action: "delete".into(),
-            before: before.clone(),
-            after: String::new(),
-        });
+        if !preview {
+            files.push(FileChange {
+                path: path.clone(),
+                action: "delete".into(),
+                before: before.clone(),
+                after: String::new(),
+            });
+        }
         removed.push(json!({"model": key, "path": path, "kind": "declaration", "why": "no action that stays reads it"}));
     }
     files.sort_by(|a, b| a.path.cmp(&b.path).then(a.action.cmp(&b.action)));

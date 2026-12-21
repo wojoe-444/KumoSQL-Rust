@@ -17,12 +17,17 @@
 //! tried in a fixed order, so the search stays deterministic.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
 use kumosql_analysis::duplicates::{find_near_duplicates, NearDuplicateCluster, NearOptions};
 use kumosql_analysis::model_reuse::{rewrite_over_model, ReuseOptions};
 use kumosql_sql::ast::*;
+use sha2::{Digest, Sha256};
 
-use super::{best, depends_on, new_table, occurrences, Occurrence, Setup};
+use super::{
+    best, columns_after_delta, count_ascii_ci, deadline_passed, new_table, occurrences, MoveDelta,
+    Occurrence, RoundIndex, Setup,
+};
 use crate::pipeline_equivalence::AdmissionPolicy;
 use crate::shared_models::near_dup::{plans, SupersetPlan};
 use crate::shared_models::NEAR_DUPLICATE_KINDS;
@@ -39,13 +44,15 @@ const MODEL_PLACEHOLDER: &str = "kumo_superset";
 
 /// The names to try the superset under: its own last name part (so the thin query reads
 /// naturally), then a placeholder.
-fn model_names(other: &str, texts: &str) -> Vec<String> {
+fn model_names(other: &str, query_sql: &str, model_sql: &str) -> Vec<String> {
     let mut out = Vec::new();
     let own = other.rsplit('.').next().unwrap_or(other).to_lowercase();
     if !own.is_empty() && own.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         out.push(own);
     }
-    if !texts.contains(MODEL_PLACEHOLDER) {
+    if count_ascii_ci(query_sql, MODEL_PLACEHOLDER) == 0
+        && count_ascii_ci(model_sql, MODEL_PLACEHOLDER) == 0
+    {
         out.push(MODEL_PLACEHOLDER.to_string());
     }
     out.dedup();
@@ -60,6 +67,8 @@ fn rewrite_over(
     query_sql: &str,
     model_sql: &str,
     other: &str,
+    query_reads: Option<&BTreeSet<String>>,
+    model_reads: Option<&BTreeSet<String>>,
 ) -> Option<String> {
     let signature = (query_sql.to_string(), model_sql.to_string());
     if let Some(hit) = setup.reuse.borrow().get(&signature) {
@@ -74,8 +83,14 @@ fn rewrite_over(
         },
         ..ReuseOptions::default()
     };
-    let mut tables: BTreeSet<String> = setup.all_reads(query_sql);
-    tables.extend(setup.all_reads(model_sql));
+    let mut tables: BTreeSet<String> = match query_reads {
+        Some(r) => r.clone(),
+        None => setup.all_reads(query_sql),
+    };
+    match model_reads {
+        Some(r) => tables.extend(r.iter().cloned()),
+        None => tables.extend(setup.all_reads(model_sql)),
+    }
     for table in &tables {
         if let Some(cols) = columns.get(table).filter(|c| !c.is_empty()) {
             options.schema.insert(table.clone(), cols.clone());
@@ -97,9 +112,8 @@ fn rewrite_over(
                 .insert(table.clone(), types.iter().cloned().collect());
         }
     }
-    let texts = format!("{query_sql}\n{model_sql}").to_lowercase();
     let mut found = None;
-    for name in model_names(other, &texts) {
+    for name in model_names(other, query_sql, model_sql) {
         options.model_name = name.clone();
         let reuse = rewrite_over_model(query_sql, model_sql, &options);
         if let ("rewritten", Some(sql)) = (reuse.status.as_str(), &reuse.sql) {
@@ -107,6 +121,10 @@ fn rewrite_over(
             if found.is_some() {
                 break;
             }
+        } else if !reuse.reason.contains("same name as the model") {
+            // A non-name-clash rejection does not depend on `model_name`, so retrying
+            // with the placeholder would repeat the exact same failed analysis.
+            break;
         }
     }
     setup.reuse.borrow_mut().insert(signature, found.clone());
@@ -152,42 +170,76 @@ pub(super) fn subsume_moves(
     state: &BTreeMap<String, String>,
     columns: &BTreeMap<String, Vec<String>>,
     readers: &BTreeMap<String, BTreeSet<String>>,
-) -> Vec<(String, BTreeMap<String, String>)> {
+    round: &RoundIndex,
+    deadline: Option<Instant>,
+) -> Option<Vec<(String, MoveDelta)>> {
     let resolve = |n: &str| setup.resolve(n);
     let protected: BTreeSet<&String> = setup.protected.iter().chain(setup.pinned.iter()).collect();
+    let read_to_tables = round.subsume_eligible_index(setup, columns);
+    let mut counts = vec![0usize; round.keys.len()];
+    let mut touched: Vec<usize> = Vec::new();
     let mut out = Vec::new();
-    for (key, sql) in state {
+    for (ki, key) in round.keys.iter().enumerate() {
+        if deadline_passed(deadline) {
+            return None;
+        }
+        let sql = &state[key];
         let users = &readers[key];
         if protected.contains(key)
             || setup.fixed.contains(key)
             || users.is_empty()
             || users.iter().any(|u| setup.fixed.contains(u))
-            || setup.volatile(sql)
+            || round.volatile[ki]
+            || sql.len() > setup.max_sql_bytes
         {
             continue;
         }
-        let reads = setup.all_reads(sql);
+        let reads = &round.all_reads[ki];
         if reads.is_empty() || columns.get(key).is_none_or(Vec::is_empty) {
             continue;
         }
-        // supersets sharing a read, the most shared first, then by name
-        let mut candidates: Vec<(usize, &String)> = state
+        // supersets sharing a read via inverted index, the most shared first, then by name
+        touched.clear();
+        for r in reads {
+            if let Some(bucket) = read_to_tables.get(r) {
+                for &oi in bucket {
+                    if oi == ki {
+                        continue;
+                    }
+                    if counts[oi] == 0 {
+                        touched.push(oi);
+                    }
+                    counts[oi] += 1;
+                }
+            }
+        }
+        let mut candidates: Vec<(usize, usize)> = touched
             .iter()
-            .filter(|(other, other_sql)| {
-                *other != key
-                    && !setup.fixed.contains(*other)
-                    && columns.get(*other).is_some_and(|c| !c.is_empty())
-                    && !setup.volatile(other_sql)
-                    && !depends_on(setup, state, other, key)
-            })
-            .filter_map(|(other, other_sql)| {
-                let shared = setup.all_reads(other_sql).intersection(&reads).count();
-                (shared > 0).then_some((shared, other))
+            .filter_map(|&oi| {
+                let shared = counts[oi];
+                counts[oi] = 0;
+                (!round.depends_on_idx(oi, ki)).then_some((shared, oi))
             })
             .collect();
-        candidates.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
-        for (_, other) in candidates.into_iter().take(MAX_SUPERSETS_PER_TABLE) {
-            let Some(thin) = rewrite_over(setup, columns, sql, &state[other], other) else {
+        candidates.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        for (_, oi) in candidates.into_iter().take(MAX_SUPERSETS_PER_TABLE) {
+            if deadline_passed(deadline) {
+                return None;
+            }
+            let other = &round.keys[oi];
+            let other_sql = &state[other];
+            if other_sql.len() > setup.max_sql_bytes {
+                continue;
+            }
+            let Some(thin) = rewrite_over(
+                setup,
+                columns,
+                sql,
+                other_sql,
+                other,
+                Some(reads),
+                Some(&round.all_reads[oi]),
+            ) else {
                 continue;
             };
             // each reader reads the thin query in place of the table; a reader that the superset
@@ -196,26 +248,50 @@ pub(super) fn subsume_moves(
             let mut plain_readers: BTreeMap<String, String> = BTreeMap::new();
             let mut direct_readers: BTreeMap<String, String> = BTreeMap::new();
             let mut complete = true;
+            let mut oversized = false;
             for u in users {
+                if deadline_passed(deadline) {
+                    return None;
+                }
                 let Ok(through) = crate::sqltools::inline_into(&state[u], key, &thin, &resolve)
                 else {
                     complete = false;
                     break;
                 };
+                if through.len() > setup.max_sql_bytes {
+                    oversized = true;
+                    break;
+                }
                 plain_readers.insert(u.clone(), through.clone());
                 let through = best(setup, &through, columns).remove(0);
                 // only a reader of this table alone reads the same base tables as the superset
-                let alone = setup.all_reads(&state[u]).iter().all(|r| r == key);
+                let alone = round
+                    .index
+                    .get(u)
+                    .map(|&ui| round.all_reads[ui].iter().all(|r| r == key))
+                    .unwrap_or_else(|| setup.all_reads(&state[u]).iter().all(|r| r == key));
                 let direct = alone
                     .then(|| crate::sqltools::inline_into(&state[u], key, sql, &resolve).ok())
                     .flatten()
+                    .filter(|folded| folded.len() <= setup.max_sql_bytes)
                     .map(|folded| best(setup, &folded, columns).remove(0))
-                    .and_then(|folded| rewrite_over(setup, columns, &folded, &state[other], other))
+                    .filter(|folded| folded.len() <= setup.max_sql_bytes)
+                    .and_then(|folded| {
+                        rewrite_over(
+                            setup,
+                            columns,
+                            &folded,
+                            other_sql,
+                            other,
+                            None,
+                            Some(&round.all_reads[oi]),
+                        )
+                    })
                     .map(|d| best(setup, &d, columns).remove(0));
                 direct_readers.insert(u.clone(), direct.unwrap_or_else(|| through.clone()));
                 thin_readers.insert(u.clone(), through);
             }
-            if !complete {
+            if !complete || oversized {
                 continue;
             }
             let mut pushed = false;
@@ -233,10 +309,10 @@ pub(super) fn subsume_moves(
                 if changed.values().any(|s| s.len() > setup.max_sql_bytes) {
                     continue;
                 }
-                let mut next = state.clone();
-                next.remove(key);
-                next.extend(changed);
-                out.push((format!("subsume {key} into {other}{suffix}"), next));
+                out.push((
+                    format!("subsume {key} into {other}{suffix}"),
+                    MoveDelta::remove_and_change(key.clone(), changed),
+                ));
                 pushed = true;
             }
             if pushed {
@@ -244,7 +320,7 @@ pub(super) fn subsume_moves(
             }
         }
     }
-    out
+    Some(out)
 }
 
 /// Where a cluster member sits: `(kind, name)` as an [`Occurrence`] spells it.
@@ -260,20 +336,41 @@ fn place(location: &str) -> Option<(&'static str, String)> {
         .map(|alias| ("derived", alias.to_lowercase()))
 }
 
-/// The near-duplicate clusters of the editable tables of `state`. Cached by the state's text.
-fn clusters(setup: &Setup, state: &BTreeMap<String, String>) -> Vec<NearDuplicateCluster> {
-    let parsed: BTreeMap<String, Query> = state
-        .iter()
-        .filter(|(k, _)| !setup.fixed.contains(*k))
-        .filter_map(|(k, sql)| single_query(sql).map(|q| (k.clone(), q)))
-        .collect();
-    let signature: String = parsed
-        .iter()
-        .map(|(k, q)| format!("{k}\u{1f}{}", print(q)))
-        .collect::<Vec<_>>()
-        .join("\u{1e}");
+/// The near-duplicate clusters of the editable tables of `state`. Cached by a digest of editable
+/// `(key, sql)` pairs so cache hits and misses avoid printing every AST.
+fn clusters(
+    setup: &Setup,
+    state: &BTreeMap<String, String>,
+    deadline: Option<Instant>,
+) -> Option<Vec<NearDuplicateCluster>> {
+    let mut hasher = Sha256::new();
+    for (k, sql) in state {
+        if setup.fixed.contains(k) {
+            continue;
+        }
+        hasher.update(k.as_bytes());
+        hasher.update([0x1f]);
+        hasher.update(sql.as_bytes());
+        hasher.update([0x1e]);
+    }
+    let signature = hex::encode(hasher.finalize());
     if let Some(hit) = setup.near.borrow().get(&signature) {
-        return hit.clone();
+        return Some(hit.clone());
+    }
+    let mut parsed: BTreeMap<String, Query> = BTreeMap::new();
+    for (k, sql) in state {
+        if deadline_passed(deadline) {
+            return None;
+        }
+        if setup.fixed.contains(k) {
+            continue;
+        }
+        if let Some(q) = single_query(sql) {
+            parsed.insert(k.clone(), q);
+        }
+    }
+    if deadline_passed(deadline) {
+        return None;
     }
     let found = find_near_duplicates(
         &parsed,
@@ -283,7 +380,7 @@ fn clusters(setup: &Setup, state: &BTreeMap<String, String>) -> Vec<NearDuplicat
         },
     );
     setup.near.borrow_mut().insert(signature, found.clone());
-    found
+    Some(found)
 }
 
 /// `sql` with the body of `occurrence` replaced by `body`, when that body is still there.
@@ -343,20 +440,38 @@ pub(super) fn near_factor_moves(
     setup: &Setup,
     state: &BTreeMap<String, String>,
     columns: &BTreeMap<String, Vec<String>>,
-) -> Vec<(String, BTreeMap<String, String>)> {
+    round: &RoundIndex,
+    deadline: Option<Instant>,
+    cached_occurrences: Option<&BTreeMap<String, Vec<(String, Occurrence)>>>,
+    cached_words: &mut Option<BTreeSet<String>>,
+) -> Option<Vec<(String, MoveDelta)>> {
     let mut by_place: BTreeMap<(String, &'static str, String), Occurrence> = BTreeMap::new();
     for (key, sql) in state {
+        if deadline_passed(deadline) {
+            return None;
+        }
         if setup.fixed.contains(key) {
             continue;
         }
-        for (_, occurrence) in occurrences(setup, key, sql) {
-            by_place
-                .entry((key.clone(), occurrence.kind, occurrence.name.clone()))
-                .or_insert(occurrence);
+        if let Some(occs) = cached_occurrences.and_then(|c| c.get(key)) {
+            for (_, occurrence) in occs {
+                by_place
+                    .entry((key.clone(), occurrence.kind, occurrence.name.clone()))
+                    .or_insert_with(|| occurrence.clone());
+            }
+        } else {
+            for (_, occurrence) in occurrences(setup, key, sql) {
+                by_place
+                    .entry((key.clone(), occurrence.kind, occurrence.name.clone()))
+                    .or_insert(occurrence);
+            }
         }
     }
     let mut out = Vec::new();
-    for cluster in clusters(setup, state) {
+    for cluster in clusters(setup, state, deadline)? {
+        if deadline_passed(deadline) {
+            return None;
+        }
         if !NEAR_DUPLICATE_KINDS.contains(&cluster.kind.as_str()) {
             continue;
         }
@@ -403,9 +518,8 @@ pub(super) fn near_factor_moves(
         let fingerprint = format!("near:{}", fingerprints.join("|"));
         let occurrences: Vec<Occurrence> = members.iter().map(|(_, o)| o.clone()).collect();
         let readers: BTreeSet<String> = members.iter().map(|(_, o)| o.key.clone()).collect();
-        let target = new_table(setup, &fingerprint, &occurrences, state);
-        if readers.contains(&target) || readers.iter().any(|r| depends_on(setup, state, &target, r))
-        {
+        let target = new_table(setup, &fingerprint, &occurrences, state, cached_words);
+        if readers.contains(&target) || readers.iter().any(|r| round.depends_on(&target, r)) {
             continue;
         }
         let target_name = crate::sqltools::object_name(&target);
@@ -414,7 +528,10 @@ pub(super) fn near_factor_moves(
         };
         let readers_text = readers.iter().cloned().collect::<Vec<_>>().join(", ");
         for (position, plan) in found.iter().enumerate() {
-            let Some(next) = factored(setup, state, &target, plan, &members) else {
+            if deadline_passed(deadline) {
+                return None;
+            }
+            let Some(delta) = factored(setup, state, round, &target, plan, &members) else {
                 continue;
             };
             let suffix = match (position, plan.widened.is_some()) {
@@ -423,40 +540,55 @@ pub(super) fn near_factor_moves(
                 (_, false) => " (unfiltered)",
             };
             let label = format!("factor superset {target} out of {readers_text}{suffix}");
-            let after = super::state_columns(setup, &next);
-            let mut simple = next.clone();
+            let after = columns_after_delta(setup, columns, &delta);
+            let mut simple_changed = delta.changed.clone();
             for r in &readers {
-                if let Some(sql) = next.get(r) {
-                    simple.insert(r.clone(), best(setup, sql, &after).remove(0));
+                if deadline_passed(deadline) {
+                    return None;
+                }
+                if let Some(sql) = delta.changed.get(r) {
+                    simple_changed.insert(r.clone(), best(setup, sql, &after).remove(0));
                 }
             }
-            if simple != next {
-                out.push((format!("{label} (simplified)"), simple));
+            if simple_changed != delta.changed {
+                out.push((
+                    format!("{label} (simplified)"),
+                    MoveDelta {
+                        removed: Vec::new(),
+                        changed: simple_changed,
+                    },
+                ));
             }
-            out.push((label, next));
+            out.push((label, delta));
         }
-        let _ = columns;
     }
-    out
+    Some(out)
 }
 
-/// `state` with the superset table added and every member's body replaced by its thin caller.
+/// Delta with the superset table added and every member's body replaced by its thin caller.
 fn factored(
     setup: &Setup,
     state: &BTreeMap<String, String>,
+    round: &RoundIndex,
     target: &str,
     plan: &SupersetPlan,
     members: &[(usize, Occurrence)],
-) -> Option<BTreeMap<String, String>> {
-    let mut next = state.clone();
-    next.insert(target.to_string(), print(&plan.shared));
+) -> Option<MoveDelta> {
+    let mut changed: BTreeMap<String, String> = BTreeMap::new();
+    changed.insert(target.to_string(), print(&plan.shared));
     for (index, occurrence) in members {
-        let current = next.get(&occurrence.key)?.clone();
+        let current = changed
+            .get(&occurrence.key)
+            .or_else(|| state.get(&occurrence.key))?
+            .clone();
         let replaced = replace_body(setup, &current, occurrence, &plan.callers[*index])?;
-        next.insert(occurrence.key.clone(), replaced);
+        changed.insert(occurrence.key.clone(), replaced);
     }
-    if next.values().any(|s| s.len() > setup.max_sql_bytes) {
+    if round.has_oversized || changed.values().any(|s| s.len() > setup.max_sql_bytes) {
         return None;
     }
-    Some(next)
+    Some(MoveDelta {
+        removed: Vec::new(),
+        changed,
+    })
 }
