@@ -298,7 +298,9 @@ impl<'a> Deriver<'a> {
             ));
             return def;
         }
-        match self.resolver.output(model, column) {
+        let found = self.resolver.output(model, column);
+        let stars = self.resolver.take_stars();
+        let mut def = match found {
             Resolved::Item { select, expr, .. } => {
                 self.def_of(&select, expr, model, column, 0, false)
             }
@@ -316,7 +318,26 @@ impl<'a> Deriver<'a> {
                 def.unresolved.push(unresolved("column", reason));
                 def
             }
+        };
+        self.add_star_facts(&stars, &mut def);
+        def
+    }
+
+    /// Adds what the `SELECT *`s a column was read through say about its rows: their filters,
+    /// joins and whatever of them could not be read. A column such a `SELECT` names instead gets
+    /// the same from [`Self::def_of`].
+    fn add_star_facts(&mut self, stars: &[SelectRef<'a>], def: &mut MetricDefinition) {
+        for star in stars {
+            let facts = self.facts(star);
+            def.row_scope.extend(facts.scope.iter().cloned());
+            def.time_window.extend(facts.time.iter().cloned());
+            def.fanout_risk.extend(facts.fanout.iter().cloned());
+            def.unresolved.extend(facts.unresolved.iter().cloned());
         }
+        sort_scoped(&mut def.row_scope);
+        sort_scoped(&mut def.time_window);
+        sort_fanout(&mut def.fanout_risk);
+        sort_unresolved(&mut def.unresolved);
     }
 
     // ------------------------------------------------------ union branches
@@ -708,13 +729,17 @@ impl<'a> Deriver<'a> {
         if column_parts(u).is_none() {
             return false;
         }
-        match self.resolver.follow(sel, u) {
+        let found = self.resolver.follow(sel, u);
+        let stars = self.resolver.take_stars();
+        match found {
             Resolved::Item {
                 select,
                 expr,
                 column,
             } => {
-                let inner = self.def_of(&select, expr, select.model(), &column, depth + 1, false);
+                let mut inner =
+                    self.def_of(&select, expr, select.model(), &column, depth + 1, false);
+                self.add_star_facts(&stars, &mut inner);
                 if self.merge_followed(sel, &select, &column, inner, layers, def, side) {
                     return true;
                 }
@@ -727,6 +752,7 @@ impl<'a> Deriver<'a> {
             Resolved::Source { meaning } => {
                 def.measure = Some(self.measure_from_text(&meaning));
                 Self::apply_layers(def, layers);
+                self.add_star_facts(&stars, def);
                 true
             }
             Resolved::Opaque { meaning, reason } => {
@@ -735,6 +761,7 @@ impl<'a> Deriver<'a> {
                 }
                 def.unresolved.push(unresolved("measure", reason));
                 Self::apply_layers(def, layers);
+                self.add_star_facts(&stars, def);
                 true
             }
         }

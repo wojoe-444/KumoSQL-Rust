@@ -125,6 +125,8 @@ pub struct MetricResolver<'a> {
     prof: Profiler<'a>,
     /// The last `UNION` reached with no branch chosen, and how many branches it has.
     pending: Option<(usize, usize)>,
+    /// The `SELECT *`s the column looked up last was read through, outermost first.
+    stars: Vec<SelectRef<'a>>,
 }
 
 /// Whether every operator of a set operation chain is `UNION`.
@@ -151,6 +153,7 @@ impl<'a> MetricResolver<'a> {
         MetricResolver {
             prof,
             pending: None,
+            stars: Vec::new(),
         }
     }
 
@@ -167,6 +170,14 @@ impl<'a> MetricResolver<'a> {
     /// chosen since [`Self::choose_branches`]: its identity and number of written branches.
     pub fn pending_union(&self) -> Option<(usize, usize)> {
         self.pending
+    }
+
+    /// The `SELECT *`s that the last [`Self::output`], [`Self::follow`] or [`Self::item`] read
+    /// its column through, outermost first. None of them is the `select` of the result, so what
+    /// their clauses say about the rows ([`Self::scope`], [`Self::fanout`]) has to be added to
+    /// it.
+    pub fn take_stars(&mut self) -> Vec<SelectRef<'a>> {
+        std::mem::take(&mut self.stars)
     }
 
     /// Whether `expr` is the `NULL` of a branch that lacks the column, not one written in SQL.
@@ -219,6 +230,11 @@ impl<'a> MetricResolver<'a> {
 
     /// The `SELECT` item that writes `column` of `model`.
     pub fn output(&mut self, model: &str, column: &str) -> Resolved<'a> {
+        self.stars.clear();
+        self.output_through(model, column)
+    }
+
+    fn output_through(&mut self, model: &str, column: &str) -> Resolved<'a> {
         let name = column.to_lowercase();
         let pipeline: &'a Pipeline = self.prof.p;
         let Some(m) = pipeline.models.get(model) else {
@@ -289,7 +305,11 @@ impl<'a> MetricResolver<'a> {
         top: bool,
     ) -> Resolved<'a> {
         if let (Body::SetOp(op), inner, limited) = unwrap(q, env) {
+            let before = self.stars.len();
             let mut found = self.item_in_set(op, &inner, model, name);
+            for star in self.stars.iter_mut().skip(before) {
+                star.limited |= limited;
+            }
             match &mut found {
                 Resolved::Item { select, .. } => select.limited |= limited,
                 Resolved::Opaque { meaning, reason } if top && reason == "set_operation" => {
@@ -380,6 +400,7 @@ impl<'a> MetricResolver<'a> {
                     column: name.to_string(),
                 };
             }
+            self.stars.push(select.clone());
             if !qualifier.is_empty() {
                 let Some(src) = ctx.by_alias(qualifier).cloned() else {
                     return opaque("unknown_qualifier");
@@ -407,7 +428,7 @@ impl<'a> MetricResolver<'a> {
                 meaning: format!("col:{}.{}", src.key, name),
             },
             SrcKind::Model => {
-                let found = self.output(&src.key, name);
+                let found = self.output_through(&src.key, name);
                 if let Resolved::Opaque {
                     meaning: None,
                     reason,
@@ -433,6 +454,7 @@ impl<'a> MetricResolver<'a> {
 
     /// Where the column reference `column`, written in `select`, leads.
     pub fn follow(&mut self, select: &SelectRef<'a>, column: &Expr) -> Resolved<'a> {
+        self.stars.clear();
         let ctx = select.ctx.clone();
         let Some(parts) = column_parts(column.unnested()) else {
             return opaque("unsupported_expression");
@@ -503,6 +525,7 @@ impl<'a> MetricResolver<'a> {
 
     /// The named output of `select` (a written expression, or where a `*` leads).
     pub fn item(&mut self, select: &SelectRef<'a>, name: &str) -> Resolved<'a> {
+        self.stars.clear();
         self.item_in_select(select, &name.to_lowercase())
     }
 
