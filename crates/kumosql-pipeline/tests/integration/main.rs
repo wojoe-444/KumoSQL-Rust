@@ -38,6 +38,7 @@ mod schedules;
 mod script_intermediates;
 mod script_procedures;
 mod sqlx_config;
+mod table_profile_case;
 mod targeted;
 mod to_sqlx;
 mod transforms;
