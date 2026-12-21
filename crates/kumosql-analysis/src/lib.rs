@@ -90,6 +90,7 @@ pub mod rollups;
 pub mod semantic_contracts;
 pub mod semantic_coverage;
 pub mod semantic_parity;
+pub mod shared_core;
 pub mod shared_logic;
 pub mod source_grain;
 pub mod stand_in_discovery;
