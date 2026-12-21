@@ -1959,10 +1959,14 @@ impl<'c> Tracer<'c> {
                 replace.expr.implicit_name().as_deref(),
                 info,
             );
-            if let Some(position) = columns
+            let position = columns
                 .iter()
-                .position(|c| c.name.eq_ignore_ascii_case(&alias.value))
-            {
+                .position(|c| c.name.eq_ignore_ascii_case(&alias.value));
+            if position.is_none() && opaque.is_some() {
+                // the replaced column is one the unexpanded star holds: it is still computed here
+                columns.push(column);
+                links.push(link);
+            } else if let Some(position) = position {
                 columns[position] = column;
                 if let Some(l) = links
                     .iter_mut()

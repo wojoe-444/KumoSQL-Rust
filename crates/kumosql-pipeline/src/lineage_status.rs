@@ -865,7 +865,9 @@ impl<'a> EndClassifier<'a> {
             SourceEnd::MultipleWriters
         } else if self.signals.has(table, IncompleteKind::NoProducer) {
             SourceEnd::NoProducer
-        } else if self.pipeline.sources.contains_key(table) {
+        } else if self.pipeline.sources.contains_key(table)
+            || self.pipeline.analysis().listed_columns.contains_key(table)
+        {
             SourceEnd::Declared
         } else {
             SourceEnd::NoProducer
