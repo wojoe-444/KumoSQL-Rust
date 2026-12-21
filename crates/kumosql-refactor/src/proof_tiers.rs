@@ -490,6 +490,23 @@ mod tests {
     }
 
     #[test]
+    fn a_floating_point_reason_asks_for_the_schema() {
+        // its message says to declare exact numeric types in --schema
+        let reason = VerdictReason::from_text(
+            "aggregation order may affect a floating-point result",
+            "fold",
+        );
+        assert_eq!(
+            unlockers_from_reason(&reason),
+            vec![Unlocker::missing(MissingInput::Schema)]
+        );
+        assert_eq!(
+            serde_json::to_value(unlockers_from_reason(&reason)).unwrap(),
+            serde_json::json!([{"kind": "missing_input", "input": "schema"}])
+        );
+    }
+
+    #[test]
     fn congruence_renames_table_aliases_only() {
         assert!(congruent(
             &q("SELECT p.x AS a, p.y AS b FROM d.t AS p"),

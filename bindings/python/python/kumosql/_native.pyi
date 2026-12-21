@@ -536,7 +536,7 @@ def minimize(
 ) -> tuple[int, str]: ...
 def reduce(
     project_dir: _Path,
-    keep: list[str],
+    keep: list[str] | None = None,
     keep_assertions: bool = False,
     strict: bool = False,
     no_rewrite: bool = False,

@@ -2248,6 +2248,30 @@ def test_stand_ins_move_readers_only_with_data_admission(kumosql_bin: Path, tmp_
     assert verified["outputs"][0]["label"] == "proven_with_assumptions"
 
 
+def test_reduce_takes_a_usage_export_as_its_only_keep_root(tmp_path: Path) -> None:
+    usage = tmp_path / "views.csv"
+    usage.write_text("table_name,query_count\ncore.sales_daily,3\n", encoding="utf-8")
+    reduced = kumosql.reduce(PARITY_PROJECT, usage=[usage], no_rewrite=True, schema=PARITY_SCHEMA)
+    assert reduced["keep_set"]["explicit"] == []
+    assert [k.split(".")[-1] for k in reduced["keep_set"]["auto_roots"]["usage_exports"]] == [
+        "sales_daily"
+    ]
+    assert any(r["model"].endswith("unused_copy") for r in reduced["removed"])
+
+    # no keep root at all is a typed error that names the inputs that would do
+    with pytest.raises(kumosql.KumoSQLError) as caught:
+        kumosql.reduce(PARITY_PROJECT)
+    assert caught.value.kind == "bad_arguments"
+    assert "--usage" in caught.value.message and "--keep-file" in caught.value.message
+
+    # a keep file of the wrong shape names the accepted fields
+    keep_file = tmp_path / "keep.json"
+    keep_file.write_text('{"keep": ["sales_daily"]}', encoding="utf-8")
+    with pytest.raises(kumosql.KumoSQLError) as caught:
+        kumosql.reduce(PARITY_PROJECT, keep_file=keep_file)
+    assert "`auto_roots.{no_readers,usage_exports,protected}`" in caught.value.message
+
+
 def test_sql_size_cap_is_reported_and_every_rejection_is_counted() -> None:
     default = kumosql.minimize(PARITY_TABLES, ["sales_daily"], schema=PARITY_SCHEMA)
     assert default["max_sql_bytes"] == 200000

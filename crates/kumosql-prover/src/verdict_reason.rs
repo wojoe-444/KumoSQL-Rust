@@ -354,7 +354,8 @@ pub fn derive(signals: &Signals<'_>, pair: Option<(&Query, &Query)>, scope: &str
             UnknownReasonCode::MissingSchema,
             unit("aggregate over a FLOAT64 or untyped column"),
             Resolution {
-                kind: ResolutionKind::Declaration,
+                // the fix is a column type in the schema, so the unlocker is `schema`, not `facts`
+                kind: ResolutionKind::SchemaColumn,
                 detail:
                     "declare the aggregated columns with an exact type (INT64, NUMERIC) in the schema"
                         .into(),
@@ -1790,6 +1791,32 @@ mod tests {
             assert!(reason.resolution.rule_family.is_none());
             assert!(!reason.resolution.detail.is_empty());
         }
+    }
+
+    #[test]
+    fn every_missing_schema_reason_resolves_through_the_schema() {
+        // a `missing_schema` reason is settled by the schema file, so its resolution must say
+        // so: a `declaration` resolution would point the caller at a facts file instead
+        for text in [
+            "aggregation order may affect a floating-point result",
+            "the query references a column absent from the schema",
+            "a table without declared columns",
+            "the comparison needs a schema",
+            "the output columns are not shown to agree",
+        ] {
+            let reason = VerdictReason::from_text(text, "query");
+            assert_eq!(reason.code, UnknownReasonCode::MissingSchema, "{text}");
+            assert_eq!(
+                reason.resolution.kind,
+                ResolutionKind::SchemaColumn,
+                "{text}"
+            );
+        }
+        let float = VerdictReason::from_text(
+            "aggregation order may affect a floating-point result",
+            "query",
+        );
+        assert!(float.resolution.detail.contains("in the schema"));
     }
 
     #[test]

@@ -715,3 +715,45 @@ fn existing_cubes_key_selects_the_models_cube_plan_starts_from() {
     );
     assert_eq!(run.code, 2, "{}", run.stdout);
 }
+
+#[test]
+fn reduce_takes_its_keep_roots_from_the_usage_and_protected_keys() {
+    let repo = Repo::new("reduce-roots");
+    // the usage key alone is a keep root: no --keep is needed
+    repo.write("kumosql.yaml", BASIC);
+    let doc = valid(&repo.run(".", &["reduce", "--no-rewrite"]), "reduce");
+    assert_eq!(doc["keep_set"]["explicit"], serde_json::json!([]));
+    let usage = doc["keep_set"]["auto_roots"]["usage_exports"]
+        .as_array()
+        .unwrap();
+    assert!(
+        usage.iter().any(|k| k.as_str().unwrap().ends_with("sales")),
+        "{doc}"
+    );
+    // so is a protected pattern
+    repo.write(
+        "kumosql.yaml",
+        "project_dir: proj\nprotected:\n  names: [sales]\n",
+    );
+    let doc = valid(&repo.run(".", &["reduce", "--no-rewrite"]), "reduce");
+    assert!(!doc["keep_set"]["auto_roots"]["protected"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    // with neither key nor flag, reduce names every input that would do
+    repo.write("kumosql.yaml", "project_dir: proj\n");
+    let run = repo.run(".", &["reduce", "--no-rewrite"]);
+    assert_eq!(run.code, 2, "{}\n{}", run.stdout, run.stderr);
+    let doc: Value = serde_json::from_str(&run.stdout).unwrap();
+    assert_eq!(doc["error"]["kind"], "bad_arguments");
+    let message = doc["error"]["message"].as_str().unwrap();
+    for named in [
+        "--keep",
+        "--keep-file",
+        "--usage",
+        "--protect-schema",
+        "`usage` config key",
+    ] {
+        assert!(message.contains(named), "{named}: {message}");
+    }
+}

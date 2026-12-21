@@ -1839,7 +1839,7 @@ def minimize(
 
 def reduce(
     project_dir: StrPath,
-    keep: Sequence[str],
+    keep: Sequence[str] | None = None,
     *,
     keep_assertions: bool | str = False,
     strict: bool = False,
@@ -1899,7 +1899,10 @@ def reduce(
     reads). Every table a ``usage`` export names (CSV or JSON as ``untangle`` reads it, or a
     ``kumosql assets`` report) and every action matching ``protect_schemas`` or ``protect_names``
     globs stays, unless ``allow_delete`` names it. ``keep_file`` reuses the ``keep_set`` of an
-    earlier result. With ``preview`` nothing is proved or patched: the result lists every planned
+    earlier result (``{"explicit": [...], "auto_roots": {"no_readers": [...], "usage_exports":
+    [...], "protected": [...]}}``, or the whole result). ``keep`` may be left out when ``usage``,
+    ``protect_schemas``, ``protect_names`` or ``keep_file`` gives a root; with no root at all the
+    result is a ``bad_arguments`` error. With ``preview`` nothing is proved or patched: the result lists every planned
     deletion and fold, grouped by reason, with its evidence.
 
     ``exclude_moves`` leaves moves out of the rewrite search (ids from the ``move_details`` of an
@@ -1931,6 +1934,8 @@ def reduce(
     ``stand_in_scope``, a ``pivot``, ``stand_in_function`` or stand-in-grouped contract) is
     listed in ``stand_in_checks`` with the contract's read-only check SQL.
     """
+    if keep is None:
+        keep = ()
     if isinstance(keep, str):
         raise TypeError("keep must be a sequence of strings")
     if isinstance(keep_assertions, str) and keep_assertions not in ("strict", "guarding"):
