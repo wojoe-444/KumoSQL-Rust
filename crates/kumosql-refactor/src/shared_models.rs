@@ -2768,6 +2768,21 @@ pub fn near_duplicate_supersets(
             ..Default::default()
         },
     );
+    near_duplicate_supersets_from_clusters(pipeline, &clusters, options, None).0
+}
+
+/// [`near_duplicate_supersets`] over precomputed near-duplicate `clusters`, honoring an optional
+/// wall-clock `deadline` (falling back to any deadline already installed on this thread). Returns
+/// the supersets and how many clusters were skipped because the deadline passed.
+pub(crate) fn near_duplicate_supersets_from_clusters(
+    pipeline: &Pipeline,
+    clusters: &[kumosql_analysis::duplicates::NearDuplicateCluster],
+    options: &NearSupersetOptions,
+    deadline: Option<std::time::Instant>,
+) -> (Vec<NearDuplicateSuperset>, usize) {
+    let effective_deadline = deadline.or_else(|| {
+        kumosql_prover::deadline::remaining().and_then(|r| std::time::Instant::now().checked_add(r))
+    });
     let taken: BTreeSet<String> = model_names(pipeline);
     let schema = crate::pipeline_equivalence::prover_schema(pipeline);
     let prove_options =
@@ -2776,20 +2791,32 @@ pub fn near_duplicate_supersets(
         admit_execution: options.admit_execution,
         ..Authority::from(options.admission)
     };
-    let remaining_deadline = kumosql_prover::deadline::remaining();
-    let mut out: Vec<NearDuplicateSuperset> = if kumosql_prover::work::remaining().is_none() {
-        kumosql_core::parallel::par_map_balanced(&clusters, 2, |cluster| {
-            let _d = kumosql_prover::deadline::scope(remaining_deadline);
+    let run_cluster =
+        |cluster: &kumosql_analysis::duplicates::NearDuplicateCluster| -> Option<NearDuplicateSuperset> {
+            let remaining =
+                effective_deadline.map(|d| d.saturating_duration_since(std::time::Instant::now()));
+            if remaining.is_some_and(|r| r.is_zero()) {
+                return None;
+            }
+            let _d = kumosql_prover::deadline::scope(remaining);
             superset_for(cluster, &taken, &schema, &prove_options, authority)
-        })
+        };
+    let results: Vec<Option<NearDuplicateSuperset>> = if kumosql_prover::work::remaining().is_none()
+    {
+        kumosql_core::parallel::par_map_balanced(clusters, 1, run_cluster)
     } else {
-        clusters
-            .iter()
-            .map(|cluster| superset_for(cluster, &taken, &schema, &prove_options, authority))
-            .collect()
+        clusters.iter().map(run_cluster).collect()
     };
+    let mut skipped_deadline = 0usize;
+    let mut out = Vec::with_capacity(results.len());
+    for item in results {
+        match item {
+            Some(superset) => out.push(superset),
+            None => skipped_deadline += 1,
+        }
+    }
     out.sort_by(|a, b| (!a.proven()).cmp(&!b.proven()).then(a.id.cmp(&b.id)));
-    out
+    (out, skipped_deadline)
 }
 
 fn occurrence_labels(variant: &kumosql_analysis::duplicates::NearDuplicateVariant) -> Vec<String> {
@@ -2806,7 +2833,10 @@ fn superset_for(
     schema: &kumosql_prover::ProverSchema,
     prove_options: &ProveOptions,
     authority: Authority,
-) -> NearDuplicateSuperset {
+) -> Option<NearDuplicateSuperset> {
+    if kumosql_prover::deadline::expired() {
+        return None;
+    }
     let mut fingerprints: Vec<&str> = cluster
         .variants
         .iter()
@@ -2846,39 +2876,42 @@ fn superset_for(
             .collect(),
     };
     if !NEAR_DUPLICATE_KINDS.contains(&cluster.kind.as_str()) {
-        return unsupported(
+        return Some(unsupported(
             "mixed",
             "the variants differ in more than columns, filters and constants",
-        );
+        ));
     }
     if texts.iter().any(|t| t.contains("__sqlx_token_")) {
-        return unsupported(
+        return Some(unsupported(
             "dataform_expression",
             "a variant uses Dataform expressions the prover cannot read",
-        );
+        ));
     }
     if texts
         .iter()
         .any(|t| crate::sqltools::volatile_under(t, authority.admit_execution))
     {
-        return unsupported(
+        return Some(unsupported(
             "volatile",
             "a variant calls a nondeterministic function, so its rows may differ between runs",
-        );
+        ));
     }
     let variants: Option<Vec<Query>> = texts.iter().map(|t| single_query(t)).collect();
     let Some(variants) = variants else {
-        return unsupported("not_readable", "a variant could not be read");
+        return Some(unsupported("not_readable", "a variant could not be read"));
     };
     let target = ObjectName::new([name.as_str()]);
     let plans = match near_dup::plans(&variants, &target) {
         Ok(plans) => plans,
-        Err(refusal) => return unsupported(refusal.code(), refusal.reason()),
+        Err(refusal) => return Some(unsupported(refusal.code(), refusal.reason())),
     };
     // the most narrowed plan whose callers are all proved; else the one proving the most
     let mut best: Option<(usize, SupersetPlan, Vec<SupersetCaller>)> = None;
     let mut proof_cache: BTreeMap<(usize, String), SupersetCaller> = BTreeMap::new();
     for plan in plans {
+        if kumosql_prover::deadline::expired() {
+            return None;
+        }
         let callers = prove_callers(
             cluster,
             &plan,
@@ -2887,7 +2920,7 @@ fn superset_for(
             prove_options,
             authority,
             &mut proof_cache,
-        );
+        )?;
         let proved = callers.iter().filter(|c| c.status == PROVEN).count();
         let done = proved == callers.len();
         if best.as_ref().is_none_or(|(p, _, _)| proved > *p) {
@@ -2898,7 +2931,7 @@ fn superset_for(
         }
     }
     let Some((_, plan, mut callers)) = best else {
-        return unsupported("not_planned", "no superset was planned");
+        return Some(unsupported("not_planned", "no superset was planned"));
     };
     let (status, code, reason) = if callers.iter().all(|c| c.status == PROVEN) {
         (PROVEN, None, "")
@@ -2931,7 +2964,7 @@ fn superset_for(
             c.residual_filters.clear();
         }
     }
-    NearDuplicateSuperset {
+    Some(NearDuplicateSuperset {
         id,
         kind: cluster.kind.clone(),
         name,
@@ -2942,7 +2975,7 @@ fn superset_for(
         columns: if proven { plan.columns } else { Vec::new() },
         widened_filter: if proven { plan.widened } else { None },
         callers,
-    }
+    })
 }
 
 fn prove_callers(
@@ -2953,7 +2986,7 @@ fn prove_callers(
     prove_options: &ProveOptions,
     authority: Authority,
     proof_cache: &mut BTreeMap<(usize, String), SupersetCaller>,
-) -> Vec<SupersetCaller> {
+) -> Option<Vec<SupersetCaller>> {
     let mut callers = Vec::with_capacity(cluster.variants.len());
     for (index, variant) in cluster.variants.iter().enumerate() {
         let inlined = print(&inline_superset(&plan.callers[index], &plan.shared, name));
@@ -2961,7 +2994,16 @@ fn prove_callers(
             callers.push(cached.clone());
             continue;
         }
+        if kumosql_prover::deadline::expired() {
+            return None;
+        }
         let result = kumosql_prover::work::prove_equivalent(&variant.sql, &inlined, prove_options);
+        if kumosql_prover::deadline::expired()
+            && result.status == EquivalenceStatus::Unknown
+            && kumosql_prover::deadline::is_timeout_reason(&result.reason)
+        {
+            return None;
+        }
         let decision = decide_proof(
             &variant.fingerprint,
             &variant.sql,
@@ -3004,7 +3046,7 @@ fn prove_callers(
         proof_cache.insert((index, inlined), caller.clone());
         callers.push(caller);
     }
-    callers
+    Some(callers)
 }
 
 /// [`near_duplicate_supersets`] over `(name, sql)` pairs without a project.

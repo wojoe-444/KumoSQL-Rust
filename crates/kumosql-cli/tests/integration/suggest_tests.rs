@@ -408,3 +408,50 @@ fn suggest_tests_help_and_capabilities_are_wired() {
     assert!(help.contains("--top"));
     assert!(!help.contains("SELECT "));
 }
+
+#[test]
+fn suggest_tests_is_deterministic_and_plan_refactor_honors_tight_budget() {
+    let (orders, orders_schema) = orders_project("cli-orders-det");
+    let proj = orders.to_str().unwrap();
+    let sch = orders_schema.to_str().unwrap();
+    let args = ["suggest-tests", proj, "--schema", sch, "--min-nodes", "4"];
+    let (first, err, code) = cli(&orders, &args);
+    assert_eq!(code, Some(0), "{err}\n{first}");
+    let (second, err, code) = cli(&orders, &args);
+    assert_eq!(code, Some(0), "{err}\n{second}");
+    assert_eq!(first["partial"], false);
+    assert_eq!(
+        serde_json::to_string(&first).unwrap(),
+        serde_json::to_string(&second).unwrap()
+    );
+
+    let (routes, routes_schema) = routes_project("cli-plan-tight-budget");
+    let started = std::time::Instant::now();
+    let (doc, err, code) = cli(
+        &routes,
+        &[
+            "plan-refactor",
+            routes.to_str().unwrap(),
+            "--keep",
+            "dashboard_feed",
+            "--schema",
+            routes_schema.to_str().unwrap(),
+            "--max-seconds",
+            "0.001",
+            "--suggest-tests",
+        ],
+    );
+    let elapsed = started.elapsed();
+    assert_eq!(code, Some(0), "{err}\n{doc}");
+    validate_schema(
+        Command::PlanRefactor.json_schema(),
+        &doc,
+        "plan-refactor tight budget --suggest-tests",
+    );
+    assert_eq!(doc["suggested_tests"]["partial"], true);
+    assert_eq!(doc["suggested_tests"]["executed"], false);
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "plan-refactor --max-seconds 0.001 --suggest-tests took {elapsed:?}"
+    );
+}

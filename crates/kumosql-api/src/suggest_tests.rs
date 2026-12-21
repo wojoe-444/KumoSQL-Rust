@@ -272,6 +272,18 @@ fn settle(args: &SuggestTestsArgs) -> Result<Settled, CliError> {
     })
 }
 
+/// Below this much remaining time after `plan-refactor` stages, skip `suggest-tests` immediately
+/// so reloading the pipeline does not overrun `--max-seconds`.
+const PLAN_SUGGEST_MIN_REMAINING: std::time::Duration = std::time::Duration::from_millis(10);
+
+fn skipped_plan_section(note: &str) -> Value {
+    json!({
+        "executed": false, "recommendations": [], "shown": 0, "total": 0,
+        "unverifiable": [], "prerequisites": [], "collected": {}, "skipped": {},
+        "partial": true, "notes": [note], "evidence": EVIDENCE,
+    })
+}
+
 /// Rank the read-only checks that would unlock the most refactors of a project.
 pub fn suggest_tests(
     project: &Path,
@@ -340,21 +352,39 @@ pub(crate) fn suggest_tests_with_schema(
     let result = test_advice::suggest_tests(&side.pipeline, &files, &options);
     Ok(Envelope::new(
         Command::SuggestTests,
-        output(side.source, result, schema),
+        output_with_budget(side.source, result, schema, budget),
     ))
 }
 
 /// The command's body from a library result, with the `extra_checks` a schema allows.
-pub(crate) fn output(
+pub(crate) fn output_with_budget(
     source: SnapshotSource,
     result: SuggestTests,
     schema: Option<&SchemaFile>,
+    budget: Budget,
 ) -> SuggestTestsOutput {
     let mut notes = result.notes;
     let mut recommendations = result.recommendations;
+    let mut skipped = result.skipped;
+    let mut partial = result.partial;
     if let Some(schema) = schema {
-        for recommendation in &mut recommendations {
-            add_extra_checks(recommendation, schema, &mut notes);
+        let total_recs = recommendations.len();
+        for (i, recommendation) in recommendations.iter_mut().enumerate() {
+            if budget.expired() {
+                if !partial {
+                    partial = true;
+                    notes.push(test_advice::PARTIAL_NOTE.into());
+                }
+                *skipped.entry("extra_checks_deadline".into()).or_default() += total_recs - i;
+                break;
+            }
+            if add_extra_checks(recommendation, schema, &mut notes, &budget) {
+                if !partial {
+                    partial = true;
+                    notes.push(test_advice::PARTIAL_NOTE.into());
+                }
+                *skipped.entry("extra_checks_deadline".into()).or_default() += 1;
+            }
         }
     }
     SuggestTestsOutput {
@@ -366,8 +396,8 @@ pub(crate) fn output(
         unverifiable: result.unverifiable,
         prerequisites: result.prerequisites,
         collected: result.collected,
-        skipped: result.skipped,
-        partial: result.partial,
+        skipped,
+        partial,
         notes,
         stand_in_discovery: result.stand_in_discovery,
         evidence: EVIDENCE.to_string(),
@@ -376,8 +406,12 @@ pub(crate) fn output(
 
 /// The body of `plan-refactor`'s `suggested_tests`: the command's body without its envelope
 /// and source.
-pub(crate) fn plan_section(result: SuggestTests, schema: Option<&SchemaFile>) -> Value {
-    let body = output(SnapshotSource::folder(), result, schema);
+pub(crate) fn plan_section_with_budget(
+    result: SuggestTests,
+    schema: Option<&SchemaFile>,
+    budget: Budget,
+) -> Value {
+    let body = output_with_budget(SnapshotSource::folder(), result, schema, budget);
     let mut value = serde_json::to_value(&body).unwrap_or(Value::Null);
     if let Some(map) = value.as_object_mut() {
         map.remove("source");
@@ -415,15 +449,21 @@ fn reconcile(
 }
 
 /// Add reconcile and key-check SQL to a recommendation. A failure drops only that check, with a
-/// note that names the recommendation, never a table or a value.
+/// note that names the recommendation, never a table or a value. Returns `true` if `budget`
+/// expired before all checks for this recommendation were built.
 fn add_extra_checks(
     recommendation: &mut Recommendation,
     schema: &SchemaFile,
     notes: &mut Vec<String>,
-) {
+    budget: &Budget,
+) -> bool {
     let mut planned: Vec<(&'static str, Result<String, CliError>)> = Vec::new();
+    let mut expired = false;
     match (&recommendation.kind, &recommendation.premise) {
         (RecommendationKind::UniquenessCheck, Some(PremiseKey::Unique { table, columns })) => {
+            if budget.expired() {
+                return true;
+            }
             planned.push(("key_check_sql", key_check(table, columns, schema)));
         }
         (RecommendationKind::StandInCandidate, _) => {
@@ -445,18 +485,29 @@ fn add_extra_checks(
                 })
                 .unwrap_or_default();
             if stand_in.is_empty() || canonical.is_empty() || keys.is_empty() {
-                return;
+                return false;
+            }
+            if budget.expired() {
+                return true;
             }
             planned.push((
                 "reconcile_sql",
                 reconcile(&stand_in, &canonical, &keys, schema),
             ));
             if keys.iter().all(|k| !k.contains('=')) {
-                planned.push(("key_check_sql", key_check(&stand_in, &keys, schema)));
-                planned.push((
-                    "key_check_sql_canonical",
-                    key_check(&canonical, &keys, schema),
-                ));
+                if budget.expired() {
+                    expired = true;
+                } else {
+                    planned.push(("key_check_sql", key_check(&stand_in, &keys, schema)));
+                }
+                if !expired && budget.expired() {
+                    expired = true;
+                } else if !expired {
+                    planned.push((
+                        "key_check_sql_canonical",
+                        key_check(&canonical, &keys, schema),
+                    ));
+                }
             }
         }
         _ => {}
@@ -472,6 +523,7 @@ fn add_extra_checks(
             )),
         }
     }
+    expired
 }
 
 /// `plan-refactor --suggest-tests`: rank the checks for the original project `files` in the time
@@ -491,12 +543,12 @@ pub(crate) fn for_plan(
         ..args.clone()
     })?;
     let budget = Budget::until(reduce.deadline);
-    if budget.expired() {
-        return Ok(json!({
-            "executed": false, "recommendations": [], "shown": 0, "total": 0,
-            "unverifiable": [], "prerequisites": [], "collected": {}, "skipped": {},
-            "partial": true, "notes": ["no time left after the stages"], "evidence": EVIDENCE,
-        }));
+    if budget.expired()
+        || budget
+            .remaining()
+            .is_some_and(|left| left < PLAN_SUGGEST_MIN_REMAINING)
+    {
+        return Ok(skipped_plan_section("no time left after the stages"));
     }
     let load = kumosql_pipeline::LoadOptions {
         source_schema: schema.map(SchemaFile::to_source_schema),
@@ -507,6 +559,11 @@ pub(crate) fn for_plan(
     };
     let pipeline = kumosql_pipeline::loader::load_from_files_with(&files, &load)
         .map_err(|_| bad_input("could not load the project to suggest tests"))?;
+    if budget.expired() {
+        return Ok(skipped_plan_section(
+            "no time left after loading the project for test suggestions",
+        ));
+    }
     let mut contracts: Vec<kumosql_contracts::stand_in::StandInContract> = Vec::new();
     for contract in stand_ins
         .shared
@@ -558,5 +615,79 @@ pub(crate) fn for_plan(
         bytes: bytes.as_ref().map(|f| f as &dyn Fn(&str) -> Option<u64>),
     };
     let result = test_advice::suggest_tests_for_plan(&pipeline, &files, stand_in_checks, &options);
-    Ok(plan_section(result, schema))
+    Ok(plan_section_with_budget(result, schema, budget))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn for_plan_skips_immediately_when_budget_is_exhausted_or_near_zero() {
+        let args = SuggestTestsArgs::default();
+        let stand_ins = kumosql_refactor::project_reduction::stack::StandInContracts::default();
+        for deadline in [
+            Some(Instant::now()),
+            Some(Instant::now() + Duration::from_millis(1)),
+        ] {
+            let reduce = kumosql_refactor::project_reduction::ReduceOptions {
+                deadline,
+                ..Default::default()
+            };
+            // Empty files would fail to load if for_plan did not short-circuit first.
+            let out = for_plan(BTreeMap::new(), &args, &stand_ins, &[], &reduce, None)
+                .expect("for_plan skips cleanly before reloading");
+            assert_eq!(out["partial"], true);
+            assert_eq!(out["executed"], false);
+            assert_eq!(out["recommendations"], json!([]));
+            assert_eq!(out["notes"], json!(["no time left after the stages"]));
+        }
+    }
+
+    #[test]
+    fn output_with_budget_stops_extra_checks_when_expired() {
+        let schema: SchemaFile = serde_json::from_value(json!({
+            "tables": {
+                "p.raw.orders": [{"name": "id", "type": "INT64"}]
+            }
+        }))
+        .unwrap();
+        let premise = PremiseKey::Unique {
+            table: "p.raw.orders".into(),
+            columns: vec!["id".into()],
+        };
+        let rec = Recommendation {
+            id: "t-0000000000000001".into(),
+            kind: RecommendationKind::UniquenessCheck,
+            title: premise.title(),
+            score: 1.0,
+            confidence: 1.0,
+            score_breakdown: json!({}),
+            evidence: json!({}),
+            unlocks: test_advice::Unlocks::default(),
+            check_sql: premise.check_sql().unwrap(),
+            expect: "violations = 0".into(),
+            extra_checks: Vec::new(),
+            draft_contract: None,
+            premise: Some(premise),
+        };
+        let result = SuggestTests {
+            recommendations: vec![rec],
+            total: 1,
+            unverifiable: Vec::new(),
+            prerequisites: Vec::new(),
+            collected: BTreeMap::new(),
+            skipped: BTreeMap::new(),
+            partial: false,
+            notes: Vec::new(),
+            stand_in_discovery: None,
+        };
+        let expired = Budget::until(Some(Instant::now()));
+        let out = output_with_budget(SnapshotSource::folder(), result, Some(&schema), expired);
+        assert!(out.partial);
+        assert!(out.recommendations[0].extra_checks.is_empty());
+        assert_eq!(out.skipped.get("extra_checks_deadline"), Some(&1));
+        assert!(out.notes.iter().any(|n| n == test_advice::PARTIAL_NOTE));
+    }
 }
