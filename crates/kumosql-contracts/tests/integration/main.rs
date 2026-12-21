@@ -9,5 +9,6 @@ mod provenance;
 mod scoped_unique;
 mod spellings;
 mod stand_in;
+mod stand_in_shapes;
 mod withdrawal;
 mod yaml_manifest;

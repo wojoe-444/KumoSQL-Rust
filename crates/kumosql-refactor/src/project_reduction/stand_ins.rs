@@ -140,15 +140,27 @@ fn quote(ident: &str) -> String {
 const SOURCE_MARKER: &str = "kumo_stand_in_source";
 
 /// The derived table a reader reads instead of `stand_in`: its projection onto the contract's
-/// columns.
+/// columns (bare keys and mapped columns, then the columns only its scopes and preconditions
+/// read).
 fn derived(contract: &StandInContract) -> Result<Query, String> {
-    let mut items: Vec<String> = contract
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut items: Vec<String> = Vec::new();
+    let named = contract
         .keys
         .iter()
-        .map(|k| format!("{} AS {}", quote(k), quote(k)))
-        .collect();
-    for m in &contract.column_map {
-        items.push(format!("{} AS {}", quote(&m.stand_in), quote(&m.stand_in)));
+        .filter_map(|k| k.stand_in_column())
+        .chain(
+            contract
+                .column_map
+                .iter()
+                .filter_map(|m| m.stand_in_column()),
+        )
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    for column in named.into_iter().chain(contract.covered_stand_in_columns()) {
+        if seen.insert(column.to_lowercase()) {
+            items.push(format!("{} AS {}", quote(&column), quote(&column)));
+        }
     }
     crate::sqltools::query_or_error(&format!("SELECT {} FROM {SOURCE_MARKER}", items.join(", ")))
 }

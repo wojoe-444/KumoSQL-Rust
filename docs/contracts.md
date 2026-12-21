@@ -374,10 +374,30 @@ Unfiltered `entity` contracts convert directly to `kumosql_facts::Fact` via `FdC
 | `stand_in`, `canonical` | required distinct canonical table identifiers |
 | `mode` | required: `equivalent` (null-safe full parity) or `consistent` (non-null agreement on matched keys) |
 | `key_coverage` | required: `exact`, `subset`, or `superset` (`mode: equivalent` requires `key_coverage: exact`) |
-| `keys` | required non-empty list of unique shared join key column identifiers |
-| `column_map` | required non-empty list of `{ stand_in, canonical, tolerance? }` mappings with distinct source and target columns and optional finite non-negative `tolerance` |
+| `keys` | required non-empty list of unique join keys: a column name both sides share, or `{ stand_in, canonical }` when the key is named (or computed) differently on each side |
+| `column_map` | list of `{ stand_in, canonical, tolerance?, aggregate? }` mappings with distinct source and target columns and optional finite non-negative `tolerance`; required and non-empty unless `pivot` or `stand_in_function` is given. Either side may be a column name or a scalar SQL expression over that table's columns |
 | `preconditions` | optional list of read-only SQL boolean predicates scoping both sides before reconciliation |
+| `stand_in_scope`, `canonical_scope` | optional lists of read-only SQL boolean predicates over one side only |
+| `grouped`, `grouped_side` | optional: with `grouped: true`, the finer side (`grouped_side`: `stand_in`, the default, or `canonical`) is aggregated to the keys before comparing; every mapping then needs an `aggregate` |
+| `pivot` | optional: `{ attribute_column, value_column, attributes: [{ attribute, canonical, value?, tolerance? }] }`, stand-in rows of one attribute each that pivot into canonical columns; every mapping then needs an `aggregate` |
+| `stand_in_function` | optional: `stand_in` names a SQL function checked against the `canonical` crosswalk table: `{ output, arguments?, tolerance? }` |
 | `owner`, `description` | optional metadata |
+
+A contract that uses only shared key names, bare column renames and `preconditions` (`StandInContract::is_basic`) is checked with exactly the query it always was; every field below is optional and additive.
+
+**Expressions.** A `column_map` side, or a side of a `{ stand_in, canonical }` key, may be a scalar expression such as `CAST(legacy_amount AS INT64)` or `UPPER(TRIM(region_code))`. It is parsed, must read only that table's columns (unqualified), and may not contain a subquery, an aggregate, a window function, a lambda, a query parameter or a nondeterministic function (`RAND`, `CURRENT_DATE`, ...). The check query evaluates it on its side.
+
+**Scopes.** `preconditions` filter both sides. `stand_in_scope` filters the stand-in only and `canonical_scope` the canonical table only, so a contract can say that the stand-in rows within its scope are the canonical rows within the canonical scope (for example, a stand-in that holds only active rows of a canonical table that holds every row: `canonical_scope: [status = 'active']`).
+
+**Grouping.** `grouped: true` says the finer side has several rows per key. Each mapping's `aggregate` (`sum`, `min`, `max`, `avg`, `count`, `count_distinct`, `logical_or`, `logical_and` or `any_value`) reduces that side's value to one per key before the comparison. With `any_value`, a key whose rows disagree is reported as `ambiguous_stand_in_value` (or `ambiguous_canonical_value` with `grouped_side: canonical`).
+
+**Pivot.** `pivot` describes a stand-in that stores one row per key and attribute, `(keys..., attribute_column, value_column)`. Each listed attribute becomes a value compared with its `canonical` column, with the optional `value` expression converting `value_column` (for example `SAFE_CAST(attribute_value AS INT64)`). Rows of other attributes are not compared; a key that repeats an attribute is `ambiguous_stand_in_value`.
+
+**Function stand-ins.** With `stand_in_function`, `stand_in` is a function such as `my_dataset.region_of` and `canonical` is a crosswalk table. For every crosswalk row within `preconditions` and `canonical_scope`, `stand_in(arguments...)` must equal `output` (null-safe for `equivalent`, on non-null values for `consistent`). `arguments` default to the keys in order. A function contract has no `column_map`, `pivot`, `grouped` or `stand_in_scope`, its keys are shared names, and `key_coverage` is `exact` or `superset`. Its check reports `function_mismatch` rows.
+
+Every query reports one row per violation with the key and a `violation_reason`: `missing_in_stand_in`, `missing_in_canonical`, `column_mismatch`, `ambiguous_stand_in_value`, `ambiguous_canonical_value` or `function_mismatch`. Errors name the field (`keys[1].canonical`, `pivot.attributes[0].value`, `stand_in_scope[0]`) and never echo SQL text or values.
+
+**Consumers and rewrites.** `check_stand_ins` (MCP) and `check_stand_in_compliance` call a reader compliant when it reads only the stand-in's bare keys and mapped columns, the pivot's attribute and value columns, and the columns `preconditions` and `stand_in_scope` filter on; a column that appears only inside a mapped expression is not covered. The model that builds the canonical table (the model keyed by it, or one that writes it) is listed as an excluded consumer rather than flagged. `replace_stand_in` (and `--stand-ins` on `reduce`, `verify`, `apply-plan`, `plan-refactor`) rewrites a basic contract's readers by renaming columns; a contract with expressions, renamed keys, a `canonical_scope` or `grouped_side: canonical` is rewritten by pointing the reader at a derived table over the canonical table, once its `WHERE` is proved to imply the `preconditions` and `stand_in_scope`. A `pivot`, a function stand-in and a contract grouped on its stand-in side are checked but never rewritten (`pivot_not_rewritten`, `function_stand_in`, `grouped_stand_in_finer`). See [the CLI reference](cli.md#reduce-verify-and-apply-plan-stand-in-contracts).
 
 `violation_sql()` emits a read-only BigQuery reconciliation query (using `FULL OUTER JOIN` for `exact` coverage and `LEFT JOIN` for `subset` or `superset`, validated via `kumosql_sql::validate_generated_readonly_query`). `dataform_assertion(name)` renders the query as a Dataform `config { type: "assertion", ... }` `.sqlx` file without writing to disk or executing any query.
 

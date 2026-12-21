@@ -2,9 +2,9 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/requests/stand-in.schema.json",
   "title": "kumosql typed stand-in equivalence contract",
-  "description": "A typed equivalence or consistency contract between a stand-in table/model and a canonical table/model. Validated offline; KumoSQL renders read-only BigQuery reconciliation SQL and Dataform assertion SQLX without executing them.",
+  "description": "A typed equivalence or consistency contract between a stand-in table/model (or SQL function) and a canonical table/model. Validated offline; KumoSQL renders read-only BigQuery reconciliation SQL and Dataform assertion SQLX without executing them. Optional fields extend the basic shape: expression column maps, renamed keys, one-sided scopes, grouped (aggregated) sides, attribute-row pivots and function stand-ins.",
   "type": "object",
-  "required": ["schema", "id", "stand_in", "canonical", "mode", "key_coverage", "keys", "column_map"],
+  "required": ["schema", "id", "stand_in", "canonical", "mode", "key_coverage", "keys"],
   "additionalProperties": false,
   "properties": {
     "schema": {
@@ -17,6 +17,7 @@
       "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
     },
     "stand_in": {
+      "description": "The stand-in table/model, or with stand_in_function the SQL function.",
       "$ref": "#/$defs/table_ident"
     },
     "canonical": {
@@ -33,10 +34,14 @@
       "minItems": 1,
       "uniqueItems": true,
       "items": {
-        "$ref": "#/$defs/column_ident"
+        "oneOf": [
+          { "$ref": "#/$defs/column_ident" },
+          { "$ref": "#/$defs/key_mapping" }
+        ]
       }
     },
     "column_map": {
+      "description": "Mapped values to reconcile. Required unless pivot or stand_in_function is given (and must be absent with stand_in_function).",
       "type": "array",
       "minItems": 1,
       "items": {
@@ -45,12 +50,29 @@
     },
     "preconditions": {
       "description": "Optional read-only SQL boolean predicates scoping both sides before reconciliation.",
-      "type": "array",
-      "items": {
-        "type": "string",
-        "minLength": 1,
-        "maxLength": 4096
-      }
+      "$ref": "#/$defs/predicates"
+    },
+    "stand_in_scope": {
+      "description": "Optional read-only SQL boolean predicates over the stand-in only. The claim covers the stand-in rows under preconditions and stand_in_scope.",
+      "$ref": "#/$defs/predicates"
+    },
+    "canonical_scope": {
+      "description": "Optional read-only SQL boolean predicates over the canonical table only. The claim covers the canonical rows under preconditions and canonical_scope.",
+      "$ref": "#/$defs/predicates"
+    },
+    "grouped": {
+      "description": "The finer side (grouped_side) is aggregated to the keys with each mapping's aggregate before comparing.",
+      "type": "boolean"
+    },
+    "grouped_side": {
+      "description": "Which side grouped aggregates (default stand_in). Only with grouped: true.",
+      "enum": ["stand_in", "canonical"]
+    },
+    "pivot": {
+      "$ref": "#/$defs/pivot"
+    },
+    "stand_in_function": {
+      "$ref": "#/$defs/stand_in_function"
     },
     "owner": {
       "type": "string",
@@ -73,6 +95,60 @@
       "then": {
         "properties": { "key_coverage": { "const": "exact" } }
       }
+    },
+    {
+      "anyOf": [
+        { "required": ["column_map"] },
+        { "required": ["pivot"] },
+        { "required": ["stand_in_function"] }
+      ]
+    },
+    {
+      "if": {
+        "properties": { "grouped": { "const": true } },
+        "required": ["grouped"]
+      },
+      "then": {
+        "not": { "required": ["pivot"] }
+      },
+      "else": {
+        "not": { "required": ["grouped_side"] }
+      }
+    },
+    {
+      "if": {
+        "anyOf": [
+          { "required": ["pivot"] },
+          { "properties": { "grouped": { "const": true } }, "required": ["grouped"] }
+        ]
+      },
+      "then": {
+        "properties": {
+          "column_map": { "items": { "required": ["aggregate"] } }
+        }
+      },
+      "else": {
+        "properties": {
+          "column_map": { "items": { "not": { "required": ["aggregate"] } } }
+        }
+      }
+    },
+    {
+      "if": { "required": ["stand_in_function"] },
+      "then": {
+        "not": {
+          "anyOf": [
+            { "required": ["column_map"] },
+            { "required": ["pivot"] },
+            { "required": ["stand_in_scope"] },
+            { "properties": { "grouped": { "const": true } }, "required": ["grouped"] }
+          ]
+        },
+        "properties": {
+          "key_coverage": { "enum": ["exact", "superset"] },
+          "keys": { "items": { "$ref": "#/$defs/column_ident" } }
+        }
+      }
     }
   ],
   "$defs": {
@@ -88,21 +164,99 @@
       "maxLength": 128,
       "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
     },
+    "column_expr": {
+      "description": "A column name, or a deterministic read-only scalar SQL expression over the unqualified columns of that side (no subquery, aggregate, window function, parameter or semicolon).",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "predicates": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4096
+      }
+    },
+    "tolerance": {
+      "type": "number",
+      "minimum": 0
+    },
+    "aggregate": {
+      "description": "How the finer side of a grouped or pivot contract reduces the value to one per key. any_value also reports keys whose rows disagree.",
+      "enum": ["sum", "min", "max", "avg", "count", "count_distinct", "logical_or", "logical_and", "any_value"]
+    },
+    "key_mapping": {
+      "type": "object",
+      "required": ["stand_in", "canonical"],
+      "additionalProperties": false,
+      "properties": {
+        "stand_in": { "$ref": "#/$defs/column_expr" },
+        "canonical": { "$ref": "#/$defs/column_expr" }
+      }
+    },
     "column_mapping": {
       "type": "object",
       "required": ["stand_in", "canonical"],
       "additionalProperties": false,
       "properties": {
         "stand_in": {
-          "$ref": "#/$defs/column_ident"
+          "$ref": "#/$defs/column_expr"
         },
         "canonical": {
-          "$ref": "#/$defs/column_ident"
+          "$ref": "#/$defs/column_expr"
         },
         "tolerance": {
-          "type": "number",
-          "minimum": 0
+          "$ref": "#/$defs/tolerance"
+        },
+        "aggregate": {
+          "$ref": "#/$defs/aggregate"
         }
+      }
+    },
+    "pivot": {
+      "description": "Stand-in rows (keys..., attribute_column, value_column) pivot into one canonical row per key, one canonical column per listed attribute.",
+      "type": "object",
+      "required": ["attribute_column", "value_column", "attributes"],
+      "additionalProperties": false,
+      "properties": {
+        "attribute_column": { "$ref": "#/$defs/column_ident" },
+        "value_column": { "$ref": "#/$defs/column_ident" },
+        "attributes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["attribute", "canonical"],
+            "additionalProperties": false,
+            "properties": {
+              "attribute": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+              },
+              "canonical": { "$ref": "#/$defs/column_expr" },
+              "value": { "$ref": "#/$defs/column_expr" },
+              "tolerance": { "$ref": "#/$defs/tolerance" }
+            }
+          }
+        }
+      }
+    },
+    "stand_in_function": {
+      "description": "stand_in names a SQL function; for every canonical (crosswalk) row, the function applied to arguments must equal output.",
+      "type": "object",
+      "required": ["output"],
+      "additionalProperties": false,
+      "properties": {
+        "arguments": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/column_expr" }
+        },
+        "output": { "$ref": "#/$defs/column_expr" },
+        "tolerance": { "$ref": "#/$defs/tolerance" }
       }
     }
   }
