@@ -329,3 +329,49 @@ fn nothing_to_keep_is_an_error() {
     let err = reduce_files(project(), &[], &options(KeepPolicy::default())).unwrap_err();
     assert!(err.0.contains("keep"), "{err}");
 }
+
+#[test]
+fn a_usage_export_alone_is_a_keep_root() {
+    let r = run(
+        &[],
+        KeepPolicy {
+            usage: usage(&["reporting.dash_feed"]),
+            ..KeepPolicy::default()
+        },
+    );
+    assert!(!gone(&r, "dash_feed"), "{:?}", removed(&r));
+    let doc = r.to_json();
+    assert!(names(&doc["keep_set"]["explicit"]).is_empty());
+    let roots = names(&doc["keep_set"]["auto_roots"]["usage_exports"]);
+    assert_eq!(roots.len(), 1, "{doc}");
+}
+
+#[test]
+fn a_protected_pattern_alone_is_a_keep_root() {
+    let r = run(
+        &[],
+        KeepPolicy {
+            protect_schemas: vec!["reporting".into()],
+            ..KeepPolicy::default()
+        },
+    );
+    assert!(!gone(&r, "dash_feed"), "{:?}", removed(&r));
+    assert!(!names(&r.to_json()["keep_set"]["auto_roots"]["protected"]).is_empty());
+}
+
+#[test]
+fn a_usage_export_that_matches_nothing_leaves_an_empty_keep_set() {
+    let err = reduce_files(
+        project(),
+        &[],
+        &options(KeepPolicy {
+            usage: usage(&["no_such_schema.no_such_table"]),
+            ..KeepPolicy::default()
+        }),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.0,
+        kumosql_refactor::project_reduction::keep_set::EMPTY_KEEP_SET
+    );
+}
