@@ -597,9 +597,56 @@ pub fn split_malloy_properties(tokens: &[MalloyToken]) -> Vec<(String, Vec<Mallo
     out
 }
 
+/// Whether token `i` names a definition (`name is ...`). `x.name` is a path, and `name is null` /
+/// `name is not null` is a null test inside an expression, so neither starts a field; `name is
+/// null::type` defines a typed null. Every Malloy reader splits fields with this one rule.
+fn names_field<T>(
+    tokens: &[T],
+    i: usize,
+    word: impl Fn(&T) -> Option<&str>,
+    is_punct: impl Fn(&T, &str) -> bool,
+) -> bool {
+    let word_at = |k: usize, text: &str| {
+        tokens
+            .get(k)
+            .and_then(&word)
+            .is_some_and(|w| w.eq_ignore_ascii_case(text))
+    };
+    let null_test = (word_at(i + 2, "not") && word_at(i + 3, "null"))
+        || (word_at(i + 2, "null")
+            && !tokens
+                .get(i + 3)
+                .is_some_and(|t| is_punct(t, "::") || is_punct(t, ":")));
+    tokens.get(i).and_then(&word).is_some()
+        && word_at(i + 1, "is")
+        && !null_test
+        && !(i > 0 && is_punct(&tokens[i - 1], "."))
+}
+
+/// Whether token `i` starts a field definition: `name is ...`, but not `x.name is ...` nor the
+/// null tests `name is null` and `name is not null`.
+pub fn starts_malloy_field(tokens: &[MalloyToken], i: usize) -> bool {
+    names_field(
+        tokens,
+        i,
+        |t| t.word().then_some(t.text.as_str()),
+        |t, p| t.is(p),
+    )
+}
+
+/// [`starts_malloy_field`] over the tokens of the source reader.
+pub(crate) fn starts_field(tokens: &[Token], i: usize) -> bool {
+    names_field(
+        tokens,
+        i,
+        |t| (t.kind == "word").then_some(t.text.as_str()),
+        |t, p| t.is(p),
+    )
+}
+
 /// `name is rest` or `rest`.
 pub fn parse_named_entry(item: &[MalloyToken]) -> (Option<String>, &[MalloyToken]) {
-    if item.len() >= 2 && item[0].word() && item[1].word_is("is") {
+    if starts_malloy_field(item, 0) {
         (Some(item[0].text.clone()), &item[2..])
     } else {
         (None, item)
@@ -1107,9 +1154,7 @@ pub(crate) fn split_with_boundary(
     let mut marks: Vec<usize> = (0..body.len())
         .filter(|&i| {
             depth[i] == 0
-                && body[i].kind == "word"
-                && body.get(i + 1).is_some_and(|n| n.is("is"))
-                && !(i > 0 && body[i - 1].is("."))
+                && starts_field(body, i)
                 && (!check_boundary || i == 0 || body[i - 1].is(",") || starts_line(body, i))
         })
         .collect();
@@ -1162,7 +1207,7 @@ pub(crate) fn references(tokens: &[Token]) -> Vec<String> {
         if before.is_some_and(|b| b.is(":")) && i >= 2 && tokens[i - 2].is(":") {
             continue;
         }
-        if after.is_some_and(|a| a.is("(") || a.is("is")) {
+        if after.is_some_and(|a| a.is("(")) || starts_field(tokens, i) {
             continue;
         }
         if after.is_some_and(|a| a.is(":")) && !tokens.get(i + 2).is_some_and(|n| n.is(":")) {
@@ -1302,13 +1347,13 @@ fn record_texts(
     }
     let depth = depths(body).unwrap_or_else(|| vec![0; body.len()]);
     let marks: Vec<usize> = (0..body.len())
-        .filter(|&i| {
-            depth[i] == 0
-                && body[i].kind == "word"
-                && body.get(i + 1).is_some_and(|n| n.is("is"))
-                && !(i > 0 && body[i - 1].is("."))
-        })
+        .filter(|&i| depth[i] == 0 && starts_field(body, i))
         .collect();
+    if body.first().is_some_and(|t| t.kind == "word") && marks.first() != Some(&0) {
+        entry
+            .unknown
+            .push(format!("a `{keyword}:` entry without a name was not read"));
+    }
     for (k, &m) in marks.iter().enumerate() {
         let end = marks.get(k + 1).map(|&n| body[n].start).unwrap_or(stop);
         entry.fields.push(MalloyField {

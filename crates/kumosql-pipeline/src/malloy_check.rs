@@ -2721,7 +2721,7 @@ fn local_names(models: &Models, index: usize) -> HashSet<String> {
                 names.insert(n.clone());
             }
             for (k, t) in item.tokens.iter().enumerate() {
-                if t.kind == "word" && item.tokens.get(k + 1).is_some_and(|n| n.is("is")) {
+                if reader::starts_field(&item.tokens, k) {
                     names.insert(t.text.clone());
                 }
             }

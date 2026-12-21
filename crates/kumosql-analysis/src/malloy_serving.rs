@@ -109,7 +109,8 @@ use kumosql_pipeline::malloy::{
     brace_depths as depths, find_closing as closing, lex_malloy as lex,
     parse_malloy_statements as statements, parse_named_entry as named, read_malloy,
     split_malloy_items as split_items, split_malloy_properties as split_properties,
-    strip_table_prefix, MalloySource, MalloyToken as Tok, MalloyTokenKind as K,
+    starts_malloy_field, strip_table_prefix, MalloySource, MalloyToken as Tok,
+    MalloyTokenKind as K,
 };
 use kumosql_pipeline::malloy_check::{
     import_loader, read_files_with_root, ImportLoader, MalloyInputError,
@@ -723,11 +724,7 @@ fn read_source_extra(tokens: &[Tok]) -> Option<(String, SourceExtra)> {
                 "dimension" | "measure" => {
                     let d = depths(&body).unwrap_or_else(|| vec![0; body.len()]);
                     for i in 0..body.len() {
-                        if d[i] == 0
-                            && body[i].word()
-                            && body.get(i + 1).is_some_and(|n| n.word_is("is"))
-                            && !(i > 0 && body[i - 1].is("."))
-                        {
+                        if d[i] == 0 && starts_malloy_field(&body, i) {
                             extra.own_names.insert(body[i].text.to_ascii_lowercase());
                         }
                     }
@@ -751,11 +748,7 @@ fn read_source_extra(tokens: &[Tok]) -> Option<(String, SourceExtra)> {
                 "view" | "query" => {
                     let d = depths(&body).unwrap_or_else(|| vec![0; body.len()]);
                     let marks: Vec<usize> = (0..body.len())
-                        .filter(|&i| {
-                            d[i] == 0
-                                && body[i].word()
-                                && body.get(i + 1).is_some_and(|n| n.word_is("is"))
-                        })
+                        .filter(|&i| d[i] == 0 && starts_malloy_field(&body, i))
                         .collect();
                     for (n, &m) in marks.iter().enumerate() {
                         let stop = marks.get(n + 1).copied().unwrap_or(body.len());
@@ -4184,11 +4177,7 @@ fn extend_src(base: &Src, ext_tokens: &[Tok]) -> Src {
             "view" | "query" => {
                 let d = depths(&body).unwrap_or_else(|| vec![0; body.len()]);
                 let marks: Vec<usize> = (0..body.len())
-                    .filter(|&i| {
-                        d[i] == 0
-                            && body[i].word()
-                            && body.get(i + 1).is_some_and(|n| n.word_is("is"))
-                    })
+                    .filter(|&i| d[i] == 0 && starts_malloy_field(&body, i))
                     .collect();
                 for (n, &m) in marks.iter().enumerate() {
                     let stop = marks.get(n + 1).copied().unwrap_or(body.len());

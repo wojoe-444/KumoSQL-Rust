@@ -1446,3 +1446,23 @@ run: events -> {
         no_schema.runs[0].reason
     );
 }
+
+#[test]
+fn a_null_test_in_a_pick_keeps_the_whole_dimension() {
+    let r = check_alone(
+        "source: g is bigquery.table('p.d.games') extend {\n\
+         \x20 dimension: has_score is pick 1 when score is not null else 0\n}\n\
+         run: g -> { group_by: has_score, score; aggregate: n is count() }\n\
+         run: g extend { dimension: no_score is pick 1 when score is null else 0 }\n\
+         \x20 -> { group_by: no_score; aggregate: n is count() }",
+    );
+    let sql = |i: usize| {
+        r.runs[i]
+            .compiled_sql
+            .clone()
+            .unwrap_or_else(|| panic!("{:?}", r.runs[i].reason))
+    };
+    assert!(sql(0).contains("base.score IS NOT NULL"), "{}", sql(0));
+    assert!(sql(0).contains("ELSE 0"), "{}", sql(0));
+    assert!(sql(1).contains("base.score IS NULL"), "{}", sql(1));
+}
