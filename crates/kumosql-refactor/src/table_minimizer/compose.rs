@@ -139,6 +139,7 @@ fn post_order(
 }
 
 /// Find the models of `state` that equal their original, among everything `keys` reads.
+#[allow(dead_code)]
 pub(super) fn compose(
     setup: &Setup,
     state: &BTreeMap<String, String>,
@@ -147,26 +148,42 @@ pub(super) fn compose(
     keys: &[String],
     deadline: Option<std::time::Instant>,
 ) -> Composition {
-    let mut links: BTreeMap<String, Link> = shared(setup, state)
-        .into_iter()
-        .map(|k| (k, Link::Unchanged))
+    let unchanged = shared(setup, state);
+    compose_with_unchanged(setup, state, before, after, &unchanged, keys, deadline)
+}
+
+/// [`compose`] reusing a precomputed `shared(setup, state)` set, proving independent edited models
+/// in parallel topological waves.
+pub(super) fn compose_with_unchanged(
+    setup: &Setup,
+    state: &BTreeMap<String, String>,
+    before: &BTreeMap<String, Vec<String>>,
+    after: &BTreeMap<String, Vec<String>>,
+    unchanged: &BTreeSet<String>,
+    keys: &[String],
+    deadline: Option<std::time::Instant>,
+) -> Composition {
+    let mut links: BTreeMap<String, Link> = unchanged
+        .iter()
+        .map(|k| (k.clone(), Link::Unchanged))
         .collect();
     let mut order = Vec::new();
     let mut seen = BTreeSet::new();
     for key in keys {
         post_order(setup, state, key, &mut seen, &mut order);
     }
+    let mut remaining: Vec<String> = Vec::new();
     for key in order {
         if links.contains_key(&key) {
             continue;
         }
         let Some(original) = setup.original.get(&key) else {
-            continue; // a model the candidate added: nothing to be equal to
+            continue;
         };
         let sql = &state[&key];
         let columns = before.get(&key);
         if columns.is_none_or(Vec::is_empty) || columns != after.get(&key) {
-            continue; // the output columns (names or order) changed: a reader sees another table
+            continue;
         }
         if setup.touching.contains(&key)
             || setup.ambiguous.contains(&key)
@@ -176,30 +193,94 @@ pub(super) fn compose(
         {
             continue;
         }
-        if sql == original {
-            if setup.reads(sql).iter().all(|r| links.contains_key(r)) {
-                let stable = setup.stable(sql);
-                links.insert(key, Link::Congruent { stable });
-            }
-            continue;
-        }
+        remaining.push(key);
+    }
+    if remaining.is_empty() {
+        return Composition { links };
+    }
+    // Precompute reads for every remaining eligible model.
+    let reads_map: HashMap<String, BTreeSet<String>> = remaining
+        .iter()
+        .map(|k| (k.clone(), setup.reads(&state[k])))
+        .collect();
+    let mut remaining: Vec<String> = remaining;
+    let mut snap: Option<ProveSnapshot> = None;
+    loop {
         if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
             break;
         }
-        // an edited model: prove it against its previous version, every equal model left opaque
-        let stop: BTreeSet<String> = links.keys().cloned().collect();
-        let (ok, assumptions, reason, admission) =
-            prove_expanded(setup, state, &key, before, &stop, None, deadline);
-        if ok {
-            links.insert(
-                key,
-                Link::Local {
-                    reason,
-                    assumptions,
-                    admission,
-                },
-            );
+        // First settle every unchanged model whose dependencies are already proven in `links`.
+        let mut settled_any = false;
+        let mut still_pending: Vec<String> = Vec::with_capacity(remaining.len());
+        let pending_set: BTreeSet<String> = remaining.iter().cloned().collect();
+        for key in remaining {
+            let reads = &reads_map[&key];
+            if state[&key] == setup.original[&key] {
+                if reads.iter().all(|r| links.contains_key(r)) {
+                    let stable = setup.stable(&state[&key]);
+                    links.insert(key, Link::Congruent { stable });
+                    settled_any = true;
+                } else if reads.iter().any(|r| pending_set.contains(r)) {
+                    still_pending.push(key);
+                }
+                // else: an upstream model failed permanently, so this unchanged model can never join
+            } else {
+                still_pending.push(key);
+            }
         }
+        if settled_any {
+            remaining = still_pending;
+            continue;
+        }
+        // Now collect all edited models with no pending dependency (exact topological frontier).
+        let pending_set: BTreeSet<String> = still_pending.iter().cloned().collect();
+        let mut wave_prove: Vec<String> = Vec::new();
+        let mut deferred: Vec<String> = Vec::new();
+        for key in still_pending {
+            if state[&key] == setup.original[&key]
+                || reads_map[&key].iter().any(|r| pending_set.contains(r))
+            {
+                deferred.push(key);
+            } else {
+                wave_prove.push(key);
+            }
+        }
+        if wave_prove.is_empty() {
+            break;
+        }
+        let stop: BTreeSet<String> = links.keys().cloned().collect();
+        let snap_ref = snap.get_or_insert_with(|| ProveSnapshot::build(setup, state));
+        let schema = snap_ref.schema_for_stop(before, &stop);
+        let outcomes = par_map_deadline(&wave_prove, deadline, |key| {
+            let mut local = HashMap::new();
+            snap_ref.prove_expanded(key, &stop, &schema, None, deadline, &mut local)
+        });
+        let Some(outcomes) = outcomes else {
+            break;
+        };
+        let mut cache = setup.proofs.borrow_mut();
+        for (key, ((ok, assumptions, reason, admission), entry, timed_out)) in
+            wave_prove.into_iter().zip(outcomes)
+        {
+            if timed_out {
+                setup.timed_out.set(setup.timed_out.get() + 1);
+            }
+            if let Some((sig, val)) = entry {
+                cache.insert(sig, val);
+            }
+            if ok {
+                links.insert(
+                    key,
+                    Link::Local {
+                        reason,
+                        assumptions,
+                        admission,
+                    },
+                );
+            }
+        }
+        drop(cache);
+        remaining = deferred;
     }
     Composition { links }
 }

@@ -59,9 +59,16 @@ fn model_names(other: &str, query_sql: &str, model_sql: &str) -> Vec<String> {
     out
 }
 
-/// The proved query for `query_sql` over the table `other` (whose SQL is `model_sql`), reading
-/// `other` by its key, if any. Cached.
-fn rewrite_over(
+struct ReuseRequest {
+    signature: (String, String),
+    query_sql: String,
+    model_sql: String,
+    other: String,
+    names: Vec<String>,
+    options: ReuseOptions,
+}
+
+fn build_reuse_request(
     setup: &Setup,
     columns: &BTreeMap<String, Vec<String>>,
     query_sql: &str,
@@ -69,13 +76,11 @@ fn rewrite_over(
     other: &str,
     query_reads: Option<&BTreeSet<String>>,
     model_reads: Option<&BTreeSet<String>>,
-) -> Option<String> {
+) -> Option<ReuseRequest> {
     let signature = (query_sql.to_string(), model_sql.to_string());
-    if let Some(hit) = setup.reuse.borrow().get(&signature) {
-        return hit.clone();
+    if setup.reuse.borrow().contains_key(&signature) {
+        return None;
     }
-    // The reuse search only proposes: it may rest on any premise, since the search's `check`
-    // proves the state again and admits it under the run's own authority.
     let mut options = ReuseOptions {
         admission: AdmissionPolicy {
             authorized_facts: true,
@@ -112,12 +117,25 @@ fn rewrite_over(
                 .insert(table.clone(), types.iter().cloned().collect());
         }
     }
+    let names = model_names(other, query_sql, model_sql);
+    Some(ReuseRequest {
+        signature,
+        query_sql: query_sql.to_string(),
+        model_sql: model_sql.to_string(),
+        other: other.to_string(),
+        names,
+        options,
+    })
+}
+
+fn run_reuse_request(req: &ReuseRequest) -> Option<String> {
+    let mut options = req.options.clone();
     let mut found = None;
-    for name in model_names(other, query_sql, model_sql) {
+    for name in &req.names {
         options.model_name = name.clone();
-        let reuse = rewrite_over_model(query_sql, model_sql, &options);
+        let reuse = rewrite_over_model(&req.query_sql, &req.model_sql, &options);
         if let ("rewritten", Some(sql)) = (reuse.status.as_str(), &reuse.sql) {
-            found = pointed_at(sql, other, &name);
+            found = pointed_at(sql, &req.other, name);
             if found.is_some() {
                 break;
             }
@@ -127,6 +145,59 @@ fn rewrite_over(
             break;
         }
     }
+    found
+}
+
+/// Prefetch a batch of uncached `rewrite_over` calls in deterministic parallel order.
+fn par_prefetch_reuse(
+    setup: &Setup,
+    reqs: Vec<ReuseRequest>,
+    deadline: Option<Instant>,
+) -> Option<()> {
+    if reqs.is_empty() {
+        return Some(());
+    }
+    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    let unique: Vec<ReuseRequest> = reqs
+        .into_iter()
+        .filter(|r| seen.insert(r.signature.clone()))
+        .collect();
+    if unique.is_empty() {
+        return Some(());
+    }
+    let results = super::par_map_deadline(&unique, deadline, run_reuse_request)?;
+    let mut cache = setup.reuse.borrow_mut();
+    for (req, res) in unique.into_iter().zip(results) {
+        cache.insert(req.signature, res);
+    }
+    Some(())
+}
+
+/// The proved query for `query_sql` over the table `other` (whose SQL is `model_sql`), reading
+/// `other` by its key, if any. Cached.
+fn rewrite_over(
+    setup: &Setup,
+    columns: &BTreeMap<String, Vec<String>>,
+    query_sql: &str,
+    model_sql: &str,
+    other: &str,
+    query_reads: Option<&BTreeSet<String>>,
+    model_reads: Option<&BTreeSet<String>>,
+) -> Option<String> {
+    let signature = (query_sql.to_string(), model_sql.to_string());
+    if let Some(hit) = setup.reuse.borrow().get(&signature) {
+        return hit.clone();
+    }
+    let req = build_reuse_request(
+        setup,
+        columns,
+        query_sql,
+        model_sql,
+        other,
+        query_reads,
+        model_reads,
+    )?;
+    let found = run_reuse_request(&req);
     setup.reuse.borrow_mut().insert(signature, found.clone());
     found
 }
@@ -178,7 +249,8 @@ pub(super) fn subsume_moves(
     let read_to_tables = round.subsume_eligible_index(setup, columns);
     let mut counts = vec![0usize; round.keys.len()];
     let mut touched: Vec<usize> = Vec::new();
-    let mut out = Vec::new();
+    // Gather candidates per eligible table first so each candidate wave can run `rewrite_over`
+    // in parallel while preserving exact per-table short-circuit order.
     let mut work_items: Vec<(usize, Vec<usize>)> = Vec::new();
     for (ki, key) in round.keys.iter().enumerate() {
         if deadline_passed(deadline) {
@@ -223,48 +295,80 @@ pub(super) fn subsume_moves(
             })
             .collect();
         candidates.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        let top: Vec<usize> = candidates
+        let cands: Vec<usize> = candidates
             .into_iter()
             .take(MAX_SUPERSETS_PER_TABLE)
             .map(|(_, oi)| oi)
+            .filter(|&oi| state[&round.keys[oi]].len() <= setup.max_sql_bytes)
             .collect();
-        if !top.is_empty() {
-            work_items.push((ki, top));
+        if !cands.is_empty() {
+            work_items.push((ki, cands));
         }
     }
-    if work_items.is_empty() {
-        return Some(Vec::new());
-    }
-    let eval_one = |s: &Setup, ki: usize, top: &[usize]| -> Option<Vec<(String, MoveDelta)>> {
-        let key = &round.keys[ki];
-        let sql = &state[key];
-        let users = &readers[key];
-        let reads = &round.all_reads[ki];
-        let resolve = |n: &str| s.resolve(n);
-        let mut moves_out = Vec::new();
-        for &oi in top {
-            if deadline_passed(deadline) {
-                return None;
-            }
-            let other = &round.keys[oi];
-            let other_sql = &state[other];
-            if other_sql.len() > s.max_sql_bytes {
+    let mut done = vec![false; work_items.len()];
+    let mut chosen: Vec<Option<(String, Vec<(String, BTreeMap<String, String>)>)>> =
+        vec![None; work_items.len()];
+    for wave in 0..MAX_SUPERSETS_PER_TABLE {
+        if deadline_passed(deadline) {
+            return None;
+        }
+        let mut rw_reqs: Vec<ReuseRequest> = Vec::new();
+        for (idx, &(ki, ref cands)) in work_items.iter().enumerate() {
+            if done[idx] || wave >= cands.len() {
                 continue;
             }
+            let oi = cands[wave];
+            let key = &round.keys[ki];
+            let other = &round.keys[oi];
+            if let Some(req) = build_reuse_request(
+                setup,
+                columns,
+                &state[key],
+                &state[other],
+                other,
+                Some(&round.all_reads[ki]),
+                Some(&round.all_reads[oi]),
+            ) {
+                rw_reqs.push(req);
+            }
+        }
+        if !rw_reqs.is_empty() {
+            par_prefetch_reuse(setup, rw_reqs, deadline)?;
+        }
+        // Now check hits in exact order and build variants (prefetching `best()` forms).
+        let mut form_reqs: Vec<super::FormRequest> = Vec::new();
+        struct HitPlan {
+            idx: usize,
+            oi: usize,
+            other: String,
+            other_sql: String,
+            raw_through: Vec<(String, String)>,
+            alone_folded: Vec<(String, Option<String>)>,
+        }
+        let mut hit_plans: Vec<HitPlan> = Vec::new();
+        for (idx, &(ki, ref cands)) in work_items.iter().enumerate() {
+            if done[idx] || wave >= cands.len() {
+                continue;
+            }
+            let oi = cands[wave];
+            let key = &round.keys[ki];
+            let other = &round.keys[oi];
+            let sql = &state[key];
+            let other_sql = &state[other];
             let Some(thin) = rewrite_over(
-                s,
+                setup,
                 columns,
                 sql,
                 other_sql,
                 other,
-                Some(reads),
+                Some(&round.all_reads[ki]),
                 Some(&round.all_reads[oi]),
             ) else {
                 continue;
             };
-            let mut thin_readers: BTreeMap<String, String> = BTreeMap::new();
-            let mut plain_readers: BTreeMap<String, String> = BTreeMap::new();
-            let mut direct_readers: BTreeMap<String, String> = BTreeMap::new();
+            let users = &readers[key];
+            let mut raw_through = Vec::with_capacity(users.len());
+            let mut alone_folded = Vec::with_capacity(users.len());
             let mut complete = true;
             let mut oversized = false;
             for u in users {
@@ -276,42 +380,114 @@ pub(super) fn subsume_moves(
                     complete = false;
                     break;
                 };
-                if through.len() > s.max_sql_bytes {
+                if through.len() > setup.max_sql_bytes {
                     oversized = true;
                     break;
                 }
-                plain_readers.insert(u.clone(), through.clone());
-                let through = best(s, &through, columns).remove(0);
+                if let Some(req) = super::make_form_request(setup, &through, columns) {
+                    form_reqs.push(req);
+                }
                 let alone = round
                     .index
                     .get(u)
                     .map(|&ui| round.all_reads[ui].iter().all(|r| r == key))
-                    .unwrap_or_else(|| s.all_reads(&state[u]).iter().all(|r| r == key));
-                let direct = alone
+                    .unwrap_or_else(|| setup.all_reads(&state[u]).iter().all(|r| r == key));
+                let folded = alone
                     .then(|| crate::sqltools::inline_into(&state[u], key, sql, &resolve).ok())
                     .flatten()
-                    .filter(|folded| folded.len() <= s.max_sql_bytes)
-                    .map(|folded| best(s, &folded, columns).remove(0))
-                    .filter(|folded| folded.len() <= s.max_sql_bytes)
-                    .and_then(|folded| {
-                        rewrite_over(
-                            s,
-                            columns,
-                            &folded,
-                            other_sql,
-                            other,
-                            None,
-                            Some(&round.all_reads[oi]),
-                        )
-                    })
-                    .map(|d| best(s, &d, columns).remove(0));
-                direct_readers.insert(u.clone(), direct.unwrap_or_else(|| through.clone()));
-                thin_readers.insert(u.clone(), through);
+                    .filter(|f| f.len() <= setup.max_sql_bytes);
+                if let Some(ref f) = folded {
+                    if let Some(req) = super::make_form_request(setup, f, columns) {
+                        form_reqs.push(req);
+                    }
+                }
+                raw_through.push((u.clone(), through));
+                alone_folded.push((u.clone(), folded));
             }
             if !complete || oversized {
                 continue;
             }
-            let mut pushed = false;
+            hit_plans.push(HitPlan {
+                idx,
+                oi,
+                other: other.clone(),
+                other_sql: other_sql.clone(),
+                raw_through,
+                alone_folded,
+            });
+        }
+        if !form_reqs.is_empty() {
+            super::par_prefetch_forms(setup, form_reqs, deadline)?;
+        }
+        // Now collect direct `rewrite_over` calls for all hit plans.
+        let mut direct_rw_reqs: Vec<ReuseRequest> = Vec::new();
+        let mut simplified_folded: Vec<Vec<Option<String>>> = Vec::with_capacity(hit_plans.len());
+        for hp in &hit_plans {
+            let mut fvec = Vec::with_capacity(hp.alone_folded.len());
+            for (_, folded_opt) in &hp.alone_folded {
+                let s = folded_opt
+                    .as_ref()
+                    .map(|f| best(setup, f, columns).remove(0))
+                    .filter(|f| f.len() <= setup.max_sql_bytes);
+                if let Some(ref sf) = s {
+                    if let Some(req) = build_reuse_request(
+                        setup,
+                        columns,
+                        sf,
+                        &hp.other_sql,
+                        &hp.other,
+                        None,
+                        Some(&round.all_reads[hp.oi]),
+                    ) {
+                        direct_rw_reqs.push(req);
+                    }
+                }
+                fvec.push(s);
+            }
+            simplified_folded.push(fvec);
+        }
+        if !direct_rw_reqs.is_empty() {
+            par_prefetch_reuse(setup, direct_rw_reqs, deadline)?;
+        }
+        let mut direct_form_reqs: Vec<super::FormRequest> = Vec::new();
+        let mut direct_raw: Vec<Vec<Option<String>>> = Vec::with_capacity(hit_plans.len());
+        for (hp, sfvec) in hit_plans.iter().zip(&simplified_folded) {
+            let mut dvec = Vec::with_capacity(sfvec.len());
+            for sf_opt in sfvec {
+                let d = sf_opt.as_ref().and_then(|sf| {
+                    rewrite_over(
+                        setup,
+                        columns,
+                        sf,
+                        &hp.other_sql,
+                        &hp.other,
+                        None,
+                        Some(&round.all_reads[hp.oi]),
+                    )
+                });
+                if let Some(ref ds) = d {
+                    if let Some(req) = super::make_form_request(setup, ds, columns) {
+                        direct_form_reqs.push(req);
+                    }
+                }
+                dvec.push(d);
+            }
+            direct_raw.push(dvec);
+        }
+        if !direct_form_reqs.is_empty() {
+            super::par_prefetch_forms(setup, direct_form_reqs, deadline)?;
+        }
+        for ((hp, _), dvec) in hit_plans.into_iter().zip(simplified_folded).zip(direct_raw) {
+            let mut thin_readers: BTreeMap<String, String> = BTreeMap::new();
+            let mut plain_readers: BTreeMap<String, String> = BTreeMap::new();
+            let mut direct_readers: BTreeMap<String, String> = BTreeMap::new();
+            for ((u, through), d_opt) in hp.raw_through.into_iter().zip(dvec) {
+                plain_readers.insert(u.clone(), through.clone());
+                let through = best(setup, &through, columns).remove(0);
+                let direct = d_opt.map(|d| best(setup, &d, columns).remove(0));
+                direct_readers.insert(u.clone(), direct.unwrap_or_else(|| through.clone()));
+                thin_readers.insert(u, through);
+            }
             let mut variants = vec![(String::new(), direct_readers)];
             for (suffix, readers) in [
                 (" (thin)", thin_readers),
@@ -321,41 +497,32 @@ pub(super) fn subsume_moves(
                     variants.push((suffix.to_string(), readers));
                 }
             }
+            let mut kept_variants = Vec::new();
             for (suffix, changed) in variants {
-                if changed.values().any(|sq| sq.len() > s.max_sql_bytes) {
+                if changed.values().any(|sq| sq.len() > setup.max_sql_bytes) {
                     continue;
                 }
-                moves_out.push((
-                    format!("subsume {key} into {other}{suffix}"),
-                    MoveDelta::remove_and_change(key.clone(), changed),
-                ));
-                pushed = true;
+                kept_variants.push((suffix, changed));
             }
-            if pushed {
-                break;
+            if !kept_variants.is_empty() {
+                chosen[hp.idx] = Some((hp.other, kept_variants));
+                done[hp.idx] = true;
             }
-        }
-        Some(moves_out)
-    };
-    if work_items.len() >= 2 && kumosql_prover::work::remaining().is_none() {
-        let snap = setup.snapshot();
-        let remaining_deadline = kumosql_prover::deadline::remaining();
-        let batch = kumosql_core::parallel::par_map_balanced(&work_items, 2, |(ki, top)| {
-            let _d = kumosql_prover::deadline::scope(remaining_deadline);
-            let worker = snap.to_setup();
-            let res = eval_one(&worker, *ki, top);
-            (res, worker)
-        });
-        for (res, worker) in batch {
-            setup.merge_caches_from(worker);
-            out.extend(res?);
-        }
-    } else {
-        for (ki, top) in &work_items {
-            out.extend(eval_one(setup, *ki, top)?);
         }
     }
-    let _ = resolve;
+    let mut out = Vec::new();
+    for (idx, &(ki, _)) in work_items.iter().enumerate() {
+        let Some((other, variants)) = chosen[idx].take() else {
+            continue;
+        };
+        let key = &round.keys[ki];
+        for (suffix, changed) in variants {
+            out.push((
+                format!("subsume {key} into {other}{suffix}"),
+                MoveDelta::remove_and_change(key.clone(), changed),
+            ));
+        }
+    }
     Some(out)
 }
 
@@ -401,8 +568,8 @@ fn clusters(
         if setup.fixed.contains(k) {
             continue;
         }
-        if let Some(q) = single_query(sql) {
-            parsed.insert(k.clone(), q);
+        if let Some(q) = setup.parse_query(sql) {
+            parsed.insert(k.clone(), (*q).clone());
         }
     }
     if deadline_passed(deadline) {
@@ -534,8 +701,8 @@ pub(super) fn near_factor_moves(
                 complete = false;
                 break;
             };
-            match single_query(&o.sql) {
-                Some(q) if !setup.volatile(&o.sql) => bodies.push(q),
+            match setup.parse_query(&o.sql) {
+                Some(q) if !setup.volatile_query(&q) => bodies.push((*q).clone()),
                 _ => {
                     complete = false;
                     break;
