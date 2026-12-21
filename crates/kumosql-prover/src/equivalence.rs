@@ -602,6 +602,11 @@ fn statement_pair(
 /// template can differ between runs of either query, and the proof says nothing about that.
 pub const IDENTICAL_SOURCE_PREMISE: &str = "the two sources are byte-identical, so they are the same query (equal by reflexivity); nondeterministic values, tie-breaking and masked templates can still differ between two executions";
 
+/// What a proof of two sources that differ only in layout rests on: as
+/// [`IDENTICAL_SOURCE_PREMISE`], for one query written with other whitespace, comment spacing
+/// or keyword case.
+pub const LAYOUT_ONLY_SOURCE_PREMISE: &str = "the two sources differ only in layout (whitespace, comment spacing and keyword case), so they are the same query (equal by reflexivity); nondeterministic values, tie-breaking and masked templates can still differ between two executions";
+
 /// The reason an unresolved result stayed open, derived from what it recorded. `pair` holds the
 /// parsed queries when both sides are single queries.
 fn reason_of(
@@ -669,15 +674,34 @@ impl EquivalenceResult {
         if left != right || attempt.status == EquivalenceStatus::Proven || attempt.timed_out {
             return attempt;
         }
-        identical_source(attempt)
+        identical_source(
+            attempt,
+            "the two sources are identical",
+            IDENTICAL_SOURCE_PREMISE,
+        )
+    }
+
+    /// [`EquivalenceResult::reflexive`] for two sources the caller has checked to differ only in
+    /// layout (`kumosql_rewrite::layout_only_change`), which this crate cannot check itself. It
+    /// records [`LAYOUT_ONLY_SOURCE_PREMISE`]. Passing the attempt of any other pair claims
+    /// what was not shown.
+    pub fn reflexive_layout_only(attempt: EquivalenceResult) -> EquivalenceResult {
+        if attempt.status == EquivalenceStatus::Proven || attempt.timed_out {
+            return attempt;
+        }
+        identical_source(
+            attempt,
+            "the two sources differ only in layout",
+            LAYOUT_ONLY_SOURCE_PREMISE,
+        )
     }
 }
 
-fn identical_source(attempt: EquivalenceResult) -> EquivalenceResult {
-    let mut out = EquivalenceResult::unknown("the two sources are identical");
+fn identical_source(attempt: EquivalenceResult, reason: &str, premise: &str) -> EquivalenceResult {
+    let mut out = EquivalenceResult::unknown(reason);
     out.status = EquivalenceStatus::Proven;
     out.proof_method = Some("identical".into());
-    out.assumptions = vec![IDENTICAL_SOURCE_PREMISE.into()];
+    out.assumptions = vec![premise.into()];
     out.diagnostics = attempt.diagnostics;
     if !attempt.reason.is_empty() {
         out.diagnostics.push(format!(
