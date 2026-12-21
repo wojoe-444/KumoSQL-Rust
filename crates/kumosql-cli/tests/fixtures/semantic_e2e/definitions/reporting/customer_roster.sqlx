@@ -1,0 +1,16 @@
+config {
+  type: "table",
+  schema: "retail_reporting",
+  description: "Active customers by loyalty tier with their order totals.",
+  tags: ["reporting"]
+}
+
+SELECT
+  c.customer_id,
+  c.full_name,
+  c.loyalty_tier,
+  c.home_store_id,
+  COALESCE(st.lifetime_amount, 0) AS lifetime_amount
+FROM ${ref("stg_customers")} AS c
+LEFT JOIN ${ref("customer_order_stats")} AS st ON st.customer_id = c.customer_id
+WHERE c.is_active

@@ -1,0 +1,9 @@
+config {
+  type: "table",
+  schema: "retail",
+  uniqueKey: ["product_id"],
+  tags: ["marts", "conformed"]
+}
+
+SELECT product_id, product_name, category, list_price
+FROM ${ref("stg_products")}

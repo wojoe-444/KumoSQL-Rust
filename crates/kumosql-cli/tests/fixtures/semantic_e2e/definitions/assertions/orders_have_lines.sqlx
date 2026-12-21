@@ -1,0 +1,9 @@
+config {
+  type: "assertion",
+  tags: ["quality"],
+  description: "Every order has at least one line."
+}
+
+SELECT order_id
+FROM ${ref("retail", "orders")}
+WHERE line_count = 0

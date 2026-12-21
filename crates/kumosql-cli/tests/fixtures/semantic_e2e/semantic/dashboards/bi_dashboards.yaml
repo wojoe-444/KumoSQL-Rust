@@ -1,0 +1,7 @@
+dashboards:
+  - name: regional_sales
+    tables: [retail.orders, retail.stores]
+    metrics: [revenue, order_count, avg_order_value]
+  - name: merchandising
+    tables: [retail.order_lines]
+    metrics: [units]

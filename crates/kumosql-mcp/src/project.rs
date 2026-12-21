@@ -110,6 +110,9 @@ pub struct SemanticInputs {
     pub contracts: Vec<PathBuf>,
     /// The semantic catalog file or folder (`semantic.catalog`).
     pub catalog: Option<PathBuf>,
+    /// Files or folders of logical table names (`semantic.logical_tables`): the default of the
+    /// `logical_tables` argument of `check_fd_contracts` and `check_stand_ins`.
+    pub logical_tables: Vec<PathBuf>,
     /// Malloy file globs left out of model folders (`malloy_ignore` and `semantic.ignore`).
     pub ignore: Vec<String>,
     /// More folders path arguments may name files in (`kumosql mcp call` gives its project

@@ -1,0 +1,30 @@
+config {
+  type: "table",
+  schema: "retail",
+  description: "Fact: one row per order with its net amount in ${retail.CURRENCY}.",
+  uniqueKey: ["order_id"],
+  tags: ["marts", "facts"],
+  assertions: {
+    uniqueKey: ["order_id"],
+    nonNull: ["order_id", "store_id", "order_date"]
+  }
+}
+
+WITH line_totals AS (
+  SELECT order_id, SUM(line_amount) AS order_amount, COUNT(*) AS line_count
+  FROM ${ref("stg_order_lines")}
+  GROUP BY order_id
+)
+SELECT
+  o.order_id,
+  o.customer_id,
+  o.store_id,
+  o.channel,
+  CASE WHEN o.channel = 'web' THEN '${retail.channelLabel("web")}' ELSE '${retail.channelLabel("pos")}' END AS channel_label,
+  o.order_ts,
+  o.order_date,
+  COALESCE(t.order_amount, 0) AS order_amount,
+  COALESCE(t.line_count, 0) AS line_count,
+  COALESCE(t.order_amount, 0) >= ${retail.LARGE_ORDER_AMOUNT} AS is_large_order
+FROM ${ref("stg_orders")} AS o
+LEFT JOIN line_totals AS t ON t.order_id = o.order_id

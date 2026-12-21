@@ -1,0 +1,13 @@
+version: 1
+source: fact_orders
+table: retail.orders
+kind: fact
+primary_key:
+  - order_id
+grain: "one row per order"
+owner: sales_analytics
+joins:
+  - to: dim_store
+    on: store_id
+  - to: dim_customer
+    on: customer_id

@@ -1,0 +1,8 @@
+spec: kumosql/output-spec/v1
+outputs:
+  - id: units_by_region
+    source: fact_orders
+    group_by: [store.region]
+    measures:
+      - revenue
+      - units

@@ -1,0 +1,7 @@
+version: 1
+source: dim_product
+table: retail.products
+kind: dimension
+primary_key:
+  - product_id
+owner: merchandising

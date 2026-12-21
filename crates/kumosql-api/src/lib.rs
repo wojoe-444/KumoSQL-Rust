@@ -201,9 +201,9 @@ mod stand_ins;
 pub use parity_analysis::*;
 pub use reduce_keep::ReduceKeepArgs;
 pub use stack::{
-    apply_plan, load_stand_in_contracts, plan_refactor, verify, ApplyPlanOutput, PlanInput,
-    PlanRefactorArgs, PlanRefactorOutput, StackArgs, VerifyOutput, MAX_PLAN_BYTES,
-    PLAN_REQUEST_SCHEMA,
+    apply_plan, load_stand_in_contracts, load_stand_in_contracts_with_logical_tables,
+    plan_refactor, verify, ApplyPlanOutput, PlanInput, PlanRefactorArgs, PlanRefactorOutput,
+    StackArgs, VerifyOutput, MAX_PLAN_BYTES, PLAN_REQUEST_SCHEMA,
 };
 
 /// The version written in every document's `kumosql_version`.

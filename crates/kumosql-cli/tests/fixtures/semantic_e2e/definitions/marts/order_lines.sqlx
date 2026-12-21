@@ -1,0 +1,18 @@
+config {
+  type: "table",
+  schema: "retail",
+  description: "Fact: one row per order line, with the order's store and date.",
+  uniqueKey: ["order_id", "line_number"],
+  tags: ["marts", "facts"]
+}
+
+SELECT
+  l.order_id,
+  l.line_number,
+  l.product_id,
+  o.store_id,
+  o.order_date,
+  l.quantity,
+  l.line_amount
+FROM ${ref("stg_order_lines")} AS l
+JOIN ${ref("stg_orders")} AS o ON o.order_id = l.order_id

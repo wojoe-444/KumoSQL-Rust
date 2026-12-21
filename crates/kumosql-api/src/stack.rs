@@ -61,6 +61,10 @@ pub struct StackArgs {
     /// `verify` proves a head whose readers moved onto a canonical table through them (with
     /// `--admit data`). [`ReduceKeepArgs::stand_ins`] is for `reduce` only.
     pub stand_ins: Vec<PathBuf>,
+    /// Files or folders of logical table names (`--logical-tables`): a contract's `stand_in` or
+    /// `canonical` written as a semantic source name resolves to the table it names. Empty: the
+    /// `semantic.logical_tables` of the run's `kumosql.yaml` ([`crate::RunOptions`]).
+    pub logical_tables: Vec<PathBuf>,
     /// What the proofs may rest on: by default, the enabled assertions the head still runs,
     /// assumed to pass (see [`crate::RefactorAdmission`]).
     pub admission: crate::RefactorAdmission,
@@ -254,7 +258,8 @@ pub(crate) fn verify_with_schema(
         ));
     }
     let mut options = options(args, schema, None)?;
-    options.stand_ins = load_stand_in_contracts(&args.stand_ins)?;
+    options.stand_ins =
+        load_stand_in_contracts_with_logical_tables(&args.stand_ins, &args.logical_tables)?;
     let anchors = Anchors::new(args.repo.as_deref(), &[base, head]);
     let base_state = read_state(base, &anchors, schema, "base")?;
     let head_state = read_state(head, &anchors, schema, "head")?;
@@ -402,7 +407,7 @@ pub(crate) fn apply_plan_with_schema(
         ));
     }
     let inputs = PlanInputs {
-        stand_ins: plan_stand_ins(&document, &args.stand_ins)?,
+        stand_ins: plan_stand_ins(&document, &args.stand_ins, &args.logical_tables)?,
     };
     let run: PlanRun = run_plan(state.files, &document, &args.keep, &options, &inputs)
         .map_err(|e| input_error(e, "apply the plan"))?;
@@ -453,23 +458,41 @@ pub(crate) fn apply_plan_with_schema(
 /// `.yml` files directly inside; a file in a folder that declares another `schema`, or none, or
 /// holds a header-less FD spec, is skipped). An invalid contract is refused with the field that failed,
 /// never a value from it. Two different contracts with one id are refused. Reads local files
-/// only.
+/// only. A contract table written as a logical name of the run's `semantic.logical_tables` (see
+/// [`crate::SemanticPaths::logical_tables`]) is replaced by the table it names.
 pub fn load_stand_in_contracts(paths: &[PathBuf]) -> Result<Vec<StandInContract>, CliError> {
     crate::stand_ins::load_stand_ins(paths)
 }
 
+/// [`load_stand_in_contracts`] with the logical table names of `logical_tables` (files or folders
+/// of semantic source documents with `source` and `table`, or mappings of name to table) instead
+/// of the run's `semantic.logical_tables`; an empty list keeps the run's.
+pub fn load_stand_in_contracts_with_logical_tables(
+    paths: &[PathBuf],
+    logical_tables: &[PathBuf],
+) -> Result<Vec<StandInContract>, CliError> {
+    crate::stand_ins::load_stand_ins_with_logical_tables(paths, logical_tables)
+}
+
 /// The contracts the `replace_stand_in` steps of `plan` read: those of `--stand-ins`, and those of
 /// every path a step names (read relative to the current folder).
-fn plan_stand_ins(plan: &PlanDocument, shared: &[PathBuf]) -> Result<StandInContracts, CliError> {
+fn plan_stand_ins(
+    plan: &PlanDocument,
+    shared: &[PathBuf],
+    logical_tables: &[PathBuf],
+) -> Result<StandInContracts, CliError> {
     let mut contracts = StandInContracts {
-        shared: load_stand_in_contracts(shared)?,
+        shared: load_stand_in_contracts_with_logical_tables(shared, logical_tables)?,
         ..StandInContracts::default()
     };
     for step in &plan.steps {
         if let PlanStep::ReplaceStandIn { stand_ins, .. } = step {
             for path in stand_ins {
                 if !contracts.by_path.contains_key(path) {
-                    let loaded = load_stand_in_contracts(&[PathBuf::from(path)])?;
+                    let loaded = load_stand_in_contracts_with_logical_tables(
+                        &[PathBuf::from(path)],
+                        logical_tables,
+                    )?;
                     contracts.by_path.insert(path.clone(), loaded);
                 }
             }
@@ -582,7 +605,10 @@ pub(crate) fn plan_refactor_with_schema(
     for path in &stack.stand_ins {
         let key = path.to_string_lossy().into_owned();
         if let std::collections::btree_map::Entry::Vacant(entry) = contracts.by_path.entry(key) {
-            entry.insert(load_stand_in_contracts(std::slice::from_ref(path))?);
+            entry.insert(load_stand_in_contracts_with_logical_tables(
+                std::slice::from_ref(path),
+                &stack.logical_tables,
+            )?);
         }
     }
     let conventions = match &args.conventions {

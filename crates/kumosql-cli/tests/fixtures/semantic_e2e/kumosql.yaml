@@ -1,0 +1,11 @@
+# KumoSQL settings for a Dataform project with a Malloy semantic layer. Paths are relative to
+# this file.
+project_dir: .
+schema: semantic/profiles/schema_snapshot.json
+semantic:
+  models: semantic/models
+  output_specs: [semantic/output_specs]
+  contracts: [semantic/fd_specs, semantic/equivalences.yaml]
+  catalog: semantic/catalog
+  logical_tables: [semantic/sources]
+  ignore: ["runs/**"]

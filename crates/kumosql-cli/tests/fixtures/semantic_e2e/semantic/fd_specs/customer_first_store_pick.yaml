@@ -1,0 +1,13 @@
+version: 1
+id: customer_first_store_pick
+kind: pick
+source: fact_orders
+determinant:
+  - customer_id
+dependent:
+  - store_id
+where: "customer_id IS NOT NULL"
+tie_breaker: "order_ts ASC, order_id ASC"
+description: >-
+  The store of a customer's first order, earliest timestamp first and the lowest
+  order id on a tie.

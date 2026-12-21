@@ -713,6 +713,7 @@ def verify(
     contracts: _Path | None = None,
     assume_assertions: bool = True,
     stand_ins: list[_Path] | None = None,
+    logical_tables: list[_Path] | None = None,
 ) -> tuple[int, str]: ...
 def apply_plan(
     project: _Path,
@@ -733,6 +734,7 @@ def apply_plan(
     data: str | None = None,
     contracts: _Path | None = None,
     assume_assertions: bool = True,
+    logical_tables: list[_Path] | None = None,
 ) -> tuple[int, str]: ...
 def plan_refactor(
     project: _Path,
@@ -754,4 +756,5 @@ def plan_refactor(
     existing_tags: list[str] | None = None,
     conventions: _Path | None = None,
     schedules: dict[str, str] | None = None,
+    logical_tables: list[_Path] | None = None,
 ) -> tuple[int, str]: ...

@@ -1,0 +1,5 @@
+// Serves the revenue_by_region dashboard tile.
+
+import "../queries/store_queries.malloy"
+
+run: revenue_by_region

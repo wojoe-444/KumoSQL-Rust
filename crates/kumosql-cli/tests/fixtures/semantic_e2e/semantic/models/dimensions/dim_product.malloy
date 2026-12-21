@@ -1,0 +1,17 @@
+// Product dimension: one row per product.
+
+# "Products and their merchandise category."
+source: dim_product is bigquery.table('acme-retail.retail.products') extend {
+  primary_key: product_id
+
+  // The catalogue name is kept as a title; the upper-case label takes the name it freed.
+  rename: product_title is product_name
+
+  dimension:
+    # "Upper-case product name, for shelf labels."
+    product_name is upper(product_title)
+
+  measure:
+    # "Number of products."
+    product_count is count()
+}

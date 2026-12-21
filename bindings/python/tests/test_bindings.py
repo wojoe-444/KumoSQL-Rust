@@ -1916,6 +1916,45 @@ def test_semantic_config_fills_cube_plan_outputs_read_malloy_and_mcp_call(tmp_pa
     assert checked["result"]["counts"]["malloy_sources"] > 0
 
 
+SEMANTIC_E2E = FIXTURES / "semantic_e2e"
+
+
+def test_semantic_repository_contracts_and_plan_from_config() -> None:
+    """A Dataform + Malloy semantic repository driven by its kumosql.yaml (semantic.contracts,
+    semantic.logical_tables): contracts written against semantic source names resolve through the
+    logical tables and the project's datasetSuffix."""
+    config = SEMANTIC_E2E / "kumosql.yaml"
+    fd = kumosql.mcp_call(SEMANTIC_E2E, "check_fd_contracts", {"max_bytes": 60000}, config=config)
+    result = fd["result"]
+    assert result["contracts_from"] == "semantic.contracts"
+    assert result["logical_tables_from"] == "semantic.logical_tables"
+    assert result["counts"]["contracts_checked"] == 3
+    assert result["counts"]["resolved"] == 3
+    assert result["counts"]["pick_deterministic"] == 1
+
+    stand_ins = kumosql.mcp_call(
+        SEMANTIC_E2E, "check_stand_ins", {"max_bytes": 60000}, config=config
+    )["result"]
+    assert stand_ins["counts"]["unresolved_tables"] == 0
+    assert stand_ins["counts"]["non_compliant_consumers"] == 1
+    excluded = [e["model"] for e in stand_ins["excluded_consumers"]]
+    assert excluded == ["acme-retail.retail_e2e_dev.customers"]
+
+    # plan_refactor takes the logical table names as an argument
+    plan = kumosql.plan_refactor(
+        SEMANTIC_E2E,
+        ["auto"],
+        admit="data",
+        stand_ins=[SEMANTIC_E2E / "semantic" / "equivalences.yaml"],
+        logical_tables=[SEMANTIC_E2E / "semantic" / "sources"],
+        max_seconds=300,
+    )
+    stage = next(s for s in plan["stages"] if s["stage"] == "stand_ins")
+    assert stage["included"] is True
+    assert "definitions/reporting/region_sales.sqlx" in stage["changed_files"]
+    assert plan["verified"] is True
+
+
 def test_semantic_inputs_missing_without_config() -> None:
     with pytest.raises(kumosql.KumoSQLError) as exc:
         kumosql.read_malloy()

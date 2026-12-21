@@ -1,0 +1,13 @@
+config {
+  type: "table",
+  schema: "retail",
+  description: "Aggregate: lifetime order totals per customer over the last ${retail.positive(365, "window")} days.",
+  tags: ["marts", "aggregates"]
+}
+
+SELECT
+  customer_id,
+  SUM(order_amount) AS lifetime_amount,
+  COUNT(*) AS lifetime_orders
+FROM ${ref("retail", "orders")}
+GROUP BY customer_id

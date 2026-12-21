@@ -1,0 +1,5 @@
+// Serves the orders_placed_so_far dashboard tile.
+
+import "../queries/store_queries.malloy"
+
+run: orders_placed_so_far

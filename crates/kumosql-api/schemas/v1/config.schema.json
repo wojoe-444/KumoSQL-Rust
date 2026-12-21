@@ -36,6 +36,7 @@
             "output_specs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
             "contracts": { "type": "array", "items": { "type": "string", "minLength": 1 } },
             "catalog": { "type": ["string", "null"], "minLength": 1 },
+            "logical_tables": { "type": "array", "items": { "type": "string", "minLength": 1 } },
             "ignore": { "type": "array", "items": { "type": "string", "minLength": 1 } }
           }
         },

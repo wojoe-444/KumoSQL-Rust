@@ -683,6 +683,7 @@ fn sanitize_run_error(err: &kumosql_mcp::ToolError) -> String {
             | "a configured semantic.output_specs path does not exist"
             | "the configured semantic.models path does not exist"
             | "the configured semantic.catalog path does not exist"
+            | "a configured semantic.logical_tables path does not exist"
             | "the catalog is not a valid kumosql/catalog/v1 document"
             | "a folder could not be read"
             | "a file could not be read"
@@ -772,6 +773,7 @@ pub fn mcp_semantic_inputs(
             output_specs: semantic.output_specs.clone(),
             contracts: semantic.contracts.clone(),
             catalog: semantic.catalog.clone(),
+            logical_tables: semantic.logical_tables.clone(),
             ignore: semantic.ignore.clone(),
             roots: vec![project_dir.to_path_buf()],
         },

@@ -1,0 +1,5 @@
+// Serves the web_orders_this_year dashboard tile.
+
+import "../queries/store_queries.malloy"
+
+run: web_orders_this_year

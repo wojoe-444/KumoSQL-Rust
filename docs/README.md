@@ -49,6 +49,7 @@ Start with the [application embedding guide](embedding-guide.md) for Rust, Pytho
 | [Readers outside the project](external-consumers.md) | Read BI workbook, scheduled job and warehouse reader exports in one format, and list the consumers a change reaches |
 | [Importing report dependencies](report-dependencies.md) | Assess report impact from local declarations and OpenMetadata records |
 | [Semantic catalog and OpenMetadata export](semantic-catalog.md) | Load and validate reference-only `kumosql/catalog/v1` governance catalogs, export deterministic OpenMetadata JSON, and import local OpenMetadata entity files |
+| [Semantic layer repository layout](semantic-e2e.md) | Configure a Dataform + Malloy semantic repository with `kumosql.yaml` (including `semantic.logical_tables`) and run the end-to-end semantic workflow |
 | [Walkthrough: removing an unused join](join-removal-walkthrough.md) | Follow one join removal from proofs and contracts to dashboard fields, with the evidence still missing |
 | [Join ordering](joinorder.md) | Estimate join sizes and plan joins |
 | [Testing KumoSQL 0.3](testing-0.3.md) | Review release-specific checks |

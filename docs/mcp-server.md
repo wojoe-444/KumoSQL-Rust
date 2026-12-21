@@ -69,8 +69,8 @@ argument, or from the configured default in `Inputs::semantic` (`kumosql::mcp::S
 
 | Tool | Inline | Path arguments | Configured default |
 | --- | --- | --- | --- |
-| `check_fd_contracts` | `text`, `logical_tables_text` | `paths` (contract files or folders), `project_dir`, `logical_tables` | `semantic.contracts` |
-| `check_stand_ins` | `text`, `logical_tables_text` | `paths`, `project_dir`, `logical_tables` | `semantic.contracts` |
+| `check_fd_contracts` | `text`, `logical_tables_text` | `paths` (contract files or folders), `project_dir`, `logical_tables` | `semantic.contracts`, `semantic.logical_tables` |
+| `check_stand_ins` | `text`, `logical_tables_text` | `paths`, `project_dir`, `logical_tables` | `semantic.contracts`, `semantic.logical_tables` |
 | `semantic_coverage` | `malloy_text`, `catalog_text`, `bi_dashboards_text`, `profile_text` | `models`, `output_specs`, `catalog`, `bi_dashboards`, `project_dir` | `semantic.models`, `semantic.output_specs`, `semantic.catalog` |
 | `cube_plan` | | `outputs`, `model`, `request`, `contracts`, `schema` | `semantic.output_specs`, `semantic.models` |
 

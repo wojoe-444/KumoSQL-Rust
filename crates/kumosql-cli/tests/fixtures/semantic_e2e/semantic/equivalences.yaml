@@ -1,0 +1,36 @@
+version: 1
+contracts:
+  - id: store_directory_is_dim_store
+    stand_in: retail_reporting.store_directory
+    canonical: dim_store
+    mode: equivalent
+    key_coverage: both
+    keys:
+      - store_id
+    column_map:
+      store_id: store_id
+      store_name: store_name
+      region: region
+    grouped: false
+    preconditions:
+      - "retail_staging.stg_stores is unique on store_id"
+    rationale: >-
+      The reporting store list selects the same rows and columns of the staged store
+      register as the conformed store dimension does.
+
+  - id: staged_customers_are_dim_customer
+    stand_in: retail_staging.stg_customers
+    canonical: dim_customer
+    mode: equivalent
+    key_coverage: both
+    keys:
+      - customer_id
+    column_map:
+      customer_id: customer_id
+      full_name: full_name
+      loyalty_tier: loyalty_tier
+      home_store_id: home_store_id
+      is_active: is_active
+    grouped: false
+    rationale: >-
+      The customer dimension is a straight projection of the staged customers.

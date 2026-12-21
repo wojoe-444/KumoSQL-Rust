@@ -1,0 +1,13 @@
+version: 1
+source: dim_customer
+table: retail.customers
+kind: dimension
+primary_key:
+  - customer_id
+owner: crm_analytics
+description: "Conformed customer dimension from the loyalty system."
+dimensions:
+  customer_id: customer_id
+  loyalty_tier: loyalty_tier
+  home_store_id: home_store_id
+  home_region: home_store.region

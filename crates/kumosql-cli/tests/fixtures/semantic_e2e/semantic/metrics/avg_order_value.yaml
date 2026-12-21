@@ -1,0 +1,14 @@
+version: 1
+metric: avg_order_value
+display_name: "Average Order Value"
+description: "Revenue divided by orders; recompute from the components when rolling up."
+kind: kpi
+source: fact_orders
+measure: "SAFE_DIVIDE(revenue, order_count)"
+components:
+  - revenue
+  - order_count
+type: FLOAT64
+aggregation: ratio
+unit: usd
+owner: sales_analytics

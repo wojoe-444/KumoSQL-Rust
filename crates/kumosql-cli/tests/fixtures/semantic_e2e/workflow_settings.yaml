@@ -1,0 +1,6 @@
+defaultProject: acme-retail
+defaultLocation: US
+defaultDataset: retail
+defaultAssertionDataset: retail_assertions
+datasetSuffix: e2e_dev
+dataformCoreVersion: 3.0.0

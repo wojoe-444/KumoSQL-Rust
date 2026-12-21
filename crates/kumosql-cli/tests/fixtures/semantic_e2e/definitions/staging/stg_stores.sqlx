@@ -1,0 +1,15 @@
+config {
+  type: "view",
+  schema: "retail_staging",
+  description: "Stores with lower-case region codes.",
+  tags: ["staging"]
+}
+
+SELECT
+  store_id,
+  store_name,
+  LOWER(region) AS region,
+  city,
+  opened_on,
+  floor_area_m2
+FROM ${ref("ops", "stores")}

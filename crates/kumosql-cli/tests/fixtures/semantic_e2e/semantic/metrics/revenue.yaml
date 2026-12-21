@@ -1,0 +1,11 @@
+version: 1
+metric: revenue
+display_name: "Net Revenue"
+description: "Net order revenue after line discounts."
+kind: base
+source: fact_orders
+measure: "SUM(order_amount)"
+type: FLOAT64
+aggregation: sum
+unit: usd
+owner: sales_analytics

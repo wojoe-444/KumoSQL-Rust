@@ -1,0 +1,9 @@
+version: 1
+metric: units
+display_name: "Units Sold"
+kind: base
+source: fact_order_lines
+measure: "SUM(quantity)"
+type: INT64
+aggregation: sum
+owner: merchandising

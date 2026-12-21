@@ -1,0 +1,31 @@
+// Order fact: one row per order, with its lines as a one-to-many join.
+
+import "../dimensions/dim_store.malloy"
+import "../dimensions/dim_customer.malloy"
+import "fact_order_lines.malloy"
+
+# "Orders with their net amount, store and customer."
+source: fact_orders is bigquery.table('acme-retail.retail.orders') extend {
+  primary_key: order_id
+  join_one: store is dim_store with store_id
+  join_one: customer is dim_customer with customer_id
+  join_many: lines is fact_order_lines on order_id = lines.order_id
+
+  dimension:
+    # "Order size band by net amount."
+    order_size is pick 'large' when order_amount >= 250 pick 'medium' when order_amount >= 50 else 'small'
+
+  measure:
+    # "Number of orders."
+    order_count is count()
+    # "Net order revenue."
+    revenue is order_amount.sum()
+    # "Average net amount per order."
+    avg_order_value is revenue / nullif(order_count, 0)
+    # "Revenue of large orders."
+    large_order_revenue is order_amount.sum() { where: is_large_order }
+    # "Revenue of web orders."
+    web_revenue is revenue { where: channel = 'web' }
+    # "Units sold across the order lines."
+    units is lines.quantity.sum()
+}

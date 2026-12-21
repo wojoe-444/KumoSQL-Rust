@@ -1,0 +1,13 @@
+version: 1
+family: store
+description: "Physical stores and their sales regions."
+canonical_source: retail.stores
+grain_columns:
+  - store_id
+owner: store_operations
+attributes:
+  - name: store_id
+    type: INT64
+  - name: region
+    type: STRING
+    description: "Sales region code: north, south, east or west."

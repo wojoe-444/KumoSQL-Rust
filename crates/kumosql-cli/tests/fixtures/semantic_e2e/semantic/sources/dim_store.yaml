@@ -1,0 +1,13 @@
+version: 1
+source: dim_store
+table: retail.stores
+kind: dimension
+primary_key:
+  - store_id
+owner: store_operations
+description: "Conformed store dimension built from the store register."
+dimensions:
+  store_id: store_id
+  store_name: store_name
+  region: region
+  city: city

@@ -1,0 +1,17 @@
+config {
+  type: "view",
+  schema: "retail_staging",
+  description: "Orders without test transactions.",
+  tags: ["staging"]
+}
+
+SELECT
+  order_id,
+  customer_id,
+  store_id,
+  channel,
+  status,
+  order_ts,
+  DATE(order_ts) AS order_date
+FROM ${ref("pos", "orders")}
+WHERE status != 'test'

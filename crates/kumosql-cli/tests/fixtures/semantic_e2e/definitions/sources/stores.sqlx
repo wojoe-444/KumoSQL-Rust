@@ -1,0 +1,15 @@
+config {
+  type: "declaration",
+  database: "acme-retail",
+  schema: "ops",
+  name: "stores",
+  description: "Store register maintained by store operations.",
+  columns: {
+    store_id: "Stable store identifier.",
+    store_name: "Trading name of the store.",
+    region: "Sales region code (north, south, east, west).",
+    city: "City the store is in.",
+    opened_on: "Opening date.",
+    floor_area_m2: "Sales floor area in square metres."
+  }
+}

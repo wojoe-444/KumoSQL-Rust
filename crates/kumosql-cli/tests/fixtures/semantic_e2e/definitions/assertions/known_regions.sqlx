@@ -1,0 +1,9 @@
+config {
+  type: "assertion",
+  tags: ["quality"],
+  description: "Store regions are one of the four sales regions."
+}
+
+SELECT store_id, region
+FROM ${ref("retail", "stores")}
+WHERE region NOT IN ('north', 'south', 'east', 'west')

@@ -1,0 +1,18 @@
+version: 1
+project: acme_retail
+
+warehouse:
+  dialect: bigquery
+  database: acme-retail
+  dev_dataset_suffix: _e2e_dev
+
+paths:
+  models: models
+  sources: sources
+  dimensions: dimensions
+  metrics: metrics
+  output_specs: output_specs
+  fd_specs: fd_specs
+  equivalences: equivalences.yaml
+  catalog: catalog
+  profiles: profiles

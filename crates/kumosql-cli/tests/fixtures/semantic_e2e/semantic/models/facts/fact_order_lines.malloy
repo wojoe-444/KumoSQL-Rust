@@ -1,0 +1,19 @@
+// Order-line fact: one row per product line of an order.
+
+import "../dimensions/dim_product.malloy"
+
+source: fact_order_lines is bigquery.table('acme-retail.retail.order_lines') extend {
+  join_one: product is dim_product with product_id
+
+  dimension:
+    # "Composite key of the line: order and line number."
+    order_line_key is concat(order_id::string, ':', line_number::string)
+
+  primary_key: order_line_key
+
+  measure:
+    # "Units sold."
+    units_sold is quantity.sum()
+    # "Net line revenue."
+    line_revenue is line_amount.sum()
+}

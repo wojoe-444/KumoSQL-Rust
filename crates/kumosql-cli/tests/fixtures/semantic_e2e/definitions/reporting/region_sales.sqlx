@@ -1,0 +1,15 @@
+config {
+  type: "table",
+  schema: "retail_reporting",
+  description: "Revenue per region and day.",
+  tags: ["reporting"]
+}
+
+SELECT
+  d.region,
+  s.order_date,
+  SUM(s.revenue) AS revenue,
+  SUM(s.order_count) AS order_count
+FROM ${ref("daily_store_sales")} AS s
+JOIN ${ref("store_directory")} AS d ON d.store_id = s.store_id
+GROUP BY d.region, s.order_date
