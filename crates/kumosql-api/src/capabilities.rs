@@ -672,6 +672,18 @@ fn entry(command: Command) -> Option<Entry> {
                 "request-json",
             ],
         ),
+        Command::SharedCore => e(
+            "shared-core",
+            "shared_core",
+            "kumosql_refactor::shared_core_advice",
+            &[
+                "dataform-project",
+                "git-revision",
+                "compiled-graph-json",
+                "table-schema",
+                "stand-in-contracts",
+            ],
+        ),
         Command::Config => e("config", "config_report", "kumosql_api", &[]),
         Command::Assertions => e(
             "assertions",

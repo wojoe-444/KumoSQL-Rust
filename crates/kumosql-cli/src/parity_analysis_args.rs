@@ -1209,6 +1209,42 @@ pub enum ParityAnalysis {
         #[command(flatten)]
         common: Common,
     },
+    /// Find models that repeat one core of joins and derived columns, and the base they could
+    /// share. Prints SQL; never runs a query, never writes a file, and never admits a rewrite
+    /// into a proof.
+    SharedCore {
+        /// A Dataform project folder or a git revision.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// A folder inside the git repository that a revision is read from.
+        #[arg(long, value_name = "DIR")]
+        repo: Option<PathBuf>,
+        /// Compiled Dataform graph (dataform compile --json) of the project.
+        #[arg(long, visible_alias = "compiled-graph", value_name = "FILE")]
+        compiled: Option<PathBuf>,
+        /// A kumosql/stand-in/v1 contract file or folder (repeatable; default: `stand_ins` of
+        /// kumosql.yaml and stand-in contracts among `semantic.contracts`). Each pair is read as
+        /// one table.
+        #[arg(long = "stand-ins", value_name = "PATH")]
+        stand_ins: Vec<PathBuf>,
+        /// Most clusters to show (default 20, 1 to 200).
+        #[arg(long, value_name = "N")]
+        top: Option<usize>,
+        /// The fewest models that make a cluster (default 2, 2 to 100).
+        #[arg(long, value_name = "N")]
+        min_models: Option<usize>,
+        /// Do not use confident discovered stand-ins as hints.
+        #[arg(long = "no-discover-stand-ins")]
+        no_discover_stand_ins: bool,
+        /// Wall-clock budget in seconds: past it the result is marked `partial`.
+        #[arg(long, value_name = "N")]
+        max_seconds: Option<f64>,
+        /// Optional per-proof timeout in seconds.
+        #[arg(long, value_name = "N")]
+        timeout_seconds: Option<f64>,
+        #[command(flatten)]
+        common: Common,
+    },
 }
 
 impl ParityAnalysis {
@@ -1239,6 +1275,7 @@ impl ParityAnalysis {
             | Self::ApplyPlan { common, .. }
             | Self::PlanRefactor { common, .. }
             | Self::SuggestTests { common, .. }
+            | Self::SharedCore { common, .. }
             | Self::JobLineageCompare { common, .. } => Some(common),
             Self::JoinOrder { .. } => None,
         }
@@ -1283,6 +1320,7 @@ impl ParityAnalysis {
             | Self::Verify { .. }
             | Self::PlanRefactor { .. }
             | Self::SuggestTests { .. }
+            | Self::SharedCore { .. }
             | Self::JobLineageCompare { .. } => false,
         }
     }
@@ -2206,6 +2244,34 @@ impl ParityAnalysis {
                         timeout_seconds: parse_float(timeout_seconds)?,
                         min_nodes,
                         collectors,
+                    },
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            Self::SharedCore {
+                project_dir,
+                repo,
+                compiled,
+                stand_ins,
+                top,
+                min_models,
+                no_discover_stand_ins,
+                max_seconds,
+                timeout_seconds,
+                common,
+            } => (
+                Request::SharedCore {
+                    project: project_dir,
+                    args: kumosql_cli::SharedCoreArgs {
+                        repo,
+                        compiled,
+                        stand_ins,
+                        top,
+                        min_models,
+                        discover_stand_ins: no_discover_stand_ins.then_some(false),
+                        max_seconds: parse_float(max_seconds)?,
+                        timeout_seconds: parse_float(timeout_seconds)?,
                     },
                     schema: common.schema,
                 },

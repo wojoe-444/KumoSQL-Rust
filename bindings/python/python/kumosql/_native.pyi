@@ -686,6 +686,19 @@ def duplicate_drift(
     schema_text: str | None = None,
     compiled: _Path | None = None,
 ) -> tuple[int, str]: ...
+def shared_core(
+    project: _Path,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+    repo: _Path | None = None,
+    compiled: _Path | None = None,
+    stand_ins: list[_Path] | None = None,
+    top: int | None = None,
+    min_models: int | None = None,
+    discover_stand_ins: bool | None = None,
+    max_seconds: float | None = None,
+    timeout_seconds: float | None = None,
+) -> tuple[int, str]: ...
 def job_lineage_compare(
     project_dir: _Path,
     job_lineage: list[_Path],

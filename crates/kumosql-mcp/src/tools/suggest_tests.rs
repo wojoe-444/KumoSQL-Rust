@@ -88,7 +88,7 @@ file, and never admits a hypothesis into a proof.",
     }
 }
 
-fn load_contracts(p: &Project, args: &Args) -> Result<Vec<StandInContract>, ToolError> {
+pub(crate) fn load_contracts(p: &Project, args: &Args) -> Result<Vec<StandInContract>, ToolError> {
     let paths: Vec<PathBuf> = match args.strings("stand_ins") {
         Some(given) if !given.is_empty() => files::resolve_all(p, &given)?,
         _ => files::defaults(p).contracts.clone(),
@@ -120,7 +120,7 @@ fn load_contracts(p: &Project, args: &Args) -> Result<Vec<StandInContract>, Tool
     Ok(contracts)
 }
 
-fn load_schema(p: &Project, args: &Args) -> Result<Option<SchemaFile>, ToolError> {
+pub(crate) fn load_schema(p: &Project, args: &Args) -> Result<Option<SchemaFile>, ToolError> {
     let path = match args.str("schema") {
         Some(given) => Some(files::resolve(p, given)?),
         None => p.settings.schema_snapshot.clone(),

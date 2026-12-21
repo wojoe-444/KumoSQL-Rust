@@ -62,6 +62,7 @@ fn tools_are_listed_in_order() {
             "check_stand_ins",
             "semantic_coverage",
             "suggest_tests",
+            "shared_core",
             "cube_plan",
         ]
     );

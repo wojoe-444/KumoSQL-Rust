@@ -1,0 +1,662 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/shared-core.schema.json",
+  "title": "kumosql shared-core",
+  "description": "Models that repeat one core of joins and derived columns, the base they could share, and what each keeps. Filters, date ranges, grain and extra columns are residuals the consumers keep, never blockers. Clusters rank by repeated logic removed. Every cluster, rewrite and check is an unverified hypothesis: each check compares a rewrite with that model's own old query, never consumers with each other. Strictly offline: nothing is run or written.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "source",
+    "executed",
+    "clusters",
+    "shown",
+    "total",
+    "pass_through_ctes",
+    "models_analyzed",
+    "skipped",
+    "partial",
+    "notes",
+    "evidence"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/shared-core/v1"
+    },
+    "kumosql_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "project": {
+      "$ref": "#/$defs/projectLocation"
+    },
+    "projects": {
+      "description": "Several project folders were read (a comparison): one entry per folder, in load order.",
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "$ref": "#/$defs/projectLocation"
+      }
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "source": {
+      "$ref": "#/$defs/snapshot_source"
+    },
+    "executed": {
+      "const": false,
+      "description": "Always false: nothing ran against a warehouse."
+    },
+    "clusters": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/cluster"
+      },
+      "description": "Most logic removed first, then by id; at most --top."
+    },
+    "shown": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "How many clusters are shown."
+    },
+    "total": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "How many clusters there were before --top."
+    },
+    "pass_through_ctes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/pass_through_cte"
+      }
+    },
+    "models_analyzed": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "skipped": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "description": "Why models were left out, by reason."
+    },
+    "partial": {
+      "type": "boolean",
+      "description": "The --max-seconds budget ran out: the clusters found so far are shown."
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "evidence": {
+      "type": "string"
+    }
+  },
+  "$defs": {
+    "projectLocation": {
+      "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
+      "type": "object",
+      "required": [
+        "folder",
+        "ignored"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "folder": {
+          "description": "The project folder relative to the given folder, forward slashes; '.' is the given folder itself.",
+          "type": "string",
+          "minLength": 1
+        },
+        "ignored": {
+          "type": "object",
+          "required": [
+            "count",
+            "folders"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "folders": {
+              "description": "Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "path",
+                  "reason"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "snapshot_source": {
+      "description": "Where one side was read from.",
+      "type": "object",
+      "required": [
+        "kind",
+        "working_tree_ignored"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "folder",
+            "git"
+          ]
+        },
+        "ref": {
+          "description": "The git revision as given (kind git).",
+          "type": "string",
+          "minLength": 1
+        },
+        "commit": {
+          "description": "The full commit id the revision resolved to (kind git).",
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+        },
+        "working_tree_ignored": {
+          "description": "True when only committed files were read (kind git).",
+          "type": "boolean"
+        }
+      }
+    },
+    "removed_logic": {
+      "description": "How much logic the consumers would stop repeating.",
+      "type": "object",
+      "required": [
+        "joins",
+        "cases",
+        "expressions"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "joins": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Repeated joins the consumers would stop writing."
+        },
+        "cases": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Repeated CASE expressions the consumers would stop writing."
+        },
+        "expressions": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Other repeated derived expressions the consumers would stop writing."
+        }
+      }
+    },
+    "core_join": {
+      "description": "A join the cluster repeats, on base columns.",
+      "type": "object",
+      "required": [
+        "tables",
+        "on",
+        "models"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "tables": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "The two base tables, sorted."
+        },
+        "on": {
+          "type": "string",
+          "description": "The equality, on base columns."
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The members that write the join."
+        }
+      }
+    },
+    "core_expression": {
+      "description": "A derived expression the cluster repeats, on base columns.",
+      "type": "object",
+      "required": [
+        "name",
+        "expression",
+        "kind",
+        "models"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The column name the base has or would give it."
+        },
+        "expression": {
+          "type": "string",
+          "description": "The expression, on base columns."
+        },
+        "kind": {
+          "enum": [
+            "case",
+            "expression"
+          ]
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The members that write the expression."
+        }
+      }
+    },
+    "column_to_add": {
+      "description": "A column the base lacks and its consumers need.",
+      "type": "object",
+      "required": [
+        "name",
+        "expression",
+        "needed_by"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "expression": {
+          "type": "string",
+          "description": "The definition, on base columns."
+        },
+        "needed_by": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The consumers that read the column."
+        }
+      }
+    },
+    "reused_column": {
+      "description": "A column the base already has that consumers would read, under the base's name.",
+      "type": "object",
+      "required": [
+        "name",
+        "expression"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "The column's name in the base."
+        },
+        "expression": {
+          "type": "string",
+          "description": "The definition, on base columns."
+        }
+      }
+    },
+    "core_base": {
+      "description": "The one base a cluster would share.",
+      "type": "object",
+      "required": [
+        "kind",
+        "table",
+        "grain_table",
+        "grain",
+        "filters",
+        "reused_columns",
+        "columns_to_add",
+        "joins_to_add",
+        "sql",
+        "notes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "existing",
+            "new"
+          ],
+          "description": "An existing model of the project, or a new unfiltered core."
+        },
+        "table": {
+          "type": "string",
+          "description": "The existing model's key, or a suggested name."
+        },
+        "grain_table": {
+          "type": "string",
+          "description": "The table whose rows the base keeps."
+        },
+        "grain": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The columns known to identify one of its rows, on base columns (empty when unknown)."
+        },
+        "filters": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Filters an existing base already applies."
+        },
+        "reused_columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/reused_column"
+          }
+        },
+        "columns_to_add": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/column_to_add"
+          }
+        },
+        "joins_to_add": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Joins of the core an existing base does not have yet."
+        },
+        "sql": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The base as one query with every column to add: a new core, or a sketch of the extended model. Null when it cannot be written safely."
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "consumer_residual": {
+      "description": "What a consumer keeps on top of the base: residuals, never blockers.",
+      "type": "object",
+      "required": [
+        "joins",
+        "filters",
+        "group_by",
+        "columns"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "joins": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Joins the consumer keeps on top of the base."
+        },
+        "filters": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Filters the consumer keeps. Filters never keep models apart."
+        },
+        "group_by": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The rollup, on base columns (empty for a row-level consumer)."
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Output columns the core does not define for the consumer."
+        }
+      }
+    },
+    "core_consumer": {
+      "description": "One model that would read the base.",
+      "type": "object",
+      "required": [
+        "model",
+        "status",
+        "residual",
+        "rewrite_sql",
+        "notes",
+        "check_sql",
+        "expect"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "type": "string",
+          "description": "The key of the model that would read the base."
+        },
+        "status": {
+          "enum": [
+            "hypothesis",
+            "proven"
+          ],
+          "description": "hypothesis until a proof is admitted (proven)."
+        },
+        "residual": {
+          "$ref": "#/$defs/consumer_residual"
+        },
+        "rewrite_sql": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The model as a thin query over the base. Null when there is no rewrite."
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Why there is no rewrite, or what it takes for granted."
+        },
+        "check_sql": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Compares the rewrite with this model's own old query. Never with another consumer. Null when no check can be generated."
+        },
+        "expect": {
+          "type": "string",
+          "description": "What a passing check returns: violations = 0."
+        }
+      }
+    },
+    "conflict_definition": {
+      "description": "One definition of a disputed concept.",
+      "type": "object",
+      "required": [
+        "expression",
+        "models"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "expression": {
+          "type": "string"
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The models that use this definition."
+        }
+      }
+    },
+    "definition_conflict": {
+      "description": "Models that define the same concept differently: a decision for the owner, not a rejection.",
+      "type": "object",
+      "required": [
+        "kind",
+        "concept",
+        "definitions",
+        "decision"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "column",
+            "join"
+          ]
+        },
+        "concept": {
+          "type": "string",
+          "description": "The column name, or the joined tables."
+        },
+        "definitions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/conflict_definition"
+          },
+          "description": "Most used first."
+        },
+        "decision": {
+          "type": "string",
+          "description": "The decision the owner has to make."
+        }
+      }
+    },
+    "cluster": {
+      "description": "Models that repeat one core, and the base they could share.",
+      "type": "object",
+      "required": [
+        "id",
+        "hypothesis",
+        "score",
+        "removed",
+        "models",
+        "joins",
+        "expressions",
+        "base",
+        "consumers",
+        "conflicts"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^sc-[0-9a-f]{16}$",
+          "description": "sc- and 16 hex digits of the members and their joins."
+        },
+        "hypothesis": {
+          "const": true,
+          "description": "Always true: the cluster is an unverified hypothesis."
+        },
+        "score": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Weighted logic removed: joins 3, CASEs 3 to 8 by branches, other expressions 1."
+        },
+        "removed": {
+          "$ref": "#/$defs/removed_logic"
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Every model in the cluster, sorted (an existing base may be one of them)."
+        },
+        "joins": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/core_join"
+          }
+        },
+        "expressions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/core_expression"
+          }
+        },
+        "base": {
+          "$ref": "#/$defs/core_base"
+        },
+        "consumers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/core_consumer"
+          }
+        },
+        "conflicts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/definition_conflict"
+          }
+        }
+      }
+    },
+    "pass_through_cte": {
+      "description": "A CTE that only lists columns of one table: inline it rather than share it.",
+      "type": "object",
+      "required": [
+        "model",
+        "cte",
+        "source"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "cte": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string",
+          "description": "The one table the CTE only lists columns of."
+        }
+      }
+    }
+  }
+}

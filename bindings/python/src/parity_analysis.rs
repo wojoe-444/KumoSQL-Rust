@@ -1264,6 +1264,51 @@ fn suggest_tests(
 }
 
 #[pyfunction]
+#[pyo3(signature = (project, schema=None, schema_text=None, repo=None, compiled=None, stand_ins=None, top=None, min_models=None, discover_stand_ins=None, max_seconds=None, timeout_seconds=None))]
+#[allow(clippy::too_many_arguments)]
+fn shared_core(
+    py: Python<'_>,
+    project: PathBuf,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+    repo: Option<PathBuf>,
+    compiled: Option<PathBuf>,
+    stand_ins: Option<Vec<PathBuf>>,
+    top: Option<usize>,
+    min_models: Option<usize>,
+    discover_stand_ins: Option<bool>,
+    max_seconds: Option<f64>,
+    timeout_seconds: Option<f64>,
+) -> (i32, String) {
+    let max_seconds = match opt_float_arg(max_seconds) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    let timeout_seconds = match opt_float_arg(timeout_seconds) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    run(
+        py,
+        Request::SharedCore {
+            project,
+            args: kumosql_api::SharedCoreArgs {
+                repo,
+                compiled,
+                stand_ins: stand_ins.unwrap_or_default(),
+                top,
+                min_models,
+                discover_stand_ins,
+                max_seconds,
+                timeout_seconds,
+            },
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
 #[pyo3(signature = (project_dir, job_lineage, mapping=Vec::new(), window_start=None, window_end=None, examples=None, schema=None, schema_text=None))]
 #[allow(clippy::too_many_arguments)]
 fn job_lineage_compare(
@@ -1326,5 +1371,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(apply_plan, m)?)?;
     m.add_function(wrap_pyfunction!(plan_refactor, m)?)?;
     m.add_function(wrap_pyfunction!(suggest_tests, m)?)?;
+    m.add_function(wrap_pyfunction!(shared_core, m)?)?;
     Ok(())
 }
