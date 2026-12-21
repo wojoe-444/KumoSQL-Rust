@@ -27,6 +27,7 @@ mod key_check;
 mod known_differences;
 mod malloy_serving;
 mod malloy_serving_constructs;
+mod malloy_serving_timeframes;
 mod metric_candidates;
 mod metric_consistency;
 mod metric_diff;
