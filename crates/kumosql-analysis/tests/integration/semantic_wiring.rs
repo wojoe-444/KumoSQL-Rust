@@ -395,3 +395,38 @@ fn offline_semantic_coverage_computes_ratios_gaps_and_profile_attachment() {
         4200
     );
 }
+
+#[test]
+fn semantic_coverage_ignores_empty_source_refs_of_expression_only_metrics() {
+    let pipeline = shop_pipeline();
+    let malloy = read_malloy(
+        r#"
+        source: orders is bigquery.table('shop.mart.order_revenue') extend {
+          measure: revenue is amount.sum()
+        }
+        "#,
+        &BTreeMap::new(),
+    );
+    let catalog = SemanticCatalogSnapshot {
+        metric_source_refs: BTreeSet::from([String::new(), "orders.revenue".to_string()]),
+        metric_names: BTreeSet::from(["revenue".to_string(), "margin".to_string()]),
+        tables: BTreeSet::new(),
+        dashboards: Vec::new(),
+    };
+    let report = compute_semantic_coverage(
+        &pipeline,
+        &SemanticCoverageInput {
+            malloy: Some(&malloy),
+            output_specs: &[],
+            catalog: Some(&catalog),
+            bi_dashboards: &[],
+            profile: None,
+        },
+    );
+    assert!(
+        report.catalog_findings.is_empty(),
+        "{:?}",
+        report.catalog_findings
+    );
+    assert_eq!(report.counts.catalog_metrics, 2);
+}

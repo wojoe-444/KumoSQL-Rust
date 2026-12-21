@@ -65,6 +65,7 @@ Every command below is in the 0.4.3 CLI. The first table lists the commands of t
 | `kumosql infer-schema <project-dir>` | The columns of undeclared source tables, derived from how the project reads them: [labeled `inferred_from_usage`](pipeline-analysis.md#column-lists-from-a-snapshot-or-from-usage), never complete, with a read-only SQL existence check |
 | `kumosql capabilities` | The commands, schemas, input formats and optional features of this binary, as `kumosql/capabilities/v1` |
 | `kumosql cache clear [--cache-dir DIR]` | Empty the local [analysis cache](analysis-cache.md) folder created by `--cache` (`kumosql/cache-clear/v1`) |
+| `kumosql catalog import <path>...` | A [`kumosql/catalog/v1` catalog](semantic-catalog.md#importing-openmetadata) imported from local OpenMetadata entity files or folders (JSON or YAML), with validation `findings`, `skipped` entities and the server-managed `ignored_fields` (`kumosql/catalog-import/v1`). Reads local files only |
 
 ### Analysis, verification and refactor commands
 
@@ -701,6 +702,10 @@ Which input is read: `--outputs` (or, with no `REQUEST`, configured output specs
 ### `kumosql cache clear [--cache-dir DIR]`
 
 Empties the [analysis cache](analysis-cache.md) folder (`--cache-dir`, else the per-user default) and prints one `kumosql/cache-clear/v1` document (`existed`, `entries_removed`, `bytes_removed`). It removes only what the cache wrote and refuses a non-empty folder that is not a cache. It is the one command that deletes files.
+
+### `kumosql catalog import <path>...`
+
+Reads OpenMetadata entity documents (`.json`, `.yaml`, `.yml` files; folders are read recursively in sorted order) and prints one `kumosql/catalog-import/v1` document whose `catalog` member is a `kumosql/catalog/v1` catalog. Nothing is fetched over the network and nothing is written; save the catalog with, for example, `kumosql catalog import om/ | jq .catalog > catalog.json`. See [importing OpenMetadata](semantic-catalog.md#importing-openmetadata) for what is mapped.
 
 ### `kumosql config [--explain]`
 

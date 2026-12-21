@@ -30,6 +30,7 @@ __all__ = [
     "cube_plan",
     "cube_plan_outputs",
     "check",
+    "catalog_import",
     "change_report",
     "mcp_call",
     "mcp_tools",
@@ -823,6 +824,19 @@ def scan_tableau(path: StrPath) -> dict[str, Any]:
 def scan_notebook(path: StrPath) -> dict[str, Any]:
     """List table reads and writes in SQL magic cells of a notebook or folder."""
     return _document(_native.scan_notebook(path))
+
+
+def catalog_import(paths: StrPath | Sequence[StrPath]) -> dict[str, Any]:
+    """Import OpenMetadata entity documents (``.json``, ``.yaml`` or ``.yml`` files, or folders of
+    them) into a ``kumosql/catalog/v1`` catalog (``kumosql catalog import``).
+
+    Reads only the paths given; nothing is fetched over the network and nothing is written. The
+    catalog is the ``catalog`` member of the returned ``kumosql/catalog-import/v1`` document, beside
+    validation ``findings``, the entities ``skipped`` and the server-managed ``ignored_fields``.
+    """
+    if isinstance(paths, (str, os.PathLike)):
+        paths = [paths]
+    return _document(_native.catalog_import([os.fspath(p) for p in paths]))
 
 
 def change_report(

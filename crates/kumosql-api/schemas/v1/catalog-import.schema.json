@@ -1,0 +1,639 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/catalog-import.schema.json",
+  "title": "kumosql catalog import",
+  "description": "A kumosql/catalog/v1 catalog imported from local OpenMetadata entity documents, with validation findings, the entities that were not imported, and the server-managed fields left out. Nothing is fetched over the network.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "source",
+    "files",
+    "entities",
+    "catalog",
+    "findings",
+    "skipped",
+    "ignored_fields"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/catalog-import/v1"
+    },
+    "kumosql_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "source": {
+      "const": "openmetadata",
+      "description": "The format read."
+    },
+    "files": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Files read."
+    },
+    "entities": {
+      "type": "object",
+      "description": "Imported entities per OpenMetadata entity type.",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 1
+      }
+    },
+    "catalog": {
+      "$ref": "#/$defs/catalog"
+    },
+    "findings": {
+      "type": "array",
+      "description": "Validation findings of the imported catalog; empty when it is valid.",
+      "items": {
+        "$ref": "#/$defs/finding"
+      }
+    },
+    "skipped": {
+      "type": "array",
+      "description": "Entities read but not imported, with the reason.",
+      "items": {
+        "$ref": "#/$defs/skipped"
+      }
+    },
+    "ignored_fields": {
+      "type": "array",
+      "description": "Server-managed fields (ids, versions, timestamps, change history and the like) left out of the catalog, per entity type and field.",
+      "items": {
+        "$ref": "#/$defs/ignored_field"
+      }
+    }
+  },
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "required": [
+        "kind",
+        "entity_kind",
+        "entity_name",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "invalid_schema",
+            "empty_name",
+            "duplicate_domain",
+            "duplicate_metric",
+            "duplicate_table",
+            "duplicate_glossary_term",
+            "duplicate_dashboard",
+            "dangling_domain",
+            "dangling_glossary_term",
+            "dangling_related_term",
+            "invalid_source_ref",
+            "missing_source_ref",
+            "missing_table",
+            "duplicate_column_description",
+            "duplicate_measure_description",
+            "duplicate_metric_group",
+            "duplicate_pipeline",
+            "duplicate_data_product",
+            "dangling_metric",
+            "conflicting_extension"
+          ]
+        },
+        "entity_kind": {
+          "type": "string"
+        },
+        "entity_name": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "skipped": {
+      "type": "object",
+      "required": [
+        "file",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "entity_type": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "ignored_field": {
+      "type": "object",
+      "required": [
+        "entity_type",
+        "field",
+        "count"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "entity_type": {
+          "type": "string"
+        },
+        "field": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "catalog": {
+      "title": "kumosql semantic catalog",
+      "description": "Reference-only semantic catalog (kumosql/catalog/v1): domains, ownership, certification tiers and tags, glossary concepts, table metadata, lightweight dashboard references, and optional column and measure descriptions, metric groups, pipelines, data products, and extensions. Query logic lives in .malloy and .sqlx files; a metric's optional expression is opaque reference text that is never parsed or run. Unknown fields are rejected outside extensions.",
+      "type": "object",
+      "required": [
+        "schema"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "const": "kumosql/catalog/v1"
+        },
+        "domains": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/catalog/$defs/domain"
+          }
+        },
+        "metrics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/catalog/$defs/metric"
+          }
+        },
+        "tables": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/catalog/$defs/table"
+          }
+        },
+        "glossary": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/catalog/$defs/glossary_term"
+          }
+        },
+        "dashboards": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/catalog/$defs/dashboard"
+          }
+        },
+        "column_descriptions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/catalog/$defs/column_description"
+          }
+        },
+        "measure_descriptions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/catalog/$defs/measure_description"
+          }
+        },
+        "metric_groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/catalog/$defs/metric_group"
+          }
+        },
+        "pipelines": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/catalog/$defs/pipeline"
+          }
+        },
+        "data_products": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/catalog/$defs/data_product"
+          }
+        },
+        "extensions": {
+          "$ref": "#/$defs/catalog/$defs/extensions"
+        }
+      },
+      "$defs": {
+        "non_empty": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tier": {
+          "enum": [
+            "certified",
+            "verified",
+            "draft",
+            "deprecated"
+          ]
+        },
+        "dotted_ref": {
+          "type": "string",
+          "pattern": "^[^.\\s]+(\\.[^.\\s]+)+$",
+          "description": "Logical reference to <source>.<measure> or <model>.<column>."
+        },
+        "strings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "certification": {
+          "type": "string",
+          "description": "Certification tag, for example Certification.Gold."
+        },
+        "extensions": {
+          "type": "object",
+          "description": "Arbitrary values kept verbatim through load, merge, and serialization; never interpreted as SQL or any other code.",
+          "additionalProperties": true
+        },
+        "domain": {
+          "type": "object",
+          "required": [
+            "name"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/catalog/$defs/non_empty"
+            },
+            "display_name": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "owner": {
+              "type": "string"
+            },
+            "certification": {
+              "$ref": "#/$defs/catalog/$defs/certification"
+            },
+            "extensions": {
+              "$ref": "#/$defs/catalog/$defs/extensions"
+            }
+          }
+        },
+        "metric": {
+          "type": "object",
+          "required": [
+            "name"
+          ],
+          "anyOf": [
+            {
+              "required": [
+                "source_ref"
+              ]
+            },
+            {
+              "required": [
+                "expression"
+              ]
+            }
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/catalog/$defs/non_empty"
+            },
+            "display_name": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "domain": {
+              "type": "string"
+            },
+            "owner": {
+              "type": "string"
+            },
+            "tier": {
+              "$ref": "#/$defs/catalog/$defs/tier"
+            },
+            "group": {
+              "type": "string"
+            },
+            "source_ref": {
+              "$ref": "#/$defs/catalog/$defs/dotted_ref"
+            },
+            "tags": {
+              "$ref": "#/$defs/catalog/$defs/strings"
+            },
+            "synonyms": {
+              "$ref": "#/$defs/catalog/$defs/strings"
+            },
+            "certification": {
+              "$ref": "#/$defs/catalog/$defs/certification"
+            },
+            "expression": {
+              "type": "object",
+              "description": "Expression text recorded from an external catalog, with its language when known. Never parsed or run. Required when source_ref is absent.",
+              "required": [
+                "code"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "language": {
+                  "type": "string"
+                }
+              }
+            },
+            "extensions": {
+              "$ref": "#/$defs/catalog/$defs/extensions"
+            }
+          }
+        },
+        "table": {
+          "type": "object",
+          "required": [
+            "name"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/catalog/$defs/non_empty"
+            },
+            "display_name": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "domain": {
+              "type": "string"
+            },
+            "owner": {
+              "type": "string"
+            },
+            "tier": {
+              "$ref": "#/$defs/catalog/$defs/tier"
+            },
+            "tags": {
+              "$ref": "#/$defs/catalog/$defs/strings"
+            },
+            "glossary_terms": {
+              "$ref": "#/$defs/catalog/$defs/strings"
+            },
+            "certification": {
+              "$ref": "#/$defs/catalog/$defs/certification"
+            },
+            "extensions": {
+              "$ref": "#/$defs/catalog/$defs/extensions"
+            }
+          }
+        },
+        "glossary_term": {
+          "type": "object",
+          "required": [
+            "name",
+            "description"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/catalog/$defs/non_empty"
+            },
+            "description": {
+              "type": "string"
+            },
+            "domain": {
+              "type": "string"
+            },
+            "owner": {
+              "type": "string"
+            },
+            "synonyms": {
+              "$ref": "#/$defs/catalog/$defs/strings"
+            },
+            "related_terms": {
+              "$ref": "#/$defs/catalog/$defs/strings"
+            },
+            "extensions": {
+              "$ref": "#/$defs/catalog/$defs/extensions"
+            }
+          }
+        },
+        "dashboard": {
+          "type": "object",
+          "required": [
+            "name"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/catalog/$defs/non_empty"
+            },
+            "display_name": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "domain": {
+              "type": "string"
+            },
+            "owner": {
+              "type": "string"
+            },
+            "tables": {
+              "$ref": "#/$defs/catalog/$defs/strings"
+            },
+            "metrics": {
+              "$ref": "#/$defs/catalog/$defs/strings"
+            },
+            "tags": {
+              "$ref": "#/$defs/catalog/$defs/strings"
+            },
+            "extensions": {
+              "$ref": "#/$defs/catalog/$defs/extensions"
+            }
+          }
+        },
+        "column_description": {
+          "type": "object",
+          "description": "Description of one column. Without table it applies to a column of that name in any table; column may be a dotted path to a nested field.",
+          "required": [
+            "column",
+            "description"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "table": {
+              "$ref": "#/$defs/catalog/$defs/non_empty"
+            },
+            "column": {
+              "$ref": "#/$defs/catalog/$defs/non_empty"
+            },
+            "description": {
+              "type": "string"
+            }
+          }
+        },
+        "measure_description": {
+          "type": "object",
+          "required": [
+            "source_ref",
+            "description"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "source_ref": {
+              "$ref": "#/$defs/catalog/$defs/dotted_ref"
+            },
+            "description": {
+              "type": "string"
+            }
+          }
+        },
+        "metric_group": {
+          "type": "object",
+          "required": [
+            "name"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/catalog/$defs/non_empty"
+            },
+            "display_name": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "domain": {
+              "type": "string"
+            },
+            "owner": {
+              "type": "string"
+            },
+            "metrics": {
+              "$ref": "#/$defs/catalog/$defs/strings"
+            },
+            "extensions": {
+              "$ref": "#/$defs/catalog/$defs/extensions"
+            }
+          }
+        },
+        "pipeline": {
+          "type": "object",
+          "required": [
+            "name"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/catalog/$defs/non_empty"
+            },
+            "display_name": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "domain": {
+              "type": "string"
+            },
+            "owner": {
+              "type": "string"
+            },
+            "schedule": {
+              "type": "string",
+              "description": "When the pipeline runs, in words or as a cron expression (descriptive only)."
+            },
+            "produces": {
+              "$ref": "#/$defs/catalog/$defs/strings"
+            },
+            "extensions": {
+              "$ref": "#/$defs/catalog/$defs/extensions"
+            }
+          }
+        },
+        "data_product": {
+          "type": "object",
+          "required": [
+            "name"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "$ref": "#/$defs/catalog/$defs/non_empty"
+            },
+            "display_name": {
+              "type": "string"
+            },
+            "description": {
+              "type": "string"
+            },
+            "domain": {
+              "type": "string"
+            },
+            "owners": {
+              "$ref": "#/$defs/catalog/$defs/strings"
+            },
+            "certification": {
+              "$ref": "#/$defs/catalog/$defs/certification"
+            },
+            "tables": {
+              "$ref": "#/$defs/catalog/$defs/strings"
+            },
+            "metrics": {
+              "$ref": "#/$defs/catalog/$defs/strings"
+            },
+            "output_specs": {
+              "$ref": "#/$defs/catalog/$defs/strings"
+            },
+            "tags": {
+              "$ref": "#/$defs/catalog/$defs/strings"
+            },
+            "extensions": {
+              "$ref": "#/$defs/catalog/$defs/extensions"
+            }
+          }
+        }
+      }
+    }
+  }
+}

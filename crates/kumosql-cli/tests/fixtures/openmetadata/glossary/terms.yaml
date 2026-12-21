@@ -1,0 +1,8 @@
+data:
+  - name: NetRevenue
+    fullyQualifiedName: Business.NetRevenue
+    glossary: {type: glossary, name: Business}
+    description: Revenue net of refunds.
+    synonyms: [net_sales]
+  - name: analyst
+    type: user

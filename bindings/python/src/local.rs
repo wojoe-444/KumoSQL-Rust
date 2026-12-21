@@ -1,4 +1,4 @@
-//! Local asset, change report and MCP requests.
+//! Local asset, catalog import, change report and MCP requests.
 
 use super::run;
 use kumosql_api::{AssetKind, Request, ToolArguments};
@@ -75,6 +75,12 @@ fn change_report(
     )
 }
 
+/// OpenMetadata entity files or folders, imported as one `kumosql/catalog/v1` catalog.
+#[pyfunction]
+fn catalog_import(py: Python<'_>, paths: Vec<PathBuf>) -> (i32, String) {
+    run(py, Request::CatalogImport { paths }, None)
+}
+
 #[pyfunction]
 fn mcp_tools(py: Python<'_>) -> (i32, String) {
     run(py, Request::McpTools, None)
@@ -113,6 +119,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(scan_tableau, m)?)?;
     m.add_function(wrap_pyfunction!(scan_notebook, m)?)?;
     m.add_function(wrap_pyfunction!(change_report, m)?)?;
+    m.add_function(wrap_pyfunction!(catalog_import, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_tools, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_call, m)?)?;
     Ok(())

@@ -20,7 +20,7 @@ pub struct InputFormat {
 }
 
 /// The input formats a command can read, by [`InputFormat::id`].
-pub const INPUT_FORMATS: [InputFormat; 27] = [
+pub const INPUT_FORMATS: [InputFormat; 28] = [
     InputFormat {
         id: "sql",
         description: "SQL or SQLX text, a local file, or - for stdin",
@@ -124,6 +124,10 @@ pub const INPUT_FORMATS: [InputFormat; 27] = [
     InputFormat {
         id: "reduction-plan",
         description: "A kumosql/plan/v1 JSON file: the outputs to keep and an ordered list of steps (reduce, extract_shared_model, edit, apply_cube_plan, replace_stand_in) to apply in memory (schema: kumosql schema apply-plan, $defs.plan)",
+    },
+    InputFormat {
+        id: "openmetadata-entities",
+        description: "OpenMetadata entity documents (JSON or YAML): one entity, a list, an API list response, a kumosql OpenMetadata export bundle, or a folder of them; read locally, never fetched",
     },
     InputFormat {
         id: "stand-in-contracts",
@@ -693,6 +697,12 @@ fn entry(command: Command) -> Option<Entry> {
             "cache_clear",
             "kumosql_pipeline::analysis_cache",
             &[],
+        ),
+        Command::CatalogImport => e(
+            "catalog import",
+            "catalog_import",
+            "kumosql_assets::openmetadata_import",
+            &["openmetadata-entities"],
         ),
         Command::Capabilities => e("capabilities", "capabilities", "kumosql_api", &[]),
         Command::Error => return None,
