@@ -143,7 +143,7 @@ pub use containment::{
 pub use difference_surface::{find_difference_surface, DifferenceKind, DifferenceSurface};
 pub use equivalence::{
     build_bag_verifier_sql, prove_equivalent, prove_statements, EquivalenceResult,
-    EquivalenceStatus, ProveOptions, IDENTICAL_SOURCE_PREMISE,
+    EquivalenceStatus, ProveOptions, IDENTICAL_SOURCE_PREMISE, LAYOUT_ONLY_SOURCE_PREMISE,
 };
 pub use error_preservation::ErrorPreservation;
 pub use eval::{evaluate_query, evaluate_sql, Database, EvalError, Relation, Table};

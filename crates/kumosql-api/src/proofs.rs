@@ -570,8 +570,20 @@ fn prove_core(
     let mut with_contracts = options.schema.clone().unwrap_or_default();
     bridge.apply(&mut with_contracts);
     effective.schema = (!with_contracts.is_empty()).then_some(with_contracts);
-    // a report compares two sources: identical text is the same query (by reflexivity)
-    let mut result = kumosql_prover::EquivalenceResult::reflexive(bridged.result, &l, &r);
+    // a report compares two sources: identical text is the same query (by reflexivity), and so
+    // is text that differs only in layout
+    let layout_only = l != r
+        && !bridged.result.proven()
+        && !bridged.result.timed_out
+        && kumosql_rewrite::layout_only_change(&l, &r);
+    let mut result = if layout_only {
+        kumosql_prover::EquivalenceResult::reflexive_layout_only(bridged.result)
+    } else {
+        kumosql_prover::EquivalenceResult::reflexive(bridged.result, &l, &r)
+    };
+    // A layout-only pair proven this way is one query: the report reads it as one, as it does
+    // identical text (a re-cased function name is not another expression that can fail).
+    let r = if layout_only { l.clone() } else { r };
     let star = kumosql_prover::star_columns::apply(&l, &r, &mut result, options.schema.as_ref());
     let mut report = kumosql_prover::assess_assumptions(&l, &r, &result, &effective);
     for text in &star {
