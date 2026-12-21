@@ -79,6 +79,11 @@ impl Tok {
             String::new()
         }
     }
+
+    #[inline]
+    fn is_up(&self, kw: &str) -> bool {
+        self.kind == TokKind::Word && self.text.eq_ignore_ascii_case(kw)
+    }
 }
 
 /// Exclusive token end and the delimiter width only if the literal closed.
@@ -156,11 +161,14 @@ pub fn lex(text: &str) -> Vec<Tok> {
             {
                 j += 1;
             }
-            let word = text[i..j].to_ascii_lowercase();
-            if matches!(word.as_str(), "r" | "b" | "rb" | "br")
-                && j < n
+            let word = &text[i..j];
+            let is_string_prefix = j < n
                 && (bytes[j] == b'\'' || bytes[j] == b'"')
-            {
+                && (word.eq_ignore_ascii_case("r")
+                    || word.eq_ignore_ascii_case("b")
+                    || word.eq_ignore_ascii_case("rb")
+                    || word.eq_ignore_ascii_case("br"));
+            if is_string_prefix {
                 let (end, _) = scan_string(text, j);
                 push(&mut tokens, TokKind::String, i, end);
                 i = end;
@@ -316,12 +324,14 @@ impl<'a> Splitter<'a> {
                 TokKind::Punct if t.text == "(" => depth += 1,
                 TokKind::Punct if t.text == ")" => depth = depth.saturating_sub(1),
                 TokKind::Word => {
-                    let up = t.up();
-                    if up == "CASE" {
+                    if t.text.eq_ignore_ascii_case("CASE") {
                         case += 1;
-                    } else if up == "END" && case > 0 {
+                    } else if t.text.eq_ignore_ascii_case("END") && case > 0 {
                         case -= 1;
-                    } else if depth == 0 && case == 0 && stop.contains(&up.as_str()) {
+                    } else if depth == 0
+                        && case == 0
+                        && stop.iter().any(|s| t.text.eq_ignore_ascii_case(s))
+                    {
                         break;
                     }
                 }
@@ -358,7 +368,11 @@ impl<'a> Splitter<'a> {
                 self.i += 1;
                 continue;
             }
-            if t.kind == TokKind::Word && terminators.contains(&t.up().as_str()) {
+            if t.kind == TokKind::Word
+                && terminators
+                    .iter()
+                    .any(|term| t.text.eq_ignore_ascii_case(term))
+            {
                 break;
             }
             if let Some(node) = self.statement(!terminators.is_empty()) {
@@ -413,7 +427,7 @@ impl<'a> Splitter<'a> {
                 TokKind::Punct if t.text == "(" => depth += 1,
                 TokKind::Punct if t.text == ")" => depth -= 1,
                 TokKind::Semicolon => return false,
-                TokKind::Word if t.up() == "THEN" && depth == 0 => return true,
+                TokKind::Word if t.is_up("THEN") && depth == 0 => return true,
                 _ => {}
             }
         }

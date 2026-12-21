@@ -348,17 +348,21 @@ pub fn transform_summary(pipeline: &Pipeline, table: Option<&str>) -> Transforms
         memo: RefCell::new(HashMap::new()),
     };
     let diagnostics = pipeline.all_diagnostics();
+    let mut codes_by_model: HashMap<&str, BTreeSet<&str>> = HashMap::new();
+    for d in &diagnostics {
+        codes_by_model
+            .entry(d.model.as_str())
+            .or_default()
+            .insert(d.code.as_str());
+    }
+    let empty_codes = BTreeSet::new();
     for key in keys {
         let model = &pipeline.models[&key];
-        let codes: BTreeSet<&str> = diagnostics
-            .iter()
-            .filter(|d| d.model == key)
-            .map(|d| d.code.as_str())
-            .collect();
+        let codes = codes_by_model.get(key.as_str()).unwrap_or(&empty_codes);
         let own = records.get(key.as_str()).map(Vec::as_slice).unwrap_or(&[]);
         report
             .tables
-            .push(summarise(&reader, &key, model, own, &codes));
+            .push(summarise(&reader, &key, model, own, codes));
     }
     report.tables.sort_by(|a, b| a.table.cmp(&b.table));
     report

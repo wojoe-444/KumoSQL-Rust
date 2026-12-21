@@ -339,16 +339,28 @@ pub const RESERVED_KEYWORDS: &[&str] = &[
 
 /// Whether `word` is a GoogleSQL reserved keyword (case-insensitive).
 pub fn is_reserved_keyword(word: &str) -> bool {
-    let upper = word.to_ascii_uppercase();
-    RESERVED_KEYWORDS.binary_search(&upper.as_str()).is_ok()
+    RESERVED_KEYWORDS
+        .binary_search_by(|kw| {
+            let mut a = kw.bytes();
+            let mut b = word.bytes().map(|c| c.to_ascii_uppercase());
+            loop {
+                match (a.next(), b.next()) {
+                    (Some(x), Some(y)) if x == y => {}
+                    (Some(x), Some(y)) => return x.cmp(&y),
+                    (None, None) => return std::cmp::Ordering::Equal,
+                    (None, Some(_)) => return std::cmp::Ordering::Less,
+                    (Some(_), None) => return std::cmp::Ordering::Greater,
+                }
+            }
+        })
+        .is_ok()
 }
 
 /// The significant tokens of `sql` (no whitespace or comments).
 pub fn tokenize(sql: &str) -> Result<Vec<Token>> {
-    Ok(tokenize_with_trivia(sql)?
-        .into_iter()
-        .filter(|t| !t.is_trivia())
-        .collect())
+    let mut lexer = Lexer::new(sql);
+    lexer.skip_trivia = true;
+    lexer.run()
 }
 
 /// Every token of `sql`, whitespace and comments included, in order. Concatenating their texts gives `sql`.
@@ -360,11 +372,8 @@ pub fn tokenize_with_trivia(sql: &str) -> Result<Vec<Token>> {
 pub fn tokenize_extended(sql: &str) -> Result<Vec<Token>> {
     let mut lexer = Lexer::new(sql);
     lexer.dollar_in_words = true;
-    Ok(lexer
-        .run()?
-        .into_iter()
-        .filter(|t| !t.is_trivia())
-        .collect())
+    lexer.skip_trivia = true;
+    lexer.run()
 }
 
 /// The comments of `sql`, in order.
@@ -385,6 +394,8 @@ struct Lexer<'a> {
     /// `$` continues an identifier (`EXPR$0`) and starts one when a letter or `_` follows
     /// (`$f1`); BigQuery has no such names.
     dollar_in_words: bool,
+    /// When true, whitespace and comments are skipped without allocating tokens or strings.
+    skip_trivia: bool,
 }
 
 fn is_ident_start(c: u8) -> bool {
@@ -404,6 +415,7 @@ impl<'a> Lexer<'a> {
             tokens: Vec::new(),
             last_significant: None,
             dollar_in_words: false,
+            skip_trivia: false,
         }
     }
 
@@ -411,17 +423,22 @@ impl<'a> Lexer<'a> {
         *self.bytes.get(self.pos + offset).unwrap_or(&0)
     }
 
+    #[inline]
     fn starts_with(&self, text: &str) -> bool {
-        self.src[self.pos..].starts_with(text)
+        self.bytes[self.pos..].starts_with(text.as_bytes())
     }
 
     fn push(&mut self, kind: TokenKind, start: usize) {
+        let trivia = matches!(kind, TokenKind::Comment(_) | TokenKind::Whitespace);
+        if self.skip_trivia && trivia {
+            return;
+        }
         let token = Token {
             kind,
             text: self.src[start..self.pos].to_string(),
             span: Span::new(start, self.pos),
         };
-        if !token.is_trivia() {
+        if !trivia {
             self.last_significant = Some(self.tokens.len());
         }
         self.tokens.push(token);
@@ -537,11 +554,16 @@ impl<'a> Lexer<'a> {
             self.pos += 1;
         }
         let word = &self.src[start..self.pos];
-        let lower = word.to_ascii_lowercase();
         let next = self.peek(0);
-        if matches!(lower.as_str(), "r" | "b" | "rb" | "br") && (next == b'\'' || next == b'"') {
-            let raw = lower.contains('r');
-            let bytes = lower.contains('b');
+        if (next == b'\'' || next == b'"')
+            && word.len() <= 2
+            && (word.eq_ignore_ascii_case("r")
+                || word.eq_ignore_ascii_case("b")
+                || word.eq_ignore_ascii_case("rb")
+                || word.eq_ignore_ascii_case("br"))
+        {
+            let raw = word.bytes().any(|c| c == b'r' || c == b'R');
+            let bytes = word.bytes().any(|c| c == b'b' || c == b'B');
             let quote_start = self.pos;
             let (value, quote) = self.string_body(quote_start, raw)?;
             if bytes {

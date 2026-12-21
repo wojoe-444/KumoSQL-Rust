@@ -330,7 +330,8 @@ pub(crate) fn restore(condition: &str, masked: &[(String, String)]) -> String {
     if masked.is_empty() || !condition.contains("__sqlx_token_") {
         return condition.to_string();
     }
-    let token = Regex::new(r"`?(__sqlx_token_\d+__)`?").expect("valid regex");
+    static TOKEN: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let token = TOKEN.get_or_init(|| Regex::new(r"`?(__sqlx_token_\d+__)`?").expect("valid regex"));
     token
         .replace_all(condition, |caps: &regex::Captures| {
             let found = &caps[1];

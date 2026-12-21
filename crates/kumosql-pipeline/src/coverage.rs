@@ -391,17 +391,17 @@ pub fn build_coverage(
     thresholds: Option<&Thresholds>,
     scoped: bool,
 ) -> Coverage {
-    let completeness = report.get("completeness").cloned().unwrap_or(Value::Null);
-    let edges: Vec<Value> = report
+    let completeness = report.get("completeness").unwrap_or(&Value::Null);
+    let edges = report
         .get("graph")
         .and_then(|g| g.get("edges"))
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
     let mut by_source = BTreeMap::new();
     let mut by_confidence = BTreeMap::new();
-    let mut seen: Vec<String> = Vec::new();
-    for edge in &edges {
+    let mut seen: Vec<&str> = Vec::new();
+    for edge in edges {
         if let Some(s) = edge.get("source").and_then(Value::as_str) {
             *by_source.entry(s.to_string()).or_insert(0) += 1;
         }
@@ -410,15 +410,15 @@ pub fn build_coverage(
         }
         for key in ["first_seen", "last_seen"] {
             if let Some(t) = edge.get(key).and_then(Value::as_str) {
-                seen.push(t.to_string());
+                seen.push(t);
             }
         }
     }
-    let columns: Vec<Value> = report
+    let columns = report
         .get("column_lineage")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
     let traced = columns
         .iter()
         .filter(|c| c.get("status").and_then(Value::as_str) != Some("unknown"))
@@ -433,11 +433,11 @@ pub fn build_coverage(
         .and_then(Value::as_u64)
         .unwrap_or(0) as usize;
     let analyzed = assets_total.saturating_sub(not_analyzed);
-    let gaps: Vec<Value> = completeness
+    let gaps = completeness
         .get("gaps")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
     let gaps_by_code: BTreeMap<String, usize> = completeness
         .get("by_code")
         .and_then(Value::as_object)
@@ -451,8 +451,14 @@ pub fn build_coverage(
     seen.sort();
     let (start, end) = window.unwrap_or((None, None));
     let mut window_map = BTreeMap::new();
-    window_map.insert("start".to_string(), start.or_else(|| seen.first().cloned()));
-    window_map.insert("end".to_string(), end.or_else(|| seen.last().cloned()));
+    window_map.insert(
+        "start".to_string(),
+        start.or_else(|| seen.first().map(|s| (*s).to_string())),
+    );
+    window_map.insert(
+        "end".to_string(),
+        end.or_else(|| seen.last().map(|s| (*s).to_string())),
+    );
     let (total_statements, matched_statements) = statements;
     let mut coverage = Coverage {
         assets_total,
