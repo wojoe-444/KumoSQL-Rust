@@ -252,10 +252,8 @@ pub(crate) fn verify_with_schema(
     args: &StackArgs,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<VerifyOutput>, CliError> {
-    if args.keep.is_empty() && args.keep_args.keep_file.is_none() {
-        return Err(bad_args(
-            "give at least one --keep output (or `--keep auto`, or a --keep-file)",
-        ));
+    if args.keep.is_empty() && !args.keep_args.has_keep_roots() {
+        return Err(bad_args(crate::reduce_keep::NO_KEEP_ROOTS));
     }
     let mut options = options(args, schema, None)?;
     options.stand_ins =
@@ -393,10 +391,11 @@ pub(crate) fn apply_plan_with_schema(
         )));
     }
     let document = parse_plan(&text).map_err(|e| input_error(e, "read the plan"))?;
-    if args.keep.is_empty() && document.keep.is_empty() && args.keep_args.keep_file.is_none() {
-        return Err(bad_args(
-            "give at least one --keep output (or `--keep auto`, or a --keep-file), or put `keep` in the plan",
-        ));
+    if args.keep.is_empty() && document.keep.is_empty() && !args.keep_args.has_keep_roots() {
+        return Err(bad_args(format!(
+            "{}, or put `keep` in the plan",
+            crate::reduce_keep::NO_KEEP_ROOTS
+        )));
     }
     let options = options(args, schema, max_seconds)?;
     let anchors = Anchors::new(args.repo.as_deref(), &[project]);
@@ -602,10 +601,8 @@ pub(crate) fn plan_refactor_with_schema(
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<PlanRefactorOutput>, CliError> {
     let stack = &args.stack;
-    if stack.keep.is_empty() && stack.keep_args.keep_file.is_none() {
-        return Err(bad_args(
-            "give at least one --keep output (or `--keep auto`, or a --keep-file)",
-        ));
+    if stack.keep.is_empty() && !stack.keep_args.has_keep_roots() {
+        return Err(bad_args(crate::reduce_keep::NO_KEEP_ROOTS));
     }
     let options = options(stack, schema, args.max_seconds)?;
     let anchors = Anchors::new(stack.repo.as_deref(), &[project]);

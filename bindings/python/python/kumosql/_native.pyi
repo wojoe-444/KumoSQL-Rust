@@ -699,7 +699,7 @@ def job_lineage_compare(
 def verify(
     base: _Path,
     head: _Path,
-    keep: list[str],
+    keep: list[str] | None = None,
     keep_file: _Path | None = None,
     usage: list[_Path] | None = None,
     strict_assertions: bool = False,
@@ -714,6 +714,8 @@ def verify(
     assume_assertions: bool = True,
     stand_ins: list[_Path] | None = None,
     logical_tables: list[_Path] | None = None,
+    protect_schemas: list[str] | None = None,
+    protect_names: list[str] | None = None,
 ) -> tuple[int, str]: ...
 def apply_plan(
     project: _Path,
@@ -735,10 +737,12 @@ def apply_plan(
     contracts: _Path | None = None,
     assume_assertions: bool = True,
     logical_tables: list[_Path] | None = None,
+    protect_schemas: list[str] | None = None,
+    protect_names: list[str] | None = None,
 ) -> tuple[int, str]: ...
 def plan_refactor(
     project: _Path,
-    keep: list[str],
+    keep: list[str] | None = None,
     keep_file: _Path | None = None,
     usage: list[_Path] | None = None,
     strict_assertions: bool = False,
@@ -759,6 +763,8 @@ def plan_refactor(
     logical_tables: list[_Path] | None = None,
     suggest_tests: bool = False,
     suggest_tests_top: int | None = None,
+    protect_schemas: list[str] | None = None,
+    protect_names: list[str] | None = None,
 ) -> tuple[int, str]: ...
 def suggest_tests(
     project: _Path,

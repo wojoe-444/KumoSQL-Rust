@@ -95,9 +95,9 @@ pub fn plan_refactor(
     inputs: &PlanRefactorInputs,
 ) -> Result<PlanRefactor, ReductionError> {
     let keep: Vec<String> = crate::util::dedup_keep_order(keep.iter().cloned());
-    if keep.is_empty() && options.keep_policy.keep_file.is_none() {
+    if keep.is_empty() && !options.keep_policy.has_roots() {
         return Err(ReductionError(
-            "name at least one output to keep, with --keep".into(),
+            "name at least one keep root: --keep, --keep-file, --usage, --protect-schema or --protect-name".into(),
         ));
     }
     // one deadline for every stage, every proof and the final run

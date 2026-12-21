@@ -33,7 +33,7 @@ Each side is a project folder or a git revision (a branch, tag, commit id, `orig
 
 The document `kumosql/verify/v1` has one entry in `outputs` per kept output with a `label`: `proven`, `proven_with_assumptions` (the `assumptions` say on what), `unchanged`, `unknown` (nothing is claimed; `reason` says why) or `missing` (the head has no such action). A table kept as written that the head changed, and an assertion that guards a kept input and that the head dropped, appear as extra entries (roles `read_as_written` and `retained_assertion`). `verdict` is the weakest label and `verified` is false when any output is `unknown` or `missing`. A head that does not load proves nothing: every output is `unknown` and `diagnostics` says why. `diff` is the base-to-head change.
 
-`--keep` takes names, `auto`, a `--keep-file` and `--usage` exports as in `reduce`; `--schema`, `--compiled` (the base's compiled graph) and `--timeout-seconds` are as in `reduce`.
+`--keep` takes names, `auto`, a `--keep-file`, `--usage` exports (or `usage` in `kumosql.yaml`), and `--protect-schema` / `--protect-name` (or `protected` in `kumosql.yaml`), as in `reduce` — any one is enough without `--keep`. `--schema`, `--compiled` (the base's compiled graph) and `--timeout-seconds` are as in `reduce`.
 
 `--stand-ins PATH --admit data` lets a head whose readers already read a canonical table in place of a stand-in be proved: an output that does not hold against the base is proved against the base with those readers rewritten under the [stand-in contracts](cli.md#reduce-verify-and-apply-plan-stand-in-contracts), and is `proven_with_assumptions` with the contract in its `assumptions`. Without `--admit data` it is not, and `stand_in_checks` says why and gives the check SQL.
 
@@ -61,7 +61,7 @@ A plan lists the transformations in order. Its JSON Schema is `kumosql schema ap
 * `apply_cube_plan`: [`cube-plan`](cube-plan.md) and its SQLX emission, in memory. `request` is an inline `kumosql/cube-plan-request/v1` request; without one the outputs are the project's aggregate models (as `cube-plan --existing` reads them). `existing_schemas`, `existing_names`, `existing_tags`, `conventions` (a convention document) and `schedules` (tag to `HH:MM` or a daily cron expression) are the options of `cube-plan`. Applied only when at least one consumer is rewritten onto a cube and the result loads; only the cubes those consumers read are added. The detail lists `cubes`, `consumers` (with each verdict), `build_order` and `savings`.
 * `replace_stand_in`: moves the readers of a stand-in table onto its canonical table under [`kumosql/stand-in/v1`](contracts.md#typed-stand-in-contracts-kumosqlstand-inv1) contracts (see [below](#replace_stand_in)).
 
-`kumosql apply-plan PROJECT --plan plan.json [--keep NAME] [--admit CATEGORIES] [--stand-ins PATH] [--write]` (`--plan -` reads stdin; `--admit` as for [`reduce`](cli.md#reduce-and-minimize-execution-admission), so `--admit universal,execution` lets the final proof rest on `CURRENT_DATE`-style calls with the `stable_query` assumption listed) applies the steps in memory, one after the other, and then proves every kept output of the **final** state against the **original** files. The document `kumosql/apply-plan/v1` has `steps` (what each did, and `step_verdict`, that step's own check against its own start), and `outputs`, one final verdict per kept output with the labels of `verify`, plus the original-to-final `diff`.
+`kumosql apply-plan PROJECT --plan plan.json [--keep NAME] [--usage FILE] [--protect-schema GLOB] [--protect-name GLOB] [--admit CATEGORIES] [--stand-ins PATH] [--write]` (`--plan -` reads stdin; `--usage`, `--protect-schema`, `--protect-name`, and their `kumosql.yaml` keys satisfy the keep-root requirement even when neither `--keep` nor `plan.keep` is given; `--admit` as for [`reduce`](cli.md#reduce-and-minimize-execution-admission), so `--admit universal,execution` lets the final proof rest on `CURRENT_DATE`-style calls with the `stable_query` assumption listed) applies the steps in memory, one after the other, and then proves every kept output of the **final** state against the **original** files. The document `kumosql/apply-plan/v1` has `steps` (what each did, and `step_verdict`, that step's own check against its own start), and `outputs`, one final verdict per kept output with the labels of `verify`, plus the original-to-final `diff`.
 
 ### replace_stand_in
 
@@ -91,6 +91,8 @@ The final proof is not weakened for a moved reader. It is split in two. First th
 kumosql plan-refactor . --keep fct_sales --keep fct_returns --usage exports/jobs.csv \
   --stand-ins contracts/ --admit universal,data
 ```
+
+Any keep root from `reduce` satisfies the requirement without `--keep`: `--keep-file`, `--usage` (or `usage` in `kumosql.yaml`), or `--protect-schema` / `--protect-name` (or `protected` in `kumosql.yaml`).
 
 A dry run that writes nothing. It tries four stages on the project, in this order, each on the state the previous ones left:
 

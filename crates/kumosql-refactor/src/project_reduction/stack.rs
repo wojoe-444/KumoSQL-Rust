@@ -410,9 +410,9 @@ pub fn apply_plan_with(
 ) -> Result<PlanRun, ReductionError> {
     let keep: Vec<String> =
         crate::util::dedup_keep_order(plan.keep.iter().chain(keep.iter()).cloned());
-    if keep.is_empty() && options.keep_policy.keep_file.is_none() {
+    if keep.is_empty() && !options.keep_policy.has_roots() {
         return Err(ReductionError(
-            "name at least one output to keep, in the plan or with --keep".into(),
+            "name at least one keep root: keep in the plan, --keep, --keep-file, --usage, --protect-schema or --protect-name".into(),
         ));
     }
     // every prover call of the run, the final proof included, stops at the deadline

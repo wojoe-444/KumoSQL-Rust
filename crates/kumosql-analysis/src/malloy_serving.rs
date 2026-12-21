@@ -76,7 +76,7 @@
 //!   same at any grain.
 //!
 //! Anything else (`nest:`, `calculate:`, `select:`, multi-stage pipelines, refinements,
-//! granular time literals such as `@2024-03`, `rename:`, `accept:` and `except:` in the source
+//! granular time literals such as `@2024-03`, `accept:` and `except:` in the source
 //! or a joined source, definitions that refer to each other in a cycle,
 //! `limit` without `order_by` (Malloy's default ordering)) makes that run `unknown` with the
 //! reason; the rest of the report is still produced. `join_one` joins are read as many-to-one on
@@ -454,14 +454,18 @@ struct JoinDef {
     cond: JoinCond,
 }
 
-/// What this module reads about a source statement itself: joins with their conditions, views,
-/// and timezone directive.
+/// What this module reads about a source statement itself: joins with their conditions, renames,
+/// views, and timezone directive.
 #[derive(Debug, Clone, Default)]
 struct SourceExtra {
     extends: Option<String>,
     joins: Vec<JoinDef>,
+    renames: Vec<(String, String)>,
+    /// Lower-case names of `dimension:`, `measure:` and `join_*:` declared in this source block.
+    own_names: BTreeSet<String>,
     views: Vec<(String, Vec<Tok>)>,
     timezone: Option<String>,
+    has_include: bool,
     /// Properties that change which names the source has, which this module does not apply.
     unread: Vec<String>,
 }
@@ -475,6 +479,10 @@ struct Src {
     timezone: Option<String>,
     /// Lower-case name -> (kind, expression text).
     fields: BTreeMap<String, (String, String)>,
+    /// Lower-case renamed name -> underlying physical column name.
+    renames: BTreeMap<String, String>,
+    /// Lower-case names moved away by `rename:` and not redefined in the source.
+    renamed_away: BTreeSet<String>,
     filters: Vec<String>,
     joins: BTreeMap<String, JoinDef>,
     views: BTreeMap<String, Vec<Tok>>,
@@ -564,6 +572,117 @@ fn read_join(kind: &str, item: &[Tok]) -> Option<JoinDef> {
     })
 }
 
+/// Parse `rename: new is old` entries. Returns `(pairs, errors)`.
+fn parse_renames(body: &[Tok]) -> (Vec<(String, String)>, Vec<String>) {
+    let mut pairs = Vec::new();
+    let mut errors = Vec::new();
+    let mut seen = BTreeSet::new();
+    for item in split_items(body) {
+        if item.len() == 3 && item[0].word() && item[1].word_is("is") && item[2].word() {
+            let new_lc = item[0].text.to_ascii_lowercase();
+            if !seen.insert(new_lc) {
+                errors.push(format!(
+                    "`rename:` assigns `{}` more than once",
+                    item[0].text
+                ));
+                continue;
+            }
+            pairs.push((item[0].text.clone(), item[2].text.clone()));
+        } else {
+            errors
+                .push("`rename:` entry could not be read (expected `new_name is old_name`)".into());
+        }
+    }
+    (pairs, errors)
+}
+
+fn find_join_key_ci(joins: &BTreeMap<String, JoinDef>, target_lc: &str) -> Option<String> {
+    joins
+        .keys()
+        .find(|k| k.to_ascii_lowercase() == target_lc)
+        .cloned()
+}
+
+fn remove_join_ci(joins: &mut BTreeMap<String, JoinDef>, target_lc: &str) -> Option<JoinDef> {
+    let key = find_join_key_ci(joins, target_lc)?;
+    joins.remove(&key)
+}
+
+/// Apply one source block's `rename:` entries simultaneously to `src` before that source's own
+/// definitions are added (matching Malloy semantics).
+fn apply_renames(src: &mut Src, renames: &[(String, String)], own_names: &BTreeSet<String>) {
+    if renames.is_empty() {
+        return;
+    }
+    for (new_name, _) in renames {
+        let new_lc = new_name.to_ascii_lowercase();
+        if own_names.contains(&new_lc) {
+            let reason = format!(
+                "`rename:` target `{new_name}` collides with a field or join defined in the same source"
+            );
+            if !src.unknown.contains(&reason) {
+                src.unknown.push(reason);
+            }
+        }
+    }
+    let pre_fields = src.fields.clone();
+    let pre_joins = src.joins.clone();
+    let pre_renames = src.renames.clone();
+    let pre_renamed_away = src.renamed_away.clone();
+    // Phase 1: move every renamed source name out of scope so swap/free-for-redefinition work.
+    for (_, old_name) in renames {
+        let old_lc = old_name.to_ascii_lowercase();
+        if pre_renamed_away.contains(&old_lc)
+            && !pre_fields.contains_key(&old_lc)
+            && find_join_key_ci(&pre_joins, &old_lc).is_none()
+            && !pre_renames.contains_key(&old_lc)
+        {
+            let reason = format!("`rename:` source `{old_name}` was already renamed away");
+            if !src.unknown.contains(&reason) {
+                src.unknown.push(reason);
+            }
+        }
+        src.fields.remove(&old_lc);
+        remove_join_ci(&mut src.joins, &old_lc);
+        src.renames.remove(&old_lc);
+        src.renamed_away.insert(old_lc);
+    }
+    // Phase 2: bind each new name to the pre-rename entry it points to.
+    let mut seen_new = BTreeSet::new();
+    for (new_name, old_name) in renames {
+        let new_lc = new_name.to_ascii_lowercase();
+        let old_lc = old_name.to_ascii_lowercase();
+        if !seen_new.insert(new_lc.clone()) {
+            continue;
+        }
+        if src.fields.contains_key(&new_lc)
+            || find_join_key_ci(&src.joins, &new_lc).is_some()
+            || src.renames.contains_key(&new_lc)
+        {
+            let reason = format!(
+                "`rename:` target `{new_name}` collides with an existing field of the source"
+            );
+            if !src.unknown.contains(&reason) {
+                src.unknown.push(reason);
+            }
+            continue;
+        }
+        src.renamed_away.remove(&new_lc);
+        if let Some(field) = pre_fields.get(&old_lc) {
+            src.fields.insert(new_lc, field.clone());
+        } else if let Some(mut join) =
+            find_join_key_ci(&pre_joins, &old_lc).and_then(|k| pre_joins.get(&k).cloned())
+        {
+            join.alias = new_name.clone();
+            src.joins.insert(new_name.clone(), join);
+        } else if let Some(phys) = pre_renames.get(&old_lc) {
+            src.renames.insert(new_lc, phys.clone());
+        } else {
+            src.renames.insert(new_lc, old_name.clone());
+        }
+    }
+}
+
 /// Joins and views of one `source:` statement (tokens after `source:`).
 fn read_source_extra(tokens: &[Tok]) -> Option<(String, SourceExtra)> {
     if tokens.len() < 3 || !tokens[0].word() || !tokens[1].word_is("is") {
@@ -572,14 +691,19 @@ fn read_source_extra(tokens: &[Tok]) -> Option<(String, SourceExtra)> {
     let name = tokens[0].text.clone();
     let depth = depths(tokens)?;
     let brace = (2..tokens.len()).find(|&i| depth[i] == 0 && tokens[i].is("{"));
-    let head: Vec<Tok> = tokens[2..brace.unwrap_or(tokens.len())]
+    let header = &tokens[2..brace.unwrap_or(tokens.len())];
+    let has_include = header.iter().any(|t| t.word_is("include"));
+    let head: Vec<Tok> = header
         .iter()
         .filter(|t| {
             !(t.word_is("extend") || t.word_is("include") || t.word_is("refine") || t.is("+"))
         })
         .cloned()
         .collect();
-    let mut extra = SourceExtra::default();
+    let mut extra = SourceExtra {
+        has_include,
+        ..SourceExtra::default()
+    };
     if head.len() == 1 && head[0].word() {
         extra.extends = Some(head[0].text.clone());
     }
@@ -591,11 +715,29 @@ fn read_source_extra(tokens: &[Tok]) -> Option<(String, SourceExtra)> {
                 "join_one" | "join_many" | "join_cross" => {
                     for item in split_items(&body) {
                         if let Some(j) = read_join(&keyword, &item) {
+                            extra.own_names.insert(j.alias.to_ascii_lowercase());
                             extra.joins.push(j);
                         }
                     }
                 }
-                "rename" | "accept" | "except" => extra.unread.push(format!(
+                "dimension" | "measure" => {
+                    let d = depths(&body).unwrap_or_else(|| vec![0; body.len()]);
+                    for i in 0..body.len() {
+                        if d[i] == 0
+                            && body[i].word()
+                            && body.get(i + 1).is_some_and(|n| n.word_is("is"))
+                            && !(i > 0 && body[i - 1].is("."))
+                        {
+                            extra.own_names.insert(body[i].text.to_ascii_lowercase());
+                        }
+                    }
+                }
+                "rename" => {
+                    let (pairs, errors) = parse_renames(&body);
+                    extra.renames.extend(pairs);
+                    extra.unread.extend(errors);
+                }
+                "accept" | "except" => extra.unread.push(format!(
                     "`{keyword}:` is not applied by the serving compiler"
                 )),
                 "timezone" => match body.as_slice() {
@@ -754,22 +896,20 @@ fn build_model(input: &ServingInput<'_>) -> Model {
             name: name.clone(),
             table: source.table.clone(),
             primary_key: source.primary_key.clone(),
-            fields: source
-                .fields
-                .iter()
-                .map(|f| {
-                    (
-                        f.name.to_ascii_lowercase(),
-                        (f.kind.clone(), f.expression.clone()),
-                    )
-                })
-                .collect(),
             filters: source.filters.clone(),
-            unknown: source.unknown.clone(),
+            // `RESHAPED` conflates `rename:` with `accept:`, `except:` and `include`.
+            // `rename:` is applied below; the other three record explicit reasons in `unknown`.
+            unknown: source
+                .unknown
+                .iter()
+                .filter(|u| u.as_str() != kumosql_pipeline::malloy::RESHAPED)
+                .cloned()
+                .collect(),
             ..Src::default()
         };
-        // joins and views along the `extends` chain, a source's own replacing its parent's
-        let mut chain: Vec<&SourceExtra> = Vec::new();
+        // Walk the `extends` chain from root ancestor down so `rename:` applies to inherited
+        // fields/joins/renames before each source adds its own definitions.
+        let mut chain: Vec<String> = Vec::new();
         let mut at = Some(name.clone());
         let mut visited = BTreeSet::new();
         while let Some(n) = at {
@@ -778,25 +918,61 @@ fn build_model(input: &ServingInput<'_>) -> Model {
             }
             match extras.get(&n) {
                 Some(e) => {
-                    chain.push(e);
                     at = e.extends.clone();
+                    chain.push(n);
                 }
                 None => break,
             }
         }
-        for e in chain.iter().rev() {
-            if let Some(tz) = &e.timezone {
-                src.timezone = Some(tz.clone());
-            }
-            for j in &e.joins {
-                src.joins.insert(j.alias.clone(), j.clone());
-            }
-            for (v, toks) in &e.views {
-                src.views.insert(v.clone(), toks.clone());
-            }
-            for u in &e.unread {
-                if !src.unknown.contains(u) {
-                    src.unknown.push(u.clone());
+        if chain.is_empty() {
+            src.fields = source
+                .fields
+                .iter()
+                .map(|f| {
+                    (
+                        f.name.to_ascii_lowercase(),
+                        (f.kind.clone(), f.expression.clone()),
+                    )
+                })
+                .collect();
+        } else {
+            for anc_name in chain.iter().rev() {
+                let e = &extras[anc_name];
+                if let Some(tz) = &e.timezone {
+                    src.timezone = Some(tz.clone());
+                }
+                apply_renames(&mut src, &e.renames, &e.own_names);
+                if let Some(anc) = known.get(anc_name) {
+                    for f in &anc.fields {
+                        if f.inherited_from.is_none() {
+                            let key = f.name.to_ascii_lowercase();
+                            src.fields
+                                .insert(key.clone(), (f.kind.clone(), f.expression.clone()));
+                            src.renames.remove(&key);
+                            src.renamed_away.remove(&key);
+                        }
+                    }
+                }
+                for j in &e.joins {
+                    let key = j.alias.to_ascii_lowercase();
+                    remove_join_ci(&mut src.joins, &key);
+                    src.joins.insert(j.alias.clone(), j.clone());
+                    src.renames.remove(&key);
+                    src.renamed_away.remove(&key);
+                }
+                for (v, toks) in &e.views {
+                    src.views.insert(v.clone(), toks.clone());
+                }
+                if e.has_include {
+                    let reason = "`include` is not applied by the serving compiler".to_string();
+                    if !src.unknown.contains(&reason) {
+                        src.unknown.push(reason);
+                    }
+                }
+                for u in &e.unread {
+                    if !src.unknown.contains(u) {
+                        src.unknown.push(u.clone());
+                    }
                 }
             }
         }
@@ -2711,13 +2887,40 @@ impl<'m> Compiler<'m> {
             })
     }
 
+    fn validate_renames(&self, src: &Src) -> PResult<()> {
+        if src.renames.is_empty() {
+            return Ok(());
+        }
+        let Some(fields) = src.table.as_deref().and_then(|t| self.catalog.fields(t)) else {
+            return Ok(());
+        };
+        let moved_away: BTreeSet<String> = src
+            .renames
+            .values()
+            .map(|old| old.to_ascii_lowercase())
+            .collect();
+        for new_lc in src.renames.keys() {
+            if fields.iter().any(|f| f.name.eq_ignore_ascii_case(new_lc))
+                && !src.renamed_away.contains(new_lc)
+                && !moved_away.contains(new_lc)
+            {
+                return Err(format!(
+                    "source {}: rename target `{new_lc}` collides with a column of its table",
+                    src.name
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn path(&mut self, scope: &Scope, path: &[String], depth: usize) -> PResult<Ir> {
         if depth > MAX_DEPTH {
             return Err("field references nest too deeply (or form a cycle)".into());
         }
         let first = &path[0];
+        let first_lc = first.to_ascii_lowercase();
         if path.len() == 1 {
-            let key = (scope.alias.clone(), first.to_ascii_lowercase());
+            let key = (scope.alias.clone(), first_lc.clone());
             if let Some((_, text)) = scope.src.fields.get(&key.1) {
                 // A definition reading its own name reads the column; a longer cycle is an error.
                 if self.expanding.last() != Some(&key) {
@@ -2734,11 +2937,33 @@ impl<'m> Compiler<'m> {
                     return out;
                 }
             }
+            if let Some(phys) = scope.src.renames.get(&first_lc) {
+                return self.column(scope, std::slice::from_ref(phys));
+            }
+            if scope.src.renamed_away.contains(&first_lc) {
+                return Err(format!(
+                    "`{first}` was renamed away in source {}",
+                    scope.src.name
+                ));
+            }
             return self.column(scope, path);
         }
         if let Some(join) = scope.src.joins.get(first).cloned() {
             let child = self.join(scope, &join, depth)?;
             return self.path(&child, &path[1..], depth + 1);
+        }
+        if let Some(phys) = scope.src.renames.get(&first_lc) {
+            if self.is_record(scope, phys) {
+                let mut phys_path = Vec::with_capacity(path.len());
+                phys_path.push(phys.clone());
+                phys_path.extend_from_slice(&path[1..]);
+                return self.column(scope, &phys_path);
+            }
+        } else if scope.src.renamed_away.contains(&first_lc) {
+            return Err(format!(
+                "`{first}` was renamed away in source {}",
+                scope.src.name
+            ));
         }
         if self.is_record(scope, first) {
             return self.column(scope, path);
@@ -2803,6 +3028,7 @@ impl<'m> Compiler<'m> {
                 join.alias
             ));
         }
+        self.validate_renames(&src)?;
         let scope = Scope {
             src: src.clone(),
             alias: alias.clone(),
@@ -3897,6 +4123,10 @@ fn render_malloy_tokens(tokens: &[Tok]) -> String {
 
 fn extend_src(base: &Src, ext_tokens: &[Tok]) -> Src {
     let mut src = base.clone();
+    let mut pending_renames: Vec<(String, String)> = Vec::new();
+    let mut pending_fields: Vec<(String, String, String)> = Vec::new();
+    let mut pending_joins: Vec<JoinDef> = Vec::new();
+    let mut own_names: BTreeSet<String> = BTreeSet::new();
     for (keyword, body) in split_properties(ext_tokens) {
         match keyword.as_str() {
             "dimension" | "measure" => {
@@ -3904,10 +4134,12 @@ fn extend_src(base: &Src, ext_tokens: &[Tok]) -> Src {
                     let (name, rest) = named(&item);
                     match name {
                         Some(n) if !rest.is_empty() => {
-                            src.fields.insert(
+                            own_names.insert(n.to_ascii_lowercase());
+                            pending_fields.push((
                                 n.to_ascii_lowercase(),
-                                (keyword.clone(), render_malloy_tokens(rest)),
-                            );
+                                keyword.clone(),
+                                render_malloy_tokens(rest),
+                            ));
                         }
                         _ => src.unknown.push(format!(
                             "an unnamed or malformed `{keyword}:` entry in inline extend"
@@ -3919,7 +4151,8 @@ fn extend_src(base: &Src, ext_tokens: &[Tok]) -> Src {
                 for item in split_items(&body) {
                     match read_join(&keyword, &item) {
                         Some(j) => {
-                            src.joins.insert(j.alias.clone(), j);
+                            own_names.insert(j.alias.to_ascii_lowercase());
+                            pending_joins.push(j);
                         }
                         None => src
                             .unknown
@@ -3963,7 +4196,16 @@ fn extend_src(base: &Src, ext_tokens: &[Tok]) -> Src {
                         .insert(body[m].text.clone(), body[(m + 2).min(stop)..stop].to_vec());
                 }
             }
-            "rename" | "accept" | "except" => {
+            "rename" => {
+                let (pairs, errors) = parse_renames(&body);
+                pending_renames.extend(pairs);
+                for error in errors {
+                    if !src.unknown.contains(&error) {
+                        src.unknown.push(error);
+                    }
+                }
+            }
+            "accept" | "except" => {
                 let reason = format!("`{keyword}:` is not applied by the serving compiler");
                 if !src.unknown.contains(&reason) {
                     src.unknown.push(reason);
@@ -3982,6 +4224,19 @@ fn extend_src(base: &Src, ext_tokens: &[Tok]) -> Src {
                     )
                 }),
         }
+    }
+    apply_renames(&mut src, &pending_renames, &own_names);
+    for (key, kind, expr) in pending_fields {
+        src.fields.insert(key.clone(), (kind, expr));
+        src.renames.remove(&key);
+        src.renamed_away.remove(&key);
+    }
+    for j in pending_joins {
+        let key = j.alias.to_ascii_lowercase();
+        remove_join_ci(&mut src.joins, &key);
+        src.joins.insert(j.alias.clone(), j);
+        src.renames.remove(&key);
+        src.renamed_away.remove(&key);
     }
     src
 }
@@ -4169,6 +4424,9 @@ fn compile_run(
         problems.push(format!("source {source}: {u}"));
     }
     let mut compiler = Compiler::new(model, catalog, src.clone());
+    if let Err(err) = compiler.validate_renames(&src) {
+        problems.push(err);
+    }
     let properties = split_properties(&body);
     // Apply query-level `timezone:` before compiling filters and outputs, since it can appear
     // anywhere inside `{ ... }`.

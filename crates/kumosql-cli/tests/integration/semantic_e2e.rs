@@ -293,7 +293,6 @@ fn serve_compiles_the_named_queries() {
 }
 
 #[test]
-#[ignore = "serve does not apply `rename:` yet: every field of a source that renames one (here dim_product) is unconfirmed, so a run reading `product.category` is unknown"]
 fn serve_reads_through_a_source_with_a_rename() {
     let (_, sql) = served("units_by_category");
     assert!(sql.contains("product.category"), "{sql}");

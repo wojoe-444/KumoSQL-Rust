@@ -831,10 +831,6 @@ fn inline_extend_keeps_unsupported_constructs_honestly_unknown() {
             "join_many",
         ),
         (
-            "run: orders extend { rename: s is status } -> { group_by: s; aggregate: n is count() }",
-            "rename:",
-        ),
-        (
             "run: orders extend { accept: status } -> { group_by: status; aggregate: n is count() }",
             "accept:",
         ),
@@ -918,21 +914,248 @@ fn coalesce_of_a_max_is_not_reaggregable() {
 }
 
 #[test]
-fn renamed_fields_are_unknown_in_the_source_and_its_joins() {
+fn renamed_fields_compile_directly_through_joins_and_reject_removed_names() {
+    // Direct query reading renamed column: SQL uses underlying column `name`, aliased as `label`.
     let r = check_alone(
         "source: o is bigquery.table('p.d.o') extend {\n  rename: label is name\n}\n\
          run: o -> { group_by: label; aggregate: n is count() }",
     );
+    assert_eq!(
+        r.runs[0].status,
+        RunStatus::Compiled,
+        "{:?}",
+        r.runs[0].reason
+    );
+    let sql = r.runs[0].compiled_sql.as_deref().unwrap();
+    assert!(sql.contains("base.name AS label"), "{sql}");
+
+    // Reading the removed original name is rejected.
+    let r = check_alone(
+        "source: o is bigquery.table('p.d.o') extend {\n  rename: label is name\n}\n\
+         run: o -> { group_by: name; aggregate: n is count() }",
+    );
     assert_eq!(r.runs[0].status, RunStatus::Unknown);
-    assert!(r.runs[0].reason.as_deref().unwrap().contains("rename"));
+    assert!(
+        r.runs[0]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("renamed away"),
+        "{:?}",
+        r.runs[0].reason
+    );
+
+    // Joined source with rename (and an extending child): both renamed and untouched columns work.
     let r = check_alone(
         "source: r is bigquery.table('p.d.r') extend {\n  primary_key: id\n  rename: label is name\n}\n\
          source: r2 is r extend {\n}\n\
          source: o is bigquery.table('p.d.o') extend {\n  join_one: r2 with rid\n}\n\
-         run: o -> { group_by: r2.label; aggregate: n is count() }",
+         run: o -> { group_by: r2.label, r2.category; aggregate: n is count() }",
+    );
+    assert_eq!(
+        r.runs[0].status,
+        RunStatus::Compiled,
+        "{:?}",
+        r.runs[0].reason
+    );
+    let sql = r.runs[0].compiled_sql.as_deref().unwrap();
+    assert!(sql.contains("r2.name AS label"), "{sql}");
+    assert!(sql.contains("r2.category AS category"), "{sql}");
+
+    // Old name freed by rename can be redefined by a dimension referencing the new name.
+    let r = check_alone(
+        "source: p is bigquery.table('p.d.p') extend {\n\
+           rename: product_title is product_name\n\
+           dimension: product_name is upper(product_title)\n\
+         }\n\
+         run: p -> { group_by: product_name, product_title; aggregate: n is count() }",
+    );
+    assert_eq!(
+        r.runs[0].status,
+        RunStatus::Compiled,
+        "{:?}",
+        r.runs[0].reason
+    );
+    let sql = r.runs[0].compiled_sql.as_deref().unwrap();
+    assert!(
+        sql.contains("UPPER(base.product_name) AS product_name"),
+        "{sql}"
+    );
+    assert!(sql.contains("base.product_name AS product_title"), "{sql}");
+
+    // Rename declared after dimension in the same block works the same (Malloy applies rename first).
+    let r = check_alone(
+        "source: p is bigquery.table('p.d.p') extend {\n\
+           dimension: product_name is upper(product_title)\n\
+           rename: product_title is product_name\n\
+         }\n\
+         run: p -> { group_by: product_name; aggregate: n is count() }",
+    );
+    assert_eq!(
+        r.runs[0].status,
+        RunStatus::Compiled,
+        "{:?}",
+        r.runs[0].reason
+    );
+    let sql = r.runs[0].compiled_sql.as_deref().unwrap();
+    assert!(
+        sql.contains("UPPER(base.product_name) AS product_name"),
+        "{sql}"
+    );
+
+    // Inline extend with rename compiles and rejects the old name.
+    let r = check(
+        "run: orders extend { rename: s is status } -> { group_by: s; aggregate: n is count() }",
+        "summary",
+        None,
+        None,
+        ServingOptions::default(),
+    );
+    assert_eq!(
+        r.runs[0].status,
+        RunStatus::Compiled,
+        "{:?}",
+        r.runs[0].reason
+    );
+    assert!(r.runs[0]
+        .compiled_sql
+        .as_deref()
+        .unwrap()
+        .contains("base.status AS s"));
+
+    let r = check(
+        "run: orders extend { rename: s is status } -> { group_by: status; aggregate: n is count() }",
+        "summary",
+        None,
+        None,
+        ServingOptions::default(),
     );
     assert_eq!(r.runs[0].status, RunStatus::Unknown);
-    assert!(r.runs[0].reason.as_deref().unwrap().contains("rename"));
+    assert!(r.runs[0]
+        .reason
+        .as_deref()
+        .unwrap()
+        .contains("renamed away"));
+
+    // Chained rename across extends: c -> b -> physical a; a and b are gone.
+    let r = check_alone(
+        "source: base is bigquery.table('p.d.o') extend {\n  rename: b is a\n}\n\
+         source: child is base extend {\n  rename: c is b\n}\n\
+         run: child -> { group_by: c; aggregate: n is count() }",
+    );
+    assert_eq!(
+        r.runs[0].status,
+        RunStatus::Compiled,
+        "{:?}",
+        r.runs[0].reason
+    );
+    assert!(r.runs[0]
+        .compiled_sql
+        .as_deref()
+        .unwrap()
+        .contains("base.a AS c"));
+
+    // Renaming an inherited dimension moves it to the new name and frees the old name.
+    let r = check_alone(
+        "source: base is bigquery.table('p.d.o') extend {\n  dimension: amt is amount * 2\n}\n\
+         source: child is base extend {\n  rename: doubled is amt\n}\n\
+         run: child -> { group_by: doubled; aggregate: n is count() }",
+    );
+    assert_eq!(
+        r.runs[0].status,
+        RunStatus::Compiled,
+        "{:?}",
+        r.runs[0].reason
+    );
+    let sql = r.runs[0].compiled_sql.as_deref().unwrap();
+    assert!(sql.contains("base.amount * 2 AS doubled"), "{sql}");
+
+    // Renaming an inherited join works.
+    let r = check_alone(
+        "source: d is bigquery.table('p.d.d') extend {\n  primary_key: id\n}\n\
+         source: base is bigquery.table('p.d.o') extend {\n  join_one: old_d is d with d_id\n}\n\
+         source: child is base extend {\n  rename: new_d is old_d\n}\n\
+         run: child -> { group_by: new_d.label; aggregate: n is count() }",
+    );
+    assert_eq!(
+        r.runs[0].status,
+        RunStatus::Compiled,
+        "{:?}",
+        r.runs[0].reason
+    );
+    assert!(r.runs[0]
+        .compiled_sql
+        .as_deref()
+        .unwrap()
+        .contains("new_d.label AS label"));
+
+    // Swap renames apply simultaneously.
+    let r = check_alone(
+        "source: o is bigquery.table('p.d.o') extend {\n  rename:\n    a is b\n    b is a\n}\n\
+         run: o -> { group_by: a, b; aggregate: n is count() }",
+    );
+    assert_eq!(
+        r.runs[0].status,
+        RunStatus::Compiled,
+        "{:?}",
+        r.runs[0].reason
+    );
+    let sql = r.runs[0].compiled_sql.as_deref().unwrap();
+    assert!(sql.contains("base.b AS a"), "{sql}");
+    assert!(sql.contains("base.a AS b"), "{sql}");
+
+    // `rename:` combined with `except:` or `include` stays unknown.
+    let r = check_alone(
+        "source: o is bigquery.table('p.d.o') extend {\n  rename: label is name\n  except: secret\n}\n\
+         run: o -> { group_by: label; aggregate: n is count() }",
+    );
+    assert_eq!(r.runs[0].status, RunStatus::Unknown);
+    assert!(r.runs[0].reason.as_deref().unwrap().contains("except:"));
+
+    let r = check_alone(
+        "source: base is bigquery.table('p.d.o') extend {\n  dimension: x is 1\n}\n\
+         source: o is base include { private: x } extend {\n  rename: label is name\n}\n\
+         run: o -> { group_by: label; aggregate: n is count() }",
+    );
+    assert_eq!(r.runs[0].status, RunStatus::Unknown);
+    assert!(r.runs[0].reason.as_deref().unwrap().contains("include"));
+
+    // With a schema snapshot, renaming onto an existing un-renamed column is rejected.
+    let schema = SchemaFile::from_tables([(
+        "p.d.o".to_string(),
+        vec![
+            field("id", "INT64"),
+            field("name", "STRING"),
+            field("status", "STRING"),
+        ],
+    )]);
+    let mut input = ServingInput::new(
+        "o.malloy",
+        "source: o is bigquery.table('p.d.o') extend {\n  rename: status is name\n}\n\
+         run: o -> { group_by: status; aggregate: n is count() }"
+            .to_string(),
+        "t",
+    );
+    input.schema = Some(&schema);
+    let r = check_serving(&input);
+    assert_eq!(r.runs[0].status, RunStatus::Unknown);
+    assert!(
+        r.runs[0].reason.as_deref().unwrap().contains("collides"),
+        "{:?}",
+        r.runs[0].reason
+    );
+
+    // Duplicate rename targets are rejected.
+    let r = check_alone(
+        "source: o is bigquery.table('p.d.o') extend {\n  rename:\n    x is a\n    x is b\n}\n\
+         run: o -> { group_by: x; aggregate: n is count() }",
+    );
+    assert_eq!(r.runs[0].status, RunStatus::Unknown);
+    assert!(r.runs[0]
+        .reason
+        .as_deref()
+        .unwrap()
+        .contains("more than once"));
 }
 
 #[test]

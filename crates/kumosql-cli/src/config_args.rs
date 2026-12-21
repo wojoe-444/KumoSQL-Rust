@@ -256,7 +256,12 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
                 return arg.default_value(leak(value));
             }
         }
-        if top && (name == "reduce" || name == "change-report") {
+        if top
+            && matches!(
+                name.as_str(),
+                "reduce" | "change-report" | "verify" | "apply-plan" | "plan-refactor"
+            )
+        {
             if name == "reduce" {
                 if id == "score_weights" && !settings.score_weights.is_empty() {
                     let values: Vec<&'static str> = settings

@@ -184,6 +184,139 @@ fn verify_needs_a_keep_and_names_a_bad_input_without_echoing_sql() {
     assert_eq!(doc["schema"], "kumosql/error/v1");
 }
 
+#[test]
+fn verify_apply_plan_and_plan_refactor_accept_usage_and_protected_keep_roots_without_keep() {
+    let dir = project("keep-roots");
+    let usage = dir.join("usage.csv");
+    fs::write(&usage, "table_name,query_count\nreporting.mart_totals,5\n").unwrap();
+    let plan = json!({
+        "schema": "kumosql/plan/v1",
+        "steps": [{ "op": "reduce", "rewrite": false }]
+    })
+    .to_string();
+
+    for flag in [
+        vec!["--usage", usage.to_str().unwrap()],
+        vec!["--protect-schema", "reporting"],
+        vec!["--protect-name", "mart_*"],
+    ] {
+        // verify
+        let mut args = vec![
+            "verify",
+            "--base",
+            dir.to_str().unwrap(),
+            "--head",
+            dir.to_str().unwrap(),
+        ];
+        args.extend(flag.iter().copied());
+        let (doc, err, code) = cli(&args, None);
+        assert_eq!(code, Some(0), "verify {flag:?}: {err} {doc}");
+        assert!(doc["verified"].as_bool().unwrap(), "verify {flag:?}: {doc}");
+        let kept: Vec<&str> = doc["keep"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(
+            kept.iter().any(|k| k.contains("mart_totals")),
+            "verify {flag:?}: {kept:?}"
+        );
+
+        // apply-plan (no plan.keep and no --keep)
+        let mut args = vec!["apply-plan", dir.to_str().unwrap(), "--plan", "-"];
+        args.extend(flag.iter().copied());
+        let (doc, err, code) = cli(&args, Some(&plan));
+        assert_eq!(code, Some(0), "apply-plan {flag:?}: {err} {doc}");
+        assert!(
+            doc["verified"].as_bool().unwrap(),
+            "apply-plan {flag:?}: {doc}"
+        );
+        let kept: Vec<&str> = doc["keep"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(
+            kept.iter().any(|k| k.contains("mart_totals")),
+            "apply-plan {flag:?}: {kept:?}"
+        );
+
+        // plan-refactor
+        let mut args = vec!["plan-refactor", dir.to_str().unwrap()];
+        args.extend(flag.iter().copied());
+        let (doc, err, code) = cli(&args, None);
+        assert_eq!(code, Some(0), "plan-refactor {flag:?}: {err} {doc}");
+        assert!(
+            doc["verified"].as_bool().unwrap(),
+            "plan-refactor {flag:?}: {doc}"
+        );
+        let kept: Vec<&str> = doc["keep"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(
+            kept.iter().any(|k| k.contains("mart_totals")),
+            "plan-refactor {flag:?}: {kept:?}"
+        );
+    }
+
+    // Config equivalents (kumosql.yaml `usage` and `protected`) also satisfy the requirement.
+    let cfg_usage = dir.join("kumosql_usage.yaml");
+    fs::write(&cfg_usage, "usage:\n  - usage.csv\n").unwrap();
+    let cfg_protected = dir.join("kumosql_protected.yaml");
+    fs::write(
+        &cfg_protected,
+        "protected:\n  schemas: [reporting]\n  names: ['mart_*']\n",
+    )
+    .unwrap();
+    for cfg in [&cfg_usage, &cfg_protected] {
+        let (doc, err, code) = cli(
+            &[
+                "--config",
+                cfg.to_str().unwrap(),
+                "verify",
+                "--base",
+                dir.to_str().unwrap(),
+                "--head",
+                dir.to_str().unwrap(),
+            ],
+            None,
+        );
+        assert_eq!(code, Some(0), "verify config {cfg:?}: {err} {doc}");
+        assert!(doc["verified"].as_bool().unwrap(), "{doc}");
+
+        let (doc, err, code) = cli(
+            &[
+                "--config",
+                cfg.to_str().unwrap(),
+                "apply-plan",
+                dir.to_str().unwrap(),
+                "--plan",
+                "-",
+            ],
+            Some(&plan),
+        );
+        assert_eq!(code, Some(0), "apply-plan config {cfg:?}: {err} {doc}");
+        assert!(doc["verified"].as_bool().unwrap(), "{doc}");
+
+        let (doc, err, code) = cli(
+            &[
+                "--config",
+                cfg.to_str().unwrap(),
+                "plan-refactor",
+                dir.to_str().unwrap(),
+            ],
+            None,
+        );
+        assert_eq!(code, Some(0), "plan-refactor config {cfg:?}: {err} {doc}");
+        assert!(doc["verified"].as_bool().unwrap(), "{doc}");
+    }
+}
+
 fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let out = Process::new("git")
         .args([
