@@ -1,7 +1,0 @@
-### Fixed
-
-- **`plan-refactor --max-seconds` is one deadline for the whole run.** Every stage, step, rewrite search and prover or solver call of `plan-refactor` and `apply-plan` now stops at the budget. A run that runs out returns what it has, with `budget_exhausted: true`, the stages it never started in `skipped_stages` (`plan-refactor`) or the steps it never ran in `skipped_steps` with status `skipped` (`apply-plan`, which then writes nothing). Before, a small budget only limited each rewrite search, so a run could take many times longer.
-- **`check-malloy` applies `rename:` before looking for duplicate names.** `rename: new_name is old_name` frees the old name, so a later field may reuse it; renaming onto a name that is still taken, or onto a column, is still reported.
-- **Dataform JavaScript `declare()` accepts benign extra properties.** Properties no action type knows (for example `primaryKey`) are ignored instead of failing the declaration; properties that are invalid for a declaration still fail.
-- **includes/ helpers with `Number(...)`, `String(...)`, `throw` and regular expressions.** The helper evaluator converts with `Number` and `String`, reports a reached `throw` with the reason `throws`, and lexes regular-expression literals and comments itself, so a quote inside a regex no longer breaks the whole module.
-- **`consolidate` names the readers that block a fold.** A `still_read_outside` refusal now lists each table to fold with the models outside the fold that still read it.

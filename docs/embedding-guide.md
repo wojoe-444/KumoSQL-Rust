@@ -8,7 +8,7 @@ Arrow bindings build from a checkout.
 
 ## Rust application
 
-Add `kumosql = "=0.4.3"` under `[dependencies]`. To try unreleased changes,
+Add `kumosql = "=0.4.4"` under `[dependencies]`. To try unreleased changes,
 use `kumosql = { path = "/path/to/KumoSQL-Rust/crates/kumosql" }`. The independent
 [example](../examples/kumo-query/src/main.rs) uses both SQL and SQLX.
 

@@ -35,7 +35,7 @@ KumoSQL first reads the table-level graph of the whole project, which needs each
 `--format ndjson` writes one JSON object per line instead of one document: one record per edge, in the order of `edges`, with nothing else on stdout. Without `--model` that is every hop of the graph, one level each (`direction` `upstream`, `distance` 1), so a large project can be processed line by line. `--pretty` has no effect. Each line stands alone:
 
 ```json
-{"command":"lineage","direction":"downstream","distance":1,"from":{"column":"doubled","node":"acme.shop.fct_sales"},"kumosql_version":"0.4.3","record":"edge","schema":"kumosql/lineage/v1","source":"project","status":"traced","to":{"column":"total","node":"acme.shop.rpt_daily"},"transform":"aggregated"}
+{"command":"lineage","direction":"downstream","distance":1,"from":{"column":"doubled","node":"acme.shop.fct_sales"},"kumosql_version":"0.4.4","record":"edge","schema":"kumosql/lineage/v1","source":"project","status":"traced","to":{"column":"total","node":"acme.shop.rpt_daily"},"transform":"aggregated"}
 ```
 
 The records follow the published schema: `kumosql schema lineage` (the record is the third alternative of its `oneOf`). A consumer record (below) is the other `record` kind.

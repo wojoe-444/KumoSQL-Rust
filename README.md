@@ -4,6 +4,13 @@ KumoSQL is a Rust library for analyzing GoogleSQL and Dataform projects. It can 
 
 [Embed KumoSQL in an application](docs/embedding-guide.md) · [Language server](docs/language-server.md) · [Arrow exchange](bindings/arrow/README.md)
 
+## New in 0.4.4
+
+- **Enterprise semantic repositories:** `kumosql.yaml` `semantic.*` and `semantic.logical_tables` wired end-to-end across CLI, `kumosql-api`, Python, and path-based MCP tools (`check_fd_contracts`, `check_stand_ins`, `semantic_coverage`, `cube_plan`); flat inheritance-driven `kumosql/output-spec/v1` with stacked/joined product planning and structural assertions; real-world `stand-in/v1` and `fd-contract/v1` upgrades with Dataform table-name resolution; Malloy `serve` temporal filters, `pick`, `?`, `join_many` symmetric aggregates, and timeframes; richer `kumosql/catalog/v1` with `kumosql catalog import` (OpenMetadata); and column-map `--schema` snapshot loading.
+- **Architectural planning and test recommendations:** `kumosql plan-refactor` plans stand-in replacement, shared cubes, shared models, and dead-upstream sweeps as a proved `kumosql/plan/v1` dry run under a strict `--max-seconds` deadline; `kumosql suggest-tests` (and `plan-refactor --suggest-tests`) ranks read-only BigQuery checks and draft contracts by refactor unlock impact.
+- **Refactoring and prover upgrades:** refactors assume enabled, retained Dataform assertions pass (`--strict-admission` restores strict mode), migrate assertions cleanly across folds, analyze AST volatility, extract/subsume near-duplicate supersets, reuse equivalent non-inlinable CTEs and additive `COUNT`/`COUNTIF` rollups, bring `consolidate` to parity with `reduce`, and fix an out-of-bounds panic in `model_reuse::lineage_candidates`.
+- **Large-project performance:** 3x–151x `--release` speedups on 500–600+ model Dataform projects across `reduce`, `plan-refactor`, `actions`, `overlap`, `rollups`, `untangle`, `shared-models`, `pipeline-graph`, `coverage`, and `transforms` via delta moves, bitset/inverted indexes, AST/profile caching, direct in-memory drift evaluation, and deterministic `std::thread::scope` parallelism with byte-identical output. See the [changelog](CHANGELOG.md#044-2026-12-21).
+
 ## New in 0.4.3
 
 - **Semantic layer and Malloy:** new `kumosql check-malloy` command, inline `extend { ... }` and `timezone:` / alternation / regex expressions in `kumosql serve`, composite `concat(...)` primary keys, `export { ... }` and `malloy_ignore`, semantic catalog (`kumosql/catalog/v1`) and OpenMetadata export, typed `fd-contract` / `stand-in` contracts, and product-level `output-spec/v1` with `cube-plan --emit-sqlx`.
@@ -55,10 +62,10 @@ Try the [offline Dataform walkthrough](docs/dataform-to-proof.md) to see how one
 
 | Interface | Install | Use it for |
 | --- | --- | --- |
-| Rust library | `cargo add kumosql@=0.4.3` | Typed results, project state, custom admission policies and every module below |
-| Command line | `cargo install kumosql-cli --version '=0.4.3' --locked` | Versioned JSON reports from a shell or CI job |
-| Report API | `cargo add kumosql-api@=0.4.3` | The CLI's JSON reports as typed Rust values, without a process or argument parser. See [embedding reports](docs/embedding.md). |
-| Inline protocol and bindings | `cargo add kumosql-protocol@=0.4.3` or [Python wheels](https://github.com/wojoe-444/KumoSQL-Rust/releases/tag/v0.3.5). Other bindings build from a checkout. | One JSON request per SQL string from Python, JavaScript (WebAssembly), C or another host. See [inline requests](docs/inline-protocol.md). |
+| Rust library | `cargo add kumosql@=0.4.4` | Typed results, project state, custom admission policies and every module below |
+| Command line | `cargo install kumosql-cli --version '=0.4.4' --locked` | Versioned JSON reports from a shell or CI job |
+| Report API | `cargo add kumosql-api@=0.4.4` | The CLI's JSON reports as typed Rust values, without a process or argument parser. See [embedding reports](docs/embedding.md). |
+| Inline protocol and bindings | `cargo add kumosql-protocol@=0.4.4` or [Python wheels](https://github.com/wojoe-444/KumoSQL-Rust/releases/tag/v0.4.4). Other bindings build from a checkout. | One JSON request per SQL string from Python, JavaScript (WebAssembly), C or another host. See [inline requests](docs/inline-protocol.md). |
 
 All of them run offline on your machine. Only the library's optional `bigquery` feature contains an HTTPS client.
 
@@ -67,7 +74,7 @@ All of them run offline on your machine. Only the library's optional `bigquery` 
 Add the library from crates.io with Rust 1.90 or newer.
 
 ```sh
-cargo add kumosql@=0.4.3
+cargo add kumosql@=0.4.4
 ```
 
 ```rust
@@ -84,7 +91,7 @@ By default, the prover compares column names and counts duplicate rows, but igno
 
 A proof holds for KumoSQL's model of GoogleSQL under the assumptions it lists, such as declared keys, non-null columns and contracts. It does not check that those assumptions hold in your data, and it is not a statement about BigQuery's execution. Lean models cover only the decision paths listed in the [proof inventory](experiments/proof-coverage/README.md), which also lists open assumptions. Before applying a change automatically, require the separate [admission decision](docs/equivalence-contract.md#admission-in-rust). See [what a verdict guarantees](docs/equivalence-contract.md).
 
-See the [Rust guides](docs/README.md), [API reference](https://docs.rs/kumosql/0.4.3), [getting-started guide](docs/getting-started.md), and [workspace architecture](ARCHITECTURE.md). The [examples gallery](https://wojoe-444.github.io/KumoSQL-Rust/) shows ways to visualize KumoSQL's lineage, impact and table output for a real Dataform project.
+See the [Rust guides](docs/README.md), [API reference](https://docs.rs/kumosql/0.4.4), [getting-started guide](docs/getting-started.md), and [workspace architecture](ARCHITECTURE.md). The [examples gallery](https://wojoe-444.github.io/KumoSQL-Rust/) shows ways to visualize KumoSQL's lineage, impact and table output for a real Dataform project.
 
 | Task | Rust module |
 | --- | --- |
@@ -115,7 +122,7 @@ The default features include every module above except `mcp`. To build only what
 The published `kumosql` CLI prints one offline JSON report per command: Dataform actions and lineage, Malloy models, formatting, verified rewrites, proofs, contract and business checks, and SQLX conversion.
 
 ```sh
-cargo install kumosql-cli --version '=0.4.3' --locked
+cargo install kumosql-cli --version '=0.4.4' --locked
 kumosql actions my_dataform_project --pretty
 ```
 

@@ -7,30 +7,30 @@ members = ["crates/*", "examples/profiles/*"]
 exclude = ["bindings"]
 
 [workspace.package]
-version = "0.4.3"
+version = "0.4.4"
 edition = "2021"
 rust-version = "1.90"
 license = "MIT"
 repository = "https://github.com/wojoe-444/KumoSQL-Rust"
 
 [workspace.dependencies]
-kumosql-api = { path = "crates/kumosql-api", version = "0.4.3" }
-kumosql-analysis = { path = "crates/kumosql-analysis", version = "0.4.3" }
-kumosql-assets = { path = "crates/kumosql-assets", version = "0.4.3" }
-kumosql-bq = { path = "crates/kumosql-bq", version = "0.4.3", default-features = false }
-kumosql-checks = { path = "crates/kumosql-checks", version = "0.4.3" }
-kumosql-contracts = { path = "crates/kumosql-contracts", version = "0.4.3" }
-kumosql-core = { path = "crates/kumosql-core", version = "0.4.3" }
-kumosql-duckdb = { path = "crates/kumosql-duckdb", version = "0.4.3" }
-kumosql-eval = { path = "crates/kumosql-eval", version = "0.4.3" }
-kumosql-facts = { path = "crates/kumosql-facts", version = "0.4.3" }
-kumosql-mcp = { path = "crates/kumosql-mcp", version = "0.4.3", default-features = false }
-kumosql-pipeline = { path = "crates/kumosql-pipeline", version = "0.4.3" }
-kumosql-prover = { path = "crates/kumosql-prover", version = "0.4.3" }
-kumosql-refactor = { path = "crates/kumosql-refactor", version = "0.4.3" }
-kumosql-rewrite = { path = "crates/kumosql-rewrite", version = "0.4.3" }
-kumosql-sql = { path = "crates/kumosql-sql", version = "0.4.3" }
-kumosql-types = { path = "crates/kumosql-types", version = "0.4.3" }
+kumosql-api = { path = "crates/kumosql-api", version = "0.4.4" }
+kumosql-analysis = { path = "crates/kumosql-analysis", version = "0.4.4" }
+kumosql-assets = { path = "crates/kumosql-assets", version = "0.4.4" }
+kumosql-bq = { path = "crates/kumosql-bq", version = "0.4.4", default-features = false }
+kumosql-checks = { path = "crates/kumosql-checks", version = "0.4.4" }
+kumosql-contracts = { path = "crates/kumosql-contracts", version = "0.4.4" }
+kumosql-core = { path = "crates/kumosql-core", version = "0.4.4" }
+kumosql-duckdb = { path = "crates/kumosql-duckdb", version = "0.4.4" }
+kumosql-eval = { path = "crates/kumosql-eval", version = "0.4.4" }
+kumosql-facts = { path = "crates/kumosql-facts", version = "0.4.4" }
+kumosql-mcp = { path = "crates/kumosql-mcp", version = "0.4.4", default-features = false }
+kumosql-pipeline = { path = "crates/kumosql-pipeline", version = "0.4.4" }
+kumosql-prover = { path = "crates/kumosql-prover", version = "0.4.4" }
+kumosql-refactor = { path = "crates/kumosql-refactor", version = "0.4.4" }
+kumosql-rewrite = { path = "crates/kumosql-rewrite", version = "0.4.4" }
+kumosql-sql = { path = "crates/kumosql-sql", version = "0.4.4" }
+kumosql-types = { path = "crates/kumosql-types", version = "0.4.4" }
 
 # Serialization & data formats
 serde = { version = "1", features = ["derive"] }
