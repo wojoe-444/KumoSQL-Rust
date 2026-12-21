@@ -39,7 +39,7 @@ pub const INPUT_FORMATS: [InputFormat; 28] = [
     },
     InputFormat {
         id: "table-schema",
-        description: "Table schemas as CREATE TABLE DDL, JSON or YAML table metadata, or INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON, JSON lines); a table may carry column_source (declared, snapshot, inferred_from_usage)",
+        description: "Table schemas as CREATE TABLE DDL, JSON or YAML table metadata (field lists or column maps keyed by column name), or INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON, JSON lines); a table may carry column_source (declared, snapshot, inferred_from_usage)",
     },
     InputFormat {
         id: "contracts",

@@ -538,6 +538,103 @@ fn serve_with_synthetic_data_matches_the_schema() {
     assert!(doc["equivalence"]["stacked"]["synthetic"].is_object());
 }
 
+/// `fixtures/schema.json` as a column map: columns keyed by name, legacy type names, modes,
+/// descriptions and a nested `fields` map.
+const COLUMN_MAP_SCHEMA: &str = r#"{
+  "proj.raw.orders": {
+    "description": "One row per order.",
+    "columns": {
+      "id": {"type": "INTEGER", "mode": "NULLABLE", "description": "Order id"},
+      "customer_id": {"type": "INT64"},
+      "amount": {"type": "FLOAT", "tags": ["money"]},
+      "status": "STRING",
+      "region_id": {"type": "INTEGER"},
+      "customer": {"type": "RECORD", "fields": {
+        "id": {"type": "INT64"},
+        "address": {"type": "RECORD", "fields": {"city": {"type": "STRING"}}}
+      }}
+    }
+  },
+  "proj.raw.regions": {"columns": {"id": {"type": "INT64"}, "name": {"type": "STRING"}}},
+  "proj.core.summary": {"columns": {
+    "region_name": {"type": "STRING"},
+    "revenue": {"type": "FLOAT64"},
+    "order_count": {"type": "INTEGER"}
+  }}
+}"#;
+
+#[test]
+fn column_map_schema_reaches_the_analysis() {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("column_map_schema.json");
+    std::fs::write(&path, COLUMN_MAP_SCHEMA).unwrap();
+    let path = path.to_string_lossy().into_owned();
+    let serve = |schema: &str, stdin: &[u8]| {
+        let run = with_stdin(
+            &[
+                "serve",
+                &fixture("serve/runs.malloy"),
+                "--target",
+                "summary",
+                "--project",
+                &fixture("dataform"),
+                "--schema",
+                schema,
+                "--equivalence",
+            ],
+            stdin,
+        );
+        compact(&run);
+        checked(&run, "serve")
+    };
+    // The column map gives the analysis what the field list gives it: types, records, order.
+    let listed = serve(&fixture("schema.json"), b"");
+    assert_eq!(listed["equivalence"]["status"], "proved");
+    assert_eq!(serve(&path, b""), listed);
+    assert_eq!(serve("-", COLUMN_MAP_SCHEMA.as_bytes()), listed);
+
+    // The target's columns keep the order of the file, which is not alphabetical.
+    let run = kumosql(&[
+        "serve",
+        &fixture("serve/runs.malloy"),
+        "--target",
+        "proj.core.summary",
+        "--schema",
+        &path,
+    ]);
+    compact(&run);
+    assert_eq!(
+        checked(&run, "serve")["columns"]["target_columns"],
+        serde_json::json!(["region_name", "revenue", "order_count"])
+    );
+
+    // A nested `fields` map is a record the resolver follows.
+    let run = kumosql(&[
+        "malloy",
+        "resolve",
+        &fixture("malloy"),
+        "orders",
+        "customer.address.city",
+        "customer.zip",
+        "--schema",
+        &path,
+    ]);
+    compact(&run);
+    let doc = checked(&run, "malloy-resolve");
+    assert_eq!(doc["results"][0]["status"], "ok");
+    assert_eq!(doc["results"][1]["reason"], "no_such_field");
+
+    // A malformed column map is a bad schema file that says why, without its names or values.
+    let bad = r#"{"private_table": {"columns": {"private_column": {"mode": "private_marker"}}}}"#;
+    let run = with_stdin(
+        &["actions", &fixture("dataform"), "--schema", "-"],
+        bad.as_bytes(),
+    );
+    let doc = input_error(&run, "bad_schema_file");
+    let message = doc["error"]["message"].as_str().unwrap();
+    assert!(message.contains("\"mode\" must be NULLABLE, REQUIRED or REPEATED"));
+    assert!(!run.stdout.contains("private_") && !run.stderr.contains("private_"));
+}
+
 #[test]
 fn containment_reads_profiles() {
     let run = kumosql(&[
