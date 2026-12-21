@@ -1014,6 +1014,8 @@ fn read_measure(f: &Function, name: &str, shape: &Shape) -> Result<Measure, &'st
         name: name.to_string(),
         agg,
         column,
+        expr: None,
         filters: Vec::new(),
+        empty_as_zero: false,
     })
 }
