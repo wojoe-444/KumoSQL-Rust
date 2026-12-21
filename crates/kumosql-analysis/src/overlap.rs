@@ -34,7 +34,7 @@ use kumosql_pipeline::Pipeline;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::rollups::{find_rollups, RollupOptions, RollupTarget};
+use crate::rollups::{find_rollups_with_profiles, RollupOptions, RollupTarget};
 use crate::table_profile::{
     meaning_columns, profile_pipeline, profile_query, DeclaredGrains, TableProfile,
 };
@@ -295,6 +295,17 @@ pub fn find_overlaps(
     let empty = DeclaredGrains::new();
     let declared = options.declared_grain.unwrap_or(&empty);
     let profiles = profile_pipeline(pipeline, declared);
+    find_overlaps_with_profiles(pipeline, &profiles, target, options)
+}
+
+pub(crate) fn find_overlaps_with_profiles(
+    pipeline: &Pipeline,
+    profiles: &BTreeMap<String, TableProfile>,
+    target: OverlapTarget<'_>,
+    options: &OverlapOptions<'_>,
+) -> Result<OverlapResult, OverlapError> {
+    let empty = DeclaredGrains::new();
+    let declared = options.declared_grain.unwrap_or(&empty);
     let (target_key, target_profile) = match target {
         OverlapTarget::Sql(sql) => (
             None,
@@ -321,6 +332,7 @@ pub fn find_overlaps(
         }
     };
     let min_coverage = clamp_coverage(options.min_coverage, DEFAULT_MIN_COVERAGE);
+    let prep = TargetPrep::new(&target_profile, min_coverage);
     let mut matches = Vec::new();
     let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
     let mut compared = 0;
@@ -336,7 +348,9 @@ pub fn find_overlaps(
             }
         }
         in_scope += 1;
-        let Some(mut m) = compare(&target_profile, &profiles[key], key, min_coverage) else {
+        let Some(mut m) =
+            compare_prepared(&prep, &target_profile, &profiles[key], key, min_coverage)
+        else {
             compared += 1;
             continue;
         };
@@ -367,6 +381,86 @@ pub fn find_overlaps(
         skipped,
         candidates_in_scope: in_scope,
     })
+}
+
+enum TargetState {
+    Invalid(&'static str, String),
+    Ready {
+        total: usize,
+        target_unknown: BTreeSet<String>,
+        target_known: usize,
+        t_keys: BTreeSet<String>,
+        target_meanings: std::collections::HashSet<String>,
+        target_filters: BTreeSet<String>,
+    },
+}
+
+struct TargetPrep {
+    state: TargetState,
+}
+
+impl TargetPrep {
+    fn new(target: &TableProfile, min_coverage: f64) -> Self {
+        if !target.grain.known() {
+            return TargetPrep {
+                state: TargetState::Invalid(
+                    "unknown",
+                    "grain_unknown: the target's grain is unknown".to_string(),
+                ),
+            };
+        }
+        let total = target.attributes.len();
+        let target_unknown: BTreeSet<String> = target
+            .attributes
+            .iter()
+            .filter(|a| !a.is_known())
+            .map(|a| a.column.clone())
+            .collect();
+        let target_known = total - target_unknown.len();
+        if target_known == 0 {
+            return TargetPrep {
+                state: TargetState::Invalid(
+                    "unknown",
+                    "incomplete_lineage: the target's lineage is incomplete".to_string(),
+                ),
+            };
+        }
+        if Coverage::new(target_known, total).ratio < min_coverage {
+            return TargetPrep {
+                state: TargetState::Invalid(
+                    "unknown",
+                    format!(
+                        "incomplete_lineage: only {target_known} of {total} target columns have known lineage (minimum {}%)",
+                        (min_coverage * 100.0).round()
+                    ),
+                ),
+            };
+        }
+        let Some(t_keys) = key_meanings(target) else {
+            return TargetPrep {
+                state: TargetState::Invalid(
+                    "unknown",
+                    "grain_unknown: a target grain column has unknown meaning".to_string(),
+                ),
+            };
+        };
+        let target_meanings: std::collections::HashSet<String> = target
+            .attributes
+            .iter()
+            .filter_map(|a| a.meaning.clone())
+            .collect();
+        let target_filters: BTreeSet<String> = target.row_scope.filters.iter().cloned().collect();
+        TargetPrep {
+            state: TargetState::Ready {
+                total,
+                target_unknown,
+                target_known,
+                t_keys,
+                target_meanings,
+                target_filters,
+            },
+        }
+    }
 }
 
 fn unknown(table: &str, reason: &str, pairs: Vec<(String, String)>, lineage: &str) -> Match {
@@ -407,77 +501,38 @@ pub(crate) fn key_meanings(profile: &TableProfile) -> Option<BTreeSet<String>> {
         .collect()
 }
 
-fn compare(
+fn compare_prepared(
+    prep: &TargetPrep,
     target: &TableProfile,
     candidate: &TableProfile,
     key: &str,
     min_coverage: f64,
 ) -> Option<Match> {
-    if !target.grain.known() {
-        return Some(unknown(
-            key,
-            "grain_unknown: the target's grain is unknown",
-            Vec::new(),
-            "unknown",
-        ));
-    }
-    let total = target.attributes.len();
-    let target_unknown: BTreeSet<String> = target
-        .attributes
-        .iter()
-        .filter(|a| !a.is_known())
-        .map(|a| a.column.clone())
-        .collect();
-    let target_known = total - target_unknown.len();
-    if target_known == 0 {
-        return Some(unknown(
-            key,
-            "incomplete_lineage: the target's lineage is incomplete",
-            Vec::new(),
-            "unknown",
-        ));
-    }
-    if Coverage::new(target_known, total).ratio < min_coverage {
-        return Some(unknown(
-            key,
-            &format!(
-                "incomplete_lineage: only {target_known} of {total} target columns have known lineage (minimum {}%)",
-                (min_coverage * 100.0).round()
-            ),
-            Vec::new(),
-            "unknown",
-        ));
-    }
-    let Some(t_keys) = key_meanings(target) else {
-        return Some(unknown(
-            key,
-            "grain_unknown: a target grain column has unknown meaning",
-            Vec::new(),
-            "unknown",
-        ));
+    let TargetState::Ready {
+        total,
+        target_unknown,
+        target_known,
+        t_keys,
+        target_meanings,
+        target_filters,
+    } = &prep.state
+    else {
+        let TargetState::Invalid(lineage, reason) = &prep.state else {
+            unreachable!()
+        };
+        return Some(unknown(key, reason, Vec::new(), lineage));
     };
-    let mut by_meaning: BTreeMap<String, String> = BTreeMap::new();
-    let mut sorted: Vec<_> = candidate.attributes.iter().collect();
-    sorted.sort_by_key(|a| a.column.to_lowercase());
-    for attr in sorted {
-        if let (true, Some(m)) = (attr.is_known(), &attr.meaning) {
-            by_meaning
-                .entry(m.clone())
-                .or_insert_with(|| attr.column.clone());
-        }
-    }
-    let pairs: Vec<(String, String)> = target
-        .attributes
-        .iter()
-        .filter_map(|a| {
-            let m = a.meaning.as_ref()?;
-            by_meaning.get(m).map(|c| (a.column.clone(), c.clone()))
-        })
-        .collect();
+    let total = *total;
+    let target_known = *target_known;
     let hidden =
         candidate.attributes.is_empty() || candidate.attributes.iter().any(|a| !a.is_known());
-    let all_attrs = pairs.len() == target_known;
-    if pairs.is_empty() {
+    let any_overlap = candidate.attributes.iter().any(|a| {
+        a.is_known()
+            && a.meaning
+                .as_deref()
+                .is_some_and(|m| target_meanings.contains(m))
+    });
+    if !any_overlap {
         if hidden {
             return Some(unknown(
                 key,
@@ -488,15 +543,38 @@ fn compare(
         }
         return None;
     }
+    let mut by_meaning: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut sorted: Vec<_> = candidate
+        .attributes
+        .iter()
+        .filter(|a| a.is_known() && a.meaning.is_some())
+        .collect();
+    sorted.sort_by_key(|a| a.column.to_lowercase());
+    for attr in sorted {
+        if let Some(m) = attr.meaning.as_deref() {
+            by_meaning.entry(m).or_insert(attr.column.as_str());
+        }
+    }
+    let pairs: Vec<(String, String)> = target
+        .attributes
+        .iter()
+        .filter_map(|a| {
+            let m = a.meaning.as_deref()?;
+            by_meaning
+                .get(m)
+                .map(|c| (a.column.clone(), (*c).to_string()))
+        })
+        .collect();
+    let all_attrs = pairs.len() == target_known;
     // A target column the table's hidden columns could hold cannot be ruled in or out.
-    let mut unknown_columns = target_unknown;
+    let mut unknown_columns = target_unknown.clone();
     if hidden && !all_attrs {
-        let matched: BTreeSet<&String> = pairs.iter().map(|(t, _)| t).collect();
+        let matched: BTreeSet<&str> = pairs.iter().map(|(t, _)| t.as_str()).collect();
         unknown_columns.extend(
             target
                 .attributes
                 .iter()
-                .filter(|a| a.is_known() && !matched.contains(&a.column))
+                .filter(|a| a.is_known() && !matched.contains(a.column.as_str()))
                 .map(|a| a.column.clone()),
         );
     }
@@ -531,7 +609,7 @@ fn compare(
             "matched",
         ));
     };
-    if c_keys != t_keys {
+    if &c_keys != t_keys {
         return None;
     }
     let mut lineage_detail = format!(
@@ -547,7 +625,7 @@ fn compare(
     }
     let lineage = Check::new("lineage", "matched", lineage_detail);
     let grain = Check::new("grain", "matched", "grain keys have the same meaning");
-    let (scope, contained) = scope_check(target, candidate, &by_meaning);
+    let (scope, contained) = scope_check(target, candidate, target_filters, &by_meaning);
     let scope_matched = scope.outcome == "matched";
     let checks = vec![lineage, grain, scope];
     let make = |kind: &str, confidence: &str, reason: &str| Match {
@@ -602,7 +680,8 @@ fn compare(
 fn scope_check(
     target: &TableProfile,
     candidate: &TableProfile,
-    by_meaning: &BTreeMap<String, String>,
+    tf: &BTreeSet<String>,
+    by_meaning: &BTreeMap<&str, &str>,
 ) -> (Check, bool) {
     let (t, c) = (&target.row_scope, &candidate.row_scope);
     if !(t.comparable && c.comparable) {
@@ -619,14 +698,14 @@ fn scope_check(
     if t.filters == c.filters {
         return (Check::new("row_scope", "matched", "same filters"), false);
     }
-    let tf: BTreeSet<&String> = t.filters.iter().collect();
-    let cf: BTreeSet<&String> = c.filters.iter().collect();
-    if cf.is_subset(&tf) && cf != tf {
+    let cf: BTreeSet<&str> = c.filters.iter().map(String::as_str).collect();
+    if cf.len() < tf.len() && cf.iter().all(|f| tf.contains(*f)) {
         let needed: BTreeSet<String> = tf
-            .difference(&cf)
+            .iter()
+            .filter(|f| !cf.contains(f.as_str()))
             .flat_map(|f| meaning_columns(f))
             .collect();
-        if needed.iter().all(|m| by_meaning.contains_key(m)) {
+        if needed.iter().all(|m| by_meaning.contains_key(m.as_str())) {
             return (
                 Check::new(
                     "row_scope",
@@ -699,12 +778,19 @@ impl<'a> OverlapChecker<'a> {
     /// The section for `model`; `changed` maps keys to `added` / `modified` for the change being
     /// reported (a match in that set is flagged `in_this_change`).
     pub fn section(&self, model: &str, changed: &BTreeMap<String, String>) -> Value {
+        let empty = DeclaredGrains::new();
+        let profiles = profile_pipeline(self.pipeline, &empty);
         let options = OverlapOptions {
             scope: self.scope,
             roles: Some(&self.roles),
             ..OverlapOptions::default()
         };
-        let found = match find_overlaps(self.pipeline, OverlapTarget::Model(model), &options) {
+        let found = match find_overlaps_with_profiles(
+            self.pipeline,
+            &profiles,
+            OverlapTarget::Model(model),
+            &options,
+        ) {
             Ok(f) => f,
             Err(_) => return unavailable_section("compare_error: UnknownModel"),
         };
@@ -739,8 +825,12 @@ impl<'a> OverlapChecker<'a> {
             roles: Some(&self.roles),
             ..RollupOptions::default()
         };
-        if let Ok(rolled) = find_rollups(self.pipeline, RollupTarget::Model(model), &rollup_options)
-        {
+        if let Ok(rolled) = find_rollups_with_profiles(
+            self.pipeline,
+            &profiles,
+            RollupTarget::Model(model),
+            &rollup_options,
+        ) {
             section["rollups"] = Value::Array(
                 rolled
                     .rollups

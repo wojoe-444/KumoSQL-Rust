@@ -39,7 +39,9 @@ use kumosql_sql::printer::expr_to_sql;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::duplicates::{duplicate_selects, near_duplicate_selects};
+use crate::duplicates::{
+    find_duplicates_with_sites, find_near_duplicates_with_sites, precompute_sites, NearOptions,
+};
 use crate::expression_search::{build_index, canonical_root};
 use crate::sqlutil::digest16;
 use crate::sqlutil::select_sites;
@@ -49,7 +51,7 @@ use crate::untangle_groups::{
     model_axis_scores, AxisReport, GroupBy, GroupDelta, GroupingReport,
 };
 use crate::untangle_noise::{FindingsSummary, SuppressionReport};
-use crate::view_candidates::{mine as mine_view_candidates, MAX_TABLES as VIEW_MAX_TABLES};
+use crate::view_candidates::{mine_report_parsed, MAX_TABLES as VIEW_MAX_TABLES};
 
 /// Maximum accepted byte length of a usage CSV or JSON file.
 pub const MAX_USAGE_BYTES: usize = 16 * 1024 * 1024;
@@ -1112,21 +1114,26 @@ fn duplicate_extra_weight(
     }
 }
 
-fn is_subsumed_by_exact(models: &BTreeSet<String>, exact_groups: &[BTreeSet<String>]) -> bool {
-    exact_groups.iter().any(|g| models.is_subset(g))
+fn is_subsumed_by_exact(
+    models: &BTreeSet<String>,
+    exact_groups: &[BTreeSet<String>],
+    exact_index: &HashMap<&str, Vec<usize>>,
+) -> bool {
+    let Some(first) = models.iter().next() else {
+        return false;
+    };
+    let Some(candidates) = exact_index.get(first.as_str()) else {
+        return false;
+    };
+    candidates
+        .iter()
+        .any(|&idx| models.is_subset(&exact_groups[idx]))
 }
 
 // ------------------------------------------------------------------ expression & filter helpers
 
 fn is_trivial_comparison(text: &str) -> bool {
-    let wrapped = format!("SELECT 1 WHERE {text}");
-    let Ok(query) = parse_query(&wrapped) else {
-        return false;
-    };
-    let SetExpr::Select(sel) = &query.body else {
-        return false;
-    };
-    let Some(expr) = &sel.where_clause else {
+    let Ok(expr) = kumosql_sql::parse_expr(text) else {
         return false;
     };
     fn is_atom(e: &Expr) -> bool {
@@ -1392,23 +1399,6 @@ impl ReadGraph {
         }
     }
 
-    fn ancestors_inclusive(&self, start: &str) -> BTreeSet<String> {
-        let mut visited = BTreeSet::new();
-        visited.insert(start.to_string());
-        let mut queue = VecDeque::new();
-        queue.push_back(start.to_string());
-        while let Some(curr) = queue.pop_front() {
-            if let Some(parents) = self.upstream.get(&curr) {
-                for p in parents {
-                    if visited.insert(p.clone()) {
-                        queue.push_back(p.clone());
-                    }
-                }
-            }
-        }
-        visited
-    }
-
     fn descendants_exclusive(&self, start: &str) -> BTreeSet<String> {
         let mut visited = BTreeSet::new();
         let mut queue = VecDeque::new();
@@ -1443,44 +1433,185 @@ struct DiamondAcc {
     models: BTreeSet<String>,
 }
 
-fn branch_filters(
+fn model_node_filters(
     pipeline: &Pipeline,
-    path_nodes: &BTreeSet<String>,
+    node: &str,
     aliases_by_model: &BTreeMap<String, BTreeSet<String>>,
 ) -> Option<BTreeSet<String>> {
+    let Some(model) = pipeline.models.get(node) else {
+        return Some(BTreeSet::new());
+    };
+    if !is_query_model(model) {
+        return Some(BTreeSet::new());
+    }
+    let filters = pipeline.model_filters(node)?;
+    let empty_aliases = BTreeSet::new();
+    let model_aliases = aliases_by_model.get(node).unwrap_or(&empty_aliases);
     let mut out = BTreeSet::new();
-    for node in path_nodes {
-        let Some(model) = pipeline.models.get(node) else {
-            continue;
-        };
-        if !is_query_model(model) {
+    for f in filters.row_dropping() {
+        if !matches!(
+            f.kind,
+            kumosql_pipeline::FilterKind::Where
+                | kumosql_pipeline::FilterKind::Having
+                | kumosql_pipeline::FilterKind::Qualify
+                | kumosql_pipeline::FilterKind::Exists
+                | kumosql_pipeline::FilterKind::InSubquery
+        ) {
             continue;
         }
-        let filters = pipeline.model_filters(node)?;
-        let empty_aliases = BTreeSet::new();
-        let model_aliases = aliases_by_model.get(node).unwrap_or(&empty_aliases);
-        for f in filters.row_dropping() {
-            if !matches!(
-                f.kind,
-                kumosql_pipeline::FilterKind::Where
-                    | kumosql_pipeline::FilterKind::Having
-                    | kumosql_pipeline::FilterKind::Qualify
-                    | kumosql_pipeline::FilterKind::Exists
-                    | kumosql_pipeline::FilterKind::InSubquery
-            ) {
-                continue;
+        let mut aliases = model_aliases.clone();
+        for col in &f.columns {
+            if let Some(last) = col.table.rsplit('.').next() {
+                aliases.insert(last.to_lowercase());
             }
-            let mut aliases = model_aliases.clone();
-            for col in &f.columns {
-                if let Some(last) = col.table.rsplit('.').next() {
-                    aliases.insert(last.to_lowercase());
+        }
+        out.extend(normalize_filter_conjuncts(
+            &f.condition,
+            &aliases,
+            f.incremental_only,
+        ));
+    }
+    Some(out)
+}
+
+/// Dense integer-indexed view of a [`ReadGraph`] with bitset reachability helpers.
+struct DenseGraph {
+    names: Vec<String>,
+    id_of: HashMap<String, usize>,
+    upstream: Vec<Vec<usize>>,
+    downstream: Vec<Vec<usize>>,
+    words: usize,
+}
+
+impl DenseGraph {
+    fn from_read_graph(rg: &ReadGraph) -> Self {
+        let mut id_of: HashMap<String, usize> = HashMap::new();
+        let mut names: Vec<String> = Vec::new();
+        let mut intern = |s: &str| -> usize {
+            if let Some(&id) = id_of.get(s) {
+                return id;
+            }
+            let id = names.len();
+            names.push(s.to_string());
+            id_of.insert(s.to_string(), id);
+            id
+        };
+        for (k, ps) in &rg.upstream {
+            intern(k);
+            for p in ps {
+                intern(p);
+            }
+        }
+        for (k, cs) in &rg.downstream {
+            intern(k);
+            for c in cs {
+                intern(c);
+            }
+        }
+        let n = names.len();
+        let mut upstream = vec![Vec::new(); n];
+        let mut downstream = vec![Vec::new(); n];
+        for (k, ps) in &rg.upstream {
+            let ki = id_of[k];
+            for p in ps {
+                upstream[ki].push(id_of[p]);
+            }
+        }
+        for (k, cs) in &rg.downstream {
+            let ki = id_of[k];
+            for c in cs {
+                downstream[ki].push(id_of[c]);
+            }
+        }
+        DenseGraph {
+            names,
+            id_of,
+            upstream,
+            downstream,
+            words: n.div_ceil(64),
+        }
+    }
+
+    fn ancestors_inclusive_bits(&self, start: usize) -> Vec<u64> {
+        let mut bits = vec![0u64; self.words];
+        bits[start / 64] |= 1u64 << (start % 64);
+        let mut stack = vec![start];
+        while let Some(curr) = stack.pop() {
+            for &p in &self.upstream[curr] {
+                let mask = 1u64 << (p % 64);
+                let word = &mut bits[p / 64];
+                if (*word & mask) == 0 {
+                    *word |= mask;
+                    stack.push(p);
                 }
             }
-            out.extend(normalize_filter_conjuncts(
-                &f.condition,
-                &aliases,
-                f.incremental_only,
-            ));
+        }
+        bits
+    }
+
+    fn descendants_exclusive_bits(&self, start: usize) -> Vec<u64> {
+        let mut bits = vec![0u64; self.words];
+        let mut stack: Vec<usize> = Vec::new();
+        for &c in &self.downstream[start] {
+            if c != start {
+                let mask = 1u64 << (c % 64);
+                let word = &mut bits[c / 64];
+                if (*word & mask) == 0 {
+                    *word |= mask;
+                    stack.push(c);
+                }
+            }
+        }
+        while let Some(curr) = stack.pop() {
+            for &c in &self.downstream[curr] {
+                if c != start {
+                    let mask = 1u64 << (c % 64);
+                    let word = &mut bits[c / 64];
+                    if (*word & mask) == 0 {
+                        *word |= mask;
+                        stack.push(c);
+                    }
+                }
+            }
+        }
+        bits
+    }
+}
+
+fn for_each_bit(bits: &[u64], mut f: impl FnMut(usize)) {
+    for (wi, &word) in bits.iter().enumerate() {
+        let mut w = word;
+        while w != 0 {
+            let tz = w.trailing_zeros() as usize;
+            f(wi * 64 + tz);
+            w &= w - 1;
+        }
+    }
+}
+
+fn branch_filters_bits(
+    desc: &[u64],
+    anc: &[u64],
+    pipeline: &Pipeline,
+    dg: &DenseGraph,
+    aliases_by_model: &BTreeMap<String, BTreeSet<String>>,
+    cache: &mut [Option<Option<BTreeSet<String>>>],
+) -> Option<BTreeSet<String>> {
+    let mut out = BTreeSet::new();
+    for (wi, (&d, &a)) in desc.iter().zip(anc.iter()).enumerate() {
+        let mut w = d & a;
+        while w != 0 {
+            let tz = w.trailing_zeros() as usize;
+            let id = wi * 64 + tz;
+            w &= w - 1;
+            let slot = &mut cache[id];
+            let node_filters = slot.get_or_insert_with(|| {
+                model_node_filters(pipeline, &dg.names[id], aliases_by_model)
+            });
+            let set = node_filters.as_ref()?;
+            for s in set.iter() {
+                out.insert(s.clone());
+            }
         }
     }
     Some(out)
@@ -1649,8 +1780,18 @@ pub fn score_pipeline(
     // -------------------------------------------------------------- 2. duplication
     let mut dup_breakdown = DuplicationBreakdown::default();
     let mut exact_group_models: Vec<BTreeSet<String>> = Vec::new();
+    let mut exact_group_index: HashMap<String, Vec<usize>> = HashMap::new();
+    let masked: BTreeMap<String, Vec<String>> = pipeline
+        .models
+        .iter()
+        .map(|(k, m)| (k.clone(), m.masked_expressions.clone()))
+        .collect();
+    let shared_sites = precompute_sites(
+        pipeline.parsed_queries(),
+        EXACT_DUP_MIN_NODES.min(NEAR_DUP_MIN_NODES),
+    );
 
-    for group in duplicate_selects(pipeline, EXACT_DUP_MIN_NODES) {
+    for group in find_duplicates_with_sites(&shared_sites, EXACT_DUP_MIN_NODES, &masked) {
         let models: BTreeSet<String> = group
             .occurrences
             .iter()
@@ -1661,6 +1802,13 @@ pub fn score_pipeline(
             continue;
         }
         let extra = duplicate_extra_weight(&models, &generated_map, weights);
+        let group_idx = exact_group_models.len();
+        for m in &models {
+            exact_group_index
+                .entry(m.clone())
+                .or_default()
+                .push(group_idx);
+        }
         exact_group_models.push(models.clone());
         if extra <= 0.0 {
             continue;
@@ -1686,15 +1834,27 @@ pub fn score_pipeline(
         findings.push(finding);
     }
     dup_breakdown.exact_duplicates = round4(dup_breakdown.exact_duplicates);
+    let exact_index_ref: HashMap<&str, Vec<usize>> = exact_group_index
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.clone()))
+        .collect();
 
-    for cluster in near_duplicate_selects(pipeline, NEAR_DUP_MIN_NODES, NEAR_DUP_THRESHOLD) {
+    for cluster in find_near_duplicates_with_sites(
+        &shared_sites,
+        &NearOptions {
+            min_nodes: NEAR_DUP_MIN_NODES,
+            threshold: NEAR_DUP_THRESHOLD,
+            ..NearOptions::default()
+        },
+    ) {
         let models: BTreeSet<String> = cluster
             .variants
             .iter()
             .flat_map(|v| v.occurrences.iter().map(|(m, _)| m.clone()))
             .filter(|m| scored_set.contains(m))
             .collect();
-        if models.len() < 2 || is_subsumed_by_exact(&models, &exact_group_models) {
+        if models.len() < 2 || is_subsumed_by_exact(&models, &exact_group_models, &exact_index_ref)
+        {
             continue;
         }
         let extra = duplicate_extra_weight(&models, &generated_map, weights);
@@ -1724,7 +1884,8 @@ pub fn score_pipeline(
 
     let expr_index = build_index(pipeline, None);
     let mut ladder_exact_hashes: BTreeSet<String> = BTreeSet::new();
-    let mut ladders_by_sig: BTreeMap<String, (BTreeSet<String>, usize)> = BTreeMap::new();
+    let mut ladders_by_sig: BTreeMap<String, (BTreeSet<String>, usize, Vec<(String, String)>)> =
+        BTreeMap::new();
     // The text of the first occurrence of each ladder, with the node count recorded for it.
     let mut ladder_text: BTreeMap<String, (String, Option<usize>)> = BTreeMap::new();
     for occ in &expr_index.ladders {
@@ -1735,8 +1896,9 @@ pub fn score_pipeline(
         if let Some(ladder) = &occ.ladder {
             let entry = ladders_by_sig
                 .entry(ladder.signature.clone())
-                .or_insert_with(|| (BTreeSet::new(), ladder.branches.len()));
+                .or_insert_with(|| (BTreeSet::new(), ladder.branches.len(), Vec::new()));
             entry.0.insert(occ.model.clone());
+            entry.2.push((occ.model.clone(), occ.place.clone()));
             if let Some(text) = &occ.text {
                 ladder_text
                     .entry(ladder.signature.clone())
@@ -1744,8 +1906,9 @@ pub fn score_pipeline(
             }
         }
     }
-    for (sig, (models, branches)) in ladders_by_sig {
-        if models.len() < 2 || is_subsumed_by_exact(&models, &exact_group_models) {
+    for (sig, (models, branches, places)) in ladders_by_sig {
+        if models.len() < 2 || is_subsumed_by_exact(&models, &exact_group_models, &exact_index_ref)
+        {
             continue;
         }
         let extra = duplicate_extra_weight(&models, &generated_map, weights);
@@ -1766,14 +1929,7 @@ pub fn score_pipeline(
             .get(&sig)
             .map_or(("", None), |(t, n)| (t.as_str(), *n));
         finding.nodes = Some(expr_nodes(text, recorded, branches * 3 + 1));
-        finding.sites = sites_of(
-            expr_index
-                .ladders
-                .iter()
-                .filter(|o| scored_set.contains(&o.model))
-                .filter(|o| o.ladder.as_ref().is_some_and(|l| l.signature == sig))
-                .map(|o| (o.model.clone(), o.place.clone())),
-        );
+        finding.sites = sites_of(places.into_iter());
         findings.push(finding);
     }
     dup_breakdown.repeated_case_ladders = round4(dup_breakdown.repeated_case_ladders);
@@ -1788,7 +1944,8 @@ pub fn score_pipeline(
             .map(|o| o.model.clone())
             .filter(|m| scored_set.contains(m))
             .collect();
-        if models.len() < 2 || is_subsumed_by_exact(&models, &exact_group_models) {
+        if models.len() < 2 || is_subsumed_by_exact(&models, &exact_group_models, &exact_index_ref)
+        {
             continue;
         }
         let Some((text, recorded)) = occs
@@ -1840,14 +1997,14 @@ pub fn score_pipeline(
     }
     dup_breakdown.repeated_expressions = round4(dup_breakdown.repeated_expressions);
 
-    let view_queries: BTreeMap<String, String> = scored_keys
+    let view_queries_sql: Vec<(&String, &String)> = scored_keys
         .iter()
         .filter_map(|k| {
-            let sql = pipeline.models[k].sql.trim();
-            if sql.is_empty() {
+            let sql = &pipeline.models[k].sql;
+            if sql.trim().is_empty() {
                 None
             } else {
-                Some((k.clone(), sql.to_string()))
+                Some((k, sql))
             }
         })
         .collect();
@@ -1868,7 +2025,15 @@ pub fn score_pipeline(
             view_schema.entry(key.clone()).or_insert(names);
         }
     }
-    for candidate in mine_view_candidates(&view_queries, &view_schema, 2, VIEW_MAX_TABLES) {
+    for candidate in mine_report_parsed(
+        &view_queries_sql,
+        pipeline.parsed_queries(),
+        &view_schema,
+        2,
+        VIEW_MAX_TABLES,
+    )
+    .candidates
+    {
         let size = candidate.size();
         let shape_key = serde_json::to_string(&candidate.shape).unwrap_or_default();
         let models: BTreeSet<String> = candidate
@@ -1876,7 +2041,8 @@ pub fn score_pipeline(
             .into_iter()
             .filter(|m| scored_set.contains(m))
             .collect();
-        if models.len() < 2 || is_subsumed_by_exact(&models, &exact_group_models) {
+        if models.len() < 2 || is_subsumed_by_exact(&models, &exact_group_models, &exact_index_ref)
+        {
             continue;
         }
         let extra = duplicate_extra_weight(&models, &generated_map, weights);
@@ -1996,13 +2162,19 @@ pub fn score_pipeline(
 
     // 4c. Diamond re-joins with drifted filters.
     let read_graph = ReadGraph::build(pipeline);
+    let dense_graph = DenseGraph::from_read_graph(&read_graph);
     let parsed_queries = pipeline.parsed_queries();
     let aliases_by_model: BTreeMap<String, BTreeSet<String>> = parsed_queries
         .iter()
         .map(|(k, q)| (k.clone(), query_source_aliases(q)))
         .collect();
-    let mut anc_cache: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut desc_cache: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let num_nodes = dense_graph.names.len();
+    let mut anc_cache: Vec<Option<Vec<u64>>> = vec![None; num_nodes];
+    let mut desc_cache: Vec<Option<Vec<u64>>> = vec![None; num_nodes];
+    let mut filter_cache: Vec<Option<Option<BTreeSet<String>>>> = vec![None; num_nodes];
+    let mut common_buf = vec![0u64; dense_graph.words];
+    let mut common_ids: Vec<usize> = Vec::new();
+    let mut lca_ids: Vec<usize> = Vec::new();
     let mut diamonds: BTreeMap<(String, String), DiamondAcc> = BTreeMap::new();
     let mut drift_memo = DriftMemo::default();
 
@@ -2013,56 +2185,80 @@ pub fn score_pipeline(
         if direct_parents_set.len() < 2 {
             continue;
         }
-        let direct_parents: Vec<&String> = direct_parents_set.iter().collect();
-        for p in &direct_parents {
-            anc_cache
-                .entry((*p).clone())
-                .or_insert_with(|| read_graph.ancestors_inclusive(p));
+        let direct_parents: Vec<(&String, usize)> = direct_parents_set
+            .iter()
+            .map(|p| (p, dense_graph.id_of[p]))
+            .collect();
+        for &(_, pid) in &direct_parents {
+            if anc_cache[pid].is_none() {
+                anc_cache[pid] = Some(dense_graph.ancestors_inclusive_bits(pid));
+            }
         }
 
         for i in 0..direct_parents.len() {
             for j in (i + 1)..direct_parents.len() {
-                let u1 = direct_parents[i];
-                let u2 = direct_parents[j];
-                let a1 = &anc_cache[u1];
-                let a2 = &anc_cache[u2];
-                let common: BTreeSet<String> = a1.intersection(a2).cloned().collect();
-                if common.is_empty() {
+                let (u1, u1_id) = direct_parents[i];
+                let (u2, u2_id) = direct_parents[j];
+                let a1 = anc_cache[u1_id].as_ref().expect("cached");
+                let a2 = anc_cache[u2_id].as_ref().expect("cached");
+                let mut any_common = false;
+                for ((cb, &x), &y) in common_buf.iter_mut().zip(a1.iter()).zip(a2.iter()) {
+                    let v = x & y;
+                    *cb = v;
+                    any_common |= v != 0;
+                }
+                if !any_common {
                     continue;
                 }
-                for c in &common {
-                    desc_cache
-                        .entry(c.clone())
-                        .or_insert_with(|| read_graph.descendants_exclusive(c));
-                }
+                common_ids.clear();
+                for_each_bit(&common_buf, |cid| {
+                    common_ids.push(cid);
+                    if desc_cache[cid].is_none() {
+                        desc_cache[cid] = Some(dense_graph.descendants_exclusive_bits(cid));
+                    }
+                });
                 // Keep only lowest common ancestors among `common`.
-                let lcas: Vec<String> = common
-                    .iter()
-                    .filter(|cand| {
-                        let desc = &desc_cache[*cand];
-                        !common
-                            .iter()
-                            .any(|other| other != *cand && desc.contains(other))
-                    })
-                    .cloned()
-                    .collect();
+                lca_ids.clear();
+                for &cid in &common_ids {
+                    let desc = desc_cache[cid].as_ref().expect("cached");
+                    let has_lower = desc
+                        .iter()
+                        .zip(common_buf.iter())
+                        .any(|(&d, &c)| (d & c) != 0);
+                    if !has_lower {
+                        lca_ids.push(cid);
+                    }
+                }
 
-                for ancestor in lcas {
-                    let desc = &desc_cache[&ancestor];
-                    let path1: BTreeSet<String> = desc.intersection(a1).cloned().collect();
-                    let path2: BTreeSet<String> = desc.intersection(a2).cloned().collect();
+                for &anc_id in &lca_ids {
+                    let desc = desc_cache[anc_id].as_ref().expect("cached");
                     let (Some(f1), Some(f2)) = (
-                        branch_filters(pipeline, &path1, &aliases_by_model),
-                        branch_filters(pipeline, &path2, &aliases_by_model),
+                        branch_filters_bits(
+                            desc,
+                            a1,
+                            pipeline,
+                            &dense_graph,
+                            &aliases_by_model,
+                            &mut filter_cache,
+                        ),
+                        branch_filters_bits(
+                            desc,
+                            a2,
+                            pipeline,
+                            &dense_graph,
+                            &aliases_by_model,
+                            &mut filter_cache,
+                        ),
                     ) else {
                         continue;
                     };
+                    let ancestor = &dense_graph.names[anc_id];
                     let acc = diamonds.entry((key.clone(), ancestor.clone())).or_default();
                     acc.branch_pairs += 1;
                     let verdict = drift_memo.classify(&f1, &f2);
                     if let Some(pair) = drift_pair((u1, &f1), (u2, &f2), verdict) {
                         if acc.first_models.is_empty() {
-                            acc.first_models = [&ancestor, u1, u2, key]
+                            acc.first_models = [ancestor, u1, u2, key]
                                 .into_iter()
                                 .cloned()
                                 .collect::<BTreeSet<_>>()

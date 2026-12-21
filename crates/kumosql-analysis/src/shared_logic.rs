@@ -158,14 +158,25 @@ pub fn propose_shared_logic(
     let readers = reader_map(pipeline, &graph);
     let gaps = gap_reasons(pipeline, &graph);
     let observed = !observed_reads.is_empty();
+    let masked: BTreeMap<String, Vec<String>> = pipeline
+        .models
+        .iter()
+        .map(|(k, m)| (k.clone(), m.masked_expressions.clone()))
+        .collect();
+    let shared_sites = duplicates::precompute_sites(pipeline.parsed_queries(), options.min_nodes);
     let mut proposals: Vec<SharedLogicProposal> =
-        duplicates::duplicate_selects(pipeline, options.min_nodes)
+        duplicates::find_duplicates_with_sites(&shared_sites, options.min_nodes, &masked)
             .iter()
             .map(|g| from_group(g, &readers, &gaps, observed))
             .collect();
-    for cluster in
-        duplicates::near_duplicate_selects(pipeline, options.min_nodes, options.threshold)
-    {
+    for cluster in duplicates::find_near_duplicates_with_sites(
+        &shared_sites,
+        &duplicates::NearOptions {
+            min_nodes: options.min_nodes,
+            threshold: options.threshold,
+            ..duplicates::NearOptions::default()
+        },
+    ) {
         if let Some(p) = from_cluster(&cluster, &readers, &gaps, observed) {
             proposals.push(p);
         }

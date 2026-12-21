@@ -1360,7 +1360,7 @@ fn align_impl(
     slots_query(&mut lq, &l.aliases, schema, &mut ls, &mut n, rows);
     let mut m = 0;
     slots_query(&mut rq, &r.aliases, schema, &mut rs, &mut m, rows);
-    if ls.len() != rs.len() || query_to_sql_compact(&lq) != query_to_sql_compact(&rq) || lq != rq {
+    if ls.len() != rs.len() || lq != rq || query_to_sql_compact(&lq) != query_to_sql_compact(&rq) {
         return None;
     }
     Some(Alignment {

@@ -258,20 +258,78 @@ fn strip_root_names(q: &mut Query) {
 
 // ------------------------------------------------------------------------- checks
 
-fn alias_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| Regex::new(r"__a\d+").expect("valid regex"))
-}
-
 fn reserved_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?i)__[at]\d|__p\d").expect("valid regex"))
+}
+
+#[inline]
+fn has_reserved_marker(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() < 4 {
+        return false;
+    }
+    let mut i = 0;
+    while i + 3 < b.len() {
+        if b[i] == b'_'
+            && b[i + 1] == b'_'
+            && matches!(b[i + 2].to_ascii_lowercase(), b'a' | b't' | b'p')
+            && b[i + 3].is_ascii_digit()
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 
 struct Precheck {
     problems: Vec<String>,
     /// How many positional `?` the query holds, subqueries included.
     positional: usize,
+    has_reserved: bool,
+    has_unscanned: bool,
+}
+
+impl Precheck {
+    #[inline]
+    fn check_str(&mut self, s: &str) {
+        if !self.has_reserved && has_reserved_marker(s) {
+            self.has_reserved = true;
+        }
+    }
+
+    #[inline]
+    fn check_ident(&mut self, ident: &Ident) {
+        self.check_str(&ident.value);
+    }
+
+    #[inline]
+    fn check_name(&mut self, name: &ObjectName) {
+        for part in &name.0 {
+            self.check_ident(part);
+        }
+    }
+
+    fn check_data_type(&mut self, dt: &DataType) {
+        match dt {
+            DataType::Other(n) => self.check_str(n),
+            DataType::Array(inner) => self.check_data_type(inner),
+            DataType::Struct(fields) => {
+                for f in fields {
+                    if let Some(n) = &f.name {
+                        self.check_ident(n);
+                    }
+                    if !f.options.is_empty() {
+                        self.has_unscanned = true;
+                    }
+                    self.check_data_type(&f.data_type);
+                }
+            }
+            DataType::Range(inner) => self.check_data_type(inner),
+            _ => {}
+        }
+    }
 }
 
 impl Visitor for Precheck {
@@ -279,8 +337,13 @@ impl Visitor for Precheck {
         if q.is_pipe() {
             self.problems.push("pipe syntax".into());
         }
-        if q.with.as_ref().is_some_and(|w| w.recursive) {
-            self.problems.push("recursive WITH".into());
+        if let Some(with) = &q.with {
+            if with.recursive {
+                self.problems.push("recursive WITH".into());
+            }
+            for cte in &with.ctes {
+                self.check_ident(&cte.name);
+            }
         }
     }
 
@@ -288,14 +351,97 @@ impl Visitor for Precheck {
         if !s.window.is_empty() {
             self.problems.push("named windows".into());
         }
+        if s.select_as.is_some() {
+            self.has_unscanned = true;
+        }
+        for item in &s.projection {
+            match item {
+                SelectItem::Expr { alias: Some(a), .. } => self.check_ident(a),
+                SelectItem::Wildcard(o) | SelectItem::QualifiedWildcard { options: o, .. } => {
+                    for e in &o.except {
+                        self.check_ident(e);
+                    }
+                    for r in &o.replace {
+                        if let Some(a) = &r.alias {
+                            self.check_ident(a);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        for t in &s.from {
+            for j in &t.joins {
+                if let JoinConstraint::Using(cols) = &j.constraint {
+                    for c in cols {
+                        self.check_ident(c);
+                    }
+                }
+            }
+        }
     }
 
     fn visit_expr(&mut self, e: &Expr) {
         match e {
+            Expr::Identifier(i) => self.check_ident(i),
+            Expr::CompoundIdentifier(parts) => {
+                for p in parts {
+                    self.check_ident(p);
+                }
+            }
+            Expr::FieldAccess { field, .. } => self.check_ident(field),
+            Expr::NamedArg { name, .. } => self.check_ident(name),
+            Expr::Cast { data_type, .. } => self.check_data_type(data_type),
+            Expr::Struct { fields, typed } => {
+                for f in fields {
+                    if let Some(a) = &f.alias {
+                        self.check_ident(a);
+                    }
+                }
+                if let Some(typed_fields) = typed {
+                    for f in typed_fields {
+                        if let Some(n) = &f.name {
+                            self.check_ident(n);
+                        }
+                        if !f.options.is_empty() {
+                            self.has_unscanned = true;
+                        }
+                        self.check_data_type(&f.data_type);
+                    }
+                }
+            }
+            Expr::Array {
+                element_type: Some(dt),
+                ..
+            } => {
+                self.check_data_type(dt);
+            }
+            Expr::Literal(l) => match l {
+                Literal::String(s) => self.check_str(&s.value),
+                Literal::Bytes(_) => self.has_unscanned = true,
+                Literal::Date(s)
+                | Literal::Time(s)
+                | Literal::Datetime(s)
+                | Literal::Timestamp(s)
+                | Literal::Json(s) => self.check_str(s),
+                Literal::Range { element, value } => {
+                    self.check_data_type(element);
+                    self.check_str(value);
+                }
+                Literal::Interval(iv) => {
+                    self.check_str(&iv.leading);
+                    if let Some(t) = &iv.trailing {
+                        self.check_str(t);
+                    }
+                }
+                _ => {}
+            },
             Expr::Lambda { .. } => self.problems.push("lambda expressions".into()),
             Expr::ScalarWith { .. } => self.problems.push("WITH expressions".into()),
             Expr::Parameter(Parameter::Positional) => self.positional += 1,
+            Expr::Parameter(Parameter::Named(s)) => self.check_str(s),
             Expr::Function(f) => {
+                self.check_name(&f.name);
                 if f.args
                     .iter()
                     .any(|a| matches!(a, FunctionArg::Table(_) | FunctionArg::Model(_)))
@@ -313,8 +459,42 @@ impl Visitor for Precheck {
     }
 
     fn visit_table_factor(&mut self, factor: &TableFactor) {
-        if let TableFactor::TableFunction { .. } = factor {
-            self.problems.push("table functions".into());
+        match factor {
+            TableFactor::Table { name, alias, .. } => {
+                self.check_name(name);
+                if let Some(a) = alias {
+                    self.check_ident(a);
+                }
+            }
+            TableFactor::Derived { alias, .. } => {
+                if let Some(a) = alias {
+                    self.check_ident(a);
+                }
+            }
+            TableFactor::Unnest {
+                alias, with_offset, ..
+            } => {
+                if let Some(a) = alias {
+                    self.check_ident(a);
+                }
+                if let Some(Some(o)) = with_offset {
+                    self.check_ident(o);
+                }
+            }
+            TableFactor::TableFunction { .. } => {
+                self.problems.push("table functions".into());
+            }
+            TableFactor::NestedJoin { alias, .. } => {
+                if let Some(a) = alias {
+                    self.check_ident(a);
+                }
+            }
+            TableFactor::Pivot { .. }
+            | TableFactor::Unpivot { .. }
+            | TableFactor::MatchRecognize { .. }
+            | TableFactor::Align { .. } => {
+                self.has_unscanned = true;
+            }
         }
     }
 }
@@ -323,6 +503,8 @@ fn precheck(q: &Query) -> CResult<()> {
     let mut check = Precheck {
         problems: Vec::new(),
         positional: 0,
+        has_reserved: false,
+        has_unscanned: false,
     };
     walk_query(q, &mut check);
     if let Some(p) = check.problems.first() {
@@ -337,7 +519,9 @@ fn precheck(q: &Query) -> CResult<()> {
              so the supplied values would bind differently); use named @parameters",
         );
     }
-    if reserved_re().is_match(&query_to_sql_compact(q)) {
+    let reserved = check.has_reserved
+        || (check.has_unscanned && reserved_re().is_match(&query_to_sql_compact(q)));
+    if reserved {
         return unsupported(
             "the query uses a name reserved for canonical aliases (__a0, __t0, __p0)",
         );
@@ -4170,7 +4354,38 @@ fn mirror(op: BinaryOperator) -> BinaryOperator {
 
 /// The sort key of a text: alias numbers erased first, the full text breaking ties.
 pub(crate) fn sort_key_text(text: &str) -> String {
-    format!("{}\u{1}{}", alias_re().replace_all(text, "_"), text)
+    let bytes = text.as_bytes();
+    if bytes.len() < 4 || !text.contains("__a") {
+        let mut out = String::with_capacity(text.len() * 2 + 1);
+        out.push_str(text);
+        out.push('\u{1}');
+        out.push_str(text);
+        return out;
+    }
+    let mut out = String::with_capacity(text.len() * 2 + 1);
+    let mut i = 0;
+    let mut last = 0;
+    while i + 3 < bytes.len() {
+        if bytes[i] == b'_'
+            && bytes[i + 1] == b'_'
+            && bytes[i + 2] == b'a'
+            && bytes[i + 3].is_ascii_digit()
+        {
+            out.push_str(&text[last..i]);
+            out.push('_');
+            i += 4;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            last = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&text[last..]);
+    out.push('\u{1}');
+    out.push_str(text);
+    out
 }
 
 fn set_expr_text(b: &SetExpr) -> String {

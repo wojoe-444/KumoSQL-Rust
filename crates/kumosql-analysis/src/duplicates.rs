@@ -273,18 +273,143 @@ fn scope_key(site: &SelectSite<'_>, unit_query: &Query) -> String {
 }
 
 fn collect_single_part_tables(q: &Query, out: &mut BTreeSet<String>) {
-    let mut copy = q.clone();
-    copy.visit_tables_mut(&mut |factor, bound| {
-        if bound {
-            return;
-        }
-        if let TableFactor::Table { name, .. } = factor {
-            let parts = name.parts();
-            if parts.len() == 1 {
-                out.insert(parts[0].to_lowercase());
+    fn visit_query(q: &Query, scopes: &mut Vec<Vec<String>>, out: &mut BTreeSet<String>) {
+        if let Some(with) = &q.with {
+            let mut local = Vec::with_capacity(with.ctes.len());
+            for cte in &with.ctes {
+                if with.recursive {
+                    local.push(cte.name.value.to_lowercase());
+                }
+                scopes.push(local.clone());
+                visit_query(&cte.query, scopes, out);
+                scopes.pop();
+                if !with.recursive {
+                    local.push(cte.name.value.to_lowercase());
+                }
+            }
+            scopes.push(local);
+            visit_set_expr(&q.body, scopes, out);
+            for o in &q.order_by {
+                visit_expr(&o.expr, scopes, out);
+            }
+            scopes.pop();
+        } else {
+            visit_set_expr(&q.body, scopes, out);
+            for o in &q.order_by {
+                visit_expr(&o.expr, scopes, out);
             }
         }
-    });
+    }
+    fn visit_set_expr(b: &SetExpr, scopes: &mut Vec<Vec<String>>, out: &mut BTreeSet<String>) {
+        match b {
+            SetExpr::Select(s) => {
+                for item in &s.projection {
+                    match item {
+                        SelectItem::Expr { expr, .. } => visit_expr(expr, scopes, out),
+                        SelectItem::Wildcard(o)
+                        | SelectItem::QualifiedWildcard { options: o, .. } => {
+                            for r in &o.replace {
+                                visit_expr(&r.expr, scopes, out);
+                            }
+                        }
+                    }
+                }
+                for t in &s.from {
+                    visit_twj(t, scopes, out);
+                }
+                for e in s
+                    .where_clause
+                    .iter()
+                    .chain(s.having.iter())
+                    .chain(s.qualify.iter())
+                {
+                    visit_expr(e, scopes, out);
+                }
+                if let Some(GroupBy::Items(items)) = &s.group_by {
+                    for item in items {
+                        if let GroupByItem::Expr(e) = item {
+                            visit_expr(e, scopes, out);
+                        }
+                    }
+                }
+            }
+            SetExpr::Query(q) => visit_query(q, scopes, out),
+            SetExpr::SetOperation { left, right, .. } => {
+                visit_set_expr(left, scopes, out);
+                visit_set_expr(right, scopes, out);
+            }
+            SetExpr::From(from) => {
+                for t in from {
+                    visit_twj(t, scopes, out);
+                }
+            }
+        }
+    }
+    fn visit_twj(t: &TableWithJoins, scopes: &mut Vec<Vec<String>>, out: &mut BTreeSet<String>) {
+        visit_factor(&t.relation, scopes, out);
+        for j in &t.joins {
+            visit_factor(&j.relation, scopes, out);
+            if let JoinConstraint::On(e) = &j.constraint {
+                visit_expr(e, scopes, out);
+            }
+        }
+    }
+    fn is_bound(name: &str, scopes: &[Vec<String>]) -> bool {
+        scopes.iter().any(|s| s.iter().any(|c| c == name))
+    }
+    fn visit_factor(f: &TableFactor, scopes: &mut Vec<Vec<String>>, out: &mut BTreeSet<String>) {
+        match f {
+            TableFactor::Table { name, .. } => {
+                let parts = name.parts();
+                if parts.len() == 1 {
+                    let lower = parts[0].to_lowercase();
+                    if !is_bound(&lower, scopes) {
+                        out.insert(lower);
+                    }
+                }
+            }
+            TableFactor::Derived { subquery, .. } => visit_query(subquery, scopes, out),
+            TableFactor::NestedJoin { table, .. } => visit_twj(table, scopes, out),
+            TableFactor::Pivot { table, .. }
+            | TableFactor::Unpivot { table, .. }
+            | TableFactor::MatchRecognize { table, .. }
+            | TableFactor::Align { table, .. } => visit_factor(table, scopes, out),
+            TableFactor::Unnest { array, .. } => visit_expr(array, scopes, out),
+            TableFactor::TableFunction { function, .. } => {
+                for a in &function.args {
+                    if let FunctionArg::Expr(e) = a {
+                        visit_expr(e, scopes, out);
+                    }
+                }
+            }
+        }
+    }
+    fn visit_expr(e: &Expr, scopes: &mut Vec<Vec<String>>, out: &mut BTreeSet<String>) {
+        match e {
+            Expr::Subquery(q) | Expr::Exists(q) | Expr::ArraySubquery(q) => {
+                visit_query(q, scopes, out);
+            }
+            Expr::InSubquery { expr, subquery, .. } => {
+                visit_expr(expr, scopes, out);
+                visit_query(subquery, scopes, out);
+            }
+            Expr::LikeQuantified {
+                expr,
+                patterns: LikePatterns::Subquery(q),
+                ..
+            } => {
+                visit_expr(expr, scopes, out);
+                visit_query(q, scopes, out);
+            }
+            other => {
+                for child in sqlutil::children(other) {
+                    visit_expr(child, scopes, out);
+                }
+            }
+        }
+    }
+    let mut scopes = Vec::new();
+    visit_query(q, &mut scopes, out);
 }
 
 /// `(fingerprint, own text)` of a select site.
@@ -367,24 +492,87 @@ pub(crate) fn fingerprinted_sites(query: &Query, min_nodes: usize) -> Vec<Finger
             sql,
         });
     }
-    let wrappers: BTreeSet<usize> = found
-        .iter()
-        .flat_map(|inner| {
-            found
-                .iter()
-                .filter(|outer| {
-                    outer.fingerprint == inner.fingerprint
-                        && inner
-                            .site
-                            .ancestors
-                            .contains(&sqlutil::addr(outer.site.select))
-                })
-                .map(|outer| sqlutil::addr(outer.site.select))
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    found.retain(|f| !wrappers.contains(&sqlutil::addr(f.site.select)));
+    remove_wrappers(&mut found);
     found
+}
+
+fn remove_wrappers(found: &mut Vec<Fingerprinted<'_>>) {
+    if found.len() < 2 {
+        return;
+    }
+    let fp_of: HashMap<usize, &str> = found
+        .iter()
+        .map(|f| (sqlutil::addr(f.site.select), f.fingerprint.as_str()))
+        .collect();
+    let mut wrappers: BTreeSet<usize> = BTreeSet::new();
+    for inner in found.iter() {
+        for &anc in &inner.site.ancestors {
+            if fp_of.get(&anc).copied() == Some(inner.fingerprint.as_str()) {
+                wrappers.insert(anc);
+            }
+        }
+    }
+    if !wrappers.is_empty() {
+        found.retain(|f| !wrappers.contains(&sqlutil::addr(f.site.select)));
+    }
+}
+
+/// Precomputed fingerprinted SELECT sites across a pipeline, reusable between exact and
+/// near-duplicate passes so `canonicalize_query` only runs once per SELECT site.
+pub(crate) struct PrecomputedSites<'a> {
+    by_model: Vec<(&'a String, Vec<Fingerprinted<'a>>)>,
+}
+
+pub(crate) fn precompute_sites<'a>(
+    parsed: &'a BTreeMap<String, Query>,
+    min_nodes: usize,
+) -> PrecomputedSites<'a> {
+    let mut by_model = Vec::with_capacity(parsed.len());
+    for (key, query) in parsed {
+        let mut found = Vec::new();
+        for site in select_sites(query) {
+            let size = site_nodes(&site);
+            if size < min_nodes {
+                continue;
+            }
+            let (fingerprint, sql) = fingerprint(&site);
+            found.push(Fingerprinted {
+                site,
+                size,
+                fingerprint,
+                sql,
+            });
+        }
+        by_model.push((key, found));
+    }
+    PrecomputedSites { by_model }
+}
+
+fn filtered_unwrapped<'a>(
+    sites: &'a [Fingerprinted<'a>],
+    min_nodes: usize,
+) -> Vec<&'a Fingerprinted<'a>> {
+    let mut active: Vec<&'a Fingerprinted<'a>> =
+        sites.iter().filter(|f| f.size >= min_nodes).collect();
+    if active.len() < 2 {
+        return active;
+    }
+    let fp_of: HashMap<usize, &str> = active
+        .iter()
+        .map(|f| (sqlutil::addr(f.site.select), f.fingerprint.as_str()))
+        .collect();
+    let mut wrappers: BTreeSet<usize> = BTreeSet::new();
+    for inner in &active {
+        for &anc in &inner.site.ancestors {
+            if fp_of.get(&anc).copied() == Some(inner.fingerprint.as_str()) {
+                wrappers.insert(anc);
+            }
+        }
+    }
+    if !wrappers.is_empty() {
+        active.retain(|f| !wrappers.contains(&sqlutil::addr(f.site.select)));
+    }
+    active
 }
 
 // --------------------------------------------------------------- exact
@@ -396,31 +584,41 @@ pub fn find_duplicates(
     min_nodes: usize,
     masked: &BTreeMap<String, Vec<String>>,
 ) -> Vec<DuplicateGroup> {
-    let mut groups: BTreeMap<String, Vec<(String, String, usize, Vec<usize>)>> = BTreeMap::new();
+    let pre = precompute_sites(parsed, min_nodes);
+    find_duplicates_with_sites(&pre, min_nodes, masked)
+}
+
+pub(crate) fn find_duplicates_with_sites(
+    pre: &PrecomputedSites<'_>,
+    min_nodes: usize,
+    masked: &BTreeMap<String, Vec<String>>,
+) -> Vec<DuplicateGroup> {
+    let mut groups: BTreeMap<String, Vec<(String, String, usize, &Vec<usize>)>> = BTreeMap::new();
     let mut sql_of: HashMap<String, String> = HashMap::new();
     let mut size_of: HashMap<String, usize> = HashMap::new();
     let mut fingerprint_of: HashMap<usize, String> = HashMap::new();
-    for (key, query) in parsed {
-        for Fingerprinted {
-            site,
-            size,
-            fingerprint: mut fp,
-            sql,
-        } in fingerprinted_sites(query, min_nodes)
-        {
-            let suffix = masked_suffix(&sql, masked.get(key).map(Vec::as_slice).unwrap_or(&[]));
-            if !suffix.is_empty() {
-                fp = digest16(&format!("{fp}|{suffix}"));
-            }
-            let address = sqlutil::addr(site.select);
+    for (key, raw_sites) in &pre.by_model {
+        let model_masked = masked.get(*key).map(Vec::as_slice).unwrap_or(&[]);
+        for f in filtered_unwrapped(raw_sites, min_nodes) {
+            let fp = if model_masked.is_empty() {
+                f.fingerprint.clone()
+            } else {
+                let suffix = masked_suffix(&f.sql, model_masked);
+                if suffix.is_empty() {
+                    f.fingerprint.clone()
+                } else {
+                    digest16(&format!("{}|{suffix}", f.fingerprint))
+                }
+            };
+            let address = sqlutil::addr(f.site.select);
             groups.entry(fp.clone()).or_default().push((
-                key.clone(),
-                site.location.clone(),
+                (*key).clone(),
+                f.site.location.clone(),
                 address,
-                site.ancestors.clone(),
+                &f.site.ancestors,
             ));
-            sql_of.insert(fp.clone(), sql);
-            size_of.insert(fp.clone(), size);
+            sql_of.insert(fp.clone(), f.sql.clone());
+            size_of.insert(fp.clone(), f.size);
             fingerprint_of.insert(address, fp);
         }
     }
@@ -550,13 +748,46 @@ struct Variant {
     canonical_layer: Unit,
     selects: Vec<(String, usize, BTreeSet<usize>)>,
     occurrences: Vec<(String, String)>,
-    shingles: BTreeSet<(String, usize)>,
+    shingles: Vec<u32>,
     sources: (BTreeSet<String>, String),
+}
+
+struct ShingleInterner {
+    id_of: HashMap<(String, usize), u32>,
+    entries: Vec<(String, usize)>,
+}
+
+impl ShingleInterner {
+    fn new() -> Self {
+        ShingleInterner {
+            id_of: HashMap::new(),
+            entries: Vec::new(),
+        }
+    }
+
+    fn intern(&mut self, label: String, occ: usize) -> u32 {
+        let key = (label, occ);
+        if let Some(&id) = self.id_of.get(&key) {
+            return id;
+        }
+        let id = self.entries.len() as u32;
+        self.entries.push(key.clone());
+        self.id_of.insert(key, id);
+        id
+    }
 }
 
 /// Cluster SELECT subtrees whose normalized shingle multisets are similar.
 pub fn find_near_duplicates(
     parsed: &BTreeMap<String, Query>,
+    options: &NearOptions,
+) -> Vec<NearDuplicateCluster> {
+    let pre = precompute_sites(parsed, options.min_nodes);
+    find_near_duplicates_with_sites(&pre, options)
+}
+
+pub(crate) fn find_near_duplicates_with_sites(
+    pre: &PrecomputedSites<'_>,
     options: &NearOptions,
 ) -> Vec<NearDuplicateCluster> {
     let bands = options.bands.max(1);
@@ -565,7 +796,8 @@ pub fn find_near_duplicates(
     } else {
         bands * (options.num_perm / bands).max(1)
     };
-    let variants = collect_variants(parsed, options.min_nodes);
+    let mut interner = ShingleInterner::new();
+    let variants = collect_variants_with_sites(pre, options.min_nodes, &mut interner);
     if variants.len() < 2 {
         return Vec::new();
     }
@@ -574,7 +806,7 @@ pub fn find_near_duplicates(
             .flat_map(|i| (i + 1..variants.len()).map(move |j| (i, j)))
             .collect()
     } else {
-        lsh_candidates(&variants, num_perm, bands, options.seed)
+        lsh_candidates(&variants, &interner, num_perm, bands, options.seed)
     };
     let mut similarity: BTreeMap<(usize, usize), f64> = BTreeMap::new();
     for (i, j) in candidates {
@@ -601,9 +833,12 @@ pub fn find_near_duplicates(
         let layers: BTreeSet<String> = members
             .iter()
             .map(|m| {
-                query_token_re()
-                    .replace_all(&render_unit(&variants[*m].canonical_layer), "<query>")
-                    .into_owned()
+                let text = render_unit(&variants[*m].canonical_layer);
+                if text.contains("__query_") {
+                    query_token_re().replace_all(&text, "<query>").into_owned()
+                } else {
+                    text
+                }
             })
             .collect();
         if layers.len() == 1 {
@@ -628,54 +863,56 @@ fn query_token_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"__query_[0-9a-f]+__").expect("valid regex"))
 }
 
-fn collect_variants(parsed: &BTreeMap<String, Query>, min_nodes: usize) -> Vec<Variant> {
+fn collect_variants_with_sites(
+    pre: &PrecomputedSites<'_>,
+    min_nodes: usize,
+    interner: &mut ShingleInterner,
+) -> Vec<Variant> {
     let mut by_fp: BTreeMap<String, Variant> = BTreeMap::new();
-    for (key, query) in parsed {
-        for Fingerprinted {
-            site,
-            size,
-            fingerprint: fp,
-            sql,
-        } in fingerprinted_sites(query, min_nodes)
-        {
-            if !by_fp.contains_key(&fp) {
-                let unit = Unit::of(&site);
+    for (key, raw_sites) in &pre.by_model {
+        for f in filtered_unwrapped(raw_sites, min_nodes) {
+            let fp = &f.fingerprint;
+            if !by_fp.contains_key(fp) {
+                let unit = Unit::of(&f.site);
                 let layer = layer_of(&unit);
                 if unit_nodes(&layer) < min_nodes {
                     continue;
                 }
                 let canonical_layer = canonical_unit(&layer);
-                let shingles: BTreeSet<(String, usize)> = shingles(&canonical_layer)
-                    .into_iter()
-                    .flat_map(|(k, n)| (0..n).map(move |i| (k.clone(), i)))
-                    .collect();
+                let mut shingle_ids: Vec<u32> = Vec::new();
+                for (k, n) in shingles(&canonical_layer) {
+                    for i in 0..n {
+                        shingle_ids.push(interner.intern(k.clone(), i));
+                    }
+                }
+                shingle_ids.sort_unstable();
                 let tables: BTreeSet<String> = layer_tables(&canonical_layer);
                 let q = unit.query();
-                let sources = (tables, scope_key(&site, &q));
+                let sources = (tables, scope_key(&f.site, &q));
                 by_fp.insert(
                     fp.clone(),
                     Variant {
                         fingerprint: fp.clone(),
-                        sql,
-                        node_count: size,
+                        sql: f.sql.clone(),
+                        node_count: f.size,
                         unit,
                         canonical_layer,
                         selects: Vec::new(),
                         occurrences: Vec::new(),
-                        shingles,
+                        shingles: shingle_ids,
                         sources,
                     },
                 );
             }
-            let variant = by_fp.get_mut(&fp).expect("present");
+            let variant = by_fp.get_mut(fp).expect("present");
             variant.selects.push((
-                key.clone(),
-                sqlutil::addr(site.select),
-                site.ancestors.iter().copied().collect(),
+                (*key).clone(),
+                sqlutil::addr(f.site.select),
+                f.site.ancestors.iter().copied().collect(),
             ));
             variant
                 .occurrences
-                .push((key.clone(), site.location.clone()));
+                .push(((*key).clone(), f.site.location.clone()));
         }
     }
     by_fp.into_values().collect()
@@ -900,12 +1137,14 @@ fn canonicalize_expr_in_place(e: &mut Expr, vars: &Vars) {
         }
         _ => {}
     });
+    let mut prev = expr_to_sql(e);
     for _ in 0..4 {
-        let before = expr_to_sql(e);
         sqlutil::transform_bottom_up(e, &mut |x| sqlutil::canon_pass(x, vars));
-        if expr_to_sql(e) == before {
+        let next = expr_to_sql(e);
+        if next == prev {
             break;
         }
+        prev = next;
     }
 }
 
@@ -1183,37 +1422,60 @@ fn unit_tree(unit: &Unit) -> LNode {
 }
 
 /// Node labels and 2- and 3-node downward label paths, as a multiset.
-fn shingles(unit: &Unit) -> BTreeMap<String, usize> {
-    let mut out: BTreeMap<String, usize> = BTreeMap::new();
-    fn visit(n: &LNode, path: &[String], out: &mut BTreeMap<String, usize>) {
+fn shingles(unit: &Unit) -> HashMap<String, usize> {
+    let mut out: HashMap<String, usize> = HashMap::new();
+    fn visit<'a>(n: &'a LNode, path: &mut Vec<&'a str>, out: &mut HashMap<String, usize>) {
+        let label = n.label.as_str();
         *out.entry(n.label.clone()).or_default() += 1;
         if let Some(v) = &n.value {
-            *out.entry(format!("val:{v}")).or_default() += 1;
+            let mut key = String::with_capacity(4 + v.len());
+            key.push_str("val:");
+            key.push_str(v);
+            *out.entry(key).or_default() += 1;
         }
-        if let Some(parent) = path.last() {
-            *out.entry(format!("{parent}>{}", n.label)).or_default() += 1;
+        if let Some(&parent) = path.last() {
+            let mut key = String::with_capacity(parent.len() + 1 + label.len());
+            key.push_str(parent);
+            key.push('>');
+            key.push_str(label);
+            *out.entry(key).or_default() += 1;
         }
         if path.len() >= 2 {
-            *out.entry(format!(
-                "{}>{}>{}",
-                path[path.len() - 2],
-                path[path.len() - 1],
-                n.label
-            ))
-            .or_default() += 1;
+            let gp = path[path.len() - 2];
+            let p = path[path.len() - 1];
+            let mut key = String::with_capacity(gp.len() + 1 + p.len() + 1 + label.len());
+            key.push_str(gp);
+            key.push('>');
+            key.push_str(p);
+            key.push('>');
+            key.push_str(label);
+            *out.entry(key).or_default() += 1;
         }
-        let mut child_path: Vec<String> = path.last().cloned().into_iter().collect();
-        child_path.push(n.label.clone());
+        path.push(label);
         for c in &n.children {
-            visit(c, &child_path, out);
+            visit(c, path, out);
         }
+        path.pop();
     }
-    visit(&unit_tree(unit), &[], &mut out);
+    let tree = unit_tree(unit);
+    let mut str_path: Vec<&str> = Vec::new();
+    visit(&tree, &mut str_path, &mut out);
     out
 }
 
-fn jaccard(a: &BTreeSet<(String, usize)>, b: &BTreeSet<(String, usize)>) -> f64 {
-    let inter = a.intersection(b).count();
+fn jaccard(a: &[u32], b: &[u32]) -> f64 {
+    let (mut i, mut j, mut inter) = (0usize, 0usize, 0usize);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            std::cmp::Ordering::Less => i += 1,
+            std::cmp::Ordering::Greater => j += 1,
+            std::cmp::Ordering::Equal => {
+                inter += 1;
+                i += 1;
+                j += 1;
+            }
+        }
+    }
     let union = a.len() + b.len() - inter;
     if union == 0 {
         1.0
@@ -1224,8 +1486,19 @@ fn jaccard(a: &BTreeSet<(String, usize)>, b: &BTreeSet<(String, usize)>) -> f64 
 
 const MERSENNE: u128 = (1u128 << 61) - 1;
 
+#[inline]
+fn mod_mersenne(x: u128) -> u64 {
+    let mut r = (x & MERSENNE) + (x >> 61);
+    r = (r & MERSENNE) + (r >> 61);
+    if r >= MERSENNE {
+        r -= MERSENNE;
+    }
+    r as u64
+}
+
 fn lsh_candidates(
     variants: &[Variant],
+    interner: &ShingleInterner,
     num_perm: usize,
     bands: usize,
     seed: u64,
@@ -1240,23 +1513,44 @@ fn lsh_candidates(
         })
         .collect();
     let rows = num_perm / bands;
-    let mut buckets: BTreeMap<(usize, Vec<u64>), Vec<usize>> = BTreeMap::new();
-    let mut permuted: HashMap<(String, usize), Vec<u64>> = HashMap::new();
+    let mut buckets: HashMap<(usize, Vec<u64>), Vec<usize>> = HashMap::new();
+    let mut permuted: Vec<Option<Vec<u64>>> = vec![None; interner.entries.len()];
+    let mut num_buf = [0u8; 20];
     for (index, v) in variants.iter().enumerate() {
         let mut signature = vec![u64::MAX; num_perm];
-        for shingle in &v.shingles {
-            let values = permuted.entry(shingle.clone()).or_insert_with(|| {
-                let d = Sha256::digest(format!("{}#{}", shingle.0, shingle.1).as_bytes());
+        for &sid in &v.shingles {
+            let slot = &mut permuted[sid as usize];
+            let values = slot.get_or_insert_with(|| {
+                let (label, occ) = &interner.entries[sid as usize];
+                let mut hasher = Sha256::new();
+                hasher.update(label.as_bytes());
+                hasher.update(b"#");
+                let mut n = *occ;
+                let mut pos = num_buf.len();
+                if n == 0 {
+                    pos -= 1;
+                    num_buf[pos] = b'0';
+                } else {
+                    while n > 0 {
+                        pos -= 1;
+                        num_buf[pos] = b'0' + (n % 10) as u8;
+                        n /= 10;
+                    }
+                }
+                hasher.update(&num_buf[pos..]);
+                let d = hasher.finalize();
                 let mut bytes = [0u8; 8];
                 bytes.copy_from_slice(&d[..8]);
                 let h = u64::from_be_bytes(bytes) as u128;
                 perms
                     .iter()
-                    .map(|(a, b)| ((a * h + b) % MERSENNE) as u64)
+                    .map(|&(a, b)| mod_mersenne(a * h + b))
                     .collect()
             });
-            for (s, value) in signature.iter_mut().zip(values.iter()) {
-                *s = (*s).min(*value);
+            for (s, &value) in signature.iter_mut().zip(values.iter()) {
+                if value < *s {
+                    *s = value;
+                }
             }
         }
         if v.shingles.is_empty() {

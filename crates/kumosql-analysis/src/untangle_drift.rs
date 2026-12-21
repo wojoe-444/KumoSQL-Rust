@@ -145,8 +145,9 @@ fn conjunction(conjuncts: &BTreeSet<String>) -> Option<Expr> {
 /// What the prover may assume: nothing about the data. The always-true row condition only
 /// switches on the prover's reading of equality with lowercase words (`status = 'paid'`), which
 /// holds under any collation. Other string comparisons stay undecided.
-fn drift_facts() -> PredicateFacts {
-    PredicateFacts {
+fn drift_facts() -> &'static PredicateFacts {
+    static FACTS: std::sync::OnceLock<PredicateFacts> = std::sync::OnceLock::new();
+    FACTS.get_or_init(|| PredicateFacts {
         row_axioms: vec![RowAxiom {
             label: None,
             scope: None,
@@ -155,7 +156,7 @@ fn drift_facts() -> PredicateFacts {
             present_when: None,
         }],
         ..PredicateFacts::default()
-    }
+    })
 }
 
 impl Verdict {
@@ -249,12 +250,12 @@ pub(crate) fn classify_branches(first: &BTreeSet<String>, second: &BTreeSet<Stri
         return Verdict::undecided("a filter could not be read as a plain predicate");
     };
     let facts = drift_facts();
-    let a_in_b = implies(&a, &b, &facts).holds();
-    let b_in_a = implies(&b, &a, &facts).holds();
+    let a_in_b = implies(&a, &b, facts).holds();
+    let b_in_a = implies(&b, &a, facts).holds();
     if a_in_b && b_in_a {
         return Verdict::plain("equivalent");
     }
-    if disjoint(&a, &b, &facts).holds() {
+    if disjoint(&a, &b, facts).holds() {
         return Verdict::plain("disjoint");
     }
     let Some(scan) = scan_rows(&a, &b) else {
