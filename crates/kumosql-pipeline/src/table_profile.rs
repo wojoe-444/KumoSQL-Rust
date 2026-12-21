@@ -14,6 +14,7 @@
 //! Nothing is guessed. Whatever cannot be determined is `unknown` with a reason, and a profile is
 //! `complete` only when all three parts are known.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::OnceLock;
@@ -695,6 +696,36 @@ enum Guard {
     Src(usize, String),
 }
 
+/// Per model: each output column's lower-case name to the spelling its lineage records use.
+type Spellings = HashMap<String, HashMap<String, String>>;
+
+/// `r` with its column spelled as the model's lineage records it. BigQuery column names are
+/// case-insensitive, so a reference may spell a model column in any case.
+fn respell<'r>(p: &Pipeline, spellings: &mut Spellings, r: &'r ColumnRef) -> Cow<'r, ColumnRef> {
+    if p.explain_lineage().contains_key(r) {
+        return Cow::Borrowed(r);
+    }
+    let outputs = p.output_columns_ref(&r.table);
+    if outputs.is_empty() {
+        return Cow::Borrowed(r);
+    }
+    if !spellings.contains_key(&r.table) {
+        let names = outputs
+            .iter()
+            .map(|n| (n.to_lowercase(), n.clone()))
+            .collect();
+        spellings.insert(r.table.clone(), names);
+    }
+    match spellings[&r.table].get(&r.column.to_lowercase()) {
+        Some(name) if *name != r.column => Cow::Owned(ColumnRef::with_path(
+            r.table.clone(),
+            name.clone(),
+            r.path.clone(),
+        )),
+        _ => Cow::Borrowed(r),
+    }
+}
+
 #[derive(Clone)]
 struct TraceSummary {
     sources: Rc<Vec<String>>,
@@ -714,6 +745,7 @@ pub(crate) struct Profiler<'a> {
     scopes: HashMap<CacheKey, RowScope>,
     attrs: HashMap<(String, String), Rc<AttributeMeaning>>,
     trace_summaries: HashMap<ColumnRef, TraceSummary>,
+    spellings: Spellings,
     active: HashSet<Guard>,
     stack: usize,
     /// Read `CURRENT_DATE()` and its kin as ordinary functions instead of refusing the meaning
@@ -773,6 +805,7 @@ impl<'a> Profiler<'a> {
             scopes: HashMap::new(),
             attrs: HashMap::new(),
             trace_summaries: HashMap::new(),
+            spellings: HashMap::new(),
             active: HashSet::new(),
             stack: 0,
             allow_clock: false,
@@ -1032,9 +1065,11 @@ impl<'a> Profiler<'a> {
             p: &'p Pipeline,
             untraced_tables: &HashSet<&'p str>,
             cache: &mut HashMap<ColumnRef, TraceSummary>,
+            spellings: &mut Spellings,
             r: &ColumnRef,
             visiting: &mut HashSet<ColumnRef>,
         ) -> TraceSummary {
+            let r = &*respell(p, spellings, r);
             if let Some(hit) = cache.get(r) {
                 return hit.clone();
             }
@@ -1080,7 +1115,7 @@ impl<'a> Profiler<'a> {
                     let mut has_cycle = false;
                     if hop.len() == 1 {
                         let dep = hop.iter().next().expect("one");
-                        let child = dfs(p, untraced_tables, cache, dep, visiting);
+                        let child = dfs(p, untraced_tables, cache, spellings, dep, visiting);
                         has_cycle |= child.has_cycle;
                         if let Some(u) = child.first_unknown {
                             first_unknown = Some(match first_unknown {
@@ -1101,7 +1136,7 @@ impl<'a> Profiler<'a> {
                     }
                     let mut merged: BTreeSet<String> = BTreeSet::new();
                     for dep in hop.iter() {
-                        let child = dfs(p, untraced_tables, cache, dep, visiting);
+                        let child = dfs(p, untraced_tables, cache, spellings, dep, visiting);
                         has_cycle |= child.has_cycle;
                         if let Some(u) = child.first_unknown {
                             first_unknown = Some(match first_unknown {
@@ -1132,6 +1167,7 @@ impl<'a> Profiler<'a> {
             self.p,
             &self.untraced_tables,
             &mut self.trace_summaries,
+            &mut self.spellings,
             r,
             &mut visiting,
         );
@@ -1189,7 +1225,9 @@ impl<'a> Profiler<'a> {
         if column == "*" {
             return AttributeMeaning::unknown(column, "unexpanded_star");
         }
-        let r = ColumnRef::new(key, column);
+        let asked = ColumnRef::new(key, column);
+        let r = respell(self.p, &mut self.spellings, &asked);
+        let column = r.column.as_str();
         let (transform_enum, is_unknown, record_reason, single_copy_source) = {
             let Some(record) = self.p.explain_lineage().get(&r) else {
                 let reason = self
