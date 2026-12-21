@@ -42,6 +42,7 @@ mod repeated_and_shared;
 mod reuse_admission;
 mod roles_and_grain;
 mod semantic_wiring;
+mod shared_core;
 mod stand_in_compliance;
 mod table_profile;
 mod value_containment;

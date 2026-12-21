@@ -59,7 +59,7 @@ pub fn load(explicit: Option<&Path>, none: bool) -> Result<Option<LoadedConfig>,
 }
 
 /// Subcommands whose `--schema` the file's `schema` key fills in.
-const SCHEMA_COMMANDS: [&str; 9] = [
+const SCHEMA_COMMANDS: [&str; 10] = [
     "actions",
     "transforms",
     "untangle",
@@ -69,6 +69,7 @@ const SCHEMA_COMMANDS: [&str; 9] = [
     "rewrite",
     "cube-plan",
     "suggest-tests",
+    "shared-core",
 ];
 
 /// Subcommands whose `--strict-admission` the file's `refactor_admission: strict` turns on.
@@ -98,9 +99,11 @@ const COST_COMMANDS: [&str; 5] = [
 fn compiled_arg(command: &str) -> Option<&'static str> {
     match command {
         "actions" | "transforms" | "untangle" | "reduce" | "apply-plan" | "plan-refactor"
-        | "suggest-tests" | "shared-models" | "overlap" | "rollups" | "consolidate"
-        | "view-candidates" | "repeated-work" | "advisor" | "table-profile" | "duplicate-drift"
-        | "metric-candidates" | "metric-diff" | "incremental" => Some("compiled"),
+        | "suggest-tests" | "shared-core" | "shared-models" | "overlap" | "rollups"
+        | "consolidate" | "view-candidates" | "repeated-work" | "advisor" | "table-profile"
+        | "duplicate-drift" | "metric-candidates" | "metric-diff" | "incremental" => {
+            Some("compiled")
+        }
         "verify" => Some("base_compiled"),
         "change-report" => Some("head_compiled"),
         _ => None,
@@ -311,7 +314,12 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
         if top
             && matches!(
                 name.as_str(),
-                "reduce" | "verify" | "apply-plan" | "plan-refactor" | "suggest-tests"
+                "reduce"
+                    | "verify"
+                    | "apply-plan"
+                    | "plan-refactor"
+                    | "suggest-tests"
+                    | "shared-core"
             )
             && id == "stand_ins"
         {
