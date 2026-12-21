@@ -1,0 +1,2 @@
+config { type: "view" }
+SELECT ${text.quoted("order_id")} AS quoted_id, '${text.APOSTROPHE}' AS apostrophe FROM ${ref("orders")}

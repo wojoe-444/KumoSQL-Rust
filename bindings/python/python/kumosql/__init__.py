@@ -2374,7 +2374,9 @@ def apply_plan(
     apply only with ``"data"``. ``stand_ins`` are ``kumosql/stand-in/v1`` contract files or folders
     (as for :func:`reduce`) every ``replace_stand_in`` and reduce step reads; the final proof rests
     on the ones the plan applied, and ``stand_in_rewrites`` and ``stand_in_checks`` list what moved
-    and what was refused.
+    and what was refused. ``max_seconds`` is one wall-clock deadline for the whole run (every step
+    and every proof): steps it leaves no time for are skipped (``status: "skipped"``, listed in
+    ``skipped_steps``), the result has ``budget_exhausted: True``, and ``write`` then writes nothing.
     """
     if isinstance(keep, str):
         raise TypeError("keep must be a sequence of strings")
@@ -2436,6 +2438,9 @@ def plan_refactor(
     every model no kept output or ``usage`` table needs. A stage is kept only when the state it leaves
     still proves every kept output and usage reader against the original. ``.plan`` can be passed to
     :func:`apply_plan` (with the same ``usage``) and gives the same final state and verdicts.
+    ``max_seconds`` is one wall-clock deadline for the whole run (every stage, every proof and the
+    final run): stages it leaves no time for are listed in ``skipped_stages``, a stage it cuts short
+    has ``reason: "budget_exhausted"``, and the partial plan has ``budget_exhausted: True``.
     """
     if isinstance(keep, str):
         raise TypeError("keep must be a sequence of strings")

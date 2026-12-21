@@ -270,7 +270,8 @@ pub struct StepReport {
     /// 1-based position in the plan.
     pub index: usize,
     pub op: &'static str,
-    /// `applied`, `no_change` or `not_applied`.
+    /// `applied`, `no_change`, `not_applied`, or `skipped` (the time budget,
+    /// [`ReduceOptions::deadline`], ran out before the step started).
     pub status: &'static str,
     /// The step's own verdict about itself against its own start (`reduce`, `extract_shared_model`):
     /// information only, never part of the final answer.
@@ -282,6 +283,19 @@ pub struct StepReport {
 }
 
 impl StepReport {
+    /// A step the time budget left no time for: it did not run and changed nothing.
+    pub fn skipped(index: usize, step: &PlanStep) -> Self {
+        StepReport {
+            index,
+            op: step.op(),
+            status: "skipped",
+            step_verdict: None,
+            changed_files: Vec::new(),
+            notes: vec!["the time budget (--max-seconds) ran out before this step started".into()],
+            detail: Value::Null,
+        }
+    }
+
     pub fn to_json(&self) -> Value {
         let mut out = json!({"index": self.index, "op": self.op, "status": self.status,
                              "changed_files": self.changed_files, "notes": self.notes,
@@ -307,6 +321,12 @@ pub struct PlanRun {
     /// Every reader a `replace_stand_in` or `reduce` step moved onto a canonical table, with the
     /// contract it rests on.
     pub stand_in_rewrites: Vec<Value>,
+    /// The time budget ([`ReduceOptions::deadline`]) ran out during the run: some step was
+    /// skipped or cut short, or the final proof was. The result is partial: a proof cut short
+    /// counts as not proved, and [`PlanRun::apply`] writes nothing when a step was skipped.
+    pub budget_exhausted: bool,
+    /// The 1-based positions of the steps that did not run because the budget had run out.
+    pub skipped_steps: Vec<usize>,
 }
 
 impl PlanRun {
@@ -320,6 +340,12 @@ impl PlanRun {
     /// every kept output is `proven` outright, checks every path first, and writes nothing when
     /// any target changed since the plan ran.
     pub fn apply(&self, root: &Path) -> Result<(), ReductionError> {
+        if !self.skipped_steps.is_empty() {
+            return Err(ReductionError(
+                "the time budget ran out before every step of the plan ran; nothing was written"
+                    .into(),
+            ));
+        }
         if !self.verification.verified() {
             return Err(ReductionError(
                 "not every kept output of the final state is proved against the original; nothing was written".into(),
@@ -387,6 +413,8 @@ pub fn apply_plan_with(
             "name at least one output to keep, in the plan or with --keep".into(),
         ));
     }
+    // every prover call of the run, the final proof included, stops at the deadline
+    let _budget = options.deadline_scope();
     let original = load_project_with_graph(
         files,
         None,
@@ -404,7 +432,14 @@ pub fn apply_plan_with(
     };
     let mut state = original.files.clone();
     let mut steps = Vec::new();
+    let mut skipped_steps = Vec::new();
     for (index, step) in plan.steps.iter().enumerate() {
+        // one deadline for the whole run: a step it leaves no time for is skipped, not started
+        if options.budget_exhausted() {
+            skipped_steps.push(index + 1);
+            steps.push(StepReport::skipped(index + 1, step));
+            continue;
+        }
         steps.push(runner.run(index + 1, step, &mut state)?);
     }
     let verification = runner.prove(&original, state.clone())?;
@@ -414,6 +449,8 @@ pub fn apply_plan_with(
         result: state,
         stand_in_checks: runner.checks,
         stand_in_rewrites: runner.rewrites,
+        budget_exhausted: options.budget_exhausted() || !skipped_steps.is_empty(),
+        skipped_steps,
     })
 }
 
@@ -566,6 +603,15 @@ impl Runner<'_> {
                     vec![group.clone()]
                 };
                 for id in ids {
+                    if options.budget_exhausted() {
+                        // all or nothing: a step cut short is not what the plan says
+                        failed = true;
+                        report.notes.push(
+                            "the time budget (--max-seconds) ran out before every group was extracted"
+                                .into(),
+                        );
+                        break;
+                    }
                     let opts = ExtractOptions {
                         name: if all { None } else { name.clone() },
                         kind: kind.clone(),

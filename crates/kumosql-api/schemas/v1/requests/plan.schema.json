@@ -50,7 +50,7 @@
         "rewrite": { "description": "false: only delete what no kept output needs. Default true.", "type": "boolean" },
         "factor": { "description": "Move repeated queries into a shared table. Default true.", "type": "boolean" },
         "new_table_type": { "description": "view or table for a new shared table.", "enum": ["view", "table"] },
-        "max_seconds": { "description": "Wall-clock budget of the rewrite search, 1 to 3600.", "type": "number", "minimum": 1, "maximum": 3600 },
+        "max_seconds": { "description": "Wall-clock budget of the rewrite search, 1 to 3600. With --max-seconds on apply-plan or plan-refactor the search also never runs past that run's one overall deadline.", "type": "number", "minimum": 1, "maximum": 3600 },
         "max_attempts": { "description": "A deterministic limit on the rewrite search, in prover checks.", "type": "integer", "minimum": 0 }
       }
     },

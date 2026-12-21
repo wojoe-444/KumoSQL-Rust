@@ -1,0 +1,5 @@
+config { type: "table" }
+SELECT o.order_id, '${text.regionLabel("na")}' AS label, ${text.DAYS} AS days
+FROM ${ref("orders")} AS o
+JOIN ${ref("customers")} AS c ON o.customer_id = c.customer_id
+${text.limitSql()}

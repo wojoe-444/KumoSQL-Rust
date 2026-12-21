@@ -4,6 +4,7 @@ mod assertion_scope;
 mod compiled_input;
 mod context;
 mod cycles;
+mod dataform_js_loader;
 mod dataform_project;
 mod declared_keys;
 mod dml_intermediates;

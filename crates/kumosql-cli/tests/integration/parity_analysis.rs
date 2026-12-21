@@ -1607,6 +1607,27 @@ fn consolidate_surfaces_sanitized_error_codes() {
     assert!(combined.contains("unreferenced_table"), "{combined}");
     assert!(!combined.contains("private_literal"), "{combined}");
 
+    // a model outside the fold still reads a folded table: the refusal names it, in the JSON
+    // error document and in the message on stderr, still without any SQL
+    for (name, column) in [("report_a", "id"), ("report_b", "amount")] {
+        std::fs::write(
+            dir.join(format!("definitions/{name}.sqlx")),
+            format!("config {{ type: \"table\", schema: \"ds\", name: \"{name}\" }}\nSELECT {column} FROM ${{ref(\"items\")}}\n"),
+        )
+        .unwrap();
+    }
+    let (out, err, code) = cli(&["consolidate", p, "--table", "items", "--target", "orders"]);
+    assert_eq!(code, Some(2), "{err}\n{out}");
+    let doc: Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(doc["schema"], "kumosql/error/v1");
+    let message = doc["error"]["message"].as_str().unwrap();
+    assert_eq!(
+        message,
+        "could not build a consolidation proposal (still_read_outside): a table to fold is still read by a model outside the fold: proj.ds.items is still read by proj.ds.report_a, proj.ds.report_b, which are not part of the fold"
+    );
+    assert!(err.contains(message), "{err}");
+    assert!(!out.contains("private_literal") && !err.contains("private_literal"));
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 

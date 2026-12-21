@@ -8,7 +8,8 @@
 //! is claimed. No file is ever written.
 //!
 //! A folded table that something outside the set still reads is never folded: the call is refused
-//! naming that reader, because dropping the table would break it.
+//! naming every such reader ([`ConsolidationError::readers`], [`blocking_readers`]), because
+//! dropping the table would break it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -123,6 +124,32 @@ impl std::fmt::Display for ConsolidationError {
 
 impl std::error::Error for ConsolidationError {}
 
+/// The most readers [`blocking_readers`] names before it counts the rest.
+pub const MAX_NAMED_READERS: usize = 20;
+
+/// One line naming, for each folded table, the models outside the fold that still read it
+/// (`a is still read by x, y; b is still read by z`), in key order. Past
+/// [`MAX_NAMED_READERS`] readers the rest are counted (`and 3 more`). Model keys only: no SQL.
+pub fn blocking_readers(readers: &BTreeMap<String, Vec<String>>) -> String {
+    let mut named = 0usize;
+    let mut parts = Vec::new();
+    for (table, found) in readers {
+        let room = MAX_NAMED_READERS.saturating_sub(named);
+        if room == 0 {
+            break;
+        }
+        let shown: Vec<&str> = found.iter().take(room).map(String::as_str).collect();
+        named += shown.len();
+        parts.push(format!("{table} is still read by {}", shown.join(", ")));
+    }
+    let total: usize = readers.values().map(Vec::len).sum();
+    let mut line = parts.join("; ");
+    if total > named {
+        line.push_str(&format!(" (and {} more)", total - named));
+    }
+    line
+}
+
 /// The preview.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ConsolidationResult {
@@ -230,18 +257,17 @@ fn check_models(
             outside.insert(key.clone(), found);
         }
     }
-    if let Some((key, found)) = outside.iter().next() {
-        let total: usize = outside.values().map(Vec::len).sum();
-        let more = if total > 1 {
-            format!(" (and {} more reads elsewhere)", total - 1)
-        } else {
-            String::new()
-        };
+    if !outside.is_empty() {
         return Err(ConsolidationError {
             kind: ConsolidationErrorKind::StillReadOutside,
             message: format!(
-                "{key} is still read by {}, which is not part of the fold{more}",
-                found[0]
+                "{}, which {} not part of the fold",
+                blocking_readers(&outside),
+                if outside.values().map(Vec::len).sum::<usize>() == 1 {
+                    "is"
+                } else {
+                    "are"
+                }
             ),
             readers: outside.clone(),
             generated: false,
