@@ -455,3 +455,145 @@ fn suggest_tests_is_deterministic_and_plan_refactor_honors_tight_budget() {
         "plan-refactor --max-seconds 0.001 --suggest-tests took {elapsed:?}"
     );
 }
+
+#[test]
+fn wrapper_stand_ins_and_model_overlap_end_to_end_validate_schemas() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("kumosql-suggest-tests")
+        .join(format!("ws3-{}", std::process::id()));
+    let project = dir.join("project");
+    write_files(
+        &project,
+        &[
+            (
+                "workflow_settings.yaml",
+                "defaultProject: p\ndefaultDataset: d\n",
+            ),
+            (
+                "definitions/sources/raw_routes.sqlx",
+                "config { type: \"declaration\", schema: \"raw_ops\", name: \"routes\", columns: { route_id: \"INT64\", origin: \"STRING\", dest: \"STRING\", service_date: \"DATE\", active: \"BOOL\" } }\n",
+            ),
+            (
+                "definitions/sources/cal_legacy.sqlx",
+                "config { type: \"declaration\", schema: \"raw\", name: \"calendar_legacy\", columns: { cal_date: \"DATE\", fiscal_week: \"INT64\" } }\n",
+            ),
+            (
+                "definitions/sources/cal_curated.sqlx",
+                "config { type: \"declaration\", schema: \"curated\", name: \"calendar\", columns: { cal_date: \"DATE\", fiscal_week: \"INT64\" } }\n",
+            ),
+            (
+                "definitions/stg_a_routes.sqlx",
+                "config { type: \"table\", schema: \"stg_src\", name: \"routes\" }\nSELECT route_id, origin, dest, service_date FROM ${ref(\"raw_ops\", \"routes\")} WHERE active = TRUE\n",
+            ),
+            (
+                "definitions/stg_b_routes.sqlx",
+                "config { type: \"view\", schema: \"stg_alt\", name: \"routes\" }\nSELECT route_id, origin, dest, service_date FROM ${ref(\"raw_ops\", \"routes\")} WHERE active = TRUE QUALIFY ROW_NUMBER() OVER (PARTITION BY route_id ORDER BY service_date DESC) = 1\n",
+            ),
+            (
+                "definitions/ops_route_base.sqlx",
+                "config { type: \"table\", schema: \"ops\", name: \"route_base\" }\nWITH base AS (SELECT r.route_id, r.origin, r.dest, r.service_date FROM ${ref(\"stg_src\", \"routes\")} AS r)\nSELECT b.route_id, b.origin, b.dest, b.service_date, c.fiscal_week FROM base AS b LEFT JOIN ${ref(\"raw\", \"calendar_legacy\")} AS c ON b.service_date = c.cal_date\n",
+            ),
+            (
+                "definitions/rpt_base_route.sqlx",
+                "config { type: \"table\", schema: \"rpt\", name: \"base_route\" }\nWITH base AS (SELECT r.route_id, r.origin, r.dest, r.service_date FROM ${ref(\"stg_alt\", \"routes\")} AS r)\nSELECT b.route_id, b.origin, b.dest, b.service_date, c.fiscal_week FROM base AS b LEFT JOIN ${ref(\"curated\", \"calendar\")} AS c ON b.service_date = c.cal_date\n",
+            ),
+            (
+                "definitions/mart_ops.sqlx",
+                "config { type: \"table\", schema: \"mart\", name: \"ops_summary\" }\nSELECT route_id, origin, fiscal_week FROM ${ref(\"ops\", \"route_base\")}\n",
+            ),
+        ],
+    );
+    let schema = dir.join("schema.json");
+    fs::write(
+        &schema,
+        r#"{
+  "p.raw_ops.routes": {"unique_keys": [["route_id"]], "fields": [{"name": "route_id", "type": "INT64"}, {"name": "origin", "type": "STRING"}, {"name": "dest", "type": "STRING"}, {"name": "service_date", "type": "DATE"}, {"name": "active", "type": "BOOL"}]},
+  "p.stg_src.routes": {"fields": [{"name": "route_id", "type": "INT64"}, {"name": "origin", "type": "STRING"}, {"name": "dest", "type": "STRING"}, {"name": "service_date", "type": "DATE"}]},
+  "p.ops.route_base": {"fields": [{"name": "route_id", "type": "INT64"}, {"name": "origin", "type": "STRING"}, {"name": "dest", "type": "STRING"}, {"name": "service_date", "type": "DATE"}, {"name": "fiscal_week", "type": "INT64"}]},
+  "p.rpt.base_route": {"fields": [{"name": "route_id", "type": "INT64"}, {"name": "origin", "type": "STRING"}, {"name": "dest", "type": "STRING"}, {"name": "service_date", "type": "DATE"}, {"name": "fiscal_week", "type": "INT64"}]}
+}"#,
+    )
+    .unwrap();
+    let proj = project.to_str().unwrap();
+    let sch = schema.to_str().unwrap();
+    let (doc, err, code) = cli(
+        &project,
+        &["suggest-tests", proj, "--schema", sch, "--min-nodes", "4"],
+    );
+    assert_eq!(code, Some(0), "{err}\n{doc}");
+    validate_schema(
+        Command::SuggestTests.json_schema(),
+        &doc,
+        "ws3 suggest-tests",
+    );
+    let recs = doc["recommendations"].as_array().unwrap();
+    assert!(
+        recs.iter().any(|r| {
+            r["kind"] == "stand_in_candidate"
+                && r["evidence"]["stand_in"] == "p.stg_src.routes"
+                && r["evidence"]["relationship"] == "wrapper_vs_root"
+                && r["evidence"]["hypothesis"] == true
+        }),
+        "{doc}"
+    );
+    let overlap = recs
+        .iter()
+        .find(|r| r["kind"] == "model_overlap_candidate")
+        .unwrap_or_else(|| panic!("expected model_overlap_candidate in {doc}"));
+    assert_eq!(overlap["evidence"]["hypothesis"], true);
+    let extra_names: Vec<&str> = overlap["extra_checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["name"].as_str())
+        .collect();
+    assert!(extra_names.contains(&"reconcile_sql"), "{extra_names:?}");
+
+    // Filter with --kinds and --collectors
+    let (only_mo, err, code) = cli(
+        &project,
+        &[
+            "suggest-tests",
+            proj,
+            "--schema",
+            sch,
+            "--min-nodes",
+            "4",
+            "--kinds",
+            "model_overlap_candidate",
+            "--collectors",
+            "model_overlap",
+        ],
+    );
+    assert_eq!(code, Some(0), "{err}\n{only_mo}");
+    validate_schema(
+        Command::SuggestTests.json_schema(),
+        &only_mo,
+        "ws3 only model_overlap",
+    );
+    assert!(only_mo["recommendations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["kind"] == "model_overlap_candidate"));
+
+    // plan-refactor --suggest-tests validates against plan-refactor schema
+    let (planned, err, code) = cli(
+        &project,
+        &[
+            "plan-refactor",
+            proj,
+            "--keep",
+            "ops_summary",
+            "--schema",
+            sch,
+            "--suggest-tests",
+        ],
+    );
+    assert_eq!(code, Some(0), "{err}\n{planned}");
+    validate_schema(
+        Command::PlanRefactor.json_schema(),
+        &planned,
+        "ws3 plan-refactor --suggest-tests",
+    );
+}

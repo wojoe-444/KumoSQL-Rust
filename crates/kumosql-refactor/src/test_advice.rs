@@ -55,11 +55,14 @@ pub enum RecommendationKind {
     FdCheck,
     /// Two tables hold the same rows (a supplied or a discovered stand-in).
     StandInCandidate,
+    /// Two in-repo SQLX models that may compute overlapping base tables (unverified hypothesis).
+    ModelOverlapCandidate,
 }
 
 impl RecommendationKind {
-    pub const ALL: [RecommendationKind; 5] = [
+    pub const ALL: [RecommendationKind; 6] = [
         RecommendationKind::StandInCandidate,
+        RecommendationKind::ModelOverlapCandidate,
         RecommendationKind::UniquenessCheck,
         RecommendationKind::NotNullCheck,
         RecommendationKind::FdCheck,
@@ -73,6 +76,7 @@ impl RecommendationKind {
             RecommendationKind::ScopeCheck => "scope_check",
             RecommendationKind::FdCheck => "fd_check",
             RecommendationKind::StandInCandidate => "stand_in_candidate",
+            RecommendationKind::ModelOverlapCandidate => "model_overlap_candidate",
         }
     }
 
@@ -84,6 +88,7 @@ impl RecommendationKind {
 /// The collectors, in the order they run.
 pub const COLLECTORS: &[&str] = &[
     "supplied_stand_ins",
+    "model_overlap",
     "model_merges",
     "near_duplicate_supersets",
     "shared_models",
@@ -255,6 +260,9 @@ pub struct SuggestTests {
     /// Stand-in discovery's summary, when it ran.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stand_in_discovery: Option<Value>,
+    /// Model-overlap discovery's summary, when it ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_overlap: Option<Value>,
 }
 
 /// The note every partial result carries.
@@ -286,6 +294,7 @@ pub fn collect(
     let mut collection = Collection::default();
     let on = |name: &str| options.collectors.contains(name);
     let run_supplied = on("supplied_stand_ins");
+    let run_overlap = on("model_overlap");
     let run_merges = on("model_merges");
     let run_supersets = on("near_duplicate_supersets");
     let run_shared = on("shared_models");
@@ -297,7 +306,9 @@ pub fn collect(
         .count();
 
     if run_supplied {
-        let phase = if (run_discovery || premise_count > 0) && !options.stand_ins.is_empty() {
+        let phase = if (run_discovery || run_overlap || premise_count > 0)
+            && !options.stand_ins.is_empty()
+        {
             options.budget.phase(0.2)
         } else {
             options.budget
@@ -306,12 +317,21 @@ pub fn collect(
     }
 
     if run_discovery {
-        let phase = if premise_count > 0 {
+        let phase = if run_overlap || premise_count > 0 {
             options.budget.phase(0.35)
         } else {
             options.budget
         };
         collect::discovered_stand_ins(pipeline, options, &phase, &mut collection);
+    }
+
+    if run_overlap {
+        let phase = if premise_count > 0 {
+            options.budget.phase(0.35)
+        } else {
+            options.budget
+        };
+        collect::model_overlaps(pipeline, options, &phase, &mut collection);
     }
 
     let clusters = if (run_merges || run_supersets) && !options.budget.expired() {
@@ -363,6 +383,9 @@ pub fn collect(
         let phase = equal_phase(&options.budget, phases_left);
         collect::folds(pipeline, options, &phase, &mut collection);
     }
+    if run_overlap && run_merges {
+        collect::prune_subsumed_model_overlaps(pipeline, options, &options.budget, &mut collection);
+    }
 
     collection.blocked.sort_by(|a, b| {
         a.target
@@ -413,6 +436,15 @@ pub fn rank(
                 .into(),
         );
     }
+    if selected
+        .iter()
+        .any(|r| r.kind == RecommendationKind::ModelOverlapCandidate)
+    {
+        notes.push(
+            "a model overlap candidate is a hypothesis: run its check_sql in your own BigQuery project before consolidating models"
+                .into(),
+        );
+    }
     SuggestTests {
         unverifiable: score::unverifiable(&collection, &graph),
         prerequisites: score::prerequisites(&collection, &graph),
@@ -432,6 +464,7 @@ pub fn rank(
         partial: collection.partial,
         notes,
         stand_in_discovery: collection.discovery,
+        model_overlap: collection.model_overlap,
     }
 }
 
@@ -483,6 +516,7 @@ mod tests {
             producers: BTreeSet::from(["model_merges"]),
             parsed: "typed",
             stand_in: None,
+            model_overlap: None,
             tables: 1,
         }
     }

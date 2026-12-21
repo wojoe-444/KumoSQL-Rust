@@ -128,3 +128,68 @@ fn suggest_tests_without_project_folder_reports_unknown() {
         .to_string()
         .contains("needs a project folder"));
 }
+
+#[test]
+fn suggest_tests_accepts_model_overlap_candidate_kind() {
+    let t = tool();
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("kumosql-mcp-suggest-tests")
+        .join(format!("ws3-overlap-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let files = [
+        (
+            "workflow_settings.yaml",
+            "defaultProject: p\ndefaultDataset: d\n",
+        ),
+        (
+            "definitions/sources/raw_routes.sqlx",
+            "config { type: \"declaration\", schema: \"raw_ops\", name: \"routes\", columns: { route_id: \"INT64\", origin: \"STRING\", dest: \"STRING\", service_date: \"DATE\", active: \"BOOL\" } }\n",
+        ),
+        (
+            "definitions/sources/cal_legacy.sqlx",
+            "config { type: \"declaration\", schema: \"raw\", name: \"calendar_legacy\", columns: { cal_date: \"DATE\", fiscal_week: \"INT64\" } }\n",
+        ),
+        (
+            "definitions/sources/cal_curated.sqlx",
+            "config { type: \"declaration\", schema: \"curated\", name: \"calendar\", columns: { cal_date: \"DATE\", fiscal_week: \"INT64\" } }\n",
+        ),
+        (
+            "definitions/stg_a_routes.sqlx",
+            "config { type: \"table\", schema: \"stg_src\", name: \"routes\" }\nSELECT route_id, origin, dest, service_date FROM ${ref(\"raw_ops\", \"routes\")} WHERE active = TRUE\n",
+        ),
+        (
+            "definitions/stg_b_routes.sqlx",
+            "config { type: \"view\", schema: \"stg_alt\", name: \"routes\" }\nSELECT route_id, origin, dest, service_date FROM ${ref(\"raw_ops\", \"routes\")} WHERE active = TRUE QUALIFY ROW_NUMBER() OVER (PARTITION BY route_id ORDER BY service_date DESC) = 1\n",
+        ),
+        (
+            "definitions/ops_route_base.sqlx",
+            "config { type: \"table\", schema: \"ops\", name: \"route_base\" }\nWITH base AS (SELECT r.route_id, r.origin, r.dest, r.service_date FROM ${ref(\"stg_src\", \"routes\")} AS r)\nSELECT b.route_id, b.origin, b.dest, b.service_date, c.fiscal_week FROM base AS b LEFT JOIN ${ref(\"raw\", \"calendar_legacy\")} AS c ON b.service_date = c.cal_date\n",
+        ),
+        (
+            "definitions/rpt_base_route.sqlx",
+            "config { type: \"table\", schema: \"rpt\", name: \"base_route\" }\nWITH base AS (SELECT r.route_id, r.origin, r.dest, r.service_date FROM ${ref(\"stg_alt\", \"routes\")} AS r)\nSELECT b.route_id, b.origin, b.dest, b.service_date, c.fiscal_week FROM base AS b LEFT JOIN ${ref(\"curated\", \"calendar\")} AS c ON b.service_date = c.cal_date\n",
+        ),
+    ];
+    for (rel, body) in files {
+        let target = dir.join(rel);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(target, body).unwrap();
+    }
+    let settings = Settings {
+        root: Some(dir.clone()),
+        ..Settings::default()
+    };
+    let pipeline = load_from_files(&read_project_files(&dir), None).unwrap();
+    let project = Project::new(pipeline, Arc::new(settings));
+    let (reply, is_error) = call(
+        &t,
+        &project,
+        Some(&json!({"min_nodes": 4, "kinds": ["model_overlap_candidate"]})),
+    );
+    assert!(!is_error, "{reply:?}");
+    let value: Value = serde_json::from_str(&reply.dump()).unwrap();
+    let recs = value["recommendations"].as_array().unwrap();
+    assert!(!recs.is_empty(), "{value}");
+    assert_eq!(recs[0]["kind"], "model_overlap_candidate");
+    assert!(recs[0]["check_sql"].is_string());
+}

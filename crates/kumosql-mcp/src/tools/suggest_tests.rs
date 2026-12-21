@@ -40,9 +40,9 @@ pub fn tool() -> Tool {
         title: "Rank read-only checks that unlock refactors",
         description: "Ranks read-only BigQuery checks by how many conditional refactors they would unlock \
 in the loaded project (model merges, shared-model extractions, near-duplicate supersets, folds, \
-supplied stand-in contracts, and discovered stand-in hypotheses). Strictly offline: returns SQL \
-and draft contracts, never runs a query, never writes a file, and never admits a hypothesis into \
-a proof.",
+supplied stand-in contracts, discovered root/wrapper stand-in hypotheses, and model-level overlap \
+hypotheses). Strictly offline: returns SQL and draft contracts, never runs a query, never writes a \
+file, and never admits a hypothesis into a proof.",
         properties: vec![
             (
                 "top",
@@ -50,15 +50,15 @@ a proof.",
             ),
             (
                 "kinds",
-                strings("Only these kinds: stand_in_candidate, uniqueness_check, not_null_check, fd_check, scope_check."),
+                strings("Only these kinds: stand_in_candidate, model_overlap_candidate, uniqueness_check, not_null_check, fd_check, scope_check."),
             ),
             (
                 "min_confidence",
-                number("Minimum confidence for discovered stand-in hypotheses, from 0 to 1 (default 0.5)."),
+                number("Minimum confidence for discovered stand-in and model-overlap hypotheses, from 0 to 1 (default 0.5)."),
             ),
             (
                 "discover_stand_ins",
-                boolean("Discover stand-in hypotheses between root tables (default true)."),
+                boolean("Discover stand-in hypotheses between root tables and thin wrappers (default true)."),
             ),
             (
                 "max_seconds",
@@ -145,7 +145,7 @@ fn parse_kinds(args: &Args) -> Result<BTreeSet<RecommendationKind>, ToolError> {
         for part in name.split(',').map(str::trim).filter(|s| !s.is_empty()) {
             let kind = RecommendationKind::parse(part).ok_or_else(|| {
                 ToolError::new(format!("unknown kind {part:?}")).with_next(
-                    "Use stand_in_candidate, uniqueness_check, not_null_check, fd_check, or scope_check.",
+                    "Use stand_in_candidate, model_overlap_candidate, uniqueness_check, not_null_check, fd_check, or scope_check.",
                 )
             })?;
             out.insert(kind);

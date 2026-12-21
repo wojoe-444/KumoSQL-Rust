@@ -38,9 +38,11 @@
 //! * **The crosswalk**: [`equivalences`] (saved `equal` declarations in `equivalences.json`,
 //!   `differs` and `missing` records apart in `crosswalk.json`, and lookups) and [`crosswalk`]
 //!   (pairs suggested from column meanings, never saved), read by reconcile as `--map saved`.
-//! * **Stand-in hypotheses**: [`stand_in_discovery`] (root tables that look like copies of each
-//!   other: names, rare shared columns and readers that become twins once one table is swapped
-//!   for the other; always unverified, never admitted into a proof).
+//! * **Stand-in hypotheses**: [`stand_in_discovery`] (root tables and verified thin wrappers that
+//!   look like copies of each other: names, rare shared columns and readers that become twins once
+//!   one table is swapped for the other; always unverified, never admitted into a proof) and
+//!   [`model_overlap`] (in-repo models that may compute overlapping base tables across divergent
+//!   wrappers or lookup joins; always unverified hypotheses).
 //! * **Serving and conformance**: [`malloy_serving`] (an offline compiler for common Malloy
 //!   `run:` statements, stacked and compared with a target table: columns, types, grain,
 //!   additivity, layout and optional proof or synthetic comparison) and [`value_containment`]
@@ -78,6 +80,7 @@ pub mod malloy_serving;
 mod malloy_time_filter;
 mod malloy_timeframe;
 pub mod metrics;
+pub mod model_overlap;
 pub mod model_reuse;
 pub mod overlap;
 pub mod reconcile;

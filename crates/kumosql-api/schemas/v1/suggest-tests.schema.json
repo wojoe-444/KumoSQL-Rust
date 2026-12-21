@@ -134,6 +134,45 @@
           "type": "integer",
           "minimum": 0
         },
+        "wrappers": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pairs_compared": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "candidates": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "skipped": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "timed_out": {
+          "type": "boolean"
+        }
+      }
+    },
+    "model_overlap": {
+      "type": "object",
+      "required": [
+        "models_analyzed",
+        "pairs_compared",
+        "candidates",
+        "skipped",
+        "timed_out"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "models_analyzed": {
+          "type": "integer",
+          "minimum": 0
+        },
         "pairs_compared": {
           "type": "integer",
           "minimum": 0
@@ -356,6 +395,7 @@
       "description": "What a recommendation checks.",
       "enum": [
         "stand_in_candidate",
+        "model_overlap_candidate",
         "uniqueness_check",
         "not_null_check",
         "fd_check",
@@ -504,6 +544,7 @@
         "folds",
         "stand_in_replacements",
         "twin_merges",
+        "model_overlaps",
         "plan_stages",
         "models",
         "downstream_models",
@@ -532,6 +573,10 @@
           "minimum": 0
         },
         "twin_merges": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "model_overlaps": {
           "type": "integer",
           "minimum": 0
         },
@@ -571,6 +616,7 @@
             "fold",
             "stand_in_replacement",
             "twin_merge",
+            "model_overlap_consolidation",
             "plan_stage"
           ]
         },
@@ -755,6 +801,7 @@
         },
         "direction_basis": {
           "enum": [
+            "wrapper",
             "name_tokens",
             "readers",
             "columns",
@@ -884,9 +931,142 @@
             }
           }
         },
+        "relationship": {
+          "enum": [
+            "wrapper_vs_root",
+            "wrapper_siblings"
+          ]
+        },
+        "wrapper": {
+          "type": "object",
+          "required": [
+            "wrapper_model",
+            "root",
+            "has_filter",
+            "has_dedup",
+            "has_projection_changes"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "wrapper_model": {
+              "type": "string"
+            },
+            "root": {
+              "type": "string"
+            },
+            "via": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "sibling_model": {
+              "type": "string"
+            },
+            "has_filter": {
+              "type": "boolean"
+            },
+            "has_dedup": {
+              "type": "boolean"
+            },
+            "has_projection_changes": {
+              "type": "boolean"
+            }
+          }
+        },
         "hypothesis": {
           "type": "boolean",
           "description": "True for a discovered pair: an unverified hypothesis, never admitted into a proof."
+        }
+      }
+    },
+    "model_overlap_evidence": {
+      "type": "object",
+      "required": [
+        "origin",
+        "models",
+        "name",
+        "sources",
+        "columns",
+        "structure",
+        "shared_base_sources",
+        "divergent_sources_a",
+        "divergent_sources_b",
+        "matched_columns",
+        "matched_column_count",
+        "keys",
+        "hypothesis"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "origin": {
+          "const": "model_overlap"
+        },
+        "models": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {
+            "type": "string"
+          }
+        },
+        "name": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "sources": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "columns": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "structure": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "shared_base_sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "divergent_sources_a": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "divergent_sources_b": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "matched_columns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "matched_column_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "keys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "hypothesis": {
+          "const": true,
+          "description": "Always true for a model overlap candidate: an unverified hypothesis, never admitted into a proof."
         }
       }
     },
@@ -942,7 +1122,7 @@
       "properties": {
         "id": {
           "type": "string",
-          "pattern": "^(t|si)-[0-9a-f]{16}$"
+          "pattern": "^(t|si|mo)-[0-9a-f]{16}$"
         },
         "kind": {
           "$ref": "#/$defs/kind"
@@ -990,6 +1170,9 @@
           "oneOf": [
             {
               "$ref": "#/$defs/stand_in_evidence"
+            },
+            {
+              "$ref": "#/$defs/model_overlap_evidence"
             },
             {
               "$ref": "#/$defs/premise_evidence"
