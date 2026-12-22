@@ -12,15 +12,19 @@
 //!   calls of other such functions and a few pure methods (`toUpperCase`, `toLowerCase`, `trim`,
 //!   `join`, `map`, `replace`, `replaceAll`, `.length`), and the global conversions `Number(x)`
 //!   and `String(x)` of text, numbers, booleans, `null` and `undefined`;
+//! * `replace` and `replaceAll` with a text or a regular expression, when the expression means the
+//!   same in Rust (see `js_regex`), with `$&`, `$1` and `$$` read as JavaScript reads them;
+//! * `push` of a text, number, boolean, `null` or `undefined` onto an array the helper's module
+//!   writes as a literal inside a function. A module is loaded once and shared by every action, so
+//!   one that pushes onto anything else makes `push`, and every module array and object, refused;
+//! * `ref` handed to a helper: each call is resolved and recorded as a read of the action;
 //! * `throw` statements (a guard such as `if (!name) { throw new Error("...") }`): a `throw` that
 //!   is not reached changes nothing; one that is reached fails the evaluation with
 //!   [`HelperReasonKind::Throws`] (at the top level of a module, the whole module);
 //! * `module.exports = {...}`, `exports.name = ...`.
 //!
 //! Strings with escaped quotes, comments and regular expression literals are lexed as JavaScript
-//! reads them, so a quote inside `/"/g` does not desynchronize the rest of the file; only a
-//! helper that uses a regular expression is refused (`unsupported_syntax`), its neighbours are
-//! still evaluated.
+//! reads them, so a quote inside `/"/g` does not desynchronize the rest of the file.
 //!
 //! Nothing here runs code: the source is tokenised and parsed into a small tree that is
 //! interpreted with a step limit and a call-depth limit. There is no JavaScript engine, no
@@ -30,10 +34,12 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use indexmap::IndexMap;
 use kumosql_sql::js::{regex_end, skip_js_braces, skip_js_string};
+
+use crate::js_regex::{is_js_space, replace_text, JsRegex};
 
 /// Steps one evaluation may take.
 const FUEL: usize = 20_000;
@@ -121,9 +127,9 @@ enum Tok {
     /// Literal text and the source of each `${...}` part, in order.
     Template(Vec<TemplatePiece>),
     Punct(&'static str),
-    /// A regular expression literal (`/"/g`): read as one token so the quotes inside it do not
-    /// start a string, and refused when it is evaluated.
-    Regex,
+    /// A regular expression literal (`/"/g`), its source and flags: one token, so the quotes
+    /// inside it do not start a string.
+    Regex(String, String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -206,9 +212,52 @@ const OPERAND_WORDS: &[&str] = &[
 fn expects_operand(tok: &Tok) -> bool {
     match tok {
         Tok::Ident(word) => OPERAND_WORDS.contains(&word.as_str()),
-        Tok::Num(_) | Tok::Str(_) | Tok::Template(_) | Tok::Regex => false,
-        Tok::Punct(p) => !matches!(*p, ")" | "]" | "}" | "++" | "--"),
+        Tok::Num(_) | Tok::Str(_) | Tok::Template(_) | Tok::Regex(..) => false,
+        Tok::Punct(p) => !matches!(*p, ")" | "]" | "}" | "++" | "--" | BAD_NUMBER),
     }
+}
+
+/// Stands for a numeric literal that is not read (`010`, `1n`, `1_000`): refused where it is used,
+/// without giving up on the rest of the module.
+const BAD_NUMBER: &str = "a numeric literal that is not supported";
+
+/// The numeric literal starting at `start`: where it ends and, when it is read, its value.
+fn number_literal(text: &str, start: usize) -> (usize, Option<f64>) {
+    let bytes = text.as_bytes();
+    let run = |mut at: usize, more: fn(u8) -> bool| {
+        while bytes.get(at).is_some_and(|b| more(*b)) {
+            at += 1;
+        }
+        at
+    };
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80;
+    let digit = |b: u8| b.is_ascii_digit();
+    let radix = bytes[start] == b'0'
+        && matches!(
+            bytes.get(start + 1),
+            Some(b'x' | b'X' | b'o' | b'O' | b'b' | b'B')
+        );
+    let mut end = if radix {
+        run(start, word)
+    } else {
+        run(start, |b| b.is_ascii_digit() || b == b'.')
+    };
+    if !radix && matches!(bytes.get(end), Some(b'e' | b'E')) {
+        let sign = usize::from(matches!(bytes.get(end + 1), Some(b'+' | b'-')));
+        if bytes.get(end + 1 + sign).copied().is_some_and(digit) {
+            end = run(end + 1 + sign, |b| b.is_ascii_digit());
+        }
+    }
+    if bytes.get(end).copied().is_some_and(word) {
+        return (run(end, word), None);
+    }
+    // `010` is octal
+    let legacy = !radix && bytes[start] == b'0' && bytes.get(start + 1).copied().is_some_and(digit);
+    let value = (!legacy)
+        .then(|| js_number(&text[start..end]))
+        .flatten()
+        .filter(|n| !n.is_nan());
+    (end, value)
 }
 
 /// Tokens of `text`. Comments are skipped here, not beforehand: a `//` or a quote inside a string,
@@ -229,8 +278,13 @@ fn lex(text: &str) -> Res<Vec<Tok>> {
                 .map(|e| i + 2 + e + 2)
                 .ok_or_else(|| Fail::syntax("unterminated comment"))?;
         } else if c == '/' && operand {
-            i = regex_end(text, i).ok_or_else(|| Fail::syntax("regular expression"))?;
-            toks.push(Tok::Regex);
+            let end = regex_end(text, i).ok_or_else(|| Fail::syntax("regular expression"))?;
+            let close = i + 1 + text[i + 1..end].rfind('/').unwrap_or_default();
+            toks.push(Tok::Regex(
+                text[i + 1..close].to_string(),
+                text[close + 1..end].to_string(),
+            ));
+            i = end;
         } else if c.is_alphabetic() || c == '_' || c == '$' {
             let end = text[i..]
                 .find(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
@@ -238,13 +292,8 @@ fn lex(text: &str) -> Res<Vec<Tok>> {
             toks.push(Tok::Ident(text[i..end].to_string()));
             i = end;
         } else if c.is_ascii_digit() {
-            let end = text[i..]
-                .find(|ch: char| !(ch.is_ascii_digit() || ch == '.'))
-                .map_or(text.len(), |e| i + e);
-            let value = text[i..end]
-                .parse::<f64>()
-                .map_err(|_| Fail::syntax("number"))?;
-            toks.push(Tok::Num(value));
+            let (end, value) = number_literal(text, i);
+            toks.push(value.map_or(Tok::Punct(BAD_NUMBER), Tok::Num));
             i = end;
         } else if c == '\'' || c == '"' {
             let end = skip_js_string(text, i).ok_or_else(|| Fail::syntax("string"))?;
@@ -324,6 +373,7 @@ enum Expr {
     Object(Vec<(String, Expr)>),
     Member(Box<Expr>, String),
     Index(Box<Expr>, Box<Expr>),
+    Regex(String, String),
     Call(Box<Expr>, Vec<Expr>),
     Binary(&'static str, Box<Expr>, Box<Expr>),
     Unary(&'static str, Box<Expr>),
@@ -365,6 +415,8 @@ enum Stmt {
         is_const: bool,
     },
     Assign(String, Expr),
+    /// A `name.push(...)` statement.
+    Expr(Expr),
     Return(Expr),
     If {
         cond: Expr,
@@ -820,6 +872,11 @@ impl Parser {
             let name = self.ident()?;
             self.expect_punct("=")?;
             Stmt::Assign(name, self.expr()?)
+        } else if matches!(self.peek(), Some(Tok::Ident(_)))
+            && matches!(self.peek_at(1), Some(Tok::Punct(".")))
+            && matches!(self.peek_at(2), Some(Tok::Ident(n)) if n == "push")
+        {
+            Stmt::Expr(self.expr()?)
         } else {
             let word = match self.peek() {
                 Some(Tok::Ident(n)) => n.clone(),
@@ -951,7 +1008,7 @@ impl Parser {
                 Ok(Expr::Object(props))
             }
             Tok::Punct(p) => Err(Fail::syntax(format!("`{p}`"))),
-            Tok::Regex => Err(Fail::syntax("regular expression")),
+            Tok::Regex(source, flags) => Ok(Expr::Regex(source, flags)),
         }
     }
 }
@@ -963,7 +1020,14 @@ const GLOBAL_CONVERSIONS: &[&str] = &["Number", "String"];
 /// `Number(value)` or `String(value)` as JavaScript computes them for text, numbers, booleans,
 /// `null` and `undefined`. An array, object or function is refused rather than converted.
 fn conversion(name: &str, value: Option<Value>) -> Res<Value> {
-    let value = value.unwrap_or(Value::Undefined);
+    // `Number()` is 0 and `String()` is empty, unlike the conversions of `undefined`
+    let Some(value) = value else {
+        return Ok(if name == "String" {
+            Value::Str(String::new())
+        } else {
+            Value::Num(0.0)
+        });
+    };
     if name == "String" {
         return Ok(Value::Str(match value {
             Value::Null => "null".into(),
@@ -981,7 +1045,12 @@ fn conversion(name: &str, value: Option<Value>) -> Res<Value> {
         Value::Bool(b) => f64::from(u8::from(b)),
         Value::Null => 0.0,
         Value::Undefined => f64::NAN,
-        Value::Str(text) => js_number(&text),
+        Value::Str(text) => js_number(&text).ok_or_else(|| {
+            Fail::new(
+                HelperReasonKind::LimitExceeded,
+                "`Number` of a number too long to read",
+            )
+        })?,
         _ => {
             return Err(Fail::new(
                 HelperReasonKind::NonScalarResult,
@@ -993,11 +1062,11 @@ fn conversion(name: &str, value: Option<Value>) -> Res<Value> {
 
 /// JavaScript's string-to-number conversion: surrounding white space is ignored, an empty string
 /// is 0, `0x`/`0o`/`0b` prefixes and `Infinity` are read, and anything else that is not a decimal
-/// literal is `NaN`.
-fn js_number(text: &str) -> f64 {
-    let t = text.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+/// literal is `NaN`. `None` for a prefixed number too long to round as JavaScript does.
+fn js_number(text: &str) -> Option<f64> {
+    let t = text.trim_matches(is_js_space);
     if t.is_empty() {
-        return 0.0;
+        return Some(0.0);
     }
     for (prefix, radix) in [
         ("0x", 16),
@@ -1008,13 +1077,11 @@ fn js_number(text: &str) -> f64 {
         ("0B", 2),
     ] {
         if let Some(digits) = t.strip_prefix(prefix) {
-            return if !digits.is_empty() && digits.chars().all(|c| c.is_digit(radix)) {
-                digits.chars().fold(0.0, |n, c| {
-                    n * f64::from(radix) + f64::from(c.to_digit(radix).unwrap_or(0))
-                })
-            } else {
-                f64::NAN
-            };
+            if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+                return Some(f64::NAN);
+            }
+            // rounded once, from the exact integer
+            return u128::from_str_radix(digits, radix).ok().map(|n| n as f64);
         }
     }
     let (sign, body) = match t.as_bytes()[0] {
@@ -1023,7 +1090,7 @@ fn js_number(text: &str) -> f64 {
         _ => (1.0, t),
     };
     if body == "Infinity" {
-        return sign * f64::INFINITY;
+        return Some(sign * f64::INFINITY);
     }
     // a decimal literal: digits with at most one point, then an optional exponent
     let (mantissa, exponent) = match body.find(['e', 'E']) {
@@ -1039,19 +1106,59 @@ fn js_number(text: &str) -> f64 {
         !e.is_empty() && e.chars().all(|c| c.is_ascii_digit())
     });
     if !(mantissa_ok && exponent_ok) {
-        return f64::NAN;
+        return Some(f64::NAN);
     }
-    body.parse::<f64>().map_or(f64::NAN, |n| sign * n)
+    Some(body.parse::<f64>().map_or(f64::NAN, |n| sign * n))
 }
 
+/// A number as JavaScript writes it (`Number.prototype.toString`): the shortest digits that read
+/// back as the same value, with an exponent below `1e-6` and from `1e21` on.
 fn number_text(n: f64) -> String {
-    if n.is_infinite() {
-        return if n > 0.0 { "Infinity" } else { "-Infinity" }.into();
+    if n.is_nan() {
+        return "NaN".into();
     }
-    if n.fract() == 0.0 && n.abs() < 1e15 {
-        format!("{}", n as i64)
+    if n == 0.0 {
+        return "0".into();
+    }
+    if n < 0.0 {
+        return format!("-{}", number_text(-n));
+    }
+    if n.is_infinite() {
+        return "Infinity".into();
+    }
+    // `1.2345e2`: the shortest digits that round-trip
+    let mut scientific = format!("{n:e}");
+    // of two equally near shortest forms JavaScript takes the even one, which rounding to that
+    // many digits gives and the shortest form may not
+    let shortest = scientific.split('e').next().unwrap_or_default();
+    let precision = shortest
+        .chars()
+        .filter(char::is_ascii_digit)
+        .count()
+        .saturating_sub(1);
+    let rounded = format!("{n:.precision$e}");
+    if rounded.parse() == Ok(n) {
+        scientific = rounded;
+    }
+    let Some((mantissa, exponent)) = scientific.split_once('e') else {
+        return scientific;
+    };
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let count = digits.len() as i32;
+    // the value is 0.DIGITS times ten to the `point`
+    let point = exponent.parse::<i32>().unwrap_or(0) + 1;
+    if count <= point && point <= 21 {
+        digits + &"0".repeat((point - count) as usize)
+    } else if 0 < point && point <= 21 {
+        let (whole, part) = digits.split_at(point as usize);
+        format!("{whole}.{part}")
+    } else if -6 < point && point <= 0 {
+        format!("0.{}{digits}", "0".repeat((-point) as usize))
     } else {
-        format!("{n}")
+        let (first, rest) = digits.split_at(1);
+        let dot = if rest.is_empty() { "" } else { "." };
+        let sign = if point > 0 { "+" } else { "-" };
+        format!("{first}{dot}{rest}e{sign}{}", (point - 1).abs())
     }
 }
 
@@ -1064,11 +1171,25 @@ enum Value {
     Bool(bool),
     Null,
     Undefined,
-    Array(Vec<Value>),
+    /// Shared, as in JavaScript: a `push` is seen through every name of the array.
+    Array(List),
     Object(IndexMap<String, Value>),
     Func(Closure),
+    Regex(String, String),
+    /// The action's `ref`, handed to a helper.
+    Ref,
     /// The exports of an `includes/` module (an index into [`Includes::modules`]).
     Module(usize),
+}
+
+type List = Arc<Mutex<Vec<Value>>>;
+
+fn array(items: Vec<Value>) -> Value {
+    Value::Array(Arc::new(Mutex::new(items)))
+}
+
+fn lock(list: &List) -> MutexGuard<'_, Vec<Value>> {
+    list.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[derive(Clone)]
@@ -1149,6 +1270,8 @@ struct Module {
     /// A top-level `throw` that runs while the module loads: every member of the module fails
     /// with it, as `require` would.
     load_failure: Option<Fail>,
+    /// Some `push` of the module is not onto an array it writes inside a function.
+    shared_push: bool,
 }
 
 /// The `includes/*.js` modules of a project, ready to evaluate expressions.
@@ -1156,6 +1279,8 @@ struct Module {
 pub struct Includes {
     names: Vec<String>,
     modules: Vec<Module>,
+    /// Some module's `push` could change what another action reads.
+    shared_push: bool,
 }
 
 impl fmt::Debug for Includes {
@@ -1183,7 +1308,9 @@ impl Includes {
                 continue;
             }
             includes.names.push(stem.to_string());
-            includes.modules.push(read_module(path, text));
+            let module = read_module(path, text);
+            includes.shared_push |= module.shared_push;
+            includes.modules.push(module);
         }
         includes
     }
@@ -1216,6 +1343,19 @@ impl Includes {
         &self,
         expression: &str,
         shadowed: &[String],
+    ) -> Option<Result<String, HelperFailure>> {
+        self.evaluate_reading(expression, shadowed, None, &mut Vec::new())
+    }
+
+    /// [`Self::evaluate`] for an expression of an action: with `resolve`, the expression may hand
+    /// `ref` to a helper. `resolve` gives the SQL of the table the arguments of one call name, and
+    /// `reads` collects the arguments of every call made, whether or not the evaluation succeeds.
+    pub(crate) fn evaluate_reading(
+        &self,
+        expression: &str,
+        shadowed: &[String],
+        resolve: Option<Resolve<'_>>,
+        reads: &mut Vec<String>,
     ) -> Option<Result<String, HelperFailure>> {
         let mut parser = match Parser::new(expression) {
             Ok(p) => p,
@@ -1290,9 +1430,13 @@ impl Includes {
                 modules: &self.modules,
                 fuel: FUEL,
                 depth: 0,
+                shared_push: self.shared_push,
+                resolve,
+                reads: Vec::new(),
             };
-            let value = run.eval(&expr, &Env::root(), None)?;
-            let text = value.scalar_text().ok_or_else(|| {
+            let value = run.eval(&expr, &Env::root(), None);
+            reads.append(&mut run.reads);
+            let text = value?.scalar_text().ok_or_else(|| {
                 Fail::new(
                     HelperReasonKind::NonScalarResult,
                     "the value is not text, a number or a boolean",
@@ -1420,14 +1564,17 @@ fn read_module(file: &str, text: &str) -> Module {
         exports: Vec::new(),
         export_failure: None,
         load_failure: None,
+        shared_push: false,
     };
     let toks = match lex(text) {
         Ok(t) => t,
         Err(fail) => {
             module.export_failure = Some(fail);
+            module.shared_push = text.contains("push");
             return module;
         }
     };
+    module.shared_push = pushes_onto_more_than_locals(&toks);
     let mut parser = Parser {
         toks,
         at: 0,
@@ -1458,6 +1605,127 @@ fn read_module(file: &str, text: &str) -> Module {
         }
     }
     module
+}
+
+/// Whether some `push` in a module may reach an array that outlives the call that makes it: any
+/// that is not `name.push(...)` where every `name` of the module is a `const` or `let` array
+/// literal inside a function body, never a parameter, destructured or assigned again.
+fn pushes_onto_more_than_locals(toks: &[Tok]) -> bool {
+    let punct = |i: usize, p: &str| matches!(toks.get(i), Some(Tok::Punct(q)) if *q == p);
+    let word = |i: usize| match toks.get(i) {
+        Some(Tok::Ident(n)) => Some(n.as_str()),
+        _ => None,
+    };
+    let member = |i: usize| i > 0 && (punct(i - 1, ".") || punct(i - 1, "?."));
+    let closing = |open: usize| {
+        let mut depth = 0i32;
+        (open..toks.len()).find(|i| {
+            if punct(*i, "(") || punct(*i, "[") || punct(*i, "{") {
+                depth += 1;
+            } else if punct(*i, ")") || punct(*i, "]") || punct(*i, "}") {
+                depth -= 1;
+            }
+            depth == 0
+        })
+    };
+
+    let mut pushed: HashSet<&str> = HashSet::new();
+    for (i, tok) in toks.iter().enumerate() {
+        match tok {
+            Tok::Ident(n) if n == "push" && member(i) => match i.checked_sub(2) {
+                Some(at) if !member(at) => match word(at) {
+                    Some(name) => {
+                        pushed.insert(name);
+                    }
+                    None => return true,
+                },
+                _ => return true,
+            },
+            Tok::Str(s) if s == "push" && i > 0 && punct(i - 1, "[") => return true,
+            // template parts are not read here
+            Tok::Template(pieces)
+                if pieces
+                    .iter()
+                    .any(|p| matches!(p, TemplatePiece::Code(c) if c.contains("push"))) =>
+            {
+                return true
+            }
+            _ => {}
+        }
+    }
+    if pushed.is_empty() {
+        return false;
+    }
+
+    // names bound by a parameter list or a destructuring pattern, and the braces of functions
+    let mut other: HashSet<&str> = HashSet::new();
+    let mut bodies: HashSet<usize> = HashSet::new();
+    for i in 0..toks.len() {
+        if punct(i, "=>") && punct(i + 1, "{") {
+            bodies.insert(i + 1);
+        }
+        let parameters = punct(i, "(")
+            && closing(i).is_some_and(|close| {
+                i.checked_sub(1).and_then(word) == Some("function")
+                    || i.checked_sub(2).and_then(word) == Some("function")
+                    || punct(close + 1, "=>")
+                    || (punct(close + 1, "{")
+                        && i.checked_sub(1)
+                            .and_then(word)
+                            .is_some_and(|w| !matches!(w, "if" | "while" | "for" | "switch")))
+            });
+        if let Some(close) = parameters.then(|| closing(i)).flatten() {
+            if punct(close + 1, "{") {
+                bodies.insert(close + 1);
+            }
+        }
+        let pattern = (punct(i, "{") || punct(i, "["))
+            && i.checked_sub(1)
+                .and_then(word)
+                .is_some_and(|w| matches!(w, "const" | "let" | "var"));
+        if parameters || pattern {
+            let close = closing(i).unwrap_or(toks.len());
+            other.extend((i + 1..close).filter_map(word));
+        }
+    }
+
+    let mut declared: HashSet<&str> = HashSet::new();
+    // for each open brace, whether it is a function body
+    let mut braces: Vec<bool> = Vec::new();
+    for i in 0..toks.len() {
+        if punct(i, "{") {
+            braces.push(bodies.contains(&i));
+        } else if punct(i, "}") {
+            braces.pop();
+        }
+        let Some(name) = word(i).filter(|n| pushed.contains(n) && !member(i)) else {
+            continue;
+        };
+        match i.checked_sub(1).and_then(word) {
+            Some("const" | "let") => {
+                let literal = braces.contains(&true)
+                    && punct(i + 1, "=")
+                    && punct(i + 2, "[")
+                    && closing(i + 2).is_some_and(|close| {
+                        // the literal is the whole value: not `[list][0]`
+                        matches!(
+                            toks.get(close + 1),
+                            None | Some(Tok::Ident(_) | Tok::Punct(";" | "}"))
+                        )
+                    });
+                if !literal {
+                    return true;
+                }
+                declared.insert(name);
+            }
+            Some("var" | "function") => return true,
+            _ if ["=", "+=", "-=", "=>"].iter().any(|p| punct(i + 1, p)) => return true,
+            _ => {}
+        }
+    }
+    pushed
+        .iter()
+        .any(|name| !declared.contains(name) || other.contains(name))
 }
 
 fn binding_names(toks: &[Tok], start: usize) -> Vec<String> {
@@ -1541,6 +1809,10 @@ fn eval_in_module(module: &Module, expr: &Expr, fuel: &mut usize) -> Res<Value> 
         modules: std::slice::from_ref(module),
         fuel: *fuel,
         depth: 0,
+        // the whole module is not read yet
+        shared_push: true,
+        resolve: None,
+        reads: Vec::new(),
     };
     let result = run.eval(expr, &Env::root(), Some(0));
     *fuel = run.fuel;
@@ -1826,11 +2098,18 @@ fn top_level_statement(
 
 // ------------------------------------------------------------------------ interpreter
 
+/// The SQL of the table the arguments of one `ref()` call name, when they name one.
+pub(crate) type Resolve<'a> = &'a dyn Fn(&str) -> Option<String>;
+
 struct Run<'a> {
     names: &'a [String],
     modules: &'a [Module],
     fuel: usize,
     depth: usize,
+    shared_push: bool,
+    resolve: Option<Resolve<'a>>,
+    /// The arguments of each `ref()` called.
+    reads: Vec<String>,
 }
 
 #[derive(Default)]
@@ -1889,9 +2168,9 @@ impl Run<'_> {
                             });
                             f
                         })?;
-                    Ok(named(value, name))
+                    self.module_value(index, name, value)
                 }
-                Some(Binding::Value(value)) => Ok(named(value, name)),
+                Some(Binding::Value(value)) => self.module_value(index, name, value),
                 Some(Binding::DestructureProp {
                     source,
                     key,
@@ -1922,7 +2201,7 @@ impl Run<'_> {
                     } else {
                         extracted
                     };
-                    Ok(named(value, name))
+                    self.module_value(index, name, value)
                 }
                 Some(Binding::Opaque(mut fail)) => {
                     fail.site = site(Some(self.module(index)), name);
@@ -1934,6 +2213,9 @@ impl Run<'_> {
                 )),
             };
         }
+        if module.is_none() && name == "ref" && self.resolve.is_some() {
+            return Ok(Value::Ref);
+        }
         match self.names.iter().position(|n| n == name) {
             Some(index) => Ok(Value::Module(index)),
             None => Err(Fail::new(
@@ -1941,6 +2223,20 @@ impl Run<'_> {
                 format!("`{name}` is not an includes module"),
             )),
         }
+    }
+
+    /// What a binding or export of a module gives. A module is loaded once, so when some `push`
+    /// could change it, what an array or object holds depends on what ran before.
+    fn module_value(&self, module: usize, name: &str, value: Value) -> Res<Value> {
+        if self.shared_push && matches!(value, Value::Array(_) | Value::Object(_)) {
+            let mut fail = Fail::new(
+                HelperReasonKind::UnsupportedCall,
+                "a module value that a `push` may change",
+            );
+            fail.site = site(Some(self.module(module)), name);
+            return Err(fail);
+        }
+        Ok(named(value, name))
     }
 
     fn member(&mut self, object: Value, name: &str) -> Res<Value> {
@@ -1967,7 +2263,7 @@ impl Run<'_> {
                                     });
                                     f
                                 })?;
-                        Ok(named(value, name))
+                        self.module_value(index, name, value)
                     }
                     None => {
                         let file = self.module(index).file.clone();
@@ -1987,7 +2283,7 @@ impl Run<'_> {
                 }
             }
             Value::Object(map) => Ok(map.get(name).cloned().unwrap_or(Value::Undefined)),
-            Value::Array(items) if name == "length" => Ok(Value::Num(items.len() as f64)),
+            Value::Array(items) if name == "length" => Ok(Value::Num(lock(&items).len() as f64)),
             Value::Str(s) if name == "length" => Ok(Value::Num(s.chars().count() as f64)),
             _ => Err(Fail::new(
                 HelperReasonKind::NonScalarResult,
@@ -2023,12 +2319,13 @@ impl Run<'_> {
                 }
                 Value::Str(out)
             }
-            Expr::Array(items) => Value::Array(
+            Expr::Array(items) => array(
                 items
                     .iter()
                     .map(|e| self.eval(e, env, module))
                     .collect::<Res<_>>()?,
             ),
+            Expr::Regex(source, flags) => Value::Regex(source.clone(), flags.clone()),
             Expr::Object(props) => {
                 let mut map = IndexMap::new();
                 for (key, e) in props {
@@ -2046,7 +2343,10 @@ impl Run<'_> {
                 let index = self.eval(index, env, module)?;
                 match (&object, &index) {
                     (Value::Array(items), Value::Num(n)) if n.fract() == 0.0 && *n >= 0.0 => {
-                        items.get(*n as usize).cloned().unwrap_or(Value::Undefined)
+                        lock(items)
+                            .get(*n as usize)
+                            .cloned()
+                            .unwrap_or(Value::Undefined)
                     }
                     (Value::Object(_), Value::Num(n)) => {
                         let key = number_text(*n);
@@ -2162,6 +2462,7 @@ impl Run<'_> {
         }
         match function {
             Value::Func(closure) => self.apply(&closure, values),
+            Value::Ref => self.call_ref(values),
             _ => Err(Fail::new(
                 HelperReasonKind::UnsupportedCall,
                 match callee {
@@ -2293,6 +2594,11 @@ impl Run<'_> {
                     format!("`{name}` is not a local variable"),
                 ))
             }
+            Stmt::Expr(expr) => {
+                let scope = build_env(frames, parent);
+                self.eval(expr, &scope, module)?;
+                Ok(Flow::Next)
+            }
             Stmt::Return(expr) => {
                 let scope = build_env(frames, parent);
                 Ok(Flow::Return(self.eval(expr, &scope, module)?))
@@ -2379,6 +2685,20 @@ impl Run<'_> {
         result.map_err(|fail| attach_site(fail, self))
     }
 
+    /// A helper calling the action's `ref`.
+    fn call_ref(&mut self, args: Vec<Value>) -> Res<Value> {
+        let unresolved = || {
+            Fail::new(
+                HelperReasonKind::NonLiteralArgument,
+                "a `ref` call that does not name one table",
+            )
+        };
+        let text = ref_arguments(&args).ok_or_else(unresolved)?;
+        let sql = self.resolve.and_then(|resolve| resolve(&text));
+        self.reads.push(text);
+        sql.map(Value::Str).ok_or_else(unresolved)
+    }
+
     fn object_builtin(&mut self, name: &str, args: Vec<Value>) -> Res<Value> {
         let Some(Value::Object(map)) = args.first() else {
             return Err(Fail::new(
@@ -2386,12 +2706,12 @@ impl Run<'_> {
                 format!("`Object.{name}` needs an object argument"),
             ));
         };
-        Ok(Value::Array(match name {
+        Ok(array(match name {
             "keys" => map.keys().cloned().map(Value::Str).collect(),
             "values" => map.values().cloned().collect(),
             _ => map
                 .iter()
-                .map(|(k, v)| Value::Array(vec![Value::Str(k.clone()), v.clone()]))
+                .map(|(k, v)| array(vec![Value::Str(k.clone()), v.clone()]))
                 .collect(),
         }))
     }
@@ -2411,11 +2731,53 @@ impl Run<'_> {
             (Value::Str(s), "toLowerCase") => Ok(Value::Str(s.to_lowercase())),
             (Value::Str(s), "trim") => Ok(Value::Str(s.trim().to_string())),
             (Value::Str(s), "toString") => Ok(Value::Str(s)),
-            (Value::Str(s), "replaceAll") => {
-                Ok(Value::Str(s.replace(&text_arg(0)?, &text_arg(1)?)))
+            (Value::Str(s), "replace" | "replaceAll") => {
+                let all = name == "replaceAll";
+                let replacement = text_arg(1)?;
+                let replaced = match args.first() {
+                    Some(Value::Regex(source, flags)) => {
+                        let regex = JsRegex::new(source, flags).map_err(Fail::syntax)?;
+                        if all && !regex.is_global() {
+                            return Err(Fail::new(
+                                HelperReasonKind::Throws,
+                                "`replaceAll` with a regular expression needs the `g` flag",
+                            ));
+                        }
+                        regex.replace(&s, &replacement, MAX_RESULT)
+                    }
+                    _ => replace_text(&s, &text_arg(0)?, &replacement, all, MAX_RESULT),
+                };
+                replaced
+                    .map(Value::Str)
+                    .map_err(|why| Fail::new(HelperReasonKind::UnsupportedCall, why))
             }
-            (Value::Str(s), "replace") => {
-                Ok(Value::Str(s.replacen(&text_arg(0)?, &text_arg(1)?, 1)))
+            (Value::Array(items), "push") => {
+                // inside a module function every `push` of an unshared project is onto a local
+                if self.depth == 0 || self.shared_push {
+                    return Err(Fail::new(
+                        HelperReasonKind::UnsupportedCall,
+                        "a `push` whose change other actions could see",
+                    ));
+                }
+                // no arrays or objects, so an array cannot come to hold itself
+                if !args.iter().all(|a| {
+                    matches!(
+                        a,
+                        Value::Str(_)
+                            | Value::Num(_)
+                            | Value::Bool(_)
+                            | Value::Null
+                            | Value::Undefined
+                    )
+                }) {
+                    return Err(Fail::new(
+                        HelperReasonKind::NonScalarResult,
+                        "a `push` of an array, object or function",
+                    ));
+                }
+                let mut list = lock(&items);
+                list.extend(args);
+                Ok(Value::Num(list.len() as f64))
             }
             (Value::Array(items), "join") => {
                 let separator = match args.first() {
@@ -2429,7 +2791,7 @@ impl Run<'_> {
                     }
                 };
                 let mut parts = Vec::new();
-                for item in &items {
+                for item in lock(&items).iter() {
                     parts.push(item.scalar_text().ok_or_else(|| {
                         Fail::new(
                             HelperReasonKind::NonScalarResult,
@@ -2447,10 +2809,12 @@ impl Run<'_> {
                     ));
                 };
                 let mut mapped = Vec::new();
+                // `map` visits the items the array had when it was called
+                let items = lock(&items).clone();
                 for (i, item) in items.into_iter().enumerate() {
                     mapped.push(self.apply(function, vec![item, Value::Num(i as f64)])?);
                 }
-                Ok(Value::Array(mapped))
+                Ok(array(mapped))
             }
             (_, other) => Err(Fail::new(
                 HelperReasonKind::UnsupportedCall,
@@ -2458,6 +2822,37 @@ impl Run<'_> {
             )),
         }
     }
+}
+
+/// The arguments of a `ref()` call as they would be written in an action: one to three names, or
+/// one object of `database`, `schema` and `name`.
+fn ref_arguments(args: &[Value]) -> Option<String> {
+    let quoted = |value: &Value| match value {
+        Value::Str(s) if !s.contains(|c: char| matches!(c, '"' | '\\') || c.is_control()) => {
+            Some(format!("\"{s}\""))
+        }
+        _ => None,
+    };
+    if let [Value::Object(map)] = args {
+        if !map.contains_key("name") {
+            return None;
+        }
+        let fields: Option<Vec<String>> = map
+            .iter()
+            .map(|(key, value)| {
+                matches!(key.as_str(), "database" | "schema" | "name")
+                    .then(|| quoted(value))
+                    .flatten()
+                    .map(|value| format!("{key}: {value}"))
+            })
+            .collect();
+        return Some(format!("{{{}}}", fields?.join(", ")));
+    }
+    if !(1..=3).contains(&args.len()) {
+        return None;
+    }
+    let names: Option<Vec<String>> = args.iter().map(quoted).collect();
+    Some(names?.join(", "))
 }
 
 /// A function value takes the name it was bound or exported under when it has none.
@@ -3028,16 +3423,9 @@ mod tests {
         assert_eq!(ok(r#"text.dq("x")"#), "\"x\"");
         // division is still division
         assert_eq!(ok("text.ratio(8, 2)"), "2");
-        // only the helpers that use a regular expression are refused, precisely
-        for helper in ["re", "slashes"] {
-            let fail = module
-                .evaluate(&format!("text.{helper}(\"a\")"), &[])
-                .unwrap()
-                .expect_err("a regular expression");
-            assert_eq!(fail.kind, HelperReasonKind::UnsupportedSyntax, "{helper}");
-            assert_eq!(fail.detail, "regular expression", "{helper}");
-            assert_eq!(fail.function, helper);
-        }
+        // and so are the regular expressions
+        assert_eq!(ok(r#"text.re("a\"b")"#), r#"a\"b"#);
+        assert_eq!(ok(r#"text.slashes("x // y")"#), "x ");
     }
 
     #[test]
@@ -3145,5 +3533,219 @@ mod tests {
             "function Number(x) { return \"own\"; }\nconst N = Number(1);\nmodule.exports = { N };\n",
         );
         assert_eq!(shadow.evaluate("own.N", &[]).unwrap().unwrap(), "own");
+    }
+
+    fn value(module: &Includes, expression: &str) -> String {
+        module
+            .evaluate(expression, &[])
+            .expect("an includes expression")
+            .unwrap_or_else(|fail| panic!("{expression}: {fail}"))
+    }
+
+    fn refuses(module: &Includes, expression: &str) {
+        let outcome = module
+            .evaluate(expression, &[])
+            .expect("an includes expression");
+        assert!(outcome.is_err(), "{expression} gave {outcome:?}");
+    }
+
+    #[test]
+    fn replace_reads_regular_expressions_and_patterns_as_javascript_does() {
+        let module = helpers(
+            "includes/s.js",
+            r##"
+            const SPACES = /\s+/g;
+            const snake = (v) => v.replace(SPACES, "_");
+            const first = (v) => v.replace(/o/, "0");
+            const all = (v) => v.replace(/o/g, "0");
+            const every = (v) => v.replaceAll(/o/g, "0");
+            const anyCase = (v) => v.replace(/ab/gi, "x");
+            const swap = (v) => v.replace(/(\w+)\.(\w+)/, "$2.$1");
+            const wrap = (v) => v.replace(/[a-z]+/g, "<$&>");
+            const money = (v) => v.replace(/N/g, "$$");
+            const around = (v) => v.replace(/-/, "[$`|$']");
+            const missing = (v) => v.replace(/(a)/, "$2-$0-$1");
+            const optional = (v) => v.replace(/x(y)?/g, "($1)");
+            const tail = (v) => v.replace(/\s*$/, ";");
+            const bounded = (v) => v.replace(/\bid\b/g, "key");
+            const digits = (v) => v.replace(/\d{2,}?/g, "#");
+            const dot = (v) => v.replace(/a.c/g, "!");
+            const text = (v) => v.replace("-", "$&$&$1$$");
+            const textAll = (v) => v.replaceAll("-", "<$&>");
+            module.exports = { snake, first, all, every, anyCase, swap, wrap, money, around,
+              missing, optional, tail, bounded, digits, dot, text, textAll };
+            "##,
+        );
+        for (expression, expected) in [
+            (r#"s.snake("a  b c")"#, "a_b_c"),
+            (r#"s.first("foo")"#, "f0o"),
+            (r#"s.all("foo")"#, "f00"),
+            (r#"s.every("foo")"#, "f00"),
+            (r#"s.anyCase("AB ab Ab")"#, "x x x"),
+            (r#"s.swap("sales.orders")"#, "orders.sales"),
+            (r#"s.wrap("ab 1 cd")"#, "<ab> 1 <cd>"),
+            (r#"s.money("N5")"#, "$5"),
+            (r#"s.around("a-b")"#, "a[a|b]b"),
+            (r#"s.missing("a")"#, "$2-$0-a"),
+            (r#"s.optional("xy x")"#, "(y) ()"),
+            (r#"s.tail("q  ")"#, "q;"),
+            (r#"s.bounded("id, ids, user_id")"#, "key, ids, user_id"),
+            (r#"s.digits("a12345")"#, "a##5"),
+            (r#"s.dot("abc a\nc")"#, "! a\nc"),
+            (r#"s.text("a-b-c")"#, "a--$1$b-c"),
+            (r#"s.textAll("a-b-c")"#, "a<->b<->c"),
+        ] {
+            assert_eq!(value(&module, expression), expected, "{expression}");
+        }
+    }
+
+    #[test]
+    fn a_regular_expression_that_could_match_differently_is_refused() {
+        for body in [
+            r#"v.replace(/a(?=b)/, "")"#,
+            r#"v.replace(/a(?!b)/, "")"#,
+            r#"v.replace(/(?<=a)b/, "")"#,
+            r#"v.replace(/(a)\1/, "")"#,
+            r#"v.replace(/(?<n>a)/, "")"#,
+            r#"v.replace(/^a/m, "")"#,
+            r#"v.replace(/a.b/s, "")"#,
+            r#"v.replace(/a/u, "")"#,
+            r#"v.replace(/a/y, "")"#,
+            r#"v.replace(/x*/g, "-")"#,
+            r#"v.replace(/(?:(a)|b)+/, "$1")"#,
+            r#"v.replace(/(a*)*/, "$1")"#,
+            r#"v.replace(/\u0041/, "")"#,
+            r#"v.replace(/a{,2}/, "")"#,
+            r#"v.replaceAll(/a/, "")"#,
+            r#"v.replace(/a/, (m) => m)"#,
+        ] {
+            let text = format!("const f = (v) => {body};\nmodule.exports = {{ f }};\n");
+            refuses(&helpers("includes/r.js", &text), r#"r.f("aab")"#);
+        }
+        // JavaScript matches the two halves of this character one at a time
+        let module = helpers(
+            "includes/r.js",
+            "const f = (v) => v.replace(/./g, \"x\");\nmodule.exports = { f };\n",
+        );
+        refuses(&module, "r.f(\"\u{1F600}\")");
+    }
+
+    #[test]
+    fn numbers_are_read_and_written_as_javascript_does() {
+        let module = helpers(
+            "includes/n.js",
+            "
+            const num = (v) => `${Number(v)}`;
+            const none = () => `${Number()}|${String()}`;
+            const big = 1e21;
+            const small = 0.0000001;
+            const thousand = 1e3;
+            const hex = 0x1F;
+            const minus = () => `${-0}`;
+            const octal = 010;
+            const huge = 12n;
+            module.exports = { num, none, big, small, thousand, hex, minus, octal, huge };
+            ",
+        );
+        for (expression, expected) in [
+            (r#"n.num("1e21")"#, "1e+21"),
+            (r#"n.num("123456789012345678901")"#, "123456789012345680000"),
+            (r#"n.num("0.000001")"#, "0.000001"),
+            (r#"n.num("-1.5e-7")"#, "-1.5e-7"),
+            (r#"n.num("  12\t")"#, "12"),
+            ("n.num(\"\u{85}1\")", "NaN"),
+            ("n.num(\"\u{feff}1\")", "1"),
+            (r#"n.none()"#, "0|"),
+            ("n.big", "1e+21"),
+            ("n.small", "1e-7"),
+            ("n.thousand", "1000"),
+            ("n.hex", "31"),
+            ("n.minus()", "0"),
+            // halfway between two shortest forms
+            (r#"n.num("1978441008424287.25")"#, "1978441008424287.2"),
+        ] {
+            assert_eq!(value(&module, expression), expected, "{expression}");
+        }
+        for expression in ["n.octal", "n.huge"] {
+            refuses(&module, expression);
+        }
+    }
+
+    #[test]
+    fn push_appends_to_a_local_array_and_returns_the_new_length() {
+        let module = helpers(
+            "includes/p.js",
+            r#"
+            function where(a, b) {
+              const out = [];
+              if (a) out.push(a);
+              if (b) { out.push(b); }
+              return out.join(" AND ");
+            }
+            function count() { let out = ["x"]; const n = out.push("y", "z"); return n + ":" + out.length; }
+            function alias() { const out = []; const same = out; out.push("a"); return same.join(); }
+            function seen() { const out = []; const show = () => out.join(); out.push("a"); return show(); }
+            module.exports = { where, count, alias, seen };
+            "#,
+        );
+        for (expression, expected) in [
+            (r#"p.where("x > 0", "y > 0")"#, "x > 0 AND y > 0"),
+            (r#"p.where("", "y > 0")"#, "y > 0"),
+            ("p.count()", "3:3"),
+            ("p.alias()", "a"),
+            ("p.seen()", "a"),
+        ] {
+            assert_eq!(value(&module, expression), expected, "{expression}");
+        }
+    }
+
+    #[test]
+    fn a_push_that_could_change_what_other_actions_read_is_refused() {
+        // in Dataform the module is loaded once, so a change to a module array is seen by every
+        // later action, in an order this evaluator does not know
+        for text in [
+            // the module's own array
+            "const L = [\"a\"];\nconst add = (v) => { L.push(v); return L.join(); };\n\
+             const read = () => L.join();\nmodule.exports = { add, read, L };\n",
+            // through a parameter
+            "const L = [\"a\"];\nconst add = (list) => { list.push(\"b\"); return list.join(); };\n\
+             const read = () => L.join();\nconst go = () => add(L);\nmodule.exports = { add: go, read, L };\n",
+            // while the module loads
+            "const L = [];\nL.push(\"a\");\nconst read = () => L.join();\n\
+             const add = read;\nmodule.exports = { add, read, L };\n",
+            "const L = [];\nfor (let i = 0; i < 2; i++) { L.push(i); }\n\
+             const read = () => L.join();\nconst add = read;\nmodule.exports = { add, read, L };\n",
+            // a block of the module is not a function
+            "if (true) {\n  const L = [];\n}\nconst add = () => { L.push(\"b\"); return L.join(); };\n\
+             const read = () => L.join();\nmodule.exports = { add, read, L };\n",
+            // an alias of a module array
+            "const L = [\"a\"];\nconst add = () => { const x = [L][0]; x.push(\"b\"); return x.join(); };\n\
+             const read = () => L.join();\nmodule.exports = { add, read, L };\n",
+        ] {
+            let module = helpers("includes/m.js", text);
+            for expression in ["m.add(\"z\")", "m.read()", "m.L.length"] {
+                refuses(&module, expression);
+            }
+        }
+        // another module's array
+        let module = Includes::from_files([
+            (
+                "includes/a.js",
+                "const L = [\"a\"];\nmodule.exports = { L };\n",
+            ),
+            (
+                "includes/b.js",
+                "const add = () => a.L.push(\"b\");\nmodule.exports = { add };\n",
+            ),
+        ]);
+        refuses(&module, "b.add()");
+        refuses(&module, "a.L.length");
+        // a push written in the action itself
+        let module = helpers(
+            "includes/m.js",
+            "const L = [\"a\"];\nmodule.exports = { L };\n",
+        );
+        refuses(&module, "m.L.push(\"b\")");
+        assert_eq!(value(&module, "m.L.length"), "1");
     }
 }
