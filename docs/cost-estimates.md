@@ -1,10 +1,10 @@
 # Cost estimates
 
-`change-report`, `untangle` and `cube-plan` can say how many bytes a model or a plan scans, how much
+`change-report`, `ci-check`, `untangle` and `cube-plan` can say how many bytes a model or a plan scans, how much
 slot time that is and what it costs. Every figure comes from files you give: nothing here runs a
 query, runs a dry run or contacts BigQuery.
 
-For what jobs did cost, use [`model-costs`](cli.md#job-history-reports). It prices a saved job history.
+For what jobs did cost, use [`model-costs`](cli.md#job-history-reports). It prices a saved job history. `repeated-work --jobs` does the same for the models that repeat each other's work.
 
 ```sh
 kumosql change-report main HEAD --stats orders.json --stats partitions.csv --usd-per-tb 6.25

@@ -29,7 +29,7 @@ use crate::{display_name, require_file, CliError, Command, Envelope, FloatArg};
 type ProjectResult<T> = Result<Envelope<ProjectReportOutput<T>>, CliError>;
 
 /// The rows of a job history file.
-fn records(path: &Path) -> Result<Vec<Value>, CliError> {
+pub(crate) fn records(path: &Path) -> Result<Vec<Value>, CliError> {
     require_file(path, "--jobs file")?;
     // The row that failed may hold SQL or a principal, so its text stays out of the message.
     read_job_records(path).map_err(|_| {
@@ -243,6 +243,25 @@ pub struct ModelCostsArgs {
     pub labels: Vec<String>,
 }
 
+impl ModelCostsArgs {
+    /// The prices, once the labels are known to name something.
+    pub(crate) fn checked_pricing(&self) -> Result<Pricing, CliError> {
+        let pricing = self.pricing.pricing()?;
+        if self.labels.iter().any(|l| l.trim().is_empty()) {
+            return Err(bad_args("--label needs the name of a job label"));
+        }
+        Ok(pricing)
+    }
+
+    pub(crate) fn label_keys(&self) -> Vec<&str> {
+        if self.labels.is_empty() {
+            DEFAULT_LABEL_KEYS.to_vec()
+        } else {
+            self.labels.iter().map(String::as_str).collect()
+        }
+    }
+}
+
 /// What some jobs cost.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MeasuredCost {
@@ -255,7 +274,7 @@ pub struct MeasuredCost {
 }
 
 impl MeasuredCost {
-    fn new(cost: &Cost, pricing: &Pricing) -> Self {
+    pub(crate) fn new(cost: &Cost, pricing: &Pricing) -> Self {
         #[allow(clippy::cast_precision_loss)]
         let value = pricing.compute_cost(cost.bytes_billed as f64, cost.slot_ms as f64);
         MeasuredCost {
@@ -332,18 +351,10 @@ pub fn model_costs(
     project: &ProjectSource<'_>,
     args: &ModelCostsArgs,
 ) -> ProjectResult<ModelCostsReport> {
-    let pricing = args.pricing.pricing()?;
-    if args.labels.iter().any(|l| l.trim().is_empty()) {
-        return Err(bad_args("--label needs the name of a job label"));
-    }
+    let pricing = args.checked_pricing()?;
     let jobs = jobs_from_records(&records(&args.jobs)?);
     let pipeline = project.load()?;
-    let labels: Vec<&str> = if args.labels.is_empty() {
-        DEFAULT_LABEL_KEYS.to_vec()
-    } else {
-        args.labels.iter().map(String::as_str).collect()
-    };
-    let found = attribute_costs(&pipeline, &jobs, &labels, None);
+    let found = attribute_costs(&pipeline, &jobs, &args.label_keys(), None);
     let measured = |cost: &Cost| MeasuredCost::new(cost, &pricing);
     let mut nodes: Vec<ModelCost> = found
         .nodes

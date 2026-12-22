@@ -39,8 +39,9 @@ use kumosql_analysis::metrics::{
     DEFAULT_PAIR_THRESHOLD, DEFAULT_SPLIT_THRESHOLD,
 };
 use kumosql_analysis::metrics::{
-    diff_metrics_with, metric_definitions, model_metric_definitions, ColumnRef, MetricDefinition,
-    MetricDefinitionOptions, MetricDiff, MetricDiffOptions,
+    diff_metrics_with, metric_definitions, model_metric_definitions,
+    union_branch_metric_definitions, ColumnRef, MetricDefinition, MetricDefinitionOptions,
+    MetricDiff, MetricDiffOptions,
 };
 use kumosql_analysis::model_reuse::{rewrite_over_model, ReuseOptions};
 use kumosql_analysis::overlap::{find_overlaps, OverlapOptions, OverlapTarget};
@@ -2365,10 +2366,24 @@ pub fn ci_check_report(
         None,
         None,
         fail_on_unproven,
+        &CiCheckDetails::default(),
         load_schema(schema)?.as_ref(),
     )
 }
 
+/// What `ci-check` says about each change beyond its evidence.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CiCheckDetails {
+    /// Statistics, dry-run bytes and rates: each change gets a `cost_estimate`, and the comment
+    /// shows it.
+    pub cost: crate::CostOptions,
+    /// Figures the caller has: a JSON object of model name to `{basis, before, after}`.
+    pub costs: Option<PathBuf>,
+    /// Compare each added or modified model with the tables that may already compute the same.
+    pub overlaps: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn ci_check_with_schema(
     base: &Path,
     head: &Path,
@@ -2376,8 +2391,10 @@ pub(crate) fn ci_check_with_schema(
     head_compiled: Option<&Path>,
     repo: Option<&Path>,
     fail_on_unproven: bool,
+    details: &CiCheckDetails,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<CiCheckOutput>, CliError> {
+    let cost_context = details.cost.context()?;
     let anchors = crate::git_input::Anchors::new(repo, &[base, head]);
     let base_side = crate::git_input::load_side(base, &anchors, schema, base_compiled)?;
     let head_side = crate::git_input::load_side(head, &anchors, schema, head_compiled)?;
@@ -2387,7 +2404,12 @@ pub(crate) fn ci_check_with_schema(
         base_texts: base_side.texts.as_ref(),
         head_texts: head_side.texts.as_ref(),
         generated_at: Some(String::new()),
-        skip_overlaps: true,
+        skip_overlaps: !details.overlaps,
+        costs: crate::cost_options::supplied_costs(
+            details.costs.as_deref(),
+            [&head_side.pipeline, &base_side.pipeline],
+        )?,
+        cost_inputs: cost_context.as_ref(),
         ..Default::default()
     };
     let (base_pipeline, head_pipeline) = (base_side.pipeline, head_side.pipeline);
@@ -2399,6 +2421,11 @@ pub(crate) fn ci_check_with_schema(
         if let Some(Value::Object(evidence)) = &mut change.class_evidence {
             for key in ["predicate_changes", "difference_surface", "affected_rows"] {
                 evidence.remove(key);
+            }
+        }
+        if let Some(Value::Object(overlaps)) = &mut change.overlaps {
+            for key in ["rollups", "rollups_summary"] {
+                overlaps.remove(key);
             }
         }
     }
@@ -4135,6 +4162,10 @@ pub(crate) fn advisor_with_schema(
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MetricDefinitionOutput {
     pub definitions: Vec<MetricDefinition>,
+    /// With `--branches`: the column as each branch of the `UNION` it comes from computes it, in
+    /// written order. One entry, the same as in `definitions`, when it comes from no `UNION`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branches: Option<Vec<MetricDefinition>>,
     pub unread: Vec<ActionUnknown>,
     /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
     /// files.
@@ -4155,6 +4186,7 @@ pub fn metric_definition(
         None,
         model,
         column,
+        false,
         assume_grain,
         load_schema(schema)?.as_ref(),
     )
@@ -4165,17 +4197,22 @@ pub(crate) fn metric_definition_with_schema(
     compiled: Option<&Path>,
     model: Option<&str>,
     column: Option<&str>,
+    branches: bool,
     assume_grain: &[String],
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<MetricDefinitionOutput>, CliError> {
     if column.is_some() && model.is_none() {
         return Err(bad_args("--column needs --model"));
     }
+    if branches && column.is_none() {
+        return Err(bad_args("--branches needs --model and --column"));
+    }
     let pipeline = load_project_with(project_dir, schema, compiled)?;
     let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
     let options = MetricDefinitionOptions {
         declared_grains: declared,
     };
+    let mut by_branch = None;
     let definitions = match (model, column) {
         (None, _) => metric_definitions(&pipeline, &options),
         (Some(model), None) => {
@@ -4201,6 +4238,10 @@ pub(crate) fn metric_definition_with_schema(
             else {
                 return Err(bad_args("the model has no output column with that name"));
             };
+            if branches {
+                let found = union_branch_metric_definitions(&pipeline, &key, &written, &options);
+                by_branch = Some(pipeline.restore_masked(found));
+            }
             vec![metric_definition_of(&pipeline, &key, &written, &options)]
         }
     };
@@ -4208,6 +4249,7 @@ pub(crate) fn metric_definition_with_schema(
         Command::MetricDefinition,
         MetricDefinitionOutput {
             definitions: pipeline.restore_masked(definitions),
+            branches: by_branch,
             unread: read_gaps(&pipeline),
             resolution: pipeline.input_resolution(),
         },

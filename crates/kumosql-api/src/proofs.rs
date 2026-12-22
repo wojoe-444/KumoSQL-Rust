@@ -1,7 +1,7 @@
 //! Local assertion mining, contract admission, query comparison and check rendering.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use kumosql_analysis::assertion_facts::{mine_pipeline, MiningReport};
@@ -1149,11 +1149,91 @@ fn assertion_options(fact: &Fact) -> CheckOptions {
     options
 }
 
+/// How `checks` names tables and the rows it finds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct CheckNaming {
+    /// `TABLE=COLUMN[,COLUMN]`: the columns that identify a row of a table. A check of single
+    /// rows then returns one row per bad row, with these columns, in place of a count.
+    pub identity: Vec<String>,
+    /// `TABLE=PATH`: the BigQuery path the violation query reads for a table of the manifest.
+    pub tables: Vec<String>,
+}
+
+/// `TABLE=value[,value]` arguments by table, for tables that `known` has. No message repeats a
+/// name.
+fn by_table(
+    flag: &str,
+    form: &str,
+    specs: &[String],
+    known: &BTreeSet<&str>,
+) -> Result<BTreeMap<String, Vec<String>>, CliError> {
+    let bad = |message: String| CliError::new(ErrorKind::BadArguments, message);
+    let mut entries = BTreeMap::new();
+    for spec in specs {
+        let clean = |text: &str| text.trim().trim_matches('`').to_string();
+        let parsed = spec
+            .split_once('=')
+            .map(|(table, values)| (clean(table), values.split(',').map(clean).collect()))
+            .filter(|(table, values): &(String, Vec<String>)| {
+                !table.is_empty() && values.iter().all(|value| !value.is_empty())
+            });
+        let Some((table, values)) = parsed else {
+            return Err(bad(format!("{flag} expects {form}")));
+        };
+        if !known.contains(table.as_str()) {
+            return Err(bad(format!(
+                "{flag} names a table that no contract of the manifest is about"
+            )));
+        }
+        if entries.insert(table, values).is_some() {
+            return Err(bad(format!("{flag} names one table twice")));
+        }
+    }
+    Ok(entries)
+}
+
 /// Render each format independently. SQLX can be unsafe even when plain SQL is supported.
 pub fn checks(contracts: &Path, schema: Option<&Path>) -> Result<Envelope<ChecksOutput>, CliError> {
+    checks_with(contracts, &CheckNaming::default(), schema)
+}
+
+/// [`checks`] with the rows and tables named as `naming` says.
+pub fn checks_with(
+    contracts: &Path,
+    naming: &CheckNaming,
+    schema: Option<&Path>,
+) -> Result<Envelope<ChecksOutput>, CliError> {
     load_schema(schema)?;
     let set = load_contracts(contracts)?;
-    let options = CheckOptions::new();
+    let known: BTreeSet<&str> = set
+        .contracts()
+        .iter()
+        .flat_map(|c| c.fact.relations())
+        .map(|relation| relation.as_str())
+        .collect();
+    let identity = by_table(
+        "--identity",
+        "TABLE=COLUMN[,COLUMN]",
+        &naming.identity,
+        &known,
+    )?;
+    let tables = by_table("--table", "TABLE=PATH", &naming.tables, &known)?;
+    let identified = |mut options: CheckOptions| {
+        for (table, columns) in &identity {
+            options = options.identity(table.as_str(), columns.iter().map(String::as_str));
+        }
+        options
+    };
+    let mut options = identified(CheckOptions::new());
+    for (table, path) in &tables {
+        let [path] = path.as_slice() else {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "--table expects TABLE=PATH",
+            ));
+        };
+        options = options.bind(table.as_str(), TableRef::table(path.as_str()));
+    }
     let checks = set
         .contracts()
         .iter()
@@ -1162,7 +1242,11 @@ pub fn checks(contracts: &Path, schema: Option<&Path>) -> Result<Envelope<Checks
             disabled: c.disabled,
             fact: c.fact.id(),
             violation_sql: violation_sql(&c.fact, &options).into(),
-            dataform_assertion: dataform_assertion(&c.fact, &assertion_options(&c.fact)).into(),
+            dataform_assertion: dataform_assertion(
+                &c.fact,
+                &identified(assertion_options(&c.fact)),
+            )
+            .into(),
         })
         .collect();
     Ok(Envelope::new(Command::Checks, ChecksOutput { checks }))

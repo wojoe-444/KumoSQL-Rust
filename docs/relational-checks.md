@@ -133,7 +133,7 @@ Error messages and descriptions name relations, columns, sides and counts. They 
 - **Types.** Keys are compared with `=` or `IS NOT DISTINCT FROM`. Key columns of different types are a BigQuery error when the query runs. The reference semantics compare structurally and treat such values as unequal. Key types BigQuery cannot group (`ARRAY`, `STRUCT`, `JSON`, `GEOGRAPHY`) also fail at run time.
 - **Collation.** Strings compare by the column's collation in BigQuery and by code point in the reference semantics.
 - **Cost.** Each query scans both relations and groups one or both. Null-safe matching uses `IS NOT DISTINCT FROM`, which BigQuery may not run as a hash join.
-- **Dataform.** There is no Dataform assertion form yet. Wrap the plain SQL yourself if needed.
+- **Dataform.** The library functions of these two checks return plain SQL only. `kumosql business-checks` also returns each check as a Dataform assertion, with literal table paths ([Dataform assertions](business-checks.md#period-columns-against-a-calendar-calendar)).
 
 ## How it is verified
 

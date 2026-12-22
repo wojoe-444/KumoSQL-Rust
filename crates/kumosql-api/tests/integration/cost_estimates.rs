@@ -84,6 +84,7 @@ fn parse(output: &kumosql_api::Output) -> Value {
 fn change_report(base: &Path, head: &Path, cost: CostOptions) -> Value {
     parse(&run(
         &Request::ChangeReport {
+            costs: None,
             base: base.to_path_buf(),
             head: head.to_path_buf(),
             repo: None,
@@ -227,6 +228,7 @@ fn a_bad_stats_file_is_an_input_error_naming_the_file_only() {
     let bad = dir.write("stats.json", r#"{"secret_value": "hunter2"}"#);
     let output = run(
         &Request::ChangeReport {
+            costs: None,
             base: base.clone(),
             head: base,
             repo: None,

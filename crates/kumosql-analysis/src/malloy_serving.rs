@@ -5853,6 +5853,31 @@ pub fn check_serving_path_with_root(
     target_sql: Option<&str>,
     models_root: Option<&Path>,
 ) -> Result<ServingReport, MalloyInputError> {
+    check_serving_path_with_grain(
+        run_file,
+        target,
+        pipeline,
+        schema,
+        options,
+        target_sql,
+        models_root,
+        None,
+    )
+}
+
+/// Like [`check_serving_path_with_root`], with the key columns of the target for when its SQL
+/// does not show them (see [`ServingInput::with_target_grain`]).
+#[allow(clippy::too_many_arguments)]
+pub fn check_serving_path_with_grain(
+    run_file: &Path,
+    target: &str,
+    pipeline: Option<&Pipeline>,
+    schema: Option<&SchemaFile>,
+    options: ServingOptions,
+    target_sql: Option<&str>,
+    models_root: Option<&Path>,
+    target_grain: Option<&[String]>,
+) -> Result<ServingReport, MalloyInputError> {
     if !run_file.is_file() {
         return Err(MalloyInputError(format!(
             "{} is not a file: pass the .malloy file holding the run: statements",
@@ -5870,7 +5895,7 @@ pub fn check_serving_path_with_root(
         pipeline,
         schema,
         target_sql: target_sql.map(str::to_owned),
-        target_grain: None,
+        target_grain: target_grain.map(<[String]>::to_vec),
         options,
     };
     Ok(check_serving(&input))

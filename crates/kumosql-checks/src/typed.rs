@@ -171,11 +171,16 @@ impl BusinessCheckSql {
                 "an assertion name uses letters, digits and underscores and does not start with a digit",
             ));
         }
+        let labelled = if self.columns.iter().any(|c| c == "violation") {
+            ", labelled in `violation`"
+        } else {
+            ""
+        };
         let header = format!(
             "-- KumoSQL business check\n\
              -- kind: {}\n\
              -- meaning: {}\n\
-             -- Zero rows: the rule holds on this data. Each row is one violation, labelled in `violation`.\n\
+             -- Zero rows: the rule holds on this data. Each row is one violation{labelled}.\n\
              -- Generated text only. KumoSQL does not run it.\n",
             self.kind,
             crate::comment_text(&self.description),

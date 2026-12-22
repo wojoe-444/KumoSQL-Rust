@@ -252,6 +252,10 @@ enum Cmd {
         /// Defaults to `target_sql` when --target-sql is provided.
         #[arg(long, value_name = "TABLE", required_unless_present = "target_sql")]
         target: Option<String>,
+        /// The key columns of the target, for when its SQL does not show them; repeatable, or with
+        /// commas. A grain that the SQL shows is used in its place.
+        #[arg(long, value_name = "COLUMN[,COLUMN]")]
+        target_grain: Vec<String>,
         /// The Dataform project folder that builds the target.
         #[arg(long, value_name = "DIR")]
         project: Option<PathBuf>,
@@ -498,6 +502,14 @@ enum Cmd {
     Checks {
         #[arg(value_name = "CONTRACTS")]
         contracts: PathBuf,
+        /// The columns that identify a row of a table, for example orders=order_id; repeatable.
+        /// A check of single rows then returns each bad row with these columns, not a count.
+        #[arg(long, value_name = "TABLE=COLUMN[,COLUMN]")]
+        identity: Vec<String>,
+        /// The BigQuery path the violation query reads for a table of the manifest, for example
+        /// orders=project.shop.orders; repeatable (default: the name in the manifest).
+        #[arg(long = "table", value_name = "TABLE=PATH")]
+        tables: Vec<String>,
         #[command(flatten)]
         common: Common,
     },
@@ -635,6 +647,8 @@ enum Cmd {
         /// A table read by at least this many models is a repeated scan (2 or more).
         #[arg(long, default_value_t = 3)]
         min_readers: usize,
+        #[command(flatten)]
+        jobs: cost_args::OptionalJobCosts,
         #[command(flatten)]
         compiled: CompiledArg,
         #[command(flatten)]
@@ -1372,6 +1386,7 @@ fn request(
             input,
             target_sql,
             target,
+            target_grain,
             project,
             compiled,
             models_root,
@@ -1409,6 +1424,7 @@ fn request(
                         operation: Operation::Serve {
                             target,
                             target_sql,
+                            target_grain,
                             equivalence,
                             synthetic,
                         },
@@ -1425,6 +1441,7 @@ fn request(
                             run_file,
                             target,
                             target_sql,
+                            target_grain,
                             models_root,
                             equivalence,
                             synthetic,
@@ -1433,6 +1450,7 @@ fn request(
                         None => Request::Serve {
                             run_file,
                             target,
+                            target_grain,
                             project,
                             compiled: compiled.compiled,
                             models_root,
@@ -1705,9 +1723,15 @@ fn request(
             },
             common.pretty,
         ),
-        Cmd::Checks { contracts, common } => (
+        Cmd::Checks {
+            contracts,
+            identity,
+            tables,
+            common,
+        } => (
             Request::Checks {
                 contracts,
+                naming: kumosql_cli::CheckNaming { identity, tables },
                 schema: common.schema,
             },
             common.pretty,
@@ -1894,6 +1918,7 @@ fn request(
             min_nodes,
             similarity,
             min_readers,
+            jobs,
             compiled,
             common,
         } => (
@@ -1903,6 +1928,7 @@ fn request(
                 min_nodes,
                 similarity: kumosql_cli::FloatArg::from_f64(similarity)?,
                 min_readers,
+                jobs: jobs.args(),
                 schema: common.schema,
             },
             common.pretty,

@@ -14,6 +14,7 @@
     "project": { "$ref": "#/$defs/projectLocation" },
     "projects": { "description": "Several project folders were read (a comparison): one entry per folder, in load order.", "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/projectLocation" } },
     "definitions": { "type": "array", "items": { "$ref": "#/$defs/definition" } },
+    "branches": { "description": "With --branches: the column as each branch of the UNION it comes from computes it, in written order. One entry when it comes from no UNION.", "type": "array", "items": { "$ref": "#/$defs/definition" } },
     "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } }
   },
   "$defs": {

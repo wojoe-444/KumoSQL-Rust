@@ -31,6 +31,7 @@
     }
   },
   "$defs": {
+    "amount_type": { "enum": ["int64", "numeric", "bignumeric", "float64"] },
     "id": {"type": "string"},
     "name": {"type": "string", "minLength": 1},
     "columns": {"type": "array", "items": {"$ref": "#/$defs/name"}},
@@ -42,6 +43,7 @@
       "properties": {
         "id": {"$ref": "#/$defs/id"},
         "check": {"const": "join_match"},
+        "identity": { "description": "The columns that identify a child row. The query then returns one row per child row that breaks the rule, with these columns.", "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/name" } },
         "child": {"$ref": "#/$defs/key_side"},
         "parent": {"$ref": "#/$defs/key_side"},
         "matching": {"$ref": "#/$defs/matching"},
@@ -91,6 +93,16 @@
       "properties": {
         "id": {"$ref": "#/$defs/id"},
         "check": {"const": "invoice_reconciliation"},
+        "amount_types": {
+          "description": "The SQL types of the two amount columns. The answer then says whether zero rows would mean that the totals are exactly equal. They are not checked against the tables.",
+          "type": "object",
+          "required": ["headers", "lines"],
+          "additionalProperties": false,
+          "properties": {
+            "headers": { "$ref": "#/$defs/amount_type" },
+            "lines": { "$ref": "#/$defs/amount_type" }
+          }
+        },
         "headers": {"$ref": "#/$defs/amount_source"},
         "lines": {"$ref": "#/$defs/amount_source"},
         "tolerance": {

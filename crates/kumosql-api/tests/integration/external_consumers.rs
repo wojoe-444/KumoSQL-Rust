@@ -77,6 +77,7 @@ Legacy board,bi_workbook,archive.old_sales,amount,2026-09-01,2\n";
 
 fn change_report(base: &Path, head: &Path, usage: Vec<PathBuf>) -> (i32, Value) {
     document(&Request::ChangeReport {
+        costs: None,
         base: base.to_path_buf(),
         head: head.to_path_buf(),
         repo: None,

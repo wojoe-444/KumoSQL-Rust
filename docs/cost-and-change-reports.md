@@ -52,6 +52,17 @@ The helpers derive the window from job times and report billed bytes using the d
 
 ## Change reports
 
+### Cost figures
+
+`change-report` and `ci-check` show a cost for each changed model from one of two sources:
+
+- **Figures you have.** `--costs FILE` is a JSON object from model to cost, for example `{"shop.daily": {"basis": "measured", "before": 5, "after": 2.5}}`. The `basis` is `measured`, `estimate` or `upper_bound`, and at least one of `before` and `after` is needed. Name the model by its key (`schema.name`, or the full path). Models that did not change are ignored, and a file that names no model of either project is an input error. The figures become the `cost` of the change. In Rust, this is `ReportOptions::costs`.
+- **An estimate.** `--stats`, `--dry-run-bytes` and the rate flags give each change a `cost_estimate`; see [cost estimates](cost-estimates.md).
+
+The comment of `ci-check` shows your figure when there is one, else the estimate in money or, without a rate, in bytes.
+
+### The report in Rust
+
 Load the base and proposed projects as `kumosql::pipeline::Pipeline` values. Pass them to `kumosql::refactor::change_report::build_change_report` with `change_report::ReportOptions`. The report combines available evidence about changed definitions, output behavior, downstream consumers, and cost.
 
 To compare git revisions of a local repository, read each with `kumosql::pipeline::git_snapshot::Repository` (read-only `git` subprocess, committed files only) and load the files with `loader::load_from_bytes_with_gaps`. Set `ReportOptions::base_texts` and `head_texts` to the decoded file texts so the raw text of each model is compared, as it is for folders. The `kumosql change-report` command does this; see [comparing git revisions](cli.md#comparing-git-revisions).

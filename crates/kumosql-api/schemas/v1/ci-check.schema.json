@@ -22,6 +22,79 @@
     "diagnostics": { "type": "array", "items": { "$ref": "#/$defs/diagnostic" } }
   },
   "$defs": {
+    "cost_source": { "enum": ["stats", "dry_run", "estimate"] },
+    "cost_u64": {
+      "description": "A figure with its source, or the input that is missing. Never null.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["value", "source", "basis"],
+          "additionalProperties": false,
+          "properties": {
+            "value": { "type": "integer", "minimum": 0 },
+            "source": { "$ref": "#/$defs/cost_source" },
+            "basis": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["missing"],
+          "additionalProperties": false,
+          "properties": { "missing": { "type": "string", "minLength": 1 } }
+        }
+      ]
+    },
+    "cost_f64": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["value", "source", "basis"],
+          "additionalProperties": false,
+          "properties": {
+            "value": { "type": "number", "minimum": 0 },
+            "source": { "$ref": "#/$defs/cost_source" },
+            "basis": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["missing"],
+          "additionalProperties": false,
+          "properties": { "missing": { "type": "string", "minLength": 1 } }
+        }
+      ]
+    },
+    "cost_read": {
+      "type": "object",
+      "required": ["table"],
+      "additionalProperties": false,
+      "properties": {
+        "table": { "type": "string" },
+        "bytes": { "type": "integer", "minimum": 0 },
+        "partitions": {
+          "type": "object",
+          "required": ["matched", "total"],
+          "additionalProperties": false,
+          "properties": {
+            "matched": { "type": "integer", "minimum": 0 },
+            "total": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "note": { "type": "string" }
+      }
+    },
+    "cost_estimate": {
+      "description": "Estimated bytes, slot time and money, each with its source or the missing input.",
+      "type": "object",
+      "required": ["bytes", "slot_ms", "money"],
+      "additionalProperties": false,
+      "properties": {
+        "bytes": { "$ref": "#/$defs/cost_u64" },
+        "slot_ms": { "$ref": "#/$defs/cost_u64" },
+        "money": { "$ref": "#/$defs/cost_f64" },
+        "reads": { "type": "array", "items": { "$ref": "#/$defs/cost_read" } }
+      }
+    },
     "snapshotSource": {"description": "Where one side of a comparison was read from.", "type": "object", "required": ["kind", "working_tree_ignored"], "additionalProperties": false, "properties": {"kind": {"enum": ["folder", "git"]}, "ref": {"description": "The git revision as given (kind git).", "type": "string", "minLength": 1}, "commit": {"description": "The full commit id the revision resolved to (kind git).", "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"}, "working_tree_ignored": {"description": "True when only committed files were read: the working tree, the index and untracked or ignored files were left out (kind git). False for a folder, which is read as it is on disk.", "type": "boolean"}}},
     "projectLocation": {
       "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
@@ -197,12 +270,79 @@
           }
         },
         "cost": {
+          "description": "The figures of --costs for this model, or what is missing.",
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["basis", "missing_input"],
+              "additionalProperties": false,
+              "properties": {
+                "basis": { "const": "unavailable" },
+                "missing_input": { "type": "string", "minLength": 1 }
+              }
+            },
+            {
+              "type": "object",
+              "required": ["basis"],
+              "additionalProperties": false,
+              "properties": {
+                "basis": { "enum": ["measured", "estimate", "upper_bound"] },
+                "before": { "type": "number" },
+                "after": { "type": "number" }
+              }
+            }
+          ]
+        },
+        "overlaps": {
+          "description": "With --overlaps, for an added or modified model: the other tables of the head that already compute what it computes, and the tables this change removes that did. At most 25 models are compared.",
           "type": "object",
-          "required": ["basis", "missing_input"],
+          "required": ["status", "summary", "matches", "unknown"],
           "additionalProperties": false,
           "properties": {
-            "basis": { "const": "unavailable" },
-            "missing_input": { "type": "string", "minLength": 1 }
+            "status": { "enum": ["ok", "unavailable"] },
+            "reason": { "description": "Why the comparison is unavailable.", "type": "string" },
+            "summary": { "type": "string" },
+            "matches": {
+              "description": "As matches of kumosql/overlap/v1, with whether the table is part of the same change.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["table", "kind", "in_this_change"],
+                "properties": {
+                  "table": { "type": "string", "minLength": 1 },
+                  "kind": { "type": "string", "minLength": 1 },
+                  "in_this_change": { "description": "Whether the change adds or modifies that table too.", "type": "boolean" },
+                  "retiring": { "description": "Whether the change removes that table: the model may be its replacement or a rename.", "type": "boolean" },
+                  "role": { "description": "What the table is for (a fact, a dimension, ...), with its evidence; null when unknown.", "type": ["object", "null"] }
+                }
+              }
+            },
+            "unknown": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["table", "reason"],
+                "additionalProperties": false,
+                "properties": {
+                  "table": { "type": "string", "minLength": 1 },
+                  "reason": { "type": ["string", "null"] }
+                }
+              }
+            },
+            "compared": { "type": "integer", "minimum": 0 },
+            "candidates_in_scope": { "type": "integer", "minimum": 0 },
+            "unknown_total": { "description": "How many tables could not be compared; `unknown` lists at most 50.", "type": "integer", "minimum": 0 },
+            "skipped": { "description": "Tables not compared, by reason.", "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } }
+          }
+        },
+        "cost_estimate": {
+          "description": "With cost inputs: the model estimated before and after.",
+          "type": "object",
+          "required": ["before", "after"],
+          "additionalProperties": false,
+          "properties": {
+            "before": { "$ref": "#/$defs/cost_estimate" },
+            "after": { "$ref": "#/$defs/cost_estimate" }
           }
         },
         "contract": {

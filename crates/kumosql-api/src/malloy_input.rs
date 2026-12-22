@@ -31,6 +31,8 @@ pub enum Operation {
     Serve {
         target: String,
         target_sql: Option<String>,
+        /// The key columns of the target, for when its SQL does not show them.
+        target_grain: Vec<String>,
         equivalence: bool,
         synthetic: bool,
     },
@@ -38,6 +40,22 @@ pub enum Operation {
 
 /// Default logical target label when `--target-sql` is provided without `--target`.
 pub const DEFAULT_SQL_TARGET: &str = "target_sql";
+
+/// The columns of `--target-grain`, each value one name or several with commas between them.
+pub(super) fn grain_columns(values: &[String]) -> Result<Vec<String>, CliError> {
+    let columns: Vec<String> = values
+        .iter()
+        .flat_map(|value| value.split(','))
+        .map(|column| column.trim().trim_matches('`').to_string())
+        .collect();
+    if columns.iter().any(String::is_empty) {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "--target-grain expects COLUMN[,COLUMN]",
+        ));
+    }
+    Ok(columns)
+}
 
 pub(super) fn resolve_target(target: &str, sql: Option<&str>) -> Result<String, CliError> {
     if sql.is_some_and(|s| s.len() as u64 > MAX_FILE) {
@@ -149,11 +167,16 @@ impl MalloyText {
             Operation::Serve {
                 target,
                 target_sql,
+                target_grain,
                 equivalence,
                 synthetic,
             } => {
                 let target = match resolve_target(target, target_sql.as_deref()) {
                     Ok(t) => t,
+                    Err(e) => return Output::error(&e, pretty),
+                };
+                let grain = match grain_columns(target_grain) {
+                    Ok(grain) => grain,
                     Err(e) => return Output::error(&e, pretty),
                 };
                 // Supplying every buffer as a preloaded source would make unimported
@@ -175,6 +198,9 @@ impl MalloyText {
                 };
                 if let Some(sql) = target_sql {
                     input = input.with_target_sql(sql);
+                }
+                if !grain.is_empty() {
+                    input = input.with_target_grain(grain);
                 }
                 Output::document(
                     Ok(Envelope::new(
