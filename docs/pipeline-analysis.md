@@ -237,7 +237,7 @@ let tables = pipeline.table_statuses(&roots);
 
 `ColumnTrace::incompleteness` lists every gap of a trace. Each `Incompleteness` has a `kind`, the column it is at (`at`), its `model`, the raw `reason` code, and the `job_id` that built the column when there is one. It lists:
 
-- each column whose inputs are unknown;
+- each column whose inputs are unknown, or only partly known: a value from a function that [reads tables in its body](scalar-udfs.md#when-a-call-is-left-as-written) is traced to the arguments of the call, with the reason `udf_reads_tables`;
 - each end that is not complete (see roots below);
 - each model whose row filters could not be worked out, as `filters_unknown`. Its values are traced, so `complete()` stays true for this gap.
 
@@ -260,11 +260,11 @@ let tables = pipeline.table_statuses(&roots);
 | `call_not_inlined` | `job_call_not_inlined`, `call_not_inlined` |
 | `dynamic_sql` | `dynamic_sql`, `dynamic SQL text` |
 | `template` | `unresolved_template`, `template_columns`, `masked_expression` |
-| `unsupported_sql` | `table_function`, `recursive_cte`, `too_deep`, `pipe_operator`, `match_recognize`, `match_recognize_partition`, `udf_not_modeled`, `unsupported_source`, `set_operation_width`, `by_name_set_operation` |
+| `unsupported_sql` | `table_function`, `recursive_cte`, `too_deep`, `pipe_operator`, `match_recognize`, `match_recognize_partition`, `udf_not_modeled`, `udf_reads_tables`, `table_function_unread`, `unsupported_source`, `set_operation_width`, `by_name_set_operation` |
 | `time_limit` | `lineage_skipped` |
 | `no_producer` | `no_producer`, `no_writer`, `no_writer_in_window`, `job_writer_missing` |
 | `multiple_writers` | `multiple_writers`, `writers_unresolved`, `job_writer_ambiguous` |
-| `writers_untraced` | `job_writer_untraced`, `writers_untraced`, `writer_untraced`, `no_query_text`, `not_found_in_sql`, `not_traced` |
+| `writers_untraced` | `job_writer_untraced`, `untraced_operation`, `writers_untraced`, `writer_untraced`, `no_query_text`, `not_found_in_sql`, `not_traced` |
 | `cycle` | `cycle` |
 | `other` | any other code. Notes that are not gaps (`job_writers_unioned`, `job_sql_loaded`, `project_model`, `runs_folded`, `script_summary`, `external_tables`) stay `other`. |
 

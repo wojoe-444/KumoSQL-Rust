@@ -251,7 +251,7 @@ Every table that any loaded SQL reads or writes gets a row, and so does every ro
 
 ### Summary (`LineageSummary`)
 
-`column_rows`, `complete_rows`, `incomplete_rows`, `rows_by_kind` (rows that have each gap kind), `tables`, `tables_with_rows` and `tables_by_status`. `LineageTable::inputs` records what the table was built from: the job-history sources, the number of jobs, the window, the roots, the targets, and the snapshot's source and capture time.
+`column_rows`, `complete_rows`, `incomplete_rows`, `rows_by_kind` (rows that have each gap kind), `tables`, `tables_with_rows` and `tables_by_status`. `gaps` lists what was loaded and could not be followed, each with its `asset` (a table, job or file) and `code`, for example `job_call_not_inlined` for a `CALL` without its procedure. Such a gap can hide whole rows, so `complete` is true only when every column row is complete and `gaps` is empty. `LineageTable::inputs` records what the table was built from: the job-history sources, the number of jobs, the window, the roots, the targets, and the snapshot's source and capture time.
 
 ## 6. Large histories and small outputs
 

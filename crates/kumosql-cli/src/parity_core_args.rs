@@ -58,7 +58,13 @@ pub enum ParityCore {
     },
     /// Split and classify GoogleSQL script statements without echoing raw SQL text.
     #[command(name = "sql-script")]
-    SqlScript(SqlArgs),
+    SqlScript {
+        #[command(flatten)]
+        sql: SqlArgs,
+        /// List the tables that the script reads, writes and makes temporarily, by name.
+        #[arg(long)]
+        tables: bool,
+    },
     /// Translate GoogleSQL or static SQLX to DuckDB SQL offline (never runs DuckDB).
     #[command(name = "translate-duckdb")]
     TranslateDuckdb {
@@ -527,7 +533,7 @@ impl ParityCore {
             } => Some((schema, sql.pretty, sql.sql == "-" || is_stdin(facts))),
             ParityCore::SqlComplexity(_)
             | ParityCore::SqlValidate { .. }
-            | ParityCore::SqlScript(_)
+            | ParityCore::SqlScript { .. }
             | ParityCore::TranslateDuckdb { .. }
             | ParityCore::Eval { .. }
             | ParityCore::SchemaChange { .. } => None,
@@ -550,11 +556,12 @@ impl ParityCore {
                 },
                 sql.pretty,
             ),
-            ParityCore::SqlScript(args) => (
+            ParityCore::SqlScript { sql, tables } => (
                 ParityCoreRequest::SqlScript {
-                    sql: read_sql(args.sql)?,
+                    sql: read_sql(sql.sql)?,
+                    tables,
                 },
-                args.pretty,
+                sql.pretty,
             ),
             ParityCore::TranslateDuckdb {
                 sql,

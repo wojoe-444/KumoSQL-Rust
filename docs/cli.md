@@ -116,7 +116,7 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql sql-complexity [SQL]` | A structural complexity score and its breakdown for SQL or SQLX |
 | `kumosql sql-validate [SQL]` | Whether SQL is a single read-only `SELECT` statement |
 | `kumosql script-lineage <script.sql>...` | Where every column that BigQuery scripts write comes from, through loops, branches, `CALL` and `EXECUTE IMMEDIATE`; see [script lineage](#script-lineage) |
-| `kumosql sql-script [SQL]` | GoogleSQL script statements split and classified, without echoing the SQL text |
+| `kumosql sql-script [SQL] [--tables]` | GoogleSQL script statements split and classified, without echoing the SQL text. `--tables` adds the tables that the script reads and writes and its temporary tables, by name |
 | `kumosql translate-duckdb [SQL]` | GoogleSQL or static SQLX translated to DuckDB SQL offline (DuckDB is never run) |
 | `kumosql ties [SQL]` | Tie-dependent operations in a query |
 | `kumosql simplify-fd [SQL]` | A query simplified with functional dependencies and unique keys; wildcards expand from the schema first, see [wildcards in simplify-fd](functional-dependencies.md#wildcards-in-simplify-fd) |
@@ -733,6 +733,21 @@ In the first report, `proj.core.totals.revenue` depends on `proj.stage.paid.amou
 
 `--jobs` accepts a saved job history (JSON, JSON lines or CSV), a manifest (YAML or JSON), or a folder containing `jobs.yaml`, `jobs.yml` or `jobs.json`. Use trusted manifests. The loader reads each script relative to its manifest. The example folder `jobs/` gives the same lineage as `history.json`. Failed jobs and dry runs are skipped, and `jobs_read` counts what was read and left out. Multiple writers for a declaration leave it unresolved.
 
+A manifest names one SQL script per job:
+
+```yaml
+defaults: { project: my-project, dataset: mart }  # what table names without them mean
+jobs:
+  - job_id: daily_orders
+    script: daily_orders.sql
+  - job_id: totals
+    script: totals.sql
+    dataset: finance                    # for this job only
+    destination: finance.order_totals   # where a script that ends in a plain SELECT writes
+```
+
+Each statement that writes values into a table is a step. To choose them yourself, give a job `steps`, each with its number (`step`), its `destination` and, when two statements write that table, which `statement` of the script it is. An error names the job by its position and the key that is wrong. It does not quote the values of the manifest.
+
 `--procedures PATH` (repeatable, also in `impact` and `warehouse-lineage`) gives the stored procedures that the jobs call and do not define. A `CALL` is then read as [the procedure's body](pipeline-analysis.md#scripts-and-stored-procedures), so the tables it writes are traced. Without it, such a `CALL` is the gap `job_call_not_inlined`. `PATH` is a `.sql` file or folder with `CREATE PROCEDURE` statements, or a saved result (JSON, JSON lines or CSV) of this query:
 
 ```sql
@@ -762,7 +777,7 @@ kumosql lineage --project . --root 'proj.raw.*'
 kumosql lineage --project . --jobs jobs.json --summary --table-statuses --writers mart.orders
 ```
 
-Check the top-level `complete` flag for compilation errors or gaps that block lineage. `gaps` counts issues by code, including informational gaps, and `gap_details` names the model, table or file of each one. `coverage` has the same list. Partial results still exit with status 0. An unusable graph or job input returns an error document and status 2.
+Check the top-level `complete` flag for compilation errors or gaps that block lineage. It is false when something loaded could not be followed, even when every row is `complete`: an operations file that writes a table (`untraced_operation`), a table function without its definition (`table_function_unread`) or a `CALL` without its procedure (`job_call_not_inlined`) can hide rows. `gaps` counts issues by code, including informational gaps, and `gap_details` names the model, table or file of each one. `coverage` has the same list. Partial results still exit with status 0. An unusable graph or job input returns an error document and status 2.
 
 ### `kumosql column-docs <project-dir> [--table NAME] [--docs DIR]... [--column-attributes FILE] [--schema FILE]`
 
@@ -1111,7 +1126,7 @@ kumosql schema-change . --before before.json --after after.json --rename raw.ord
 
 ### Functions defined outside the project
 
-Lineage follows a call of a scalar SQL function [through its body](scalar-udfs.md). `--functions PATH` (repeatable) gives the functions that the project calls and does not define: `.sql` files or folders with `CREATE FUNCTION` statements, or an `INFORMATION_SCHEMA.ROUTINES` export with its `ddl` column. Without it, the value is traced to every argument of the call.
+Lineage follows a call of a scalar SQL function [through its body](scalar-udfs.md). `--functions PATH` (repeatable) gives the functions that the project calls and does not define: `.sql` files or folders with `CREATE FUNCTION` and `CREATE TABLE FUNCTION` statements, or an `INFORMATION_SCHEMA.ROUTINES` export with its `ddl` column. Without it, the value of a scalar function is traced to every argument of the call, and a [table function](scalar-udfs.md#table-functions) is a gap.
 
 `lineage`, `impact`, `unused-columns`, `schema-change`, `warehouse-lineage`, `job-lineage-compare`, `change-report`, `ci-check`, `metric-definition`, `metric-diff`, `metric-candidates`, `metrics consistency`, `mcp serve` and `mcp call` take the option. The `functions` key of [`kumosql.yaml`](config.md) reaches every command that loads a project. Only lineage reads the bodies, so a command that proves or plans changes gives the same answer with and without it. The functions are read, never run.
 
@@ -1191,7 +1206,7 @@ kumosql contracts-withdraw manifest.json --contract orders_key --schema schema.s
 - A contract that a command did not use is listed with the reason: in `excluded` (`contracts-admit`), `excluded_contracts` (`prove`, `prove-models`, `semantic-parity`, `facts-propagate`) or `unused_contracts` (the others). It says what the contract states, never a value it compares with.
 - `prove --contracts` lists in `skipped_joins` each join that a `column_agreement` contract could have removed and the premise that is missing.
 - `facts-propagate` says in `facts` what each fact id states, for the contracts and for what follows from them in each model. `--without CONTRACT` lists the facts that are `lost` when you drop that contract.
-- `contracts-withdraw` proves each pair of queries twice, with all contracts and without the named one. `changed` means that the verdict rests on the contract. `--pairs` takes a JSON list of `{"name", "left", "right"}`, at most 16. For one pair, use `--left` and `--right`.
+- `contracts-withdraw` proves each pair of queries twice, with all contracts and without the named one. `changed` means that the verdict rests on the contract. `trusted_claims` says what each claim you trusted did for the contract: `relied`, `shared` (another trusted claim would do), `superseded` (another one is stronger), `not_applicable` or `unattributed`. `--pairs` takes a JSON list of `{"name", "left", "right"}`, at most 16. For one pair, use `--left` and `--right`.
 
 `fd-contracts`, `stand-ins` and `semantic-coverage` take their files from the `semantic` section of [`kumosql.yaml`](config.md) when you give none. A document of another kind in the same folder is skipped and counted.
 

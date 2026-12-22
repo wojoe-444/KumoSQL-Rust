@@ -329,12 +329,22 @@ pub fn transform_summary(pipeline: &Pipeline, table: Option<&str>) -> Transforms
                 Vec::new()
             }
         },
-        None => pipeline
-            .models
-            .iter()
-            .filter(|(_, m)| m.kind.builds_table())
-            .map(|(k, _)| k.clone())
-            .collect(),
+        None => {
+            for (key, model) in &pipeline.models {
+                if model.builds_a_table() && !model.kind.builds_table() {
+                    report.unknown.push(UnknownTable {
+                        table: key.clone(),
+                        reason: "not_a_query_model".to_string(),
+                    });
+                }
+            }
+            pipeline
+                .models
+                .iter()
+                .filter(|(_, m)| m.kind.builds_table())
+                .map(|(k, _)| k.clone())
+                .collect()
+        }
     };
     if keys.is_empty() {
         return report;

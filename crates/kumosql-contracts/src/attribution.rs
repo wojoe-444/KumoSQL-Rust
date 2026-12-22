@@ -50,6 +50,17 @@ pub enum ClaimRole {
 }
 
 impl ClaimRole {
+    /// The role in snake case, for reports.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ClaimRole::Relied => "relied",
+            ClaimRole::Shared => "shared",
+            ClaimRole::Superseded => "superseded",
+            ClaimRole::NotApplicable => "not_applicable",
+            ClaimRole::Unattributed => "unattributed",
+        }
+    }
+
     /// True when the proof rests on the caller's word through this claim, alone or with others.
     pub fn supports(self) -> bool {
         matches!(self, ClaimRole::Relied | ClaimRole::Shared)

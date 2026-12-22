@@ -182,6 +182,7 @@ const READER_REASONS: &[&str] = &[
     "unexpanded_star",
     "source_table_missing",
     "unparsed_operation",
+    "untraced_operation",
     "unresolved_template",
     "cycle",
 ];
@@ -722,6 +723,10 @@ pub fn assess_change_with_reports(
             walk.unknown
                 .entry(model.to_string())
                 .or_insert_with(|| "unresolved_template".into());
+        } else if c.contains("table_function_unread") {
+            walk.unknown
+                .entry(model.to_string())
+                .or_insert_with(|| "table_function_unread".into());
         }
     }
     walk.unknown.remove(&table);

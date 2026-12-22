@@ -924,12 +924,17 @@ fn partition(pipeline: &Pipeline) -> (Vec<Vec<String>>, Option<RebuildReason>) {
         r"(?i)\btable\s+function\b|\bcreate\s+(?:or\s+replace\s+)?(?:aggregate\s+)?function\b",
     )
     .expect("valid regex");
+    // A supplied definition that reads tables connects its callers to them.
+    let table_word = Regex::new(r"(?i)\bfrom\b").expect("valid regex");
     let whole = pipeline.models.values().any(|m| {
         std::iter::once(&m.sql)
             .chain(m.scripts())
             .chain(m.incremental_query.iter())
             .any(|t| procedure_word.is_match(t) || function_word.is_match(t))
-    });
+    }) || pipeline
+        .function_definitions
+        .iter()
+        .any(|t| table_word.is_match(t));
     if whole {
         return (
             vec![keys.into_iter().cloned().collect()],

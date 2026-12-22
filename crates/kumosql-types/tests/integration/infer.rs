@@ -108,6 +108,66 @@ fn outer_joins_forget_required_columns() {
 }
 
 #[test]
+fn a_named_column_stays_required() {
+    let mut c = TypeCatalog::new();
+    c.add_table_with_nullability(
+        "a",
+        vec![
+            ("k".into(), Some(GType::Int64), Some(false)),
+            ("n".into(), Some(GType::Int64), None),
+        ],
+    );
+    c.add_table_with_nullability("b", vec![("v".into(), Some(GType::Int64), Some(false))]);
+    let required = |sql: &str| -> Vec<bool> {
+        let result = infer_query(sql, &c);
+        let columns = result.columns.expect(sql);
+        columns.iter().map(|c| c.required == Some(true)).collect()
+    };
+    for (sql, expected) in [
+        (
+            "SELECT k, a.k AS r, (k) AS p, n FROM a",
+            vec![true, true, true, false],
+        ),
+        ("SELECT x.k FROM (SELECT k FROM a) AS x", vec![true]),
+        (
+            "WITH x AS (SELECT k AS r FROM a) SELECT r FROM x",
+            vec![true],
+        ),
+        (
+            "FROM a |> SELECT k, n |> RENAME k AS r |> SELECT r, n",
+            vec![true, false],
+        ),
+        (
+            "FROM a |> AGGREGATE COUNT(*) AS c GROUP BY k, n",
+            vec![true, false, true],
+        ),
+        // an expression over a column that is never NULL may still be NULL
+        (
+            "SELECT NULLIF(k, 1) AS r, MAX(k) AS m FROM a",
+            vec![false, false],
+        ),
+        // the rows an outer join adds, and the subtotal rows of grouping sets
+        (
+            "SELECT a.k, v FROM a LEFT JOIN b ON TRUE",
+            vec![false, false],
+        ),
+        (
+            "FROM a |> LEFT JOIN b ON TRUE |> SELECT k, v",
+            vec![false, false],
+        ),
+        (
+            "SELECT k, COUNT(*) AS c FROM a GROUP BY ROLLUP(k)",
+            vec![false, true],
+        ),
+        ("SELECT k FROM a GROUP BY k", vec![true]),
+        // an alias of an UNNEST hides the column of the same name
+        ("SELECT k FROM b, UNNEST([1, NULL]) AS k", vec![false]),
+    ] {
+        assert_eq!(required(sql), expected, "{sql}");
+    }
+}
+
+#[test]
 fn unnest_and_array_paths() {
     assert_eq!(
         clean("SELECT o.id, item.sku, item.qty, pos FROM orders o, UNNEST(o.items) AS item WITH OFFSET AS pos"),

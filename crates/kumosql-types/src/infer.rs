@@ -793,6 +793,30 @@ impl<'p> Scope<'p> {
         }
     }
 
+    /// Whether the column `parts` names (`col` or `range.col`) can never be NULL here. A field of a
+    /// STRUCT, a whole row and a name this scope cannot settle are not known.
+    fn column_required(&self, parts: &[&str]) -> Option<bool> {
+        if parts.iter().any(|p| crate::sqlx::dynamic(p)) {
+            return None;
+        }
+        let mut s = Some(self);
+        while let Some(scope) = s {
+            match (scope.lookup(parts.first()?), parts) {
+                (Found::None, _) => s = scope.parent,
+                (Found::Column(c), [_]) => return c.required,
+                (Found::Range(r), [_, column]) if r.value.is_none() => {
+                    let mut named = r.columns.iter().flatten().filter(|c| c.named(column));
+                    return match (named.next(), named.next()) {
+                        (Some(c), None) => c.required,
+                        _ => None,
+                    };
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
     fn complete_chain(&self) -> bool {
         let mut s = Some(self);
         while let Some(scope) = s {
@@ -1308,8 +1332,16 @@ impl<'c> Typer<'c> {
             weaken(&mut scope);
         }
         let mut columns: Option<Vec<Col>> = Some(Vec::new());
+        let grouping_sets = has_grouping_sets(s);
         for item in &s.projection {
-            let expanded = self.select_item(item, &scope, ctes);
+            let mut expanded = self.select_item(item, &scope, ctes);
+            let computed = matches!(item, SelectItem::Expr { expr, .. } if !is_column(expr));
+            if grouping_sets && !computed {
+                // a key is NULL in the rows of a grouping set that leaves it out
+                for c in expanded.iter_mut().flatten() {
+                    c.required = None;
+                }
+            }
             match (expanded, columns.as_mut()) {
                 (Some(cols), Some(out)) => out.extend(cols),
                 _ => columns = None,
@@ -2070,7 +2102,7 @@ impl<'c> Typer<'c> {
                     .map(|a| a.value.clone())
                     .or_else(|| expr.implicit_name())
                     .filter(|n| !crate::sqlx::dynamic(n));
-                let required = required(expr, &t);
+                let required = required(expr, &t, scope);
                 Some(vec![Col { name, t, required }])
             }
         }
@@ -3213,7 +3245,7 @@ impl<'c> Typer<'c> {
             .as_ref()
             .map(|a| a.value.clone())
             .or_else(|| item.expr.implicit_name());
-        let required = required(&item.expr, &t);
+        let required = required(&item.expr, &t, state);
         Col { name, t, required }
     }
 }
@@ -3394,8 +3426,13 @@ fn is_bool_literal(e: &Expr) -> bool {
     matches!(e.unnested(), Expr::Literal(Literal::Bool(_)))
 }
 
-fn required(e: &Expr, t: &ExprType) -> Option<bool> {
+fn required(e: &Expr, t: &ExprType, scope: &Scope<'_>) -> Option<bool> {
     match e.unnested() {
+        Expr::Identifier(name) => scope.column_required(&[&name.value]),
+        Expr::CompoundIdentifier(parts) => {
+            let parts: Vec<&str> = parts.iter().map(|p| p.value.as_str()).collect();
+            scope.column_required(&parts)
+        }
         Expr::Literal(Literal::Null) => None,
         Expr::Literal(_) if !t.is_null_literal() => Some(true),
         Expr::Function(f)
@@ -3489,6 +3526,18 @@ fn set_leaves(body: &SetExpr) -> Vec<&SetExpr> {
         }
     }
     out
+}
+
+fn is_column(e: &Expr) -> bool {
+    matches!(
+        e.unnested(),
+        Expr::Identifier(_) | Expr::CompoundIdentifier(_)
+    )
+}
+
+fn has_grouping_sets(s: &Select) -> bool {
+    matches!(&s.group_by, Some(GroupBy::Items(items))
+        if items.iter().any(|i| !matches!(i, GroupByItem::Expr(_))))
 }
 
 fn has_outer_join(from: &[TableWithJoins]) -> bool {

@@ -73,8 +73,8 @@ fn flags(command: &str) -> Vec<Arg> {
         flag(
             FUNCTIONS,
             "functions",
-            "Scalar SQL functions defined outside the project: .sql files or folders with their \
-             CREATE FUNCTION statements, or an INFORMATION_SCHEMA.ROUTINES export (JSON, JSON \
+            "SQL functions defined outside the project: .sql files or folders with their CREATE \
+             FUNCTION and CREATE TABLE FUNCTION statements, or an INFORMATION_SCHEMA.ROUTINES export (JSON, JSON \
              lines or CSV); repeatable (default: functions of kumosql.yaml). Calls of them are \
              traced through their bodies",
         ),

@@ -362,7 +362,10 @@ fn load_jobs(path: &Path, flag: &str, needs_text: bool) -> Result<job_sql::JobSe
             ),
         )
     };
-    let jobs = job_sql::load_job_sql(path).map_err(|_| invalid())?;
+    let jobs = job_sql::load_job_sql(path).map_err(|err| match err.without_values() {
+        Some(why) => CliError::new(ErrorKind::BadInput, format!("{flag}: {why}")),
+        None => invalid(),
+    })?;
     // History rows are permissive. An unrelated JSON object also parses as a row,
     // but cannot supply a writer. Empty exports and failed or dry runs are valid.
     let without_text = jobs.summary.get("no_query_text").is_some_and(|n| *n > 0);

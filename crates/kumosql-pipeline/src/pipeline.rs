@@ -690,10 +690,10 @@ impl Pipeline {
         self
     }
 
-    /// Supply scalar SQL function definitions (one or more `CREATE [TEMP] FUNCTION` statements)
-    /// that calls in any model may resolve to, for example persistent UDFs defined outside the
-    /// project, and invalidate the cached analysis. Only the definitions are read: nothing runs.
-    /// See [`crate::udf_model`].
+    /// Supply SQL function definitions (one or more `CREATE [TEMP] FUNCTION` or
+    /// `CREATE TABLE FUNCTION` statements) that calls in any model may resolve to, for example
+    /// persistent functions defined outside the project, and invalidate the cached analysis. Only
+    /// the definitions are read: nothing runs. See [`crate::udf_model`].
     pub fn add_function_definitions(&mut self, sql: impl Into<String>) -> &mut Self {
         self.function_definitions.push(sql.into());
         self.invalidate();
@@ -1265,6 +1265,8 @@ impl Pipeline {
             let untraced_writer = self.writers_untraced(&item.table);
             if !is_unknown && untraced_writer {
                 unknown.insert(item.clone(), "job_writer_untraced".into());
+            } else if !is_unknown && a.body_columns.contains(&record.column) {
+                unknown.insert(item.clone(), "udf_reads_tables".into());
             }
             if collect_details
                 || record.filters.is_none()
@@ -1506,6 +1508,8 @@ impl Pipeline {
                     unknown_reasons.push(record.reason.clone().unwrap_or_else(|| "unknown".into()));
                 } else if untraced_tables.contains(col.table.as_str()) {
                     unknown_reasons.push("job_writer_untraced".into());
+                } else if a.body_columns.contains(&record.column) {
+                    unknown_reasons.push("udf_reads_tables".into());
                 }
                 let mut filters_unknown = !is_unknown && record.filters.is_none();
                 let mut has_cycle = false;

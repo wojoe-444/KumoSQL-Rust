@@ -21,6 +21,30 @@
     "schema": {"const": "kumosql/sql-script/v1"},
     "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
     "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
+    "tables": {
+      "description": "With --tables: the tables by name. A ref() has the name in the call, and the table of the model itself is self().",
+      "type": "object",
+      "required": ["reads", "writes", "temporary"],
+      "additionalProperties": false,
+      "properties": {
+        "reads": {"type": "array", "items": {"type": "string"}},
+        "writes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["table", "kind", "conditional", "sources"],
+            "additionalProperties": false,
+            "properties": {
+              "table": {"type": "string"},
+              "kind": {"type": "string"},
+              "conditional": {"description": "Whether the statement runs only on a condition.", "type": "boolean"},
+              "sources": {"description": "The tables the rows come from, through temporary tables and variables.", "type": "array", "items": {"type": "string"}}
+            }
+          }
+        },
+        "temporary": {"type": "array", "items": {"type": "string"}}
+      }
+    },
     "leaf_statements": {"type": "integer", "minimum": 0},
     "counts": {
       "type": "object",

@@ -847,6 +847,22 @@ pub struct LineageSummary {
     pub tables_with_rows: usize,
     /// Tables by [`TableStatusKind`] code.
     pub tables_by_status: BTreeMap<String, usize>,
+    /// Every column row is complete and nothing is in `gaps`.
+    #[serde(default)]
+    pub complete: bool,
+    /// What was loaded and could not be followed, so rows may be missing: a statement that was
+    /// not read, a `CALL` without its procedure, a table function without its definition.
+    #[serde(default)]
+    pub gaps: Vec<LineageTableGap>,
+}
+
+/// A gap of the loaded project and jobs that makes the lineage incomplete.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct LineageTableGap {
+    /// The table, job or file.
+    pub asset: String,
+    /// The diagnostic code ([`crate::ASSET_FAILURE_CODES`]).
+    pub code: String,
 }
 
 /// What a lineage table was built from.
@@ -1013,6 +1029,18 @@ impl LineageTable {
             ..LineageSummary::default()
         };
         summary.incomplete_rows = summary.column_rows - summary.complete_rows;
+        let blocking: BTreeSet<LineageTableGap> = pipeline
+            .completeness()
+            .gaps
+            .iter()
+            .filter(|gap| gap.blocking && gap.effect.iter().any(|view| view == "lineage"))
+            .map(|gap| LineageTableGap {
+                asset: gap.asset.clone(),
+                code: gap.code.clone(),
+            })
+            .collect();
+        summary.gaps = blocking.into_iter().collect();
+        summary.complete = summary.incomplete_rows == 0 && summary.gaps.is_empty();
         for row in &columns {
             for kind in &row.incomplete_kinds {
                 *summary.rows_by_kind.entry(kind.clone()).or_default() += 1;

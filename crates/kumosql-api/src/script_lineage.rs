@@ -396,15 +396,16 @@ pub(crate) fn load_procedures(paths: &[PathBuf]) -> Result<ProcedureSet, CliErro
     Ok(all)
 }
 
-/// The SQL texts of `paths` (`--functions`), each path with at least one SQL function.
+/// The SQL texts of `paths` (`--functions`), each path with at least one SQL function, scalar or
+/// table.
 pub(crate) fn load_functions(paths: &[PathBuf]) -> Result<Vec<String>, CliError> {
     let mut all = Vec::new();
     for path in paths {
         let texts = routine_texts(path, "--functions")?;
-        if !texts
-            .iter()
-            .any(|text| !kumosql_sql::udf::function_definitions(text).is_empty())
-        {
+        let table_functions =
+            || kumosql_sql::scripts::collect_table_functions(texts.iter().map(String::as_str));
+        let scalar = |text: &String| !kumosql_sql::udf::function_definitions(text).is_empty();
+        if !texts.iter().any(scalar) && table_functions().is_empty() {
             return Err(no_routine("--functions", path, "function", "FUNCTION"));
         }
         all.extend(texts);

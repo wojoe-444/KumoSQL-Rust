@@ -177,11 +177,17 @@ fn other_contract_commands_take_the_same_trust() {
     ];
     let withdraw = |more: &[&str]| {
         let args = [&["contracts.json"], &pair[..]].concat();
-        let report = folder.report(Command::ContractsWithdraw, &args, more);
-        report["withdrawn"][0]["pairs"][0]["effect"].clone()
+        let mut report = folder.report(Command::ContractsWithdraw, &args, more);
+        let row = report["withdrawn"][0].take();
+        (
+            row["pairs"][0]["effect"].clone(),
+            row["trusted_claims"].clone(),
+        )
     };
-    assert_eq!(withdraw(&trust), "changed");
-    assert_ne!(withdraw(&trust[..2]), "changed");
+    assert_eq!(withdraw(&trust), (json!("changed"), json!(["relied"])));
+    let (effect, claims) = withdraw(&trust[..2]);
+    assert_ne!(effect, "changed");
+    assert_eq!(claims, json!([]));
 
     let assumed = |more: &[&str]| {
         let args = [".", "--contracts", "contracts.json"];
