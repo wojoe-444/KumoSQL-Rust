@@ -14,11 +14,11 @@ const REFRESH: &str = "CREATE OR REPLACE PROCEDURE acme.ops.refresh(area_name ST
     SELECT id, amount * 2 AS total FROM acme.raw.orders WHERE area = area_name;\n\
     END;\n";
 
-struct Folder(PathBuf);
+pub struct Folder(PathBuf);
 
 impl Folder {
     /// `rpt` reads `ops.daily`, which only `CALL acme.ops.refresh(...)` in `jobs.json` writes.
-    fn new(name: &str) -> Folder {
+    pub fn new(name: &str) -> Folder {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join("kumosql-job-procedures")
             .join(format!("{name}-{}", std::process::id()));
@@ -47,7 +47,7 @@ impl Folder {
         folder
     }
 
-    fn write(&self, name: &str, text: &str) {
+    pub fn write(&self, name: &str, text: &str) {
         let path = self.0.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
@@ -63,7 +63,7 @@ impl Folder {
     }
 
     /// The document of a call that ends well, checked against the command's schema.
-    fn report(&self, command: Command, args: &[&str], more: &[&str]) -> Value {
+    pub fn report(&self, command: Command, args: &[&str], more: &[&str]) -> Value {
         let out = self.spawn(&[&[command.name()], args, more].concat());
         let document: Value = serde_json::from_slice(&out.stdout)
             .unwrap_or_else(|_| panic!("{more:?}: {}", String::from_utf8_lossy(&out.stderr)));
@@ -84,7 +84,7 @@ impl Folder {
     }
 
     /// The error of a refused call: exit status 2, and no text of the input.
-    fn refused(&self, args: &[&str]) -> String {
+    pub fn refused(&self, args: &[&str]) -> String {
         let out = self.spawn(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}");
         let text = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
@@ -204,7 +204,7 @@ fn procedures_that_cannot_be_used_are_refused() {
         "routines.json",
         r#"[{"routine_name": "secret", "ddl": null}]"#,
     );
-    folder.write("notes.txt", "secret");
+    folder.write("notes.json", "secret");
     folder.write("empty/readme.md", "secret");
 
     // `lineage` takes SQL on the command line, so its argument errors name nothing.
@@ -225,7 +225,7 @@ fn procedures_that_cannot_be_used_are_refused() {
     assert!(
         refused("routines.json").contains("--procedures routines.json defines no SQL procedure")
     );
-    assert!(refused("notes.txt").contains("--procedures notes.txt is not a .sql file"));
+    assert!(refused("notes.json").contains("--procedures notes.json is not an INFORMATION_SCHEMA"));
     for path in ["empty", "missing.sql"] {
         assert!(refused(path).contains("--procedures"), "{path}");
     }

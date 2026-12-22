@@ -345,6 +345,7 @@ fn column_docs(
             project_dir,
             compiled: None,
             table,
+            inputs: Default::default(),
             schema,
         }),
         schema_text,

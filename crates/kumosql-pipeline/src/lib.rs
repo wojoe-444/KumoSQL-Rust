@@ -167,7 +167,7 @@ pub use malloy_model::{
     MalloyFieldRecord, MalloyJoinRecord, MalloyModel, MalloySourceRecord, MalloyUnknown,
     ResolveReport, ResolvedField,
 };
-pub use pipeline::{DraftTrace, Pipeline, PipelineSql, ReportOptions};
+pub use pipeline::{DeadColumnsGap, DraftTrace, Pipeline, PipelineSql, ReportOptions};
 pub use procedures::{
     CallNotInlined, InlinedCall, ProcedureDefinition, ProcedureParam, ProcedureSet,
 };

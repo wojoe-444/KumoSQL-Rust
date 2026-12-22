@@ -42,7 +42,8 @@ pub(crate) fn recorded_reads(path: &Path) -> Vec<ObservedRead> {
     reads
 }
 
-fn file_reads(path: &Path) -> Option<Vec<ObservedRead>> {
+/// Every job of a history file, or `None` when the file is not a job history.
+pub(crate) fn file_reads(path: &Path) -> Option<Vec<ObservedRead>> {
     let rows = kumosql_refactor::costs::read_job_records(path).ok()?;
     if !rows.iter().all(Value::is_object) {
         return None;

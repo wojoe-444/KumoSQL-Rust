@@ -72,6 +72,7 @@ mod metric_end_to_end;
 mod metric_proof;
 mod near_duplicate_shapes;
 mod parity_analysis;
+mod project_inputs;
 mod project_lineage;
 mod proof_tiers;
 mod query_tools;

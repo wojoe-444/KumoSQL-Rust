@@ -37,7 +37,8 @@ use kumosql_pipeline::schema_change::{
     assess_schema_change, diff_pipelines, PipelineDiff, SchemaChange, SchemaChangeReport,
 };
 use kumosql_pipeline::{
-    job_sql, InputResolution, PipelineError, ReportOptions, RootSet, SchemaFile, WarehouseSchema,
+    apply_markdown_docs, column_docs::DocsReport, job_sql, InputResolution, Pipeline,
+    PipelineError, ReportOptions, RootSet, SchemaFile, WarehouseSchema,
 };
 use kumosql_prover::fd_rewrite::{
     simplify_sql, AppliedRewrite, Declined, Representative, RewriteKind, SimplifyOptions,
@@ -2557,10 +2558,41 @@ pub struct ColumnDocsOutput {
     pub columns_documented: usize,
     pub coverage_ratio: Option<f64>,
     pub tables: Vec<TableColumnDocs>,
+    /// With [`ColumnDocsInputs::docs`]: what the Markdown pages gave.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub docs: Option<DocsReport>,
     pub unread: Vec<ActionUnknown>,
     /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
     /// files.
     pub resolution: InputResolution,
+}
+
+/// Column facts written outside the project's own config.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct ColumnDocsInputs {
+    /// Folders of Markdown pages with column tables. A declared description is kept over theirs.
+    pub docs: Vec<PathBuf>,
+    /// A JSON or YAML file of column attributes, which replace the declared ones.
+    pub column_attributes: Option<PathBuf>,
+}
+
+/// Merge a file of column attributes (`--column-attributes`) into the declared ones.
+pub(crate) fn apply_column_attributes(
+    pipeline: &mut Pipeline,
+    path: &Path,
+) -> Result<(), CliError> {
+    let declared = kumosql_pipeline::column_docs::read_attributes_file(path).map_err(|_| {
+        CliError::new(
+            ErrorKind::BadInput,
+            format!(
+                "--column-attributes {} must be a JSON or YAML object of table.column names, each with text for some of: {}",
+                display_name(path),
+                kumosql_pipeline::column_docs::ATTRIBUTES.join(", ")
+            ),
+        )
+    })?;
+    kumosql_pipeline::apply_attributes(pipeline, &declared);
+    Ok(())
 }
 
 /// Extract column documentation and coverage metrics from a Dataform project.
@@ -2569,16 +2601,33 @@ pub fn column_docs(
     table: Option<&str>,
     schema: Option<&Path>,
 ) -> Result<Envelope<ColumnDocsOutput>, CliError> {
-    column_docs_with_schema(project_dir, None, table, load_schema(schema)?.as_ref())
+    let inputs = ColumnDocsInputs::default();
+    column_docs_with_schema(
+        project_dir,
+        None,
+        table,
+        &inputs,
+        load_schema(schema)?.as_ref(),
+    )
 }
 
 pub(crate) fn column_docs_with_schema(
     project_dir: &Path,
     compiled: Option<&Path>,
     table: Option<&str>,
+    inputs: &ColumnDocsInputs,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<ColumnDocsOutput>, CliError> {
-    let pipeline = load_project_with(project_dir, schema, compiled)?;
+    let mut pipeline = load_project_with(project_dir, schema, compiled)?;
+    if let Some(path) = &inputs.column_attributes {
+        apply_column_attributes(&mut pipeline, path)?;
+    }
+    let mut pages = Vec::new();
+    for folder in &inputs.docs {
+        require_dir(folder, "--docs folder")?;
+        pages.extend(kumosql_pipeline::column_docs::markdown_files(folder, ".md"));
+    }
+    let docs = (!inputs.docs.is_empty()).then(|| apply_markdown_docs(&mut pipeline, &pages));
     let selected_key = table
         .and_then(|t| pipeline.resolve(t))
         .map(|s| s.to_string());
@@ -2663,6 +2712,7 @@ pub(crate) fn column_docs_with_schema(
             columns_documented: doc_all,
             coverage_ratio,
             tables,
+            docs,
             unread,
             resolution: pipeline.input_resolution(),
         },
@@ -3013,6 +3063,12 @@ pub(crate) fn warehouse_lineage_with_schema(
         let pipeline = load_project_with(project_dir, schema, compiled)?;
         resolution = Some(pipeline.input_resolution());
         inputs = inputs.with_project(pipeline);
+    } else {
+        let mut pipeline = Pipeline::default();
+        crate::project_scan::add_functions(&mut pipeline)?;
+        if !pipeline.function_definitions.is_empty() {
+            inputs = inputs.with_project(pipeline);
+        }
     }
     if let Some(columns_path) = columns {
         require_file(columns_path, "columns snapshot file")?;
@@ -3168,6 +3224,7 @@ pub enum ParityCoreRequest {
         /// Compiled Dataform graph (`dataform compile --json`) of the project.
         compiled: Option<PathBuf>,
         table: Option<String>,
+        inputs: ColumnDocsInputs,
         schema: Option<PathBuf>,
     },
     Coverage {
@@ -3384,9 +3441,16 @@ impl ParityCoreRequest {
                 project_dir,
                 compiled,
                 table,
+                inputs,
                 ..
             } => Output::document(
-                column_docs_with_schema(project_dir, compiled.as_deref(), table.as_deref(), schema),
+                column_docs_with_schema(
+                    project_dir,
+                    compiled.as_deref(),
+                    table.as_deref(),
+                    inputs,
+                    schema,
+                ),
                 pretty,
             ),
             ParityCoreRequest::Coverage {

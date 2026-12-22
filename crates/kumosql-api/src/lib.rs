@@ -182,6 +182,8 @@ mod query_tools;
 pub use query_tools::*;
 mod type_tools;
 pub use type_tools::*;
+mod unused_columns;
+pub use unused_columns::*;
 mod contract_tools;
 pub use contract_tools::*;
 mod semantic_tools;
@@ -463,6 +465,7 @@ define_commands! {
     ContractsWithdraw => ("contracts-withdraw", true),
     FdContracts => ("fd-contracts", false),
     StandIns => ("stand-ins", false),
+    UnusedColumns => ("unused-columns", false),
     SemanticCoverage => ("semantic-coverage", false),
     CatalogImport => ("catalog-import", false),
     CatalogCheck => ("catalog-check", false),

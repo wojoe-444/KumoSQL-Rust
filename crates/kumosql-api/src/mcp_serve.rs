@@ -74,6 +74,9 @@ pub struct McpServeOptions {
     pub generated_marker: Option<String>,
     /// How many header lines are searched for the marker (`generated_header_lines`).
     pub generated_header_lines: Option<usize>,
+    /// Scalar SQL functions defined outside the project (see [`crate::RunOptions::functions`]),
+    /// read once at the start.
+    pub functions: Vec<PathBuf>,
     /// The semantic-layer defaults of the semantic tools (`semantic:` of `kumosql.yaml`).
     pub semantic: SemanticPaths,
 }
@@ -149,6 +152,7 @@ impl McpCallInputs {
             ignore: crate::project_scan::configured_ignore(),
             generated_marker: crate::project_scan::configured_generated_marker(),
             generated_header_lines: crate::project_scan::configured_generated_header_lines(),
+            functions: crate::project_scan::configured_functions(),
             semantic: semantic.clone(),
         }
     }
@@ -311,6 +315,7 @@ pub(crate) fn session_parts(
         ignore,
         generated_marker: options.generated_marker.clone(),
         generated_header_lines: options.generated_header_lines,
+        functions: crate::script_lineage::load_functions(&options.functions)?,
         cache_dir: options.cache_dir.clone(),
         no_cache: options.cache_dir.is_none(),
         refresh_interval: Duration::ZERO,

@@ -346,6 +346,37 @@ SELECT id, balance FROM ${ref("accounts")}"#,
 }
 
 #[test]
+fn an_order_by_column_that_is_not_selected_is_read() {
+    let p = Pipeline::from_sql([
+        ("d.a", "SELECT id, day, note, spare FROM raw.t"),
+        (
+            "d.b",
+            "SELECT id FROM d.a AS a ORDER BY a.day, note LIMIT 10",
+        ),
+        (
+            "d.c",
+            "SELECT id AS note FROM d.a UNION ALL SELECT id FROM d.a ORDER BY note",
+        ),
+    ]);
+    // `note` names the output column of `d.c` and the input column of `d.b`
+    assert_eq!(p.dead_columns()["d.a"], ["spare"]);
+
+    let read = p.columns_read([
+        "SELECT id FROM d.a ORDER BY spare",
+        "SELECT * FROM d.a",
+        "SELECT nowhere FROM d.a",
+        "CALL d.refresh()",
+    ]);
+    let names = |i: usize| -> Option<Vec<&str>> {
+        let columns = read[i].as_ref()?;
+        Some(columns.iter().map(|c| c.column.as_str()).collect())
+    };
+    assert_eq!(names(0), Some(vec!["id", "spare"]));
+    assert_eq!(names(1), Some(vec!["day", "id", "note", "spare"]));
+    assert_eq!((names(2), names(3)), (None, None));
+}
+
+#[test]
 fn unknown_star_withholds_dead_columns() {
     let f = files(&[
         ("workflow_settings.yaml", SETTINGS),

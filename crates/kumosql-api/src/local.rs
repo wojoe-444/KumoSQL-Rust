@@ -13,8 +13,8 @@ use serde_json::Value;
 use super::git_input;
 use super::SnapshotSource;
 use super::{
-    display_name, load_project_with, load_schema, require_file, CliError, Command, Envelope,
-    ErrorKind, McpCallInputs,
+    load_project_with, load_schema, require_file, CliError, Command, Envelope, ErrorKind,
+    McpCallInputs,
 };
 use kumosql_analysis::baseline::{GateResult, Offender};
 
@@ -971,17 +971,7 @@ fn call_project(
         );
     }
     if let Some(path) = &inputs.column_attributes {
-        let declared = kumosql_pipeline::column_docs::read_attributes_file(path).map_err(|_| {
-            CliError::new(
-                ErrorKind::BadInput,
-                format!(
-                    "--column-attributes {} must be a JSON or YAML object of table.column names, each with text for some of: {}",
-                    display_name(path),
-                    kumosql_pipeline::column_docs::ATTRIBUTES.join(", ")
-                ),
-            )
-        })?;
-        kumosql_pipeline::apply_attributes(&mut pipeline, &declared);
+        crate::parity_core::apply_column_attributes(&mut pipeline, path)?;
     }
     kumosql_mcp::index::apply_docs(&mut pipeline, &inputs.docs);
     Ok(Project::for_one_call(

@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 use kumosql_cli::{
-    read_bounded_json, AdmitPolicy, CliError, CoverageEvidence, ErrorKind, ImpactKind,
-    ImpactSampleArgs, ImpactView, JsonInput, ParityCoreRequest, RecordFormat, RepresentativeKind,
-    Request, WarehouseChains, WarehouseFormat, WarehouseOutputOptions, WarehouseRowView,
+    read_bounded_json, AdmitPolicy, CliError, ColumnDocsInputs, CoverageEvidence, ErrorKind,
+    ImpactKind, ImpactSampleArgs, ImpactView, JsonInput, ParityCoreRequest, RecordFormat,
+    RepresentativeKind, Request, WarehouseChains, WarehouseFormat, WarehouseOutputOptions,
+    WarehouseRowView,
 };
 
 use super::shared_args::{CompiledArg, OptionalProjectGraphArg};
@@ -300,6 +301,14 @@ pub enum ParityCore {
         /// Limit output to one table key or name.
         #[arg(long, value_name = "TABLE")]
         table: Option<String>,
+        /// A folder of Markdown pages with a table of columns and descriptions per project table;
+        /// repeatable. A description that the project declares is kept over theirs.
+        #[arg(long, value_name = "DIR")]
+        docs: Vec<PathBuf>,
+        /// A JSON or YAML file of column attributes ({"table.column": {"description": "..."}}),
+        /// which replace the ones the project declares.
+        #[arg(long, value_name = "FILE")]
+        column_attributes: Option<PathBuf>,
         #[command(flatten)]
         compiled: CompiledArg,
         #[command(flatten)]
@@ -732,6 +741,8 @@ impl ParityCore {
             ParityCore::ColumnDocs {
                 project_dir,
                 table,
+                docs,
+                column_attributes,
                 compiled,
                 common,
             } => (
@@ -739,6 +750,10 @@ impl ParityCore {
                     project_dir,
                     compiled: compiled.compiled,
                     table,
+                    inputs: ColumnDocsInputs {
+                        docs,
+                        column_attributes,
+                    },
                     schema: common.schema,
                 },
                 common.pretty,

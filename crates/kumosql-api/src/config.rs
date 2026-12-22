@@ -29,7 +29,7 @@ pub const CONFIG_FILE_NAME: &str = "kumosql.yaml";
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Every key of the file, in the order `kumosql config` prints them.
-pub const KEYS: [&str; 25] = [
+pub const KEYS: [&str; 26] = [
     "project_dir",
     "ignore",
     "malloy_ignore",
@@ -55,6 +55,7 @@ pub const KEYS: [&str; 25] = [
     "max_sql_bytes",
     "stand_ins",
     "refactor_admission",
+    "functions",
 ];
 
 /// Outputs and names that must not be rewritten.
@@ -240,6 +241,11 @@ pub struct ProjectConfig {
     /// proofs). `--strict-admission` and `--assume-assertions` win.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refactor_admission: Option<String>,
+    /// Scalar SQL functions defined outside the project (`--functions`), for every command that
+    /// loads one: `.sql` files or folders with `CREATE FUNCTION` statements, or
+    /// `INFORMATION_SCHEMA.ROUTINES` exports. A flag replaces the whole list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub functions: Vec<String>,
 }
 
 // Weights are checked finite on load, so equality is reflexive.
@@ -517,6 +523,12 @@ impl LoadedConfig {
         } else {
             self.dir.join(path)
         }
+    }
+
+    /// The `functions:` paths of the file, usable from the search folder.
+    pub fn function_paths(&self) -> Vec<PathBuf> {
+        let paths = self.settings.functions.iter();
+        paths.map(|path| self.resolve_path(path)).collect()
     }
 
     /// The `semantic:` paths of the file, relative to the file's folder resolved as usable from
@@ -835,6 +847,9 @@ pub fn resolve(file: Option<&LoadedConfig>, overrides: &ConfigOverrides) -> Reso
     if from_file.refactor_admission.is_some() {
         origins.insert("refactor_admission", Origin::File);
     }
+    if !from_file.functions.is_empty() {
+        origins.insert("functions", Origin::File);
+    }
     Resolved { settings, origins }
 }
 
@@ -962,6 +977,7 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
             cost_rates: Some(Default::default()),
             cache: Some(true),
             generated_header_lines: Some(40),
+            functions: vec!["udfs.sql".into()],
             existing_cubes: Some(Default::default()),
             schedules: Some(Default::default()),
             max_axis_worsening: Some(1.0),

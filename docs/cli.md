@@ -71,6 +71,7 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql boundary <project-dir> --file FILE [--table T [--column C]]` | Who builds the project's sources and who reads its tables outside the repository, from a boundary file |
 | `kumosql shared-logic <project-dir> [--jobs FILE]...` | SELECTs repeated, exactly or nearly, across models, each as a proposed shared model with its proof |
 | `kumosql table-usage <project-dir> --jobs FILE [--table NAME]...` | How the readers in a job history use each table: join side, join keys, grouped, aggregated and selected columns; see [job history reports](#job-history-reports) |
+| `kumosql unused-columns <project-dir> [--table NAME]... [--jobs PATH]` | The columns that no model reads and, with `--jobs`, no query of a job history; see [unused columns](#unused-columns) |
 | `kumosql workload <project-dir> --jobs FILE [--table NAME]...` | How often each table is built and read, and the queries that cost the most |
 | `kumosql model-costs <project-dir> --jobs FILE [--usd-per-tb N] [--label KEY]...` | What each table cost, in bytes, slot time or money, and what no table can be charged for |
 | `kumosql measured-savings <project-dir> --jobs FILE --changes FILE` | What each deployed change saved per day, and how good its prediction was |
@@ -129,7 +130,7 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql impact <project-dir> --table TABLE [--column C] [--usage FILE] [--jobs PATH [--procedures PATH]...] [--reports FILE] [--select GLOB] [--tag TAG] [--folder DIR]` (or `--target TABLE.COLUMN`) | The downstream blast radius of a table or column change, with the [readers outside the project](external-consumers.md) a usage export names. For a column, every [downstream column and reader](targeted-lineage.md) with the transform of each hop |
 | `kumosql schema-change <project-dir> --before FILE --after FILE` | Before and after schema snapshots compared against a project |
 | `kumosql project-checks <project-dir>` | Static repository checks for a Dataform project, including `join_key_type_mismatch`; `--format markdown\|sarif` for pull requests |
-| `kumosql column-docs <project-dir>` | Column documentation and its coverage |
+| `kumosql column-docs <project-dir> [--docs DIR]... [--column-attributes FILE]` | Column documentation and its coverage |
 | `kumosql coverage <project-dir> [--jobs FILE]... [--sample N] [--verdicts FILE]` | Pipeline coverage metrics, optional release-gate thresholds, reads seen in job history, a sample of impact reports to review, and the accuracy of a reviewed sample |
 | `kumosql warehouse-lineage` | A [warehouse column lineage](warehouse-lineage.md) table from local job-history exports and an optional schema or project; `--chains`, `--compact`, `--detail-job-ids` and `--format jsonl` [size the output](warehouse-lineage.md#6-large-histories-and-small-outputs) |
 | `kumosql table-profile [project-dir] [--role TABLE=ROLE]... [--sizes FILE]` | Every model, or one SQL query, profiled with roles and source grains. `--sizes` takes the file `advisor --sizes` reads: a table with many more or fewer rows than the tables joined with it gets a `size` signal |
@@ -723,9 +724,11 @@ kumosql lineage --project . --jobs jobs.json --summary --table-statuses --writer
 
 Check the top-level `complete` flag for compilation errors or gaps that block lineage. `gaps` counts issues by code, including informational gaps. Partial results still exit with status 0. An unusable graph or job input returns an error document and status 2.
 
-### `kumosql column-docs <project-dir> [--table NAME] [--schema FILE]`
+### `kumosql column-docs <project-dir> [--table NAME] [--docs DIR]... [--column-attributes FILE] [--schema FILE]`
 
 Reports each table's documented columns and the coverage. A description, timezone, unit or scale that is a plain reference to an `includes/` property, such as `columns: { id: docs.order_id }`, is read without running the project. It is not read when the file may bind that name to something else (a `js` block or `.js` file that declares `docs` or takes it as a parameter). Every other value that is not a plain string, including a whole `columns: docs.orders` block, a call, a spread and a string built from parts, is left out and listed under `unread` with code `column_doc_unread` (or `config_unreadable` when the whole config block could not be read). A reference is named there; other expressions are not quoted.
+
+Two options add documentation kept outside the project. `--docs DIR` (repeatable) reads the Markdown pages of a folder: a table with a column named `Column` and one named `Description`, below a heading or in a file that names the project table. A description that the project declares is kept. `docs` in the report counts the pages, the descriptions used and the rows that matched no table. `--column-attributes FILE` reads a JSON or YAML object such as `{"orders.amount": {"description": "Gross", "unit": "EUR"}}`, and its values replace the declared ones.
 
 ### `kumosql transforms <project-dir> [--table NAME]`
 
@@ -994,6 +997,32 @@ Several scripts run one after another, each in its own session. A folder runs it
 
 A table that no record describes is read as a table with its own columns. That includes a view that is not in `--definitions`: its lineage stops at the view. The report can include constants written in the SQL.
 
+### Unused columns
+
+```sh
+kumosql unused-columns .
+kumosql unused-columns . --jobs jobs.json --table mart.orders
+```
+
+`unused-columns` lists the columns of each table that no model of the project reads. Columns that the table's own config names (assertions, partitioning, clustering, keys) count as read. With `--jobs`, the queries of a job history are readers too. A table that no model reads is then checked when the history has queries of it. `--procedures` gives [the procedures that jobs call](#kumosql-lineage---compiled-graph-file---jobs-path).
+
+A column is listed only when every known reader of its table could be read. The other tables are in `not_checked`:
+
+| `reason` | Meaning |
+| --- | --- |
+| `no_reader` | Nothing known reads the table |
+| `unread_reader` | A model or query that reads the table, or may, could not be read |
+| `unknown_columns` | The table's own columns are not all known; give `--schema` or `--compiled` |
+| `unread_config` | The table's config names columns in a way that could not be read |
+
+`history` counts the distinct queries that were read and not read. `complete` is true when every table with a known reader was checked and nothing went unread. A reader outside the project and the history is not known, so check dashboards and exports before you drop a column.
+
+### Functions defined outside the project
+
+Lineage follows a call of a scalar SQL function [through its body](scalar-udfs.md). `--functions PATH` (repeatable) gives the functions that the project calls and does not define: `.sql` files or folders with `CREATE FUNCTION` statements, or an `INFORMATION_SCHEMA.ROUTINES` export with its `ddl` column. Without it, the value is traced to every argument of the call.
+
+`lineage`, `impact`, `unused-columns`, `schema-change`, `warehouse-lineage`, `job-lineage-compare`, `change-report`, `ci-check`, `metric-definition`, `metric-diff`, `metric-candidates`, `metrics consistency`, `mcp serve` and `mcp call` take the option. The `functions` key of [`kumosql.yaml`](config.md) reaches every command that loads a project. The functions are read, never run.
+
 ### Job history reports
 
 ```sh
@@ -1084,7 +1113,7 @@ With `--schema` or `--functions`, `check` adds the same result as `types` and kn
 - which columns a table has, for name clashes;
 - how a table is partitioned, for filters that BigQuery cannot use to skip partitions. Partitioning is read from `PARTITION BY` in DDL, from `is_partitioning_column` in a column export, or from `tables.get` answers.
 
-A table that the schema lacks is a gap. With `--complete-schema` it is an `unknown_table` error. `--functions` takes `CREATE FUNCTION` statements, so calls to your own functions have a type.
+A table that the schema lacks is a gap. With `--complete-schema` it is an `unknown_table` error. `--functions` takes `CREATE FUNCTION` statements (`.sql` files or folders, or an `INFORMATION_SCHEMA.ROUTINES` export), so calls to your own functions have a type.
 
 `--facts FILE` or `--facts-json JSON` declares keys, `NOT NULL` columns and functional dependencies, in the format of `ties --facts`. A window or `LIMIT` that orders by a declared key does not depend on ties. KumoSQL trusts these facts and does not check them. A `PRIMARY KEY` in the DDL of `--schema` is not used, because BigQuery does not enforce it.
 

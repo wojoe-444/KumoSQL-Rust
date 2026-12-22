@@ -30,7 +30,8 @@ use crate::{display_name, CheckOutput, CliError, Command, Envelope, ErrorKind, O
 pub struct TypeSources {
     /// Columns, types, NULL modes and partitioning. Same formats as `prove --schema`.
     pub schema: Option<PathBuf>,
-    /// SQL files with `CREATE FUNCTION` statements.
+    /// `.sql` files or folders with `CREATE FUNCTION` statements, or
+    /// `INFORMATION_SCHEMA.ROUTINES` exports.
     pub functions: Vec<PathBuf>,
     /// The schema lists every table there is, so a name it lacks is an error and not a gap.
     pub complete: bool,
@@ -81,10 +82,11 @@ fn read(path: &Path, role: &str) -> Result<String, CliError> {
 }
 
 fn add_functions(path: &Path, catalog: &mut TypeCatalog) -> Result<(), CliError> {
-    let text = read(path, "function file")?;
     let mut found = false;
-    for statement in kumosql_sql::scripts::split_script(&text) {
-        found |= catalog.add_function_sql(&statement.text);
+    for text in crate::script_lineage::routine_texts(path, "function file")? {
+        for statement in kumosql_sql::scripts::split_script(&text) {
+            found |= catalog.add_function_sql(&statement.text);
+        }
     }
     if found {
         return Ok(());
