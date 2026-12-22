@@ -20,8 +20,9 @@ use kumosql_analysis::cube_existing::{
     read_existing_cubes, ExistingCube, ExistingSelector, NameContext, UnreadCube,
 };
 use kumosql_analysis::cube_plan::{
-    apply_stats, estimate_plan_cost, plan_cubes_against, CubePlan, CubePlanRequest, CubeSqlx,
-    JoinKey, JoinShortcut, ShortcutKeyMatching, SkippedJoinShortcut,
+    apply_stats, estimate_plan_cost, key_pairs, norm_ident, plan_cubes_against, strip_backticks,
+    CubePlan, CubePlanRequest, CubeSqlx, JoinKey, JoinShortcut, ShortcutKeyMatching,
+    SkippedJoinShortcut,
 };
 use kumosql_analysis::cube_semantic::{
     load_output_spec, parse_output_spec, translate_output_spec_with_schema, OutputSpec,
@@ -143,24 +144,6 @@ pub use crate::input::ContractPolicy;
 
 fn bad_input(message: impl Into<String>) -> CliError {
     CliError::new(ErrorKind::BadInput, message)
-}
-
-fn strip_backticks(s: &str) -> String {
-    s.replace('`', "")
-}
-
-fn norm_ident(s: &str) -> String {
-    strip_backticks(s).to_lowercase()
-}
-
-fn normalized_key_pairs(keys: &[JoinKey]) -> Vec<(String, String)> {
-    let mut pairs: Vec<(String, String)> = keys
-        .iter()
-        .map(|k| (norm_ident(&k.fact), norm_ident(&k.dim)))
-        .collect();
-    pairs.sort();
-    pairs.dedup();
-    pairs
 }
 
 fn assumption_note(
@@ -459,7 +442,7 @@ fn extract_shortcuts(
             .map(|(r, s)| (norm_ident(r.as_str()), strip_backticks(s.as_str())))
             .collect();
         let dim_key_cols: BTreeSet<String> = on.iter().map(|k| norm_ident(&k.dim)).collect();
-        let key_pairs = normalized_key_pairs(&on);
+        let key_pairs = key_pairs(&on);
 
         let mut assumptions = vec![assumption_note(
             "column_agreement",

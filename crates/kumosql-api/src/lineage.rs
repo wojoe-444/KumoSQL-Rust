@@ -192,24 +192,9 @@ fn read_graph(path: &Path, schema: Option<&SchemaFile>) -> Result<Pipeline, CliE
             format!("--compiled-graph {} could not be read", display_name(path)),
         )
     })?;
-    let invalid = || {
-        CliError::new(
-            ErrorKind::BadInput,
-            format!(
-                "--compiled-graph {} must be a Dataform JSON graph with an action list",
-                display_name(path)
-            ),
-        )
-    };
-    // The general loader accepts any JSON object. Avoid reporting a schema or job export
-    // supplied by mistake as a complete graph with zero columns.
+    let invalid = || crate::not_a_graph("--compiled-graph", path);
     let graph: Value = serde_json::from_str(&decode_text(&bytes)).map_err(|_| invalid())?;
-    if !["tables", "assertions", "operations", "declarations"]
-        .iter()
-        .any(|key| graph[*key].is_array())
-    {
-        return Err(invalid());
-    }
+    let graph = crate::with_actions(graph, "--compiled-graph", path)?;
     load_compiled_graph_value(&graph, schema.map(SchemaFile::to_source_schema))
         .map_err(|_| invalid())
 }

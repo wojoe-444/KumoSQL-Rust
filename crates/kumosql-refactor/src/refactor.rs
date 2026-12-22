@@ -31,7 +31,7 @@ use crate::pipeline_equivalence::{
 };
 use crate::scopes::{self, ScopeLookup, ValueSource};
 use crate::sqltools::{
-    inline_into, redirect, replace_tables, select_names, single_query, table_for,
+    inline_into, read_closure, redirect, replace_tables, select_names, single_query, table_for,
 };
 use crate::util::{fold, quoted};
 use crate::workspace::Workspace;
@@ -373,26 +373,6 @@ pub fn combined_pipeline(
     (combined, renamed)
 }
 
-fn closure_signature(
-    candidate: &BTreeMap<String, String>,
-    key: &str,
-    reads: &Reads<'_>,
-) -> Vec<(String, String)> {
-    let mut seen: BTreeMap<String, String> = BTreeMap::new();
-    let mut todo = vec![key.to_string()];
-    while let Some(model) = todo.pop() {
-        if seen.contains_key(&model) {
-            continue;
-        }
-        let Some(sql) = candidate.get(&model) else {
-            continue;
-        };
-        seen.insert(model.clone(), sql.clone());
-        todo.extend(reads.of(sql));
-    }
-    seen.into_iter().collect()
-}
-
 /// Create with `ProofCache::default()`. Reuse is restricted to a single set of proof inputs.
 pub type ProofCache = RefCell<CachedProofs>;
 
@@ -530,7 +510,10 @@ pub fn check_observable_admitting(
         let Some(after) = renamed.get(key) else {
             continue; // neither it nor anything upstream changed
         };
-        let signature = (key.clone(), closure_signature(candidate, key, reads));
+        let signature = (
+            key.clone(),
+            read_closure(candidate, key, |sql| reads.of(sql)),
+        );
         let hit = cache.and_then(|c| c.borrow().entries.get(&signature).cloned());
         let hit = match hit {
             Some(hit) => hit,

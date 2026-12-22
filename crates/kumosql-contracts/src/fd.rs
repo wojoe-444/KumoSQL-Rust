@@ -498,6 +498,12 @@ fn same_table(a: &str, b: &str) -> bool {
     a.replace('`', "").eq_ignore_ascii_case(&b.replace('`', ""))
 }
 
+/// Every column of `cols` between `before` and `after`, joined by `separator`.
+fn each_column(cols: &[String], before: &str, after: &str, separator: &str) -> String {
+    let terms: Vec<String> = cols.iter().map(|c| format!("{before}{c}{after}")).collect();
+    terms.join(separator)
+}
+
 impl FdContract {
     /// Parses and validates a JSON FD contract document.
     pub fn from_json(text: &str) -> Result<Self, FdContractError> {
@@ -843,16 +849,8 @@ impl FdContract {
         let det = self.quoted_det()?;
         let dep = self.quoted_dep()?;
         let det_list = det.join(", ");
-        let det_not_null = det
-            .iter()
-            .map(|c| format!("{c} IS NOT NULL"))
-            .collect::<Vec<_>>()
-            .join(" AND ");
-        let det_any_null = det
-            .iter()
-            .map(|c| format!("{c} IS NULL"))
-            .collect::<Vec<_>>()
-            .join(" OR ");
+        let det_not_null = each_column(&det, "", " IS NOT NULL", " AND ");
+        let det_any_null = each_column(&det, "", " IS NULL", " OR ");
         let dep_conflict = self.dep_conflicts(&dep);
 
         match self.null_semantics {
@@ -903,16 +901,8 @@ impl FdContract {
             }
         }
         let group_list = group_cols.join(", ");
-        let det_not_null = det
-            .iter()
-            .map(|c| format!("{c} IS NOT NULL"))
-            .collect::<Vec<_>>()
-            .join(" AND ");
-        let det_any_null = det
-            .iter()
-            .map(|c| format!("{c} IS NULL"))
-            .collect::<Vec<_>>()
-            .join(" OR ");
+        let det_not_null = each_column(&det, "", " IS NOT NULL", " AND ");
+        let det_any_null = each_column(&det, "", " IS NULL", " OR ");
 
         match self.null_semantics {
             NullSemantics::IgnoreNulls => Ok(format!(
@@ -956,16 +946,8 @@ impl FdContract {
             .ok_or_else(|| FdContractError::new("as_of", "required for as_of FD"))?;
         let eff_from = quote_column(&rule.effective_from, "as_of.effective_from")?;
         let det_list = det.join(", ");
-        let det_not_null = det
-            .iter()
-            .map(|c| format!("{c} IS NOT NULL"))
-            .collect::<Vec<_>>()
-            .join(" AND ");
-        let det_any_null = det
-            .iter()
-            .map(|c| format!("{c} IS NULL"))
-            .collect::<Vec<_>>()
-            .join(" OR ");
+        let det_not_null = each_column(&det, "", " IS NOT NULL", " AND ");
+        let det_any_null = each_column(&det, "", " IS NULL", " OR ");
 
         let Some(eff_to_raw) = &rule.effective_to else {
             let mut group_cols = det.clone();
@@ -1039,11 +1021,7 @@ impl FdContract {
             .join(" OR ");
         let overlap_where = match self.null_semantics {
             NullSemantics::IgnoreNulls | NullSemantics::NotNull => {
-                let a_nn = det
-                    .iter()
-                    .map(|c| format!("a.{c} IS NOT NULL"))
-                    .collect::<Vec<_>>()
-                    .join(" AND ");
+                let a_nn = each_column(&det, "a.", " IS NOT NULL", " AND ");
                 format!("{a_nn} AND ({dep_diff})")
             }
             NullSemantics::DistinctNulls => format!("({dep_diff})"),
@@ -1479,12 +1457,8 @@ impl FdContract {
     /// `AND`-joined `IS NOT NULL` over `cols` (prefixed), or `None` when determinant `NULL`s are
     /// grouped (`distinct_nulls`).
     fn det_filter(&self, cols: &[String], prefix: &str) -> Option<String> {
-        (self.null_semantics != NullSemantics::DistinctNulls).then(|| {
-            cols.iter()
-                .map(|c| format!("{prefix}{c} IS NOT NULL"))
-                .collect::<Vec<_>>()
-                .join(" AND ")
-        })
+        (self.null_semantics != NullSemantics::DistinctNulls)
+            .then(|| each_column(cols, prefix, " IS NOT NULL", " AND "))
     }
 
     /// The bare source column an owner column derives from (`None` for an expression).

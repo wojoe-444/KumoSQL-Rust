@@ -286,20 +286,12 @@ impl Models {
         names
     }
 
-    fn views(&self, index: usize) -> BTreeSet<String> {
+    /// The names of the fields of one `kind` the source has or inherits.
+    fn field_names(&self, index: usize, kind: &str) -> BTreeSet<String> {
         self.chain(index)
             .iter()
             .flat_map(|&i| self.sources[i].fields.iter())
-            .filter(|f| f.kind == "view")
-            .filter_map(|f| f.name.clone())
-            .collect()
-    }
-
-    fn measures(&self, index: usize) -> BTreeSet<String> {
-        self.chain(index)
-            .iter()
-            .flat_map(|&i| self.sources[i].fields.iter())
-            .filter(|f| f.kind == "measure")
+            .filter(|f| f.kind == kind)
             .filter_map(|f| f.name.clone())
             .collect()
     }
@@ -812,23 +804,12 @@ impl<'a> Evidence<'a> {
     fn deployed_name_key(pipeline: &Pipeline, table: &str) -> Option<String> {
         let cleaned = table.replace('`', "");
         let parts: Vec<&str> = cleaned.trim().split('.').collect();
-        let n = parts.len();
-        if n > 3 || parts.iter().any(|p| p.is_empty()) {
+        if parts.iter().any(|p| p.is_empty()) {
             return None;
         }
-        let mut found = pipeline.models.iter().filter(|(_, model)| {
-            let Some(origin) = &model.target_origin else {
-                return false;
-            };
-            let logical = &origin.logical;
-            let have = [&logical.database, &logical.schema, &logical.name];
-            parts
-                .iter()
-                .zip(&have[3 - n..])
-                .all(|(p, h)| !h.is_empty() && p.eq_ignore_ascii_case(h))
-        });
-        let (key, _) = found.next()?;
-        found.next().is_none().then(|| key.clone())
+        let mut found = pipeline.models_written_as(&parts).into_iter();
+        let key = found.next()?;
+        found.next().is_none().then_some(key)
     }
 
     fn names(&self, table: &str) -> Vec<String> {
@@ -1354,7 +1335,7 @@ fn structural(models: &Models, file: usize) -> Vec<Finding> {
     }
     for (head, view, line) in &model.runs {
         if let (Some(&target), Some(view)) = (visible.get(head), view) {
-            if !models.views(target).contains(view) && !models.unreadable(target) {
+            if !models.field_names(target, "view").contains(view) && !models.unreadable(target) {
                 found.push(finding(
                     "undefined_field",
                     CONTRADICTED,
@@ -1596,7 +1577,10 @@ fn source_structure(
             ));
         }
     }
-    let (measures, views) = (models.measures(index), models.views(index));
+    let (measures, views) = (
+        models.field_names(index, "measure"),
+        models.field_names(index, "view"),
+    );
     if !models.unreadable(index) {
         for item in &source.fields {
             if item.kind != "view" {

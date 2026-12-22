@@ -152,10 +152,18 @@ impl Cx<'_> {
         Some(out)
     }
 
-    fn with_scope(&self, query: &Query, scope: &Scope) -> Scope {
+    /// `scope` with the query's WITH tables; `each` is given every one of their queries and the
+    /// scope it is read in.
+    fn with_scope<'q>(
+        &self,
+        query: &'q Query,
+        scope: &Scope,
+        mut each: impl FnMut(&'q Query, &Scope),
+    ) -> Scope {
         let mut inner = scope.clone();
         if let Some(with) = &query.with {
             for cte in &with.ctes {
+                each(&cte.query, &inner);
                 let rel = if with.recursive {
                     None
                 } else {
@@ -171,7 +179,7 @@ impl Cx<'_> {
         if query.is_pipe() {
             return None;
         }
-        let scope = self.with_scope(query, scope);
+        let scope = self.with_scope(query, scope, |_, _| {});
         let mut rel = self.set_rel(&query.body, &scope)?;
         if let Some(limit) = &query.limit {
             if limit.offset.is_none()
@@ -492,18 +500,8 @@ impl Am04<'_, '_> {
         if query.is_pipe() {
             return;
         }
-        let mut inner = scope.clone();
-        if let Some(with) = &query.with {
-            for cte in &with.ctes {
-                self.query(&cte.query, &inner);
-                let rel = if with.recursive {
-                    None
-                } else {
-                    self.cx.query_rel(&cte.query, &inner)
-                };
-                inner.push((cte.name.value.clone(), rel));
-            }
-        }
+        let cx = self.cx;
+        let inner = cx.with_scope(query, scope, |q, scope| self.query(q, scope));
         self.set_expr(&query.body, &inner);
     }
 
@@ -795,18 +793,8 @@ impl<'q> St11<'_, 'q> {
         if query.is_pipe() || self.found.is_some() {
             return;
         }
-        let mut inner = scope.clone();
-        if let Some(with) = &query.with {
-            for cte in &with.ctes {
-                self.query(&cte.query, &inner);
-                let rel = if with.recursive {
-                    None
-                } else {
-                    self.cx.query_rel(&cte.query, &inner)
-                };
-                inner.push((cte.name.value.clone(), rel));
-            }
-        }
+        let cx = self.cx;
+        let inner = cx.with_scope(query, scope, |q, scope| self.query(q, scope));
         // The query's own ORDER BY reads the body's sources when the body is a plain select.
         let order_by: Vec<&Expr> = query
             .order_by

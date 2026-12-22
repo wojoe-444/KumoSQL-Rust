@@ -23,7 +23,6 @@ use std::path::{Path, PathBuf};
 
 use kumosql_contracts::contract_files::{document_shape, read_stand_in_document, DocumentShape};
 use kumosql_contracts::stand_in::{StandInContract, STAND_IN_SCHEMA};
-use serde_json::Value;
 
 use crate::{display_name, CliError, ErrorKind};
 
@@ -32,22 +31,6 @@ const MAX_FOLDER_FILES: usize = 1000;
 
 fn bad_input(message: impl Into<String>) -> CliError {
     CliError::new(ErrorKind::BadInput, message)
-}
-
-/// The `schema` a document declares, when it is a JSON or YAML mapping that declares one.
-fn declared_schema(name: &str, text: &str) -> Option<String> {
-    let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text).trim_start();
-    let json = name.to_ascii_lowercase().ends_with(".json") || trimmed.starts_with('{');
-    let value: Value = if json {
-        serde_json::from_str(trimmed).ok()?
-    } else {
-        let yaml: serde_yaml::Value = serde_yaml::from_str(trimmed).ok()?;
-        serde_json::to_value(yaml).ok()?
-    };
-    value
-        .get("schema")
-        .and_then(Value::as_str)
-        .map(str::to_string)
 }
 
 /// One file: its contracts; none for a document of another schema (or, in a folder, a file
@@ -77,7 +60,7 @@ fn read_v1_file(
     text: &str,
     in_folder: bool,
 ) -> Result<Option<StandInContract>, CliError> {
-    match declared_schema(name, text) {
+    match kumosql_mcp::tools::semantic_files::declared(name, text, "schema") {
         Some(schema) if schema == STAND_IN_SCHEMA => StandInContract::from_str_auto(name, text)
             .map(Some)
             .map_err(|e| {

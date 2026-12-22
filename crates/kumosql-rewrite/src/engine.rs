@@ -583,38 +583,6 @@ fn apply_script<R: RewriteRule + ?Sized>(rule: &R, sql: &str, opaque: &[String])
     }
 }
 
-/// Equal relation calls must compare equal in the AST (e.g. when merging
-/// duplicate CTEs). Keep the public mask positional and share names only
-/// for complete, bare identifiers in the SQL given to the rule.
-fn share_relation_names(masked: &mut kumosql_sql::MaskedSqlx) {
-    if masked.restorations.len() < 2 {
-        return;
-    }
-    let relations: IndexMap<_, _> = masked
-        .restorations
-        .iter()
-        .filter(|item| kumosql_sql::sqlx::is_table_reference(&item.original))
-        .map(|item| (item.token.as_str(), item.original.as_str()))
-        .collect();
-    if relations.len() < 2 {
-        return;
-    }
-    let Ok(tokens) = kumosql_sql::tokenize(&masked.masked) else {
-        return;
-    };
-    let mut names = IndexMap::new();
-    for token in tokens.iter().rev().filter(|t| t.is_word()) {
-        if let Some(original) = relations.get(token.text.as_str()) {
-            let name = names.entry(*original).or_insert(token.text.as_str());
-            if *name != token.text {
-                masked
-                    .masked
-                    .replace_range(token.span.start..token.span.end, name);
-            }
-        }
-    }
-}
-
 fn apply_sqlx<R: RewriteRule + ?Sized>(rule: &R, sql: &str) -> RuleOutput {
     let sections = match kumosql_sql::split_sqlx_sections(sql) {
         Ok(s) => s,
@@ -643,18 +611,18 @@ fn apply_sqlx<R: RewriteRule + ?Sized>(rule: &R, sql: &str) -> RuleOutput {
                 continue;
             }
         };
-        share_relation_names(&mut masked);
+        // Equal relation calls must compare equal in the AST (e.g. when merging duplicate CTEs).
+        masked.masked = masked.rewrite_mask();
         let opaque = if rule.keep_sqlx_expressions() {
             masked.opaque_tokens()
         } else {
             Vec::new()
         };
-        let input = masked.rewrite_mask();
-        let result = apply_sql(rule, &input, &opaque, false);
+        let result = apply_sql(rule, &masked.masked, &opaque, false);
         statements += result.statements;
         diagnostics.extend(result.diagnostics.iter().cloned());
         remaining += result.remaining;
-        if result.changes == 0 || result.sql == input {
+        if result.changes == 0 || result.sql == masked.masked {
             rendered.push_str(&section.text);
             continue;
         }

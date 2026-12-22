@@ -214,32 +214,28 @@ pub trait Profiles {
     }
 }
 
-fn facts_of(profile: &TableProfile) -> TableProfileFacts {
-    TableProfileFacts {
-        attributes: profile
-            .attributes
-            .iter()
-            .map(|a| AttributeProfile {
-                column: a.column.clone(),
-                meaning: a.meaning.clone().filter(|_| a.status == "known"),
-                reason: a.reason.clone(),
-                transform: a.transform.clone().unwrap_or_default(),
-            })
-            .collect(),
-        filters: profile.row_scope.filters.clone(),
-        grain: profile.grain.known().then(|| {
-            if profile.grain.keys.is_empty() {
-                "single row".to_string()
-            } else {
-                profile.grain.keys.join(", ")
-            }
-        }),
+impl From<&TableProfile> for TableProfileFacts {
+    fn from(profile: &TableProfile) -> Self {
+        TableProfileFacts {
+            attributes: profile
+                .attributes
+                .iter()
+                .map(|a| AttributeProfile {
+                    column: a.column.clone(),
+                    meaning: a.known_meaning().map(str::to_string),
+                    reason: a.reason.clone(),
+                    transform: a.transform.clone().unwrap_or_default(),
+                })
+                .collect(),
+            filters: profile.row_scope.filters.clone(),
+            grain: profile.grain.in_words(),
+        }
     }
 }
 
 impl Profiles for BTreeMap<String, TableProfile> {
     fn model(&self, key: &str) -> Option<TableProfileFacts> {
-        self.get(key).map(facts_of)
+        self.get(key).map(TableProfileFacts::from)
     }
 }
 
@@ -273,7 +269,7 @@ impl Profiles for PipelineProfiles<'_> {
             .iter()
             .map(|(key, sql)| {
                 let profile = profile_query(self.pipeline, sql, &self.declared);
-                (key.clone(), facts_of(&profile))
+                (key.clone(), TableProfileFacts::from(&profile))
             })
             .collect()
     }

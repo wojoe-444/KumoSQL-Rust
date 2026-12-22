@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use crate::join_sql::thousands;
+use crate::join_sql::{count, thousands};
 use kumosql_eval::{evaluate, Database, EvalOptions, EvalType, Table, Value};
 use kumosql_sql::validation::MAX_READONLY_QUERY_CHARS;
 use regex::Regex;
@@ -999,17 +999,6 @@ impl Executor for BigQueryExecutor<'_> {
 }
 
 // ------------------------------------------------------------------ driver
-
-fn count(v: Option<&Json>) -> u64 {
-    match v {
-        Some(Json::Number(n)) => n
-            .as_u64()
-            .or_else(|| n.as_f64().map(|f| f.max(0.0) as u64))
-            .unwrap_or(0),
-        Some(Json::String(s)) => s.parse::<f64>().map(|f| f.max(0.0) as u64).unwrap_or(0),
-        _ => 0,
-    }
-}
 
 fn number(v: Option<&Json>) -> Json {
     match v {

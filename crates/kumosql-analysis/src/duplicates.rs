@@ -1203,22 +1203,7 @@ fn normalize_unit(unit: &mut Unit) {
 }
 
 fn canonicalize_expr_in_place(e: &mut Expr, vars: &Vars) {
-    sqlutil::transform_bottom_up(e, &mut |x| match x {
-        Expr::Identifier(i) if !i.quoted => i.value = i.value.to_lowercase(),
-        Expr::CompoundIdentifier(parts) => {
-            for p in parts.iter_mut().filter(|p| !p.quoted) {
-                p.value = p.value.to_lowercase();
-            }
-        }
-        Expr::Function(f) => {
-            for part in &mut f.name.0 {
-                if !part.quoted {
-                    part.value = part.value.to_ascii_uppercase();
-                }
-            }
-        }
-        _ => {}
-    });
+    sqlutil::transform_bottom_up(e, &mut sqlutil::normalize_identifiers);
     let mut prev = expr_to_sql(e);
     for _ in 0..4 {
         sqlutil::transform_bottom_up(e, &mut |x| sqlutil::canon_pass(x, vars));

@@ -123,7 +123,7 @@ pub fn extended_path(path: &Path) -> PathBuf {
     kumosql_core::fs_paths::extended_path(path)
 }
 
-fn describe_io(error: &std::io::Error) -> &'static str {
+pub(crate) fn describe_io(error: &std::io::Error) -> &'static str {
     match error.kind() {
         std::io::ErrorKind::PermissionDenied => "permission denied",
         std::io::ErrorKind::NotFound => "file not found or a broken link",
@@ -2094,20 +2094,10 @@ fn finish(mut project: Project, options: &LoadOptions) -> Pipeline {
 
 /// Load the JSON printed by `dataform compile --json`.
 pub fn load_compiled_graph(path: &Path, source_schema: Option<SourceSchema>) -> Result<Pipeline> {
-    let bytes = kumosql_core::fs_paths::read(path).map_err(|e| {
-        PipelineError::Load(format!(
-            "compiled graph could not be read: {}",
-            describe_io(&e)
-        ))
-    })?;
-    let text = decode_text(&bytes);
-    let value: Value = serde_json::from_str(&text).map_err(|e| {
-        PipelineError::Load(format!(
-            "compiled graph is not valid JSON (line {})",
-            e.line()
-        ))
-    })?;
-    load_compiled_graph_value(&value, source_schema)
+    load_compiled_graph_value(
+        &crate::compiled_input::read_graph_file(path)?,
+        source_schema,
+    )
 }
 
 /// [`load_compiled_graph`] from parsed JSON.
@@ -2480,24 +2470,7 @@ pub fn load_compiled_graph_value(
 /// The columns one unique key names: a literal list of names, or one name. Anything else (an
 /// empty list, a non-name entry) is no key, never part of one.
 fn key_columns(value: Option<&Value>) -> Option<Vec<String>> {
-    match value? {
-        Value::String(s) if !s.trim().is_empty() => Some(vec![s.clone()]),
-        Value::Array(items)
-            if !items.is_empty()
-                && items
-                    .iter()
-                    .all(|c| c.as_str().is_some_and(|s| !s.trim().is_empty())) =>
-        {
-            Some(
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect(),
-            )
-        }
-        _ => None,
-    }
+    crate::assertion_scope::compiled_key(value?).ok()
 }
 
 /// The keys in the `uniqueKey` and `uniqueKeys` members of one compiled object.

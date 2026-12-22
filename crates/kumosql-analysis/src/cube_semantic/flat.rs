@@ -28,10 +28,10 @@ use kumosql_sql::quote_string_literal as sql_string;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    bad, dotted, is_name, lex, read_bounded_spec_file, uncovered, validate_readonly_expr,
-    Accumulator, Additivity, DefinedMeasure, Engine, ExclusionSpec, InvariantSpec, OutputSpec,
-    Reason, ReasonCode, SemanticError, SpecMeasure, SpecOutput, SpecTable, Tok, MAX_DEPTH,
-    MAX_SPEC_OUTPUTS, OUTPUT_SPEC,
+    bad, dotted, is_name, json_problem, lex, read_bounded_spec_file, read_document, uncovered,
+    validate_readonly_expr, yaml_problem, Accumulator, Additivity, DefinedMeasure, Engine,
+    ExclusionSpec, InvariantSpec, OutputSpec, Reason, ReasonCode, SemanticError, SpecMeasure,
+    SpecOutput, SpecTable, Tok, MAX_DEPTH, MAX_SPEC_OUTPUTS, OUTPUT_SPEC,
 };
 use crate::cube_plan::{cube_col, Agg, CubePlan, PlannedOutput};
 
@@ -540,23 +540,7 @@ pub fn is_flat_output_spec(text: &str) -> bool {
 /// Read a flat output spec as written, without lowering it.
 pub fn parse_flat_document(text: &str) -> Result<FlatOutputSpec, SemanticError> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    if text.trim_start().starts_with('{') {
-        serde_json::from_str(text).map_err(|e| {
-            bad(format!(
-                "not a flat {OUTPUT_SPEC} document (line {}, column {})",
-                e.line(),
-                e.column()
-            ))
-        })
-    } else {
-        serde_yaml::from_str(text).map_err(|e| {
-            let at = e
-                .location()
-                .map(|l| format!(" (line {}, column {})", l.line(), l.column()))
-                .unwrap_or_default();
-            bad(format!("not a flat {OUTPUT_SPEC} document{at}"))
-        })
-    }
+    read_document(text, &format!("not a flat {OUTPUT_SPEC} document"))
 }
 
 /// Parse a flat spec read without its folder: only `spec_defaults` and `metrics` of the spec
@@ -606,23 +590,12 @@ pub fn find_semantic_catalog(spec: &Path) -> Result<Option<SemanticCatalog>, Sem
 fn yaml_value(text: &str, label: &str) -> Result<serde_json::Value, SemanticError> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     if text.trim_start().starts_with('{') {
-        serde_json::from_str(text).map_err(|e| {
-            bad(format!(
-                "{label}: not valid JSON (line {}, column {})",
-                e.line(),
-                e.column()
-            ))
-        })
-    } else {
-        let v: serde_yaml::Value = serde_yaml::from_str(text).map_err(|e| {
-            let at = e
-                .location()
-                .map(|l| format!(" (line {}, column {})", l.line(), l.column()))
-                .unwrap_or_default();
-            bad(format!("{label}: not valid YAML{at}"))
-        })?;
-        serde_json::to_value(v).map_err(|_| bad(format!("{label}: keys must be strings")))
+        return serde_json::from_str(text)
+            .map_err(|e| json_problem(&format!("{label}: not valid JSON"), &e));
     }
+    let v: serde_yaml::Value = serde_yaml::from_str(text)
+        .map_err(|e| yaml_problem(&format!("{label}: not valid YAML"), &e))?;
+    serde_json::to_value(v).map_err(|_| bad(format!("{label}: keys must be strings")))
 }
 
 /// Read a semantic repository's catalog from its `semantic.yaml`.

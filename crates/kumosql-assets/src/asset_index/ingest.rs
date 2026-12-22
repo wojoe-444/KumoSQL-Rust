@@ -1801,18 +1801,35 @@ fn files_with(paths: &[PathBuf], suffixes: &[&str]) -> Result<Vec<PathBuf>, Inge
     Ok(files)
 }
 
+/// The one location that stands for all the paths, and their files with one of the `suffixes`,
+/// each labelled by its path below that location's folder.
+fn labelled_files(
+    paths: &[PathBuf],
+    suffixes: &[&str],
+) -> Result<(PathBuf, Vec<(String, PathBuf)>), IngestError> {
+    let files = files_with(paths, suffixes)?;
+    let location = if paths.len() == 1 {
+        paths[0].clone()
+    } else {
+        common_parent(paths)
+    };
+    let base = if location.is_dir() {
+        location.clone()
+    } else {
+        location.parent().map(Path::to_path_buf).unwrap_or_default()
+    };
+    let label = |file: &Path| relative_to(file, &base).unwrap_or_else(|| posix(&absolute(file)));
+    let labelled = files.into_iter().map(|f| (label(&f), f)).collect();
+    Ok((location, labelled))
+}
+
 /// Tableau workbooks (`.twb`, `.twbx`, or folders of them): the tables each data source reads,
 /// recorded as edges and as `workbook_relation` references.
 pub fn ingest_workbooks(index: &mut AssetIndex, paths: &[PathBuf]) -> Result<Summary, IngestError> {
     if paths.is_empty() {
         return Err(IngestError("no workbook given".into()));
     }
-    let files = files_with(paths, crate::bi_workbook::SUFFIXES)?;
-    let location = if paths.len() == 1 {
-        paths[0].clone()
-    } else {
-        common_parent(paths)
-    };
+    let (location, files) = labelled_files(paths, crate::bi_workbook::SUFFIXES)?;
     let opts =
         options(json!({"paths": paths.iter().map(|p| absolute_text(Some(p))).collect::<Vec<_>>()}));
     let code = start(
@@ -1823,15 +1840,9 @@ pub fn ingest_workbooks(index: &mut AssetIndex, paths: &[PathBuf]) -> Result<Sum
         "",
         None,
     )?;
-    let base = if location.is_dir() {
-        location.clone()
-    } else {
-        location.parent().map(Path::to_path_buf).unwrap_or_default()
-    };
-    let books = files.iter().map(|file| {
-        let label = relative_to(file, &base).unwrap_or_else(|| posix(&absolute(file)));
-        (label, crate::bi_workbook::open_workbook(file))
-    });
+    let books = files
+        .into_iter()
+        .map(|(label, file)| (label, crate::bi_workbook::open_workbook(&file)));
     index_workbooks(code, books)
 }
 
@@ -2033,12 +2044,7 @@ pub fn ingest_notebooks(
     if paths.is_empty() {
         return Err(IngestError("no notebook given".into()));
     }
-    let files = files_with(paths, &[".ipynb"])?;
-    let location = if paths.len() == 1 {
-        paths[0].clone()
-    } else {
-        common_parent(paths)
-    };
+    let (location, files) = labelled_files(paths, &[".ipynb"])?;
     let opts = options(
         json!({"paths": paths.iter().map(|p| absolute_text(Some(p))).collect::<Vec<_>>(),
                               "project": project, "dataset": dataset}),
@@ -2051,15 +2057,9 @@ pub fn ingest_notebooks(
         project,
         None,
     )?;
-    let base = if location.is_dir() {
-        location.clone()
-    } else {
-        location.parent().map(Path::to_path_buf).unwrap_or_default()
-    };
-    let notebooks = files.iter().map(|file| {
-        let label = relative_to(file, &base).unwrap_or_else(|| posix(&absolute(file)));
-        (label, crate::notebook_text::read_notebook(file))
-    });
+    let notebooks = files
+        .into_iter()
+        .map(|(label, file)| (label, crate::notebook_text::read_notebook(&file)));
     index_notebooks(code, notebooks, project, dataset)
 }
 

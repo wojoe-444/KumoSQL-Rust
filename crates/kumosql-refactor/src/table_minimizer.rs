@@ -848,19 +848,7 @@ impl Setup {
     }
 
     fn closure(&self, state: &BTreeMap<String, String>, key: &str) -> Vec<(String, String)> {
-        let mut seen: BTreeMap<String, String> = BTreeMap::new();
-        let mut todo = vec![key.to_string()];
-        while let Some(model) = todo.pop() {
-            if seen.contains_key(&model) {
-                continue;
-            }
-            let Some(sql) = state.get(&model) else {
-                continue;
-            };
-            seen.insert(model.clone(), sql.clone());
-            todo.extend(self.reads(sql));
-        }
-        seen.into_iter().collect()
+        crate::sqltools::read_closure(state, key, |sql| self.reads(sql))
     }
 
     fn unchanged(&self, state: &BTreeMap<String, String>, key: &str) -> bool {

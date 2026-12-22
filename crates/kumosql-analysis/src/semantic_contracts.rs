@@ -315,33 +315,38 @@ pub fn apply_entity_fds_to_prover_schema(
     schema: &mut ProverSchema,
     contracts: &[FdContract],
 ) -> Vec<SkippedFdContract> {
+    lower_entity_fds(contracts, "prover functional dependencies", |table, fd| {
+        let facts = TableSchema {
+            functional_dependencies: vec![fd],
+            ..TableSchema::default()
+        };
+        schema.add_table(table, facts);
+    })
+}
+
+/// Give `add` the table and dependency of every [`FdKind::Entity`] contract, and return the
+/// contracts that do not lower to `what`.
+fn lower_entity_fds(
+    contracts: &[FdContract],
+    what: &str,
+    mut add: impl FnMut(&str, kumosql_prover::FunctionalDependency),
+) -> Vec<SkippedFdContract> {
     let mut skipped = Vec::new();
     for contract in contracts {
-        if contract.kind != FdKind::Entity {
-            skipped.push(SkippedFdContract {
+        let lowered = if contract.kind == FdKind::Entity {
+            contract.to_prover_fd().map_err(|e| e.to_string())
+        } else {
+            Err(format!(
+                "only `entity` FD contracts lower directly to {what}"
+            ))
+        };
+        match lowered {
+            Ok(fd) => add(&contract.table, fd),
+            Err(reason) => skipped.push(SkippedFdContract {
                 contract_id: contract.id.clone(),
                 kind: contract.kind.as_str().to_string(),
-                reason:
-                    "only `entity` FD contracts lower directly to prover functional dependencies"
-                        .to_string(),
-            });
-            continue;
-        }
-        match contract.to_prover_fd() {
-            Ok(fd) => {
-                let table = TableSchema {
-                    functional_dependencies: vec![fd],
-                    ..TableSchema::default()
-                };
-                schema.add_table(&contract.table, table);
-            }
-            Err(err) => {
-                skipped.push(SkippedFdContract {
-                    contract_id: contract.id.clone(),
-                    kind: contract.kind.as_str().to_string(),
-                    reason: err.to_string(),
-                });
-            }
+                reason,
+            }),
         }
     }
     skipped
@@ -353,33 +358,13 @@ pub fn entity_fds_to_table_facts(
     contracts: &[FdContract],
 ) -> (BTreeMap<String, TableFactsSpec>, Vec<SkippedFdContract>) {
     let mut out: BTreeMap<String, TableFactsSpec> = BTreeMap::new();
-    let mut skipped = Vec::new();
-    for contract in contracts {
-        if contract.kind != FdKind::Entity {
-            skipped.push(SkippedFdContract {
-                contract_id: contract.id.clone(),
-                kind: contract.kind.as_str().to_string(),
-                reason: "only `entity` FD contracts lower directly to table facts".to_string(),
-            });
-            continue;
+    let skipped = lower_entity_fds(contracts, "table facts", |table, fd| {
+        let key = table.replace('`', "").trim().to_ascii_lowercase();
+        let entry = out.entry(key).or_default();
+        if !entry.functional_dependencies.contains(&fd) {
+            entry.functional_dependencies.push(fd);
         }
-        match contract.to_prover_fd() {
-            Ok(fd) => {
-                let key = contract.table.replace('`', "").trim().to_ascii_lowercase();
-                let entry = out.entry(key).or_default();
-                if !entry.functional_dependencies.contains(&fd) {
-                    entry.functional_dependencies.push(fd);
-                }
-            }
-            Err(err) => {
-                skipped.push(SkippedFdContract {
-                    contract_id: contract.id.clone(),
-                    kind: contract.kind.as_str().to_string(),
-                    reason: err.to_string(),
-                });
-            }
-        }
-    }
+    });
     (out, skipped)
 }
 

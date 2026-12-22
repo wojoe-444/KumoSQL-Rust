@@ -146,20 +146,13 @@ fn split_quoted_paths(query: &mut Query) {
 fn range_and_cte_names(query: &Query) -> BTreeSet<String> {
     struct Names(BTreeSet<String>);
     impl Visitor for Names {
-        fn visit_query(&mut self, q: &Query) {
-            if let Some(w) = &q.with {
-                for c in &w.ctes {
-                    self.0.insert(c.name.value.to_lowercase());
-                }
-            }
-        }
         fn visit_table_factor(&mut self, f: &TableFactor) {
             if let Some(n) = factor_name(f) {
                 self.0.insert(n.to_lowercase());
             }
         }
     }
-    let mut n = Names(BTreeSet::new());
+    let mut n = Names(query.cte_names().into_iter().collect());
     walk_query(query, &mut n);
     n.0
 }
