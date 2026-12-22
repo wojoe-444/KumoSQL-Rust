@@ -1191,4 +1191,36 @@ mod tests {
             parsed.candidates
         );
     }
+
+    #[test]
+    fn a_model_over_a_self_joining_mirror_reads_the_mirrored_source() {
+        use kumosql_pipeline::{Model, Target};
+        let model = |dataset: &str, name: &str, sql: &str| {
+            Model::new(
+                Target::new("p", dataset, name),
+                ModelKind::Table,
+                sql.to_string(),
+            )
+        };
+        let pipeline = Pipeline::new(
+            [
+                model(
+                    "stg",
+                    "routes",
+                    "SELECT r.*, p.seen FROM p.raw.routes AS r LEFT JOIN p.stg.routes AS p ON r.id = p.id",
+                ),
+                model("mart", "copy", "SELECT id, name FROM p.stg.routes"),
+                model("mart", "direct", "SELECT id, name FROM p.raw.routes"),
+            ],
+            vec![Target::new("p", "raw", "routes")],
+            Default::default(),
+        );
+        let wrappers = detect_thin_wrappers(&pipeline);
+        let eq = EquivalenceMap::new(&[], &pipeline);
+        let models = gather_models(&pipeline, None, &wrappers, &eq);
+        assert_eq!(models.len(), 3);
+        for model in models {
+            assert_eq!(model.base_sources, ["p.raw.routes"], "{}", model.key);
+        }
+    }
 }

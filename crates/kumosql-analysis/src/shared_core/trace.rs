@@ -16,7 +16,7 @@ use kumosql_pipeline::{Pipeline, SchemaFile};
 use kumosql_sql::ast::*;
 use kumosql_sql::expr_to_sql;
 
-use crate::stand_in_discovery::{last_part, tokens};
+use crate::stand_in_discovery::{last_part, tokens, WrapperInfo};
 
 /// Past this an expression, or a relation, is no longer followed.
 const MAX_EXPR_NODES: usize = 1_500;
@@ -47,6 +47,76 @@ pub(super) struct Node {
     pub step: Option<Step>,
     /// The query it stands for, when it is a rollup or a ranking rather than a table.
     pub derived: Option<Rc<Derived>>,
+    /// Set when `read` is an in-repo wrapper read as a table of its own.
+    pub mirror: Option<Rc<Mirror>>,
+}
+
+/// An in-repo copy of one source table.
+#[derive(Debug, PartialEq)]
+pub(super) struct Mirror {
+    /// The source it copies.
+    pub root: String,
+    /// It keeps every row of it, once.
+    pub unfiltered: bool,
+    /// Listed columns that are the source's column of that name.
+    same: BTreeSet<String>,
+    /// Listed columns that are something else.
+    other: BTreeSet<String>,
+    /// A star carries unlisted source columns, all but these.
+    star: Option<BTreeSet<String>>,
+}
+
+impl Mirror {
+    /// Whether `column` of the copy is the source's column of that name.
+    pub fn carries(&self, column: &str) -> bool {
+        self.same.contains(column)
+            || (!self.other.contains(column)
+                && self.star.as_ref().is_some_and(|x| !x.contains(column)))
+    }
+
+    /// The copy that the wrapper `key`, read as `rel`, makes of its source.
+    fn of(key: &str, info: &WrapperInfo, rel: &Rel) -> Mirror {
+        // a node whose columns are the source's own
+        let source = |n: usize| {
+            rel.nodes.get(n).is_some_and(|node| {
+                node.read != key
+                    && node.derived.is_none()
+                    && node.filters.is_empty()
+                    && node.qualify.is_empty()
+                    && node.step.as_ref().is_none_or(|s| s.extra.is_empty())
+            })
+        };
+        let mut same = BTreeSet::new();
+        let mut other = BTreeSet::new();
+        for (name, e) in &rel.columns {
+            let copied = column_of(e).is_some_and(|(n, path)| {
+                source(n)
+                    && path_text(path) == *name
+                    && rel.nodes[n].mirror.as_ref().is_none_or(|m| m.carries(name))
+            });
+            if copied {
+                same.insert(name.clone());
+            } else {
+                other.insert(name.clone());
+            }
+        }
+        let mut stars = rel
+            .open
+            .iter()
+            .filter(|o| !o.known && source(o.node))
+            .peekable();
+        let star = stars
+            .peek()
+            .is_some()
+            .then(|| stars.flat_map(|o| o.except.iter().cloned()).collect());
+        Mirror {
+            root: info.root.clone(),
+            unfiltered: !info.has_filter && !info.has_dedup,
+            same,
+            other,
+            star,
+        }
+    }
 }
 
 /// A joined subquery that keeps its own `SELECT`.
@@ -156,6 +226,7 @@ impl Rel {
                         extra: all(&s.extra),
                     }),
                     derived: n.derived.clone(),
+                    mirror: n.mirror.clone(),
                 })
                 .collect(),
             filters: all(&self.filters),
@@ -470,6 +541,7 @@ impl Source {
 pub(super) struct Tracer<'a> {
     pipeline: &'a Pipeline,
     schema: Option<&'a SchemaFile>,
+    wrappers: &'a BTreeMap<String, WrapperInfo>,
     /// The table each key counts as.
     canonical: &'a dyn Fn(&str) -> String,
     models: HashMap<String, Rc<Rel>>,
@@ -480,11 +552,13 @@ impl<'a> Tracer<'a> {
     pub fn new(
         pipeline: &'a Pipeline,
         schema: Option<&'a SchemaFile>,
+        wrappers: &'a BTreeMap<String, WrapperInfo>,
         canonical: &'a dyn Fn(&str) -> String,
     ) -> Self {
         Tracer {
             pipeline,
             schema,
+            wrappers,
             canonical,
             models: HashMap::new(),
             own: Own::default(),
@@ -520,6 +594,7 @@ impl<'a> Tracer<'a> {
                 qualify: Vec::new(),
                 step: None,
                 derived: None,
+                mirror: None,
             }],
             open: vec![Open {
                 node: 0,
@@ -537,6 +612,18 @@ impl<'a> Tracer<'a> {
         }
     }
 
+    /// A wrapper read as a table of its own: its joins are not its readers' logic.
+    fn mirror_leaf(&self, key: &str, info: &WrapperInfo, rel: &Rel) -> Rel {
+        let mirror = Mirror::of(key, info, rel);
+        let names: Vec<String> = rel.columns.iter().map(|(n, _)| n.clone()).collect();
+        let mut leaf = self.leaf(key, names);
+        // a star over a table with unknown columns leaves the wrapper's unknown too
+        leaf.open[0].known &= rel.open.iter().all(|o| o.known);
+        leaf.open[0].except = mirror.star.iter().flatten().cloned().collect();
+        leaf.nodes[0].mirror = Some(Rc::new(mirror));
+        leaf
+    }
+
     fn table(&self, name: &ObjectName, env: &Env) -> Rel {
         let parts = name.parts();
         if let [only] = parts.as_slice() {
@@ -550,9 +637,18 @@ impl<'a> Tracer<'a> {
             .resolve(&written)
             .unwrap_or_else(|| written.to_lowercase());
         if let Some(rel) = self.models.get(&key) {
+            let wrapper = self.wrappers.get(&key);
+            if let Some(info) = wrapper {
+                if rel.nodes.len() > 1 || rel.nodes.iter().any(|n| n.read == key) {
+                    return self.mirror_leaf(&key, info, rel);
+                }
+            }
             let mut rel = (**rel).clone();
             if rel.nodes.len() <= MAX_NODES / 2 && rel.seal(false) {
                 return rel;
+            }
+            if let Some(info) = wrapper {
+                return self.mirror_leaf(&key, info, &rel);
             }
             let names = rel.columns.into_iter().map(|(n, _)| n).collect();
             return self.leaf(&key, names);
@@ -571,6 +667,9 @@ impl<'a> Tracer<'a> {
         }
         let key = self.pipeline.resolve(&parts.join("."))?;
         let rel = self.models.get(&key)?;
+        if let Some(info) = self.wrappers.get(&key) {
+            return Some(self.mirror_leaf(&key, info, rel));
+        }
         let names = rel.columns.iter().map(|(n, _)| n.clone()).collect();
         Some(self.leaf(&key, names))
     }

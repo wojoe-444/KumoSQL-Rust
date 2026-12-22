@@ -39,13 +39,11 @@ use crate::ast::{
     walk_expr_mut, walk_query_exprs_mut, CreateFunction, DataType, Expr, FunctionArg, FunctionBody,
     Ident, LikePatterns, ParamType, Query, Statement,
 };
+use crate::catalog::{volatility, Volatility};
 use crate::scripts::{script_tree, NodeKind, ScriptNode};
 
 /// How many functions deep a call is expanded (a function calling a function ...).
 pub const MAX_DEPTH: usize = 16;
-
-/// Built-in functions whose value differs between two evaluations in one row.
-const VOLATILE: &[&str] = &["RAND", "GENERATE_UUID"];
 
 /// Functions whose date-part argument is a bare word, by the position of that argument.
 const DATE_PART_FUNCTIONS: &[&str] = &[
@@ -706,7 +704,8 @@ fn repeatable(arg: &Expr, registry: &UdfRegistry) -> bool {
     walk_shared(arg, &mut |e| {
         if let Expr::Function(function) = e {
             let upper = function.upper_name();
-            if VOLATILE.contains(&upper.as_str()) || registry.maybe_volatile(&function.name.parts())
+            if volatility(&upper) == Some(Volatility::PerRow)
+                || registry.maybe_volatile(&function.name.parts())
             {
                 ok = false;
             }
@@ -816,8 +815,9 @@ mod tests {
                     CREATE TEMP FUNCTION part(day DATE) AS (DATE_TRUNC(day, MONTH))";
         let (sql, out) = inline(
             defs,
-            "SELECT js(a), label_of(b), sq(RAND()), one(1, 2), rec(c), sq(SUM(d) OVER ()) FROM t",
+            "SELECT js(a), label_of(b), sq(RAND()), one(1, 2), rec(c), sq(SUM(d) OVER ()), sq(AI.SCORE(e)) FROM t",
         );
+        assert!(sql.contains("sq(AI.SCORE(e))"), "{sql}");
         assert!(sql.contains("js(a)") && sql.contains("label_of(b)") && sql.contains("sq(RAND())"));
         assert!(sql.contains("one(1, 2)"));
         let reasons: BTreeSet<(&str, &str)> = out
