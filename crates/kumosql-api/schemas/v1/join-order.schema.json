@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/join-order.schema.json",
   "title": "kumosql join-order",
-  "description": "Offline join-order plan computed from a query and a JSON or gzip-JSON statistics cache.",
+  "description": "Offline join-order plan computed from a query and a statistics file, or the data files of its tables.",
   "type": "object",
   "required": ["schema", "kumosql_version", "model", "algorithm", "tables", "estimated_card", "estimated_cost", "plan_text", "plan", "optimized_sql"],
   "additionalProperties": false,
@@ -17,7 +17,29 @@
     "estimated_cost": { "type": "number" },
     "plan_text": { "type": "string" },
     "plan": { "$ref": "#/$defs/node" },
-    "optimized_sql": { "type": ["string", "null"] }
+    "optimized_sql": { "type": ["string", "null"] },
+    "collected": {
+      "description": "The statistics collected from the --table files. Absent with --stats.",
+      "type": "object",
+      "required": ["tables"],
+      "additionalProperties": false,
+      "properties": {
+        "tables": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["table", "rows", "rows_kept"],
+            "additionalProperties": false,
+            "properties": {
+              "table": { "type": "string" },
+              "rows": { "type": "integer", "minimum": 0 },
+              "rows_kept": { "description": "Rows the statistics hold. Fewer than rows is a sample.", "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "saved": { "description": "The file --save-stats wrote.", "type": "string" }
+      }
+    }
   },
   "$defs": {
     "node": {

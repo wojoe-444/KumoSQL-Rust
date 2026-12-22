@@ -17,7 +17,7 @@ pub struct Tables {
     /// Table schema file with column names and types. Same formats as `prove --schema`.
     #[arg(long, value_name = "FILE")]
     schema: Option<PathBuf>,
-    /// JSON file mapping table names to {unique_keys, not_null, functional_dependencies} (the
+    /// JSON file mapping table names to {unique_keys, not_null, not_nan, functional_dependencies} (the
     /// format of `ties --facts`).
     #[arg(long, value_name = "FILE")]
     facts: Option<PathBuf>,

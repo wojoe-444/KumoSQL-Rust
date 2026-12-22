@@ -100,6 +100,7 @@ fn prove(s: &Scratch, contracts: PathBuf, assume: bool, data: Option<&str>) -> V
         as_of: None,
         assume_assertions: assume,
         search: Default::default(),
+        terms: Default::default(),
     })
 }
 
@@ -184,6 +185,7 @@ fn admit(contracts: PathBuf, policy: AdmitPolicy, data: Option<&str>) -> Value {
         policy,
         now: None,
         max_age_seconds: None,
+        evidence: Default::default(),
         data: data.map(str::to_string),
         nonempty: Vec::new(),
         fail_on_conflicts: false,
@@ -255,6 +257,7 @@ fn contracts_admit_under_active_assertions_excludes_declarations_disabled_and_fa
         policy: AdmitPolicy::ActiveAssertions,
         now: None,
         max_age_seconds: None,
+        evidence: Default::default(),
         data: Some("authorize".into()),
         nonempty: Vec::new(),
         fail_on_conflicts: false,

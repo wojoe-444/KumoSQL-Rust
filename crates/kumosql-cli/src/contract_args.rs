@@ -42,6 +42,8 @@ pub struct ContractsWithdraw {
     /// A recorded check older than this does not verify a contract.
     #[arg(long, value_name = "SECONDS")]
     max_age_seconds: Option<i64>,
+    #[command(flatten)]
+    evidence: crate::shared_args::ContractEvidenceArgs,
     /// The time limit of each proof, in seconds.
     #[arg(long, value_name = "SECONDS")]
     timeout: Option<f64>,
@@ -70,6 +72,7 @@ impl ContractsWithdraw {
             policy,
             now,
             max_age_seconds,
+            evidence,
             timeout,
             search,
             fail_on,
@@ -97,6 +100,7 @@ impl ContractsWithdraw {
                 policy,
                 now,
                 max_age_seconds,
+                evidence: evidence.evidence(),
                 timeout: timeout.map(FloatArg::from_f64).transpose()?,
                 search: search.bounds(),
                 fail_on_changed: fail_on.contains(&FailOn::Changed),

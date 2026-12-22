@@ -139,7 +139,7 @@ A manifest vouches for itself, so two of its statements would otherwise let a pr
 | a `failed` observation | **always kept**: the fact is excluded. One without `checked` counts against this contract's fact | unchanged |
 | an `inconclusive` observation | kept, verifies nothing | unchanged |
 
-The caller promotes claims in Rust, never in the manifest (a manifest key that tries is an unknown field):
+The caller promotes claims with [`--trust-checks` and `--trust-enforcement`](cli.md#checking-contracts) on the command line or in Rust, never in the manifest (a manifest key that tries is an unknown field):
 
 ```rust
 use kumosql::contracts::{Authorization, Target};

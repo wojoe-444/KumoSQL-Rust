@@ -303,6 +303,89 @@ pub(crate) struct BackendSharedChoiceArg {
     pub(crate) shared_choice: bool,
 }
 
+/// How `prove` reads its two texts, and what else it may use.
+#[derive(Args, Debug, Default)]
+pub(crate) struct ProveTermsArgs {
+    /// Compare scripts, INSERT, MERGE, CREATE and other statements, or whole SQLX files with
+    /// their blocks, one statement at a time.
+    #[arg(long)]
+    statements: bool,
+    /// JSON file (or - for stdin) mapping table names to unique_keys, not_null, not_nan and
+    /// functional_dependencies, as for `ties`. A proof that uses a fact is conditional;
+    /// --admit data accepts it.
+    #[arg(long, value_name = "FILE", conflicts_with = "facts_json")]
+    facts: Option<PathBuf>,
+    /// The facts of --facts as inline JSON.
+    #[arg(long, value_name = "JSON", allow_hyphen_values = true)]
+    facts_json: Option<String>,
+    /// Judge --contracts at this Unix timestamp in seconds. A contract with an `expires_at` is
+    /// used only when this is given and is before it.
+    #[arg(long, value_name = "SECONDS", requires = "contracts")]
+    now: Option<i64>,
+}
+
+impl ProveTermsArgs {
+    pub(crate) fn reads_stdin(&self) -> bool {
+        self.facts.as_deref() == Some(std::path::Path::new("-"))
+    }
+
+    /// `used`: standard input is already one of the queries.
+    pub(crate) fn read(self, used: bool) -> Result<kumosql_api::ProveTerms, CliError> {
+        if used && self.reads_stdin() {
+            return Err(CliError::new(
+                kumosql_api::ErrorKind::BadArguments,
+                "only one input may use stdin",
+            ));
+        }
+        let Self {
+            statements,
+            facts,
+            facts_json,
+            now,
+        } = self;
+        let role = "table facts JSON";
+        let facts = crate::parity_core_args::resolve_json_input(facts, facts_json, role)?;
+        Ok(kumosql_api::ProveTerms {
+            statements,
+            facts,
+            now,
+        })
+    }
+}
+
+/// What the caller vouches for in a contract manifest (`contracts-admit`, `facts-propagate`,
+/// `contracts-withdraw`).
+#[derive(Args, Debug, Clone, Default)]
+pub(crate) struct ContractEvidenceArgs {
+    /// Judge the contracts on this table snapshot: a check recorded on another one does not
+    /// count. `--policy snapshot` needs it.
+    #[arg(long, value_name = "ID")]
+    snapshot: Option<String>,
+    /// BigQuery really enforces this contract (`enforcement: enforced` in the file): its label,
+    /// its fact id, or all; repeatable. Without this it is only a claim.
+    #[arg(long, value_name = "CONTRACT")]
+    trust_enforcement: Vec<String>,
+    /// The passed checks that the file records for this contract really ran, no later than
+    /// --now: its label, its fact id, or all; repeatable. Without this they are only claims.
+    #[arg(long, value_name = "CONTRACT", requires = "now")]
+    trust_checks: Vec<String>,
+}
+
+impl ContractEvidenceArgs {
+    pub(crate) fn evidence(self) -> kumosql_api::ContractEvidence {
+        let Self {
+            snapshot,
+            trust_enforcement,
+            trust_checks,
+        } = self;
+        kumosql_api::ContractEvidence {
+            snapshot,
+            trust_enforcement,
+            trust_checks,
+        }
+    }
+}
+
 /// Which assumptions a proof may rest on for admission (`admission_permitted`).
 #[derive(Args, Debug, Default)]
 pub(crate) struct AdmissionArgs {

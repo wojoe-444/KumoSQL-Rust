@@ -995,8 +995,8 @@ mod tests {
 }
 
 /// Declared facts of one table in the JSON shape `ties --facts` and `rewrite --facts` read:
-/// `{"unique_keys": [["id"]], "not_null": ["id"], "functional_dependencies": [...]}`. A whole
-/// document maps table names to these.
+/// `{"unique_keys": [["id"]], "not_null": ["id"], "not_nan": ["score"],
+/// "functional_dependencies": [...]}`. A whole document maps table names to these.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TableFactsSpec {
@@ -1004,6 +1004,9 @@ pub struct TableFactsSpec {
     pub unique_keys: Vec<Vec<String>>,
     #[serde(default)]
     pub not_null: Vec<String>,
+    /// `FLOAT64` columns that never hold `NaN`.
+    #[serde(default)]
+    pub not_nan: Vec<String>,
     #[serde(default)]
     pub functional_dependencies: Vec<FunctionalDependency>,
 }
@@ -1027,6 +1030,7 @@ impl ProverSchema {
                     table.not_null.push(lower);
                 }
             }
+            table = table.with_not_nan(spec.not_nan);
             table.functional_dependencies = spec.functional_dependencies;
             self.add_table(&name, table);
         }

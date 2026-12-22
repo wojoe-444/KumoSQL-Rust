@@ -376,6 +376,7 @@ fn join_order(
             stats_json,
             model,
             greedy,
+            data: Default::default(),
         },
         None,
     )

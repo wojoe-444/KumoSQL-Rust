@@ -36,7 +36,7 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql fix [SQL \| PATH] [--rule CODE] [--schema FILE] [--unique-keys JSON] [--path PATH] [--write \| --check] [--sqlfluff FILE]` | [SQLFluff fixes](sqlfluff-fixes.md) with `sql`, `changed` and `applied`; on files and folders, a diff or an in-place edit |
 | `kumosql format [SQL \| PATH] [--path PATH] [--write \| --check] [--sqlfluff FILE]` | Formatted `sql` and whether it `changed`; on files and folders, a diff or an in-place edit that follows the project's `.sqlfluff` ([formatting SQLX files](sqlfluff-fixes.md#format-and-fix-sqlx-files-in-place)) |
 | `kumosql rewrite [SQL] [--rule NAME]... [--schema FILE] [--facts FILE] [--contracts FILE] [--admit CATEGORIES]` | Verified `sql`, `changed`, verification `status`, the ordered `rules`, the `applied_rules` that were kept and the `skipped_rules` that were not, each with its typed reason ([rewrite with declared inputs](rewrite-rules.md#rewrite-with-declared-inputs-and-per-rule-verification)) |
-| `kumosql prove LEFT RIGHT [--contracts FILE] [--schema FILE] [--record FILE] [--as-of TIMESTAMP]` | Query equivalence as `proven`, `not_equivalent`, or `unknown`, with a `record` of what produced it; an `unknown` carries an `unknown_reason` (typed code, location, resolution), see [Why a pair is unknown](equivalence-contract.md#why-a-pair-is-unknown), and identical text is always `proven` |
+| `kumosql prove LEFT RIGHT [--statements] [--facts FILE] [--contracts FILE] [--schema FILE] [--record FILE] [--as-of TIMESTAMP]` | Query equivalence as `proven`, `not_equivalent`, or `unknown`, with a `record` of what produced it; an `unknown` carries an `unknown_reason` (typed code, location, resolution), see [Why a pair is unknown](equivalence-contract.md#why-a-pair-is-unknown), and identical text is always `proven`. `--statements` compares [scripts and DML](#comparing-scripts-and-dml) |
 | `kumosql replay RECORD [--contracts FILE] [--schema FILE]` | Whether a [proof record](proof-records.md) still holds: `still_holds` or `invalidated` |
 | `kumosql check [SQL] [--schema FILE] [--facts FILE] [--fail-on GATE]...` | Static BigQuery `findings`, check `gaps`, and tie-dependent sites in `ties`; see [checking a query against a schema](#checking-a-query-against-a-schema) |
 | `kumosql types [SQL] [--schema FILE] [--functions FILE]... [--qualify]` | The output columns of a query with their types, and its type errors |
@@ -120,7 +120,7 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql ties [SQL]` | Tie-dependent operations in a query |
 | `kumosql simplify-fd [SQL]` | A query simplified with functional dependencies and unique keys; wildcards expand from the schema first, see [wildcards in simplify-fd](functional-dependencies.md#wildcards-in-simplify-fd) |
 | `kumosql semantic-parity <legacy-sql> [replacement-sql]` | Whether a replacement query or star specification keeps the information of a legacy query, optionally masked to the columns consumers read |
-| `kumosql contracts-admit <contracts> [--nonempty TABLE]...` | A JSON or YAML contract manifest, or a saved facts report, admitted under a policy, and the contracts that contradict each other |
+| `kumosql contracts-admit <contracts> [--nonempty TABLE]... [--trust-checks CONTRACT]...` | A JSON or YAML contract manifest, or a saved facts report, admitted under a policy, and the contracts that contradict each other: see [checking contracts](#checking-contracts) |
 | `kumosql contracts-withdraw <contracts> --contract LABEL` | Which proofs are lost without one contract: see [checking contracts](#checking-contracts) |
 | `kumosql fd-contracts <project-dir> [--contracts PATH]...` | Functional dependency contracts: their tables, tie-breakers, readers and check SQL |
 | `kumosql stand-ins <project-dir> [--contracts PATH]...` | The readers of stand-in tables, and whether they could read the canonical table |
@@ -139,7 +139,7 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql rollups <project-dir>` | Finer-grain source tables and whether a target model or query can be derived from them |
 | `kumosql model-reuse <query> <model>` | An unconditionally proven rewrite of a query over an existing model, when one exists |
 | `kumosql view-candidates [project-dir]` | Shared join shapes across a project or a JSON SQL workload |
-| `kumosql join-order <sql> --stats FILE` | An offline join order from a query and a JSON or gzip-JSON statistics file |
+| `kumosql join-order <sql> --table NAME=FILE... [--save-stats FILE]`<br>`kumosql join-order <sql> --stats FILE` | An offline [join order](joinorder.md#from-the-command-line) from a query and the data files of its tables, or a saved statistics file |
 | `kumosql incremental [project-dir]` | Incremental models in a project, or one SQLX model, analyzed offline |
 | `kumosql reconcile-sql --left LEFT --right RIGHT --key KEYS [--map FILE] [--rules FILE]` | Read-only keyed `FULL OUTER JOIN` reconciliation SQL (never run). `--map` pairs columns with different names, and `--rules` adds [rules that explain a difference](#checks-on-local-rows), both as in `reconcile` |
 | `kumosql fingerprint-sql` | Read-only before and after output fingerprint SQL (never run); `--model` and `--ignore-column` narrow it |
@@ -200,6 +200,23 @@ kumosql prove 'SELECT COUNT(*) > 5 AS big FROM t' 'SELECT FALSE AS big' --search
 ```
 
 `prove --record` does not take these flags, because `replay` searches with the default bounds.
+
+#### Comparing scripts and DML
+
+```sh
+kumosql prove "$(cat old.sql)" "$(cat new.sql)" --statements
+kumosql prove "$(git show main:definitions/orders.sqlx)" "$(cat definitions/orders.sqlx)" --statements
+```
+
+`prove --statements` reads each side as a script and compares the statements one by one. The scripts are `proven` when they have the same number of statements and every pair is equivalent. `INSERT`, `MERGE`, `UPDATE`, `DELETE` and `CREATE` statements must also write the same table. In a SQLX file the `config` block and the operations must be the same text. See [the exact rules](equivalence-contract.md#reading-the-existing-rust-results). For a script of several statements the answer is never `not_equivalent`, because one statement can change what the next one reads.
+
+`--facts FILE` (or `--facts-json JSON`) declares unique keys, `NOT NULL` columns, `FLOAT64` columns without `NaN` (`not_nan`) and functional dependencies:
+
+```json
+{"shop.orders": {"unique_keys": [["id"]], "not_null": ["id"], "not_nan": ["score"]}}
+```
+
+`ties`, `check`, `rewrite` and `optimize` read the same format. A proof that uses a declared fact is conditional, and `--admit data` accepts it. When an `unknown` lists a `not_nan` condition, this is the way to state it.
 
 Every assumption of a `prove`, `query-containment` or `semantic-parity` response is also typed in `assumption_details`: `category` (`universal`, `execution`, `data` or `user`), a stable `code`, a `subject` (table, column or function, or null), its `text` and its `status`. `prove` and `semantic-parity` accept `--admit <CATEGORIES>` (comma-separated, default none) and `--data <refuse|authorize|require_check_sql>` (default `refuse`) to set which assumptions `admission.permitted` (`admission_permitted` in `semantic-parity`) may rest on, for example `--admit universal,execution --data require_check_sql`. The output names the rules that admitted or refused in `admission_rules`. `require_check_sql` refuses data assumptions until you have run their check SQL; rerun with `--admit data` after it passes. When both queries evaluate the same potentially failing expressions over the same rows, the runtime-error assumption is dropped and `error_preservation` says so; when a division or cast moved, it stays and says why. See [assumption categories](equivalence-contract.md#assumption-categories-and-the-admission-policy). `prove` also writes `assumption_sql`: for each data assumption one read-only check query (zero rows or a zero count when it holds; never run by KumoSQL) or an explanation of why none exists, linked by `code`, `subject` and `text`, and a short explanation per execution assumption. `prove --as-of <TIMESTAMP|auto|@as_of>` pins the table reads of those queries to one snapshot, as `reconcile-sql` does. See [check SQL for data assumptions](equivalence-contract.md#check-sql-for-data-assumptions).
 
@@ -1076,6 +1093,9 @@ kumosql contracts-withdraw manifest.json --contract orders_key --schema schema.s
 - `stand-ins` lists every model that reads a stand-in table. A reader is `compliant` when the contract covers each column it reads, and `reduce --stand-ins` can then rewrite it.
 - `semantic-coverage` gives a covered share per layer, such as `sqlx_to_malloy`. `--min-coverage LAYER=RATIO` sets the least share of a layer, and `--fail-on catalog` fails when the catalog names a table or metric that does not exist.
 - `contracts-admit --nonempty TABLE` says that a table has rows. Contracts that no row can satisfy together are then `conflicts`. Without it they are `only_when_empty`, because an empty table satisfies them. The search covers common contradictions only, so an empty list does not prove that the contracts agree.
+- `--trust-checks CONTRACT` and `--trust-enforcement CONTRACT` of `contracts-admit`, `contracts-withdraw` and `facts-propagate` say that a claim in the file is true: that its recorded checks passed, or that BigQuery enforces it. Name a contract by label or fact id, or give `all`. A file cannot vouch for itself, so the `strict` and `snapshot` policies admit nothing without these flags. KumoSQL does not repeat the check. See [claims and authorization](contracts.md#claims-and-authorization).
+- `--policy snapshot --snapshot ID` admits only facts that a trusted check verified on that table snapshot. The ID is the `snapshot` of the recorded check.
+- `--now SECONDS` is the moment to judge at. `--trust-checks` needs it, and so does a contract with an `expires_at`, in `prove --contracts` too. KumoSQL does not read the clock.
 - `contracts-withdraw` proves each pair of queries twice, with all contracts and without the named one. `changed` means that the verdict rests on the contract. `--pairs` takes a JSON list of `{"name", "left", "right"}`, at most 16. For one pair, use `--left` and `--right`.
 
 `fd-contracts`, `stand-ins` and `semantic-coverage` take their files from the `semantic` section of [`kumosql.yaml`](config.md) when you give none. A document of another kind in the same folder is skipped and counted.
@@ -1115,7 +1135,7 @@ With `--schema` or `--functions`, `check` adds the same result as `types` and kn
 
 A table that the schema lacks is a gap. With `--complete-schema` it is an `unknown_table` error. `--functions` takes `CREATE FUNCTION` statements (`.sql` files or folders, or an `INFORMATION_SCHEMA.ROUTINES` export), so calls to your own functions have a type.
 
-`--facts FILE` or `--facts-json JSON` declares keys, `NOT NULL` columns and functional dependencies, in the format of `ties --facts`. A window or `LIMIT` that orders by a declared key does not depend on ties. KumoSQL trusts these facts and does not check them. A `PRIMARY KEY` in the DDL of `--schema` is not used, because BigQuery does not enforce it.
+`--facts FILE` or `--facts-json JSON` declares keys, `NOT NULL` columns and functional dependencies, in the [format of `prove --facts`](#comparing-scripts-and-dml). A window or `LIMIT` that orders by a declared key does not depend on ties. KumoSQL trusts these facts and does not check them. A `PRIMARY KEY` in the DDL of `--schema` is not used, because BigQuery does not enforce it.
 
 `check` and `types` exit with status 0 when they find something. `--fail-on findings` makes that status 3, and `check --fail-on ties` does the same for results that depend on ties.
 

@@ -346,7 +346,7 @@ fn entry(command: Command) -> Option<Entry> {
             "prove",
             "prove_with_contracts",
             "kumosql_prover",
-            &["sql", "contracts", "table-schema"],
+            &["sql", "contracts", "table-schema", "json-input"],
         ),
         Command::Check => e(
             "check",
@@ -682,7 +682,7 @@ fn entry(command: Command) -> Option<Entry> {
             "join-order",
             "join_order",
             "kumosql_analysis::joinorder",
-            &["sql", "json-input"],
+            &["sql", "json-input", "data-file"],
         ),
         Command::Incremental => e(
             "incremental",

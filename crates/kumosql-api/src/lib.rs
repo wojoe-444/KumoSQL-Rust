@@ -30,7 +30,7 @@ pub use kumosql_prover::{AssumptionPolicy, CategorySet};
 pub use proofs::{
     checks, facts, prove_assuming_assertions, prove_recording, prove_with_contracts,
     prove_with_policy, replay, Check, ChecksOutput, FactsOutput, Generated, ProofDetails,
-    ReplayOutput, ReplayReason, ReplayVerdict,
+    ProveTerms, ReplayOutput, ReplayReason, ReplayVerdict,
 };
 
 /// An admission policy from the text of a flag: `admit` is a comma-separated list of assumption
@@ -1792,6 +1792,8 @@ pub enum Request {
         assume_assertions: bool,
         /// How hard a counterexample is looked for.
         search: SearchBounds,
+        /// How the two texts are read, and what else the proof may use.
+        terms: ProveTerms,
     },
     /// Re-check a proof record offline.
     Replay {
@@ -2042,6 +2044,8 @@ pub enum Request {
         stats_json: Option<String>,
         model: String,
         greedy: bool,
+        /// The data files to collect the statistics from, instead of `stats`.
+        data: JoinOrderData,
     },
     Incremental {
         project_dir: Option<PathBuf>,
@@ -2987,6 +2991,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             as_of,
             assume_assertions,
             search,
+            terms,
             ..
         } => Output::document(
             proofs::prove_recording_with_schema(
@@ -3000,6 +3005,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 as_of.as_deref(),
                 *assume_assertions,
                 *search,
+                terms,
             ),
             pretty,
         ),
@@ -3387,11 +3393,13 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             stats_json,
             model,
             greedy,
+            data,
         } => Output::document(
-            parity_analysis::join_order(
+            parity_analysis::join_order_with(
                 sql,
                 stats.as_deref(),
                 stats_json.as_deref(),
+                data,
                 model,
                 *greedy,
             ),

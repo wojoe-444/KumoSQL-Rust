@@ -89,7 +89,7 @@ pub enum TypeTools {
         sql: String,
         #[command(flatten)]
         sources: Sources,
-        /// JSON file (or - for stdin) mapping table names to {unique_keys, not_null,
+        /// JSON file (or - for stdin) mapping table names to {unique_keys, not_null, not_nan,
         /// functional_dependencies}, the format of `ties --facts`. The tie analysis trusts them.
         #[arg(long, value_name = "FILE", conflicts_with = "facts_json")]
         facts: Option<PathBuf>,

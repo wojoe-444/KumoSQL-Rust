@@ -19,9 +19,10 @@
     "schema": {"const": "kumosql/contracts-admit/v1"},
     "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
     "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
-    "policy": {"enum": ["strict", "analysis", "contractual", "active_assertions", "exploratory"]},
+    "policy": {"enum": ["strict", "analysis", "contractual", "active_assertions", "snapshot", "exploratory"]},
     "now": {"type": ["integer", "null"]},
     "max_age_seconds": {"type": ["integer", "null"]},
+    "snapshot": {"description": "The table snapshot the contracts were judged on (--snapshot).", "type": "string"},
     "converted": {
       "type": "array",
       "items": {

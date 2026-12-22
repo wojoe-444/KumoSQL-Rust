@@ -1981,6 +1981,108 @@ pub struct JoinOrderOutput {
     pub plan_text: String,
     pub plan: JoinPlanNode,
     pub optimized_sql: Option<String>,
+    /// What was collected from the data files, when the statistics came from them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collected: Option<CollectedStats>,
+}
+
+/// The data files `join-order` collects its statistics from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct JoinOrderData {
+    /// `NAME=FILE`: one file for each table of the query, by the name the query uses.
+    pub tables: Vec<String>,
+    /// The rows kept per table (default 100000, a random sample of a larger table).
+    pub sample_rows: Option<usize>,
+    /// The seed of the sample (default 42).
+    pub seed: Option<u64>,
+    /// Write the statistics here (gzip-compressed JSON), for `stats` of a later run.
+    pub save: Option<PathBuf>,
+}
+
+/// Statistics collected from data files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CollectedStats {
+    pub tables: Vec<CollectedTable>,
+    /// The file the statistics were written to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CollectedTable {
+    pub table: String,
+    pub rows: u64,
+    /// Rows the statistics hold. Fewer than `rows` is a sample.
+    pub rows_kept: usize,
+}
+
+/// Collect the statistics that planning `query` needs from data files.
+fn collect_join_stats(
+    query: &kumosql_analysis::joinorder::JoinQuery,
+    data: &JoinOrderData,
+) -> Result<(Statistics, CollectedStats), CliError> {
+    use kumosql_analysis::joinorder::{collect_statistics_with, CollectOptions};
+    if let Some(path) = &data.save {
+        crate::proofs::check_write_target(path, "--save-stats")?;
+        let real = |p: &Path| std::fs::canonicalize(p).ok();
+        let mut files = data.tables.iter().filter_map(|t| t.split_once('='));
+        if path.exists() && files.any(|(_, file)| real(Path::new(file)) == real(path)) {
+            return Err(bad_args("--save-stats names a --table file"));
+        }
+    }
+    // The planner knows a table by the last part of its name.
+    let read: BTreeSet<&String> = query.tables.values().collect();
+    let mut tables = BTreeMap::new();
+    for (name, rows) in crate::local_data::read_tables(&data.tables)? {
+        let name = name.to_lowercase();
+        let last = name.rsplit('.').next().unwrap_or(&name).to_string();
+        let known = if read.contains(&name) { name } else { last };
+        if tables.insert(known, rows).is_some() {
+            return Err(bad_input("two --table files are for the same table"));
+        }
+    }
+    if !read.iter().all(|t| tables.contains_key(*t)) {
+        return Err(bad_input(
+            "a table of the query has no --table file; give NAME=FILE with the name the query uses",
+        ));
+    }
+    let side = |alias: &str, column: &str| {
+        let table = query.tables.get(alias).cloned().unwrap_or_default();
+        (table, column.to_string())
+    };
+    let joins: Vec<_> = query
+        .edges
+        .iter()
+        .map(|e| (side(&e.left, &e.left_col), side(&e.right, &e.right_col)))
+        .collect();
+    let defaults = CollectOptions::default();
+    let options = CollectOptions {
+        sample_rows: data.sample_rows.unwrap_or(defaults.sample_rows),
+        heavy_bins: defaults.heavy_bins,
+        range_bins: defaults.range_bins,
+        seed: data.seed.unwrap_or(defaults.seed),
+        binning: defaults.binning,
+        pin_rows: defaults.pin_rows,
+    };
+    if options.sample_rows == 0 {
+        return Err(bad_args("--sample-rows must be above 0"));
+    }
+    let stats = collect_statistics_with(&tables, &joins, &options);
+    if let Some(path) = &data.save {
+        stats
+            .save(path)
+            .map_err(|_| bad_input("the --save-stats file could not be written"))?;
+    }
+    let kept = stats.tables.values().map(|t| CollectedTable {
+        table: t.name.clone(),
+        rows: t.rows,
+        rows_kept: t.sample.len(),
+    });
+    let collected = CollectedStats {
+        tables: kept.collect(),
+        saved: data.save.as_deref().map(display_name),
+    };
+    Ok((stats, collected))
 }
 
 /// Plan join order offline from a query and a JSON or gzip-JSON statistics cache.
@@ -1991,12 +2093,42 @@ pub fn join_order(
     model: &str,
     greedy: bool,
 ) -> Result<Envelope<JoinOrderOutput>, CliError> {
+    let data = JoinOrderData::default();
+    join_order_with(sql, stats, stats_json, &data, model, greedy)
+}
+
+/// [`join_order`], or with the statistics collected from the data files of `data`.
+pub fn join_order_with(
+    sql: &str,
+    stats: Option<&Path>,
+    stats_json: Option<&str>,
+    data: &JoinOrderData,
+    model: &str,
+    greedy: bool,
+) -> Result<Envelope<JoinOrderOutput>, CliError> {
     check_bounded_text(sql, "SQL input")?;
     let model = model.trim().to_ascii_lowercase();
     if !matches!(model.as_str(), "cout" | "hash") {
         return Err(bad_args("--model must be 'cout' or 'hash'"));
     }
+    let from_files = !data.tables.is_empty();
+    if !from_files && *data != JoinOrderData::default() {
+        return Err(bad_args(
+            "--save-stats, --sample-rows and --seed need --table",
+        ));
+    }
+    if from_files && (stats.is_some() || stats_json.is_some()) {
+        return Err(bad_args("give either --stats or --table, not both"));
+    }
+    let query = parse_join_query(sql)
+        .map_err(|_| bad_input("query is not a supported reorderable inner-join query"))?;
+    let mut collected = None;
     let loaded_stats = match (stats, stats_json) {
+        (None, None) if from_files => {
+            let (stats, report) = collect_join_stats(&query, data)?;
+            collected = Some(report);
+            stats
+        }
         (Some(path), None) => {
             require_file(path, "stats file")?;
             let meta = kumosql_pipeline::fs_paths::metadata(path).map_err(|_| {
@@ -2025,12 +2157,10 @@ pub fn join_order(
         }
         _ => {
             return Err(bad_args(
-                "give exactly one of --stats and inline stats JSON",
+                "give --stats FILE, or --table NAME=FILE for each table of the query",
             ))
         }
     };
-    let query = parse_join_query(sql)
-        .map_err(|_| bad_input("query is not a supported reorderable inner-join query"))?;
     let mut estimator = FactorEstimator::new(&loaded_stats);
     let mut card = |subset: &BTreeSet<String>| estimator.estimate(&query, subset);
     let plan = if greedy {
@@ -2056,6 +2186,7 @@ pub fn join_order(
             plan_text: plan.to_string(),
             plan: JoinPlanNode::from(&plan),
             optimized_sql,
+            collected,
         },
     ))
 }
