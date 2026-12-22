@@ -28,6 +28,7 @@ use kumosql_sql::ast::*;
 use kumosql_sql::catalog::{is_volatile_function, volatility, Volatility};
 use kumosql_sql::js::skip_js_braces;
 use kumosql_sql::printer::{expr_to_sql, query_to_sql_compact};
+use kumosql_sql::scripts::TokKind;
 use kumosql_sql::sqlx::{parse_sqlx_config, split_sqlx_sections, SqlxSectionKind};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -191,52 +192,32 @@ pub fn resolve(text: &str, target: &str, incremental: bool) -> String {
     out
 }
 
-/// Split a script on top-level semicolons (quotes and comments respected).
+/// Split a script at its semicolons; those inside strings, quoted names and comments do not
+/// split. Line comments are dropped. Unlike [`kumosql_sql::scripts::split_statements`], blocks are
+/// not opened: an `IF ... END IF` stays in pieces that no reader takes for plain statements.
 pub fn split_statements(text: &str) -> Vec<String> {
+    let line_comment = Regex::new(r"(?s)(/\*.*?(?:\*/|$))|(?:--|#)[^\n]*").expect("regex");
     let mut out = Vec::new();
     let mut current = String::new();
-    let chars: Vec<char> = text.chars().collect();
-    let mut i = 0;
-    let mut quote: Option<char> = None;
-    while i < chars.len() {
-        let c = chars[i];
-        if let Some(q) = quote {
-            current.push(c);
-            if c == '\\' && i + 1 < chars.len() {
-                current.push(chars[i + 1]);
-                i += 2;
-                continue;
-            }
-            if c == q {
-                quote = None;
-            }
-            i += 1;
-            continue;
+    let mut flush = |current: &mut String| {
+        let statement = std::mem::take(current);
+        if !statement.trim().is_empty() {
+            out.push(statement.trim().to_string());
         }
-        if c == '-' && chars.get(i + 1) == Some(&'-') || c == '#' {
-            while i < chars.len() && chars[i] != '\n' {
-                i += 1;
-            }
-            continue;
+    };
+    // Between two tokens there is only space and comments.
+    let mut done = 0;
+    for token in kumosql_sql::scripts::lex(text) {
+        current.push_str(&line_comment.replace_all(&text[done..token.start], "$1"));
+        done = token.end;
+        if token.kind == TokKind::Semicolon {
+            flush(&mut current);
+        } else {
+            current.push_str(&token.text);
         }
-        match c {
-            '\'' | '"' | '`' => {
-                quote = Some(c);
-                current.push(c);
-            }
-            ';' => {
-                if !current.trim().is_empty() {
-                    out.push(current.trim().to_string());
-                }
-                current.clear();
-            }
-            _ => current.push(c),
-        }
-        i += 1;
     }
-    if !current.trim().is_empty() {
-        out.push(current.trim().to_string());
-    }
+    current.push_str(&line_comment.replace_all(&text[done..], "$1"));
+    flush(&mut current);
     out
 }
 

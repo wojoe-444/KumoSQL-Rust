@@ -665,26 +665,6 @@ fn unsupported_in(e: &Expr, allow_window: bool) -> Option<Reject> {
     found
 }
 
-/// `QUALIFY` may hold window calls but no subquery or `UNNEST`.
-fn unsupported_in_qualify(e: &Expr) -> Option<Reject> {
-    if sqlutil::has_subquery(e) {
-        return Some(Reject::new(
-            ReasonCode::UnsupportedExpression,
-            "unsupported construct: Subquery",
-        ));
-    }
-    let mut found = None;
-    sqlutil::walk(e, &mut |n| {
-        if matches!(n, Expr::InUnnest { .. }) {
-            found = Some(Reject::new(
-                ReasonCode::UnsupportedExpression,
-                "unsupported construct: Unnest",
-            ));
-        }
-    });
-    found
-}
-
 fn block_of(q: &Query) -> Result<Block, Unsupported> {
     block_with(q, false)
 }
@@ -851,7 +831,12 @@ fn block_with(q: &Query, mining: bool) -> Result<Block, Unsupported> {
             return Err(problem);
         }
     }
-    if let Some(problem) = select.qualify.as_ref().and_then(unsupported_in_qualify) {
+    // QUALIFY may hold window calls
+    if let Some(problem) = select
+        .qualify
+        .as_ref()
+        .and_then(|e| unsupported_in(e, true))
+    {
         return Err(problem);
     }
     Ok(Block {

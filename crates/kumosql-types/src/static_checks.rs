@@ -225,16 +225,11 @@ impl<'a> StaticCheckContext<'a> {
 
     /// The table key a spelling finds: the exact name, else the one table whose name ends with it.
     pub fn resolve(&self, spelled: &str) -> Option<&str> {
-        let key = spelled.replace('`', "").trim().to_lowercase();
-        if let Some((k, _)) = self.tables.get_key_value(&key) {
-            return Some(k);
-        }
-        let suffix = format!(".{key}");
-        let mut owners = self.tables.keys().filter(|k| k.ends_with(&suffix));
-        match (owners.next(), owners.next()) {
-            (Some(k), None) => Some(k),
-            _ => None,
-        }
+        kumosql_core::names::resolve_table(
+            spelled,
+            |key| self.tables.get_key_value(key).map(|(k, _)| k),
+            self.tables.keys(),
+        )
     }
 
     fn columns(&self, spelled: &str) -> Option<&Vec<String>> {
