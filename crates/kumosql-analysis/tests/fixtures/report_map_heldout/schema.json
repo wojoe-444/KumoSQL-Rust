@@ -1,0 +1,5 @@
+{
+  "acme-help.raw.tickets": {"fields": [{"name":"ticket_id","type":"INT64"},{"name":"requester_id","type":"INT64"},{"name":"team","type":"STRING"},{"name":"priority","type":"STRING"},{"name":"state","type":"STRING"},{"name":"is_spam","type":"BOOL"},{"name":"first_reply_minutes","type":"INT64"},{"name":"resolve_minutes","type":"INT64"},{"name":"handling_cost","type":"NUMERIC"},{"name":"cost","type":"NUMERIC"},{"name":"score","type":"INT64"}]},
+  "acme-help.raw.shifts": {"fields": [{"name":"shift_id","type":"INT64"},{"name":"agent_id","type":"INT64"},{"name":"started_at","type":"TIMESTAMP"},{"name":"minutes","type":"INT64"},{"name":"kind","type":"STRING"}]},
+  "acme-help.raw.training_shifts": {"fields": [{"name":"shift_id","type":"INT64"},{"name":"agent_id","type":"INT64"},{"name":"minutes","type":"INT64"}]}
+}

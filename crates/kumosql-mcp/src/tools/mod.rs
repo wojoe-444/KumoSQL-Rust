@@ -33,6 +33,7 @@ pub mod metric_consistency;
 pub mod profile;
 pub mod project_checks;
 pub mod reconcile;
+pub mod report_map;
 pub mod rows;
 pub mod semantic_contracts;
 pub mod semantic_files;
@@ -73,6 +74,7 @@ pub fn all() -> Vec<Tool> {
     tools.extend(semantic_contracts::tools());
     tools.push(suggest_tests::tool());
     tools.push(shared_core::tool());
+    tools.push(report_map::tool());
     tools.push(cube_plan::tool());
     tools
 }

@@ -1,0 +1,6 @@
+config { type: "table", database: "acme-help", schema: "staging", name: "int_tickets" }
+WITH renamed AS (
+  SELECT t.*, t.first_reply_minutes AS WAIT
+  FROM `acme-help.raw.tickets` AS t
+)
+SELECT * EXCEPT (first_reply_minutes) FROM renamed

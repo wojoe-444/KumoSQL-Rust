@@ -27,6 +27,7 @@ mod project_reports;
 mod proof_decisions;
 mod refactor_admission;
 mod repo_root;
+mod report_map;
 mod rewrite_admit;
 mod rewrite_inputs;
 mod semantic_config;
