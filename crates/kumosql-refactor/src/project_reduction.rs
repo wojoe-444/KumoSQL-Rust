@@ -59,6 +59,7 @@ pub use stand_in::{
     codes as stand_in_codes, merge_stand_in_contracts, stand_in_assumption, STAND_IN_CATEGORY,
 };
 
+use crate::pipeline_equivalence::may_be_off;
 use crate::sqltools::{cte_names, print, single_query};
 use crate::table_minimizer::{
     effective_max_sql_bytes, minimize_tables, verify_tables, MinimizeOptions, Rejections,
@@ -1056,6 +1057,10 @@ fn fixed_reason(project: &Project, leave: &BTreeMap<String, String>, key: &str) 
     }
     if !model.pre_operations.is_empty() || !model.post_operations.is_empty() {
         return "has pre or post operations".into();
+    }
+    // nothing reads the rows an assertion returns, so a switched-off one changes no table
+    if model.kind != ModelKind::Assertion && may_be_off(model) {
+        return "is disabled, or may be: Dataform does not rebuild its table".into();
     }
     if !project.movable[key] {
         return "uses Dataform expressions that depend on the file they are written in".into();

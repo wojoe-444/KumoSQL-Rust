@@ -508,14 +508,7 @@ fn cte_ast_problem_in_tree(
     (String::new(), names)
 }
 
-fn cte_ast_problem(model_sql: &str, cte: &str, allow_bare_reads: bool) -> (String, Vec<String>) {
-    let Ok(tree) = query_or_error(model_sql) else {
-        return ("its query could not be parsed".into(), Vec::new());
-    };
-    cte_ast_problem_in_tree(&tree, cte, allow_bare_reads)
-}
-
-fn site_problem_cached(
+fn site_problem(
     model: &kumosql_pipeline::Model,
     text: Option<&String>,
     cte: &str,
@@ -553,34 +546,6 @@ fn site_problem_cached(
     }
 }
 
-fn site_problem(
-    model: &kumosql_pipeline::Model,
-    text: Option<&String>,
-    cte: &str,
-    allow_bare_reads: bool,
-) -> (String, Vec<String>) {
-    let fail = |m: String| (m, Vec::new());
-    if !model
-        .path
-        .as_deref()
-        .is_some_and(|p| p.to_lowercase().ends_with(".sqlx"))
-    {
-        return fail("is not defined in a .sqlx file".into());
-    }
-    let Some(text) = text else {
-        return fail("its source file is not available".into());
-    };
-    let spans = cte_bodies(text, cte);
-    if spans.len() != 1 {
-        return fail(format!("defines {} WITH tables named {cte}", spans.len()));
-    }
-    let problem = interpolation_problem(&text[spans[0].0..spans[0].1]);
-    if !problem.is_empty() {
-        return fail(problem);
-    }
-    cte_ast_problem(&model.sql, cte, allow_bare_reads)
-}
-
 fn site_problem_sql(model: &kumosql_pipeline::Model, cte: &str) -> (String, Vec<String>) {
     let fail = |m: String| (m, Vec::new());
     if model.sql.contains("__sqlx_token_") {
@@ -594,7 +559,10 @@ fn site_problem_sql(model: &kumosql_pipeline::Model, cte: &str) -> (String, Vec<
     if !problem.is_empty() {
         return fail(problem);
     }
-    cte_ast_problem(&model.sql, cte, true)
+    let Ok(tree) = query_or_error(&model.sql) else {
+        return fail("its query could not be parsed".into());
+    };
+    cte_ast_problem_in_tree(&tree, cte, true)
 }
 
 fn collect_repeated_ctes_filtered(
@@ -709,7 +677,7 @@ fn repeated_in_files_filtered(
     collect_repeated_ctes_filtered(pipeline, min_nodes, only_id, |model, cte| {
         let path = model.path.as_deref().unwrap_or("");
         // Inline refs resolve to one-part names when there is no default dataset.
-        site_problem_cached(
+        site_problem(
             model,
             files.get(path),
             cte,
@@ -2125,8 +2093,15 @@ pub(crate) fn extract_shared_model_batch(
                             continue;
                         }
                         if let Some(model) = before.models.get(&site.model) {
-                            let (problem, columns) =
-                                site_problem(model, state.get(&site.path), &site.cte, false);
+                            // the files were edited, so nothing read earlier is reused
+                            let (problem, columns) = site_problem(
+                                model,
+                                state.get(&site.path),
+                                &site.cte,
+                                false,
+                                &mut BTreeMap::new(),
+                                &mut BTreeMap::new(),
+                            );
                             kept.push(Site {
                                 model: site.model,
                                 path: site.path,
