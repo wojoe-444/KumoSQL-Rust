@@ -648,6 +648,8 @@ pub enum ProjectReport {
     TableUsage { jobs: PathBuf, tables: Vec<String> },
     /// [`crate::workload_report`].
     Workload(crate::WorkloadArgs),
+    /// [`crate::model_costs`].
+    ModelCosts(crate::ModelCostsArgs),
     /// [`crate::measured_savings`].
     MeasuredSavings(crate::MeasuredSavingsArgs),
     /// [`crate::fd_contracts`].
@@ -715,6 +717,9 @@ impl ProjectReportRequest {
             }
             ProjectReport::Workload(args) => {
                 Output::document(crate::workload_report(&project, args), pretty)
+            }
+            ProjectReport::ModelCosts(args) => {
+                Output::document(crate::model_costs(&project, args), pretty)
             }
             ProjectReport::MeasuredSavings(args) => crate::gates::gated(
                 crate::measured_savings(&project, args),

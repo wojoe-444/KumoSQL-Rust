@@ -90,7 +90,20 @@ The adapter recognizes these paths.
 - A table upstream of a dashboard data model used by a dashboard, linked by either a lineage edge or the dashboard's `dataModels` references.
 - A table-to-table edge with a pipeline in `lineageDetails.pipeline`. That pipeline is a reader of the source table.
 
-Read endpoints have to resolve by ID in the supplied records. Give each participating source table a `fullyQualifiedName` and provide an explicit mapping from that exact catalog name to its warehouse name. A missing mapping is an error. The adapter preserves the IDs of the asset, source table, and other entities supporting the read.
+On the command line, `kumosql report-dependencies` does the conversion. Save the responses in one JSON file with the four arrays, and give each catalog table its warehouse name in a JSON object.
+
+```sh
+kumosql report-dependencies openmetadata.json --captured-on 2026-11-12 --tables tables.json --output reports.json
+kumosql asset-index add --reports reports.json
+```
+
+```json
+{"warehouse.prod.sales.purchase": "analytics.sales.orders"}
+```
+
+The command fetches nothing. A table that `--tables` does not name is listed in `unmapped`, the exit status is 3 and no file is written, so a first run without `--tables` lists every name to fill in. An existing output file is never replaced.
+
+Read endpoints have to resolve by ID in the supplied records. Give each participating source table a `fullyQualifiedName` and provide an explicit mapping from that exact catalog name to its warehouse name. A missing mapping is an error of `import_openmetadata`, and `import_mapped_openmetadata` returns the names without one beside the reads it could convert. The adapter preserves the IDs of the asset, source table, and other entities supporting the read.
 
 For example, saved responses might contain the following objects. The synthetic catalog table `warehouse.prod.sales.purchase` maps to `analytics.sales.orders`.
 

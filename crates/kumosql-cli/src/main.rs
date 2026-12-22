@@ -57,7 +57,7 @@ Pass inline queries or use - for stdin. Each command prints one JSON document to
 online mode: it never connects to a warehouse or any other service, sends no telemetry and writes \
 no files unless you ask: `prove --record FILE` writes a proof record, `reduce --proof-cache DIR` \
 keeps a cache folder, `--cache` (or --cache-dir) keeps an analysis cache folder that `cache clear` \
-empties, and `reduce --resume FILE` writes a search state file.";
+empties, and `reduce --resume FILE` and `minimize --resume FILE` write a search state file.";
 
 const AFTER_HELP: &str = "Each document starts with \"schema\": \"kumosql/<command>/v1\" and \
 \"kumosql_version\". `kumosql schema <command>` prints its JSON Schema.
@@ -683,6 +683,13 @@ enum Cmd {
     /// It reads the references from the asset index (kumosql asset-index add) and searches its
     /// folders again. The tables in the warehouse are not renamed.
     RenameAsset(asset_index_args::RenameAsset),
+    /// Make a report dependency file (for asset-index add --reports) from saved OpenMetadata
+    /// responses.
+    ///
+    /// It lists which dashboards, data models and pipelines read which tables. When a catalog
+    /// table has no BigQuery name it is listed as unmapped and the exit status is 3; name it in
+    /// --tables and run again.
+    ReportDependencies(asset_index_args::ReportDependencies),
     /// Print the settings of kumosql.yaml after flags are applied; --explain shows each origin.
     Config {
         /// The project folder, overriding project_dir.
@@ -1093,7 +1100,8 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
         | Cmd::Workbook(_)
         | Cmd::Notebook(_)
         | Cmd::AssetIndex(_)
-        | Cmd::RenameAsset(_) => return Ok(None),
+        | Cmd::RenameAsset(_)
+        | Cmd::ReportDependencies(_) => return Ok(None),
         Cmd::Equivalence(cmd) => match cmd.common_mut() {
             Some(common) => (&mut common.schema, common.pretty, false),
             None => return Ok(None),
@@ -1881,6 +1889,7 @@ fn request(
         Cmd::Notebook(inner) => inner.request(),
         Cmd::AssetIndex(inner) => inner.request(),
         Cmd::RenameAsset(inner) => inner.request(),
+        Cmd::ReportDependencies(inner) => inner.request(),
         Cmd::Config {
             project_dir,
             schema,

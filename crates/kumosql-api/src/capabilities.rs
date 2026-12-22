@@ -1096,6 +1096,23 @@ fn entry(command: Command) -> Option<Entry> {
                 "job-history",
             ],
         ),
+        Command::ModelCosts => e(
+            "model-costs",
+            "model_costs",
+            "kumosql_refactor::costs",
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "job-history",
+            ],
+        ),
+        Command::ReportDependencies => e(
+            "report-dependencies",
+            "report_dependencies",
+            "kumosql_assets::asset_index",
+            &["openmetadata-entities", "json-input"],
+        ),
         Command::MeasuredSavings => e(
             "measured-savings",
             "measured_savings",

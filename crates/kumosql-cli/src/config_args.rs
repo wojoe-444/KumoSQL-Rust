@@ -91,12 +91,14 @@ const KNOWN_DIFFERENCES_COMMANDS: [&str; 3] = ["semantic-parity", "reconcile-sql
 
 /// Subcommands whose `--slot-ms-per-gb`, `--usd-per-tb` and `--usd-per-slot-hour` the file's
 /// `cost_rates` key fills in.
-const COST_COMMANDS: [&str; 5] = [
+const COST_COMMANDS: [&str; 7] = [
     "untangle",
     "change-report",
     "cube-plan",
     "reduce",
     "suggest-tests",
+    "advisor",
+    "model-costs",
 ];
 
 /// The argument of each project command that takes the compiled graph (`change-report` takes the
@@ -132,6 +134,7 @@ fn compiled_arg(command: &str) -> Option<&'static str> {
         | "report-map"
         | "table-usage"
         | "workload"
+        | "model-costs"
         | "measured-savings"
         | "fd-contracts"
         | "stand-ins"
@@ -215,7 +218,9 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
                     "usd_per_slot_hour" => rates.usd_per_slot_hour,
                     _ => None,
                 };
-                if let Some(rate) = rate {
+                // a price of 0 prices nothing: the figures stay bytes or slot milliseconds
+                let prices_jobs = matches!(name.as_str(), "advisor" | "model-costs");
+                if let Some(rate) = rate.filter(|rate| !prices_jobs || *rate > 0.0) {
                     return arg.default_value(leak(rate.to_string()));
                 }
             }

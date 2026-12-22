@@ -142,6 +142,7 @@ fn a_workbook_field_clusters_with_the_warehouse_column_and_the_diff_names_where_
             compare_within_model: false,
             assume_grain: Vec::new(),
             assets: vec![fixture().join("workbooks")],
+            malloy: Vec::new(),
             config: None,
             schema: Some(fixture().join("schema.json")),
         },

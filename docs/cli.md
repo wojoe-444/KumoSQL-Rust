@@ -55,8 +55,8 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql business-checks <request>` | Zero-row SQL for join match counts, disjoint keys, period overlaps, invoice reconciliation and calendar completeness, continuity and freshness, from one versioned request |
 | `kumosql cube-plan <request>` or `cube-plan --outputs <spec> --model <dir>` | [Shared intermediate cubes](cube-plan.md) for aggregate outputs over fact and dimension tables: roll-up proofs, SQL sketches, planned and naive costs |
 | `kumosql metric-definition <project-dir>` | [Canonical metric definitions](metric-consistency.md) for the output columns of a project: aggregate, measure, condition, ratio, scale, row scope, grain, fan-out risks and null handling |
-| `kumosql metric-candidates <project-dir>` | [Candidate discovery](metric-consistency.md#candidate-discovery): clusters of output columns that are probably the same metric, from names, descriptions, definitions and readers, with each pair's signal breakdown and evidence. Not a claim of equality |
-| `kumosql metrics consistency [<project-dir>] [--top N] [--min-score S] [--format json\|markdown\|sarif] [--prove] [--json-link URL] [--baseline FILE --fail-on new-metric-divergence] [--max-age-days N]` | The ranked consistency report of the metric clusters: ranking inputs for every cluster, a suggested canonical member and the diff of every other member against it. Differences acknowledged in the crosswalk are shown and never fail a gate; stale acknowledgements no longer suppress. With `--fail-on` the exit status is 3 when a new divergence trips the gate. See [report, acknowledgements and CI](metric-consistency.md#report-acknowledgements-and-ci) |
+| `kumosql metric-candidates <project-dir>` | [Candidate discovery](metric-consistency.md#candidate-discovery): clusters of output columns that are probably the same metric, from names, descriptions, definitions and readers, with each pair's signal breakdown and evidence. `--malloy DIR` adds the measures of Malloy files. Not a claim of equality |
+| `kumosql metrics consistency [<project-dir>] [--top N] [--min-score S] [--format json\|markdown\|sarif] [--prove] [--json-link URL] [--baseline FILE --fail-on new-metric-divergence] [--max-age-days N] [--malloy DIR]...` | The ranked consistency report of the metric clusters: ranking inputs for every cluster, a suggested canonical member and the diff of every other member against it. Differences acknowledged in the crosswalk are shown and never fail a gate; stale acknowledgements no longer suppress. With `--fail-on` the exit status is 3 when a new divergence trips the gate. See [report, acknowledgements and CI](metric-consistency.md#report-acknowledgements-and-ci) |
 | `kumosql metrics acknowledge <model.column> <model.column> <project-dir> --explanation TEXT [--evidence TEXT] [--renew] [--as-of DATE] [--data-dir DIR]` | Record an intended difference between two output columns as a dated `differs` entry in `crosswalk.json` of the data folder. The only command of this group that writes a file |
 | `kumosql metric-proof <project-dir> --left MODEL.COLUMN --right MODEL.COLUMN [--top N] [--tolerance X] [--snapshot TS] [--timeout-seconds N]` | Whether two output columns hold the same metric: `equivalent` (proven under the listed facts), `different` (source rows on which the two values differ) or `unknown` (not proven; not "equal"), with SQL that sizes the gap and one query per difference. The SQL is printed, never run. See [prove, counterexample and gap SQL](metric-consistency.md#prove-counterexample-and-gap-sql) |
 | `kumosql metric-diff <project-dir> --left MODEL.COLUMN --right MODEL.COLUMN [--not-null COLUMN]... [--integer COLUMN]... [--exact COLUMN]...` | A [logic diff](metric-consistency.md#logic-diff) of two output columns: typed differences (aggregate, measure, row scope, ratio parts, scale, NULL handling, grain, time window, fan-out) with severity, file and line on both sides, as JSON or a Markdown table |
@@ -72,6 +72,7 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql shared-logic <project-dir> [--jobs FILE]...` | SELECTs repeated, exactly or nearly, across models, each as a proposed shared model with its proof |
 | `kumosql table-usage <project-dir> --jobs FILE [--table NAME]...` | How the readers in a job history use each table: join side, join keys, grouped, aggregated and selected columns; see [job history reports](#job-history-reports) |
 | `kumosql workload <project-dir> --jobs FILE [--table NAME]...` | How often each table is built and read, and the queries that cost the most |
+| `kumosql model-costs <project-dir> --jobs FILE [--usd-per-tb N] [--label KEY]...` | What each table cost, in bytes, slot time or money, and what no table can be charged for |
 | `kumosql measured-savings <project-dir> --jobs FILE --changes FILE` | What each deployed change saved per day, and how good its prediction was |
 | `kumosql asof-check --table T --key PROBE=ENTITY --start C --end C --probe-time C [--runs FILE]` | Whether an as-of join can match several periods; see [as-of joins](#as-of-joins) |
 | `kumosql optimize [SQL] [--schema FILE] [--facts FILE] [--contracts FILE] [--candidates]` | A simpler form of a query that is proven to return the same rows; see [comparing and simplifying queries](#comparing-and-simplifying-queries) |
@@ -100,6 +101,7 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql workbook patch <workbook> CHANGE` | Rename a field, move a data source to other tables, or set a color or number format. Shows the change; writes only with `--apply` or `--output FILE` |
 | `kumosql notebook timeline <notebook>` | The cells of a Jupyter notebook in order, with their outputs and errors, cut to a few lines each |
 | `kumosql asset-index add\|refresh\|show\|ask` | A saved index of who reads, writes, owns and names each table, across code, scheduled SQL, job history, workbooks, notebooks and docs; see [the asset index](#the-asset-index-and-renames) |
+| `kumosql report-dependencies FILE --captured-on DATE [--tables FILE] [--output FILE]` | Saved OpenMetadata responses as a [report dependency file](report-dependencies.md#import-saved-openmetadata-responses) for `asset-index add --reports` |
 | `kumosql rename-asset OLD NEW` | A plan that renames a table everywhere it is named. Writes only with `--apply`; `--check` finds the names that are left |
 
 ### Analysis, verification and refactor commands
@@ -128,7 +130,7 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql schema-change <project-dir> --before FILE --after FILE` | Before and after schema snapshots compared against a project |
 | `kumosql project-checks <project-dir>` | Static repository checks for a Dataform project, including `join_key_type_mismatch`; `--format markdown\|sarif` for pull requests |
 | `kumosql column-docs <project-dir>` | Column documentation and its coverage |
-| `kumosql coverage <project-dir> [--jobs FILE]... [--verdicts FILE]` | Pipeline coverage metrics, optional release-gate thresholds, reads seen in job history, and the accuracy of a reviewed sample |
+| `kumosql coverage <project-dir> [--jobs FILE]... [--sample N] [--verdicts FILE]` | Pipeline coverage metrics, optional release-gate thresholds, reads seen in job history, a sample of impact reports to review, and the accuracy of a reviewed sample |
 | `kumosql warehouse-lineage` | A [warehouse column lineage](warehouse-lineage.md) table from local job-history exports and an optional schema or project; `--chains`, `--compact`, `--detail-job-ids` and `--format jsonl` [size the output](warehouse-lineage.md#6-large-histories-and-small-outputs) |
 | `kumosql table-profile [project-dir] [--role TABLE=ROLE]... [--sizes FILE]` | Every model, or one SQL query, profiled with roles and source grains. `--sizes` takes the file `advisor --sizes` reads: a table with many more or fewer rows than the tables joined with it gets a `size` signal |
 | `kumosql duplicates <project-dir>` | Exact canonical duplicates and near-duplicate clusters |
@@ -151,10 +153,10 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql baseline write <project-dir> [--out FILE] [--force]` | Store the project's [quality baseline](baseline-gates.md#what-the-baseline-holds) (scores per axis and group, finding fingerprints) in a file to commit. Writes that one file, only where you say (default `kumosql-baseline.json` in the project folder) |
 | `kumosql baseline update <project-dir> --baseline FILE [--accept-regressions]` | Refresh the baseline file and print what improved. A regression refuses the update (exit status 3) unless `--accept-regressions` |
 | `kumosql ci-check <base> <head>` | A conservative CI conclusion comparing two local Dataform snapshots |
-| `kumosql advisor <project-dir>` | An offline materialization, incremental-fit and cost advisor |
+| `kumosql advisor <project-dir>` | An offline materialization, incremental-fit and cost advisor, in bytes or in money |
 | `kumosql consolidate <project-dir> --table TABLE --target TARGET` | A dry-run proposal folding tables into a target (writes no files) |
 | `kumosql shared-models <project-dir>` | Dry-run repeated-CTE detection and shared-model proposals (writes no files) |
-| `kumosql minimize <tables-json> --protect NAMES [--work-budget UNITS] [--proof-cache DIR] [--compiled FILE]` | Dry-run minimization over a JSON map of `{name: sql}` (writes no files, apart from the opt-in proof cache folder); `--compiled` reads source columns from a compiled Dataform graph |
+| `kumosql minimize <tables-json> --protect NAMES [--work-budget UNITS] [--proof-cache DIR] [--resume FILE] [--compiled FILE]` | Dry-run minimization over a JSON map of `{name: sql}` (writes no files, apart from the opt-in proof cache folder and search state file); `--compiled` reads source columns from a compiled Dataform graph |
 | `kumosql reduce <project-dir> --keep NAMES` | A dry-run project reduction proposal (writes no files) |
 | `kumosql verify --base BASE --head HEAD --keep NAMES` | Re-prove every kept output of an edited state (a folder or a git revision) against its base, one verdict per output. See [stacking transformations](stacked-transformations.md) |
 | `kumosql apply-plan <project> --plan FILE` | Apply a plan (reduce, extract a shared model, edit, apply a cube plan, replace a stand-in) in memory and prove the final state against the original; `--stand-ins` adds [stand-in contracts](#reduce-verify-and-apply-plan-stand-in-contracts); writes only with `--write`. See [stacking transformations](stacked-transformations.md) |
@@ -247,7 +249,7 @@ The `prove` and `query-containment` responses include `proof_outcome` and `admis
 
 ## Offline guarantee
 
-kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files unless you ask: `prove --record FILE` writes one [proof record](proof-records.md), `reduce --proof-cache DIR` and `minimize --proof-cache DIR` keep a cache folder, `--cache` (or `--cache-dir DIR`, or `cache: true` in `kumosql.yaml`) keeps an [analysis cache](analysis-cache.md) folder that `kumosql cache clear` empties, `reduce --resume FILE` writes a search state file, `apply-plan --write` writes a proven final state into the project folder (`plan-refactor` never writes), `data-profile --save` writes profiles in the profile folder, `asset-index add` and `refresh` write the index file, `workbook patch` writes a workbook with `--apply` or `--output FILE`, `sqlx-config edit` writes its plan with `--output FILE` and edits `.sqlx` files with `--apply`, and `rename-asset` writes its plan with `--output FILE` and edits the files that name a table with `--apply`. It reads local inputs, including scripts referenced by a job manifest. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
+kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files unless you ask: `prove --record FILE` writes one [proof record](proof-records.md), `reduce --proof-cache DIR` and `minimize --proof-cache DIR` keep a cache folder, `--cache` (or `--cache-dir DIR`, or `cache: true` in `kumosql.yaml`) keeps an [analysis cache](analysis-cache.md) folder that `kumosql cache clear` empties, `reduce --resume FILE` and `minimize --resume FILE` write a search state file, `apply-plan --write` writes a proven final state into the project folder (`plan-refactor` never writes), `data-profile --save` writes profiles in the profile folder, `asset-index add` and `refresh` write the index file, `workbook patch` writes a workbook with `--apply` or `--output FILE`, `sqlx-config edit` writes its plan with `--output FILE` and edits `.sqlx` files with `--apply`, `report-dependencies` writes its result with `--output FILE`, and `rename-asset` writes its plan with `--output FILE` and edits the files that name a table with `--apply`. It reads local inputs, including scripts referenced by a job manifest. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
 
 ## Common flags
 
@@ -264,7 +266,7 @@ Most teams already run `dataform compile --json` (or an equivalent compile scrip
 
 | Command | Flag |
 | --- | --- |
-| `actions`, `transforms`, `reduce`, `shared-models`, `overlap`, `rollups`, `consolidate`, `view-candidates`, `repeated-work`, `advisor`, `table-profile`, `duplicate-drift`, `metric-candidates`, `metric-diff`, `incremental`, `find-expression`, `definition-conflicts`, `policy-tags`, `boundary`, `shared-logic`, `filter-pushdown`, `report-map`, `equivalence suggest`, `mcp serve` | `--compiled FILE` for `PROJECT_DIR` |
+| `actions`, `transforms`, `reduce`, `shared-models`, `overlap`, `rollups`, `consolidate`, `view-candidates`, `repeated-work`, `advisor`, `table-profile`, `duplicate-drift`, `metric-candidates`, `metric-diff`, `incremental`, `find-expression`, `definition-conflicts`, `policy-tags`, `boundary`, `shared-logic`, `filter-pushdown`, `report-map`, `table-usage`, `workload`, `model-costs`, `measured-savings`, `equivalence suggest`, `mcp serve` | `--compiled FILE` for `PROJECT_DIR` |
 | `untangle` | `--compiled FILE` for `PROJECT_DIR`, `--compare-compiled FILE` for `--compare` |
 | `change-report` | `--base-compiled FILE` for `BASE`, `--compiled FILE` (or `--head-compiled`) for `HEAD` |
 | `lineage` | `--compiled FILE` alone, as before with `--compiled-graph` |
@@ -397,7 +399,7 @@ Each entry has exactly one of `fingerprint`, `models` or `glob`, and a `reason`.
 | Status | Meaning | stdout | stderr |
 | --- | --- | --- | --- |
 | `0` | The report was printed, even if it lists unknown entries | The report | Nothing |
-| `3` | A gate flag tripped (`metrics consistency --fail-on new-metric-divergence`, the `untangle` baseline gates, `change-report --fail-on behavior_change`, or a `baseline update` that would record a regression; see [CI gates](baseline-gates.md)): the report was printed in full | The report (or its Markdown or SARIF form) | One line per tripped gate, `kumosql: gate ... failed: ...` |
+| `3` | A gate flag tripped (`metrics consistency --fail-on new-metric-divergence`, the `untangle` baseline gates, `change-report --fail-on behavior_change`, `report-dependencies` with a table that has no BigQuery name, or a `baseline update` that would record a regression; see [CI gates](baseline-gates.md)): the report was printed in full | The report (or its Markdown or SARIF form) | One line per tripped gate, `kumosql: gate ... failed: ...` |
 | `2` | An input error: a missing or unreadable file or folder argument, a bad `--schema` file, an unreadable profiles file, or bad arguments (including a containment selector that matches no profiled column) | A `kumosql/error/v1` document | One line, `kumosql: error: ...` |
 | `1` | An internal error, which is a bug in kumosql | A `kumosql/error/v1` document with kind `internal` | One line, then `kumosql: panic at <file>:<line>:<col>` when a panic caused it |
 
@@ -553,6 +555,7 @@ Both reports count every rejected move by reason in `rejections`: `{total, by_re
 | `--check TABLE` | The table may go, but while it exists it must stay proved equal on the columns it keeps |
 | `--exclude-move ID` | Leave this move out. `move_details` lists the `id` of every move taken, and `excluded_moves` says what became of each one you excluded |
 | `--max-attempts N` | Stop after this many prover checks (`stopped` is then `attempt limit`) |
+| `--resume FILE` | Continue the search from this state file when it exists, and write the state it ends in to it, as `reduce` does. The report adds `resume: {resumed, complete}` |
 | `--score-weight AXIS=N`, `--max-axis-worsening N`, `--allow-worsening` | Weigh the moves as `reduce` does, and add `move_ranking` to the report. The config keys `score_weights` and `max_axis_worsening` do not apply to `minimize` |
 
 ### Reduce and minimize: execution admission
@@ -952,13 +955,15 @@ A table that no record describes is read as a table with its own columns. That i
 ```sh
 kumosql table-usage . --jobs jobs.json --table mart.orders
 kumosql workload . --jobs jobs.json
+kumosql model-costs . --jobs jobs.json --usd-per-tb 6.25
 kumosql measured-savings . --jobs jobs.json --changes changes.json --window-days 14 --fail-on regression
 ```
 
-These three read a saved `INFORMATION_SCHEMA.JOBS` export (JSON, JSON lines or CSV). They print counts, table names and column names. Query text, job ids and the names of people stay out of the reports.
+These four read a saved `INFORMATION_SCHEMA.JOBS` export (JSON, JSON lines or CSV). They print counts, table names and column names. Query text, job ids and the names of people stay out of the reports.
 
 - `table-usage` counts readers, not runs: a person, a `reader` label or a destination table counts once. `confidence` is `low` with few readers or when most of them could not be examined. `not_read` lists the tables that no record reads, which is not proof that nothing reads them.
 - `workload` splits jobs into builds of a table and reads of it, per day. Reads with the same query text are one entry of `templates`. `excluded` counts the jobs left out: cache hits, dry runs, failed jobs, scripts whose child jobs are present and jobs without a measurement.
+- `model-costs` gives the whole cost of each job to one place: the table it wrote, else the table that one of its labels names (`--label KEY`, by default `target` and `action_target`), else, when it wrote no table, the one model it read. The rest is `unattributed`, with the reasons, so `attributed` and `unattributed` add up to `total`. Figures are bytes billed, or slot milliseconds with `--compute editions`. With `--usd-per-tb`, or `--compute editions --usd-per-slot-hour`, they are money.
 - `measured-savings` compares the cost per day of the jobs that write or read a change's tables, in equal windows before and after it. A window ends early at a revert or at the next change to the same tables. Everything else that changed in the window counts too, so read a small saving with care. A change log is a list of records:
 
 ```json
@@ -1111,6 +1116,8 @@ kumosql asset-index refresh
 
 The file is `asset-index/assets.json` in the KumoSQL data folder, or `--index FILE`. It holds file paths, table and column names, and the identities in job history. It never holds query text. Answers show people as pseudonyms unless you pass `--principals show`; `--hash-principals`, for a new index, stores them hashed. `add` asks `git` in the source folders when each file last changed and by whom, unless you pass `--no-git`. [`kumosql mcp serve --asset-index FILE`](mcp-server.md) answers agents from the same file.
 
+**Reports from a catalog.** `report-dependencies` turns saved OpenMetadata responses into a file for `asset-index add --reports`. See [the format of its input](report-dependencies.md#import-saved-openmetadata-responses).
+
 **Renaming a table.** `rename-asset` finds every reference to a table with the index, reading the folders again so that recent edits count.
 
 ```sh
@@ -1213,7 +1220,14 @@ The same fallback for finer-grain sources: coverage counts the target's non-key 
 
 Mines the join shapes that several queries share. Non-recursive `WITH` (each CTE body is mined on its own), window functions, `QUALIFY` and `LIMIT` are accepted. A query that uses `WITH`, windows, `QUALIFY` or `LIMIT` still supports the candidate, but a rewrite of it on top of the view cannot be proven, so none is proposed: the candidate's `rewrite_limits` names the features per query. Every query that is still skipped has a typed entry in `skip_reasons` (`query`, `code`; no SQL), `skipped_by_code` counts them by code, and `queries` is the number looked at. `outer_join` is a `RIGHT` or `FULL` join (a `LEFT JOIN` is mined for its inner-join part). Codes: `parse_error`, `not_a_single_query`, `recursive_cte`, `set_operation`, `pipe_syntax`, `no_from`, `outer_join`, `using_join`, `derived_table`, `subquery`, `unnest`, `star`, `unresolved_columns`, `grouping`, `named_window`.
 
-### `kumosql advisor <project-dir> [--jobs FILE] [--sizes FILE] [--min-readers N] [--max-per-kind N] ...`
+### `kumosql advisor <project-dir> [--jobs FILE] [--sizes FILE] [--usd-per-tb N] [--workflows FILE] [--min-readers N] [--max-per-kind N] ...`
+
+| Flag | Effect |
+| --- | --- |
+| `--usd-per-tb N`, or `--compute editions --usd-per-slot-hour N` | Costs and savings are money in place of bytes billed or slot milliseconds. `cost_rates` of `kumosql.yaml` sets the default rates |
+| `--usd-per-gb-month N` | Counts the storage a new table adds |
+| `--workflows FILE` | The production schedules, as [`schedules`](#config-blocks-and-schedules) reads them, with `--releases`, `--production-release` and `--repository`. Tables that the same schedules refresh are judged as refreshed together. Without it only the build times in `--jobs` show that |
+| `--changed-fraction X` | The share of a table's partitions that change per run (above 0, at most 1), for the cost of an incremental build. The default is one day of a year |
 
 Besides the materialization and incremental-fit advice, the report has `static_advice`: advice read from the project alone, each item marked `evidence.basis: "static"` (job-history advice is a different basis) and returned with or without `--jobs`. It reuses the project analyses and collects nothing: `unread_model` (a leaf table nothing reads), `view_could_be_table` (a costly, deterministic view with at least `--min-readers` readers, default 3), `repeated_join` and `repeated_logic` (from `repeated-work`), `missing_partition` (an incremental table with a date- or time-named output column and no `partitionBy`) and `missing_cluster` (an incremental table with a merge or unique key and no `clusterBy`). Confidence is `low` or `medium`, never higher, because a static signal does not know how often anything runs. `--max-per-kind` caps the items of each kind (default 100); `summary` counts them in full and `truncated` says how many were left out.
 

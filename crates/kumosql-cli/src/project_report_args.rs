@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use clap::{Args, Subcommand, ValueEnum};
 use kumosql_cli::{
     CliError, CoverageMinimum, DefinitionConflictOptions, FdContractsArgs, FloatArg, JsonInput,
-    MeasuredSavingsArgs, ProjectReport, ProjectReportRequest, Request, SemanticCoverageArgs,
-    SharedLogicArgs, StandInsArgs, WorkloadArgs,
+    MeasuredSavingsArgs, ModelCostsArgs, ProjectReport, ProjectReportRequest, Request,
+    SemanticCoverageArgs, SharedLogicArgs, StandInsArgs, WorkloadArgs,
 };
 
 use super::{Common, CompiledArg};
@@ -185,6 +185,24 @@ pub enum ProjectReports {
         #[arg(long, value_name = "N", default_value_t = 50)]
         limit: usize,
     },
+    /// Report what each table cost, from job history, in bytes, slot time or money.
+    ///
+    /// The whole cost of a job goes to one place: the table it wrote, else the table one of its
+    /// labels names, else (when it wrote no table) the one model it read. What fits none of these
+    /// is `unattributed`, with the reason, so the parts always add up to `total`.
+    ModelCosts {
+        #[command(flatten)]
+        project: Project,
+        /// The job history (JSON, JSON lines or CSV), with bytes and slot time.
+        #[arg(long, value_name = "FILE")]
+        jobs: PathBuf,
+        /// A job label whose value names the table a job is for; repeatable, the first one a job
+        /// has wins (default: target, then action_target).
+        #[arg(long = "label", value_name = "KEY")]
+        labels: Vec<String>,
+        #[command(flatten)]
+        pricing: crate::cost_args::PricingFlags,
+    },
     /// Measure what deployed changes saved, from job history before and after each one.
     ///
     /// The cost per day of the jobs that write or read a change's tables is compared in equal
@@ -357,6 +375,7 @@ impl ProjectReports {
             | Self::ReportMap { project, .. }
             | Self::TableUsage { project, .. }
             | Self::Workload { project, .. }
+            | Self::ModelCosts { project, .. }
             | Self::MeasuredSavings { project, .. }
             | Self::FdContracts { project, .. }
             | Self::StandIns { project, .. }
@@ -476,6 +495,19 @@ impl ProjectReports {
                     days: days.map(FloatArg::from_f64).transpose()?,
                     tables: table,
                     limit,
+                }),
+            ),
+            Self::ModelCosts {
+                project,
+                jobs,
+                labels,
+                pricing,
+            } => (
+                project,
+                ProjectReport::ModelCosts(ModelCostsArgs {
+                    jobs,
+                    pricing: pricing.args(None),
+                    labels,
                 }),
             ),
             Self::MeasuredSavings {

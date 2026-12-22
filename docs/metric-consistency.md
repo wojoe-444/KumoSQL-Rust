@@ -474,6 +474,7 @@ kumosql metrics consistency [<project>] [--select GLOB] [--top N] [--min-score S
     [--format json|markdown|sarif] [--prove] [--max-proofs N] [--json-link URL]
     [--baseline FILE --fail-on new-metric-divergence]
     [--max-age-days N] [--as-of YYYY-MM-DD] [--data-dir DIR] [--assets PATH]
+    [--malloy DIR]
 ```
 
 The selection and threshold flags are those of `metric-candidates`. The project argument may come from `project_dir` in the config file.
@@ -528,6 +529,8 @@ The baseline is a complete list of the divergences of its run, so the gate does 
 `kumosql change-report` adds `metric_consistency.findings`: a **new member** of a cluster (or a new cluster), and a member whose definition now **diverges** from another member of its cluster. Each finding names the cluster and the new kinds of difference (against which member, with severity and explanation); differences the base project already had are not reported. A change that touches no metric has an empty list.
 
 ### Malloy semantic measures
+
+`kumosql metric-candidates` and `kumosql metrics consistency` take `--malloy DIR` (repeatable): the measures of the `.malloy` files in the folder are compared with the warehouse columns and with each other, as external members named by file, source and measure. `malloy` in the report counts the files and measures, and `not_read` lists what could not be read. Files that `malloy_ignore` of `kumosql.yaml` names are left out.
 
 Library callers can lower parsed Malloy measures (`MalloySources` or `MalloyModel`) into canonical `MetricDefinition`s via `kumosql_analysis::metrics::lower_malloy_measures_for_pipeline` (and `metric_consistency_with_malloy`). Supported forms include method-style and SQL-style `sum`, `count`, `count_distinct`, `avg`, `min`, and `max`, ratio measures (`a / b`, `SAFE_DIVIDE(a, b)`, trailing/leading scale factors such as `* 100`), sibling measure references (a `{ where: ... }` on a reference adds to the measure's own filters), measure-level `{ where: ... }` predicates, and source-level `where:` filters normalized against the pipeline's resolved table names. As in Malloy, `count(x)` and `x.count()` count distinct values. Filters follow Malloy's NULL handling: `!=` and `not` keep NULL rows. Unrecognized expressions remain visible with an `unresolved` reason.
 

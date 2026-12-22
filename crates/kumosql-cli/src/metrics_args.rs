@@ -76,6 +76,9 @@ enum MetricsSub {
         /// folder of them; repeatable). They count as consumers outside the project.
         #[arg(long = "assets", value_name = "PATH")]
         assets: Vec<PathBuf>,
+        /// Also compare the measures of the .malloy files in this folder; repeatable.
+        #[arg(long = "malloy", value_name = "DIR")]
+        malloy: Vec<PathBuf>,
         /// Show only the first N clusters of the ranking.
         #[arg(long, value_name = "N")]
         top: Option<usize>,
@@ -171,6 +174,7 @@ impl MetricsArgs {
                 compare_within_model,
                 assume_grain,
                 assets,
+                malloy,
                 top,
                 min_score,
                 format,
@@ -211,6 +215,7 @@ impl MetricsArgs {
                                 // The loaded config file is added by the caller.
                                 config: None,
                                 assets,
+                                malloy,
                             },
                             top,
                             min_score,

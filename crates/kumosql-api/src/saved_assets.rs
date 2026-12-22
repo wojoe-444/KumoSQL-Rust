@@ -1,5 +1,5 @@
 //! The saved asset index and table renames: `kumosql asset-index add`, `refresh`, `show` and
-//! `ask`, and `kumosql rename-asset`.
+//! `ask`, `kumosql rename-asset`, and `kumosql report-dependencies`, which writes an input of it.
 //!
 //! The index is one local JSON file: which code, workbooks, notebooks, job history and docs name
 //! which table. It holds the paths of what was read, table and column names, and the identities
@@ -8,15 +8,17 @@
 //!
 //! [`asset_index_add`] and [`asset_index_refresh`] write the index file and nothing else, once,
 //! after every source was read. [`rename_asset`] writes files only with [`RenameAction::Apply`],
-//! after checking that none changed since the plan was made.
+//! after checking that none changed since the plan was made. [`report_dependencies`] writes only
+//! the new file it is given.
 //!
 //! An error names the argument and never a table; a report does.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use kumosql_analysis::baseline::GateResult;
 use kumosql_assets::answer::{self, ToolError};
+use kumosql_assets::asset_index::openmetadata::{import_mapped_openmetadata, OpenMetadataRecords};
 use kumosql_assets::asset_index::rename::{self as renaming, CheckOptions, PlanOptions};
 use kumosql_assets::asset_index::reports::ReportDependencies;
 use kumosql_assets::asset_index::{
@@ -25,7 +27,7 @@ use kumosql_assets::asset_index::{
 };
 use kumosql_assets::fsutil;
 use serde::Serialize;
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 use crate::{display_name, require_file, CliError, Command, Envelope, ErrorKind, Output};
 
@@ -817,7 +819,7 @@ fn current_index(given: Option<&Path>) -> Result<AssetIndex, CliError> {
     Ok(index)
 }
 
-fn save_new(plan: &Value, path: &Path) -> Result<String, CliError> {
+fn save_new(document: &Value, path: &Path, role: &str) -> Result<String, CliError> {
     if path.exists() {
         return Err(bad_args(format!(
             "the output file {} exists; give a new name",
@@ -827,10 +829,10 @@ fn save_new(plan: &Value, path: &Path) -> Result<String, CliError> {
     let failed = || {
         CliError::new(
             ErrorKind::NotReadable,
-            format!("the plan file {} could not be written", display_name(path)),
+            format!("the {role} {} could not be written", display_name(path)),
         )
     };
-    let mut text = serde_json::to_string_pretty(plan).map_err(|_| failed())?;
+    let mut text = serde_json::to_string_pretty(document).map_err(|_| failed())?;
     text.push('\n');
     fsutil::write_atomic(path, text.as_bytes()).map_err(|_| failed())?;
     Ok(display_name(path))
@@ -916,7 +918,7 @@ pub fn rename_asset(args: &RenameAssetArgs) -> Result<Envelope<RenameAssetOutput
             )
             .map_err(rename_error)?;
             if let Some(file) = &args.save_plan {
-                output.saved = Some(save_new(&plan, file)?);
+                output.saved = Some(save_new(&plan, file, "plan file")?);
             }
             plan
         }
@@ -1001,6 +1003,124 @@ fn rename_text(args: &RenameAssetArgs, limit: usize, pretty: bool) -> Output {
 
 // ------------------------------------------------------------------ requests
 
+/// The options of [`report_dependencies`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ReportDependenciesArgs {
+    /// Saved OpenMetadata responses: `{dashboards, data_models, pipelines, lineage}`.
+    pub records: PathBuf,
+    /// A JSON object from the catalog's table names to `project.dataset.table` names.
+    pub tables: Option<PathBuf>,
+    /// The day the responses were saved, `YYYY-MM-DD`.
+    pub captured_on: String,
+    /// Write the report dependency file here. An existing file is never replaced.
+    pub output: Option<PathBuf>,
+}
+
+/// `kumosql report-dependencies`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ReportDependenciesOutput {
+    /// How many dashboards, data models and pipelines read a table.
+    pub assets: usize,
+    /// How many tables they read.
+    pub tables: usize,
+    /// The report dependency file (version 1), as [`AssetSources::reports`] takes it.
+    pub document: Value,
+    /// Tables of the lineage that the table map does not have. Their reads are left out.
+    pub unmapped: Vec<String>,
+    /// The name of the file it was written to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved: Option<String>,
+    /// Fails while a table is `unmapped`.
+    pub gates: Vec<GateResult>,
+}
+
+/// The largest file of saved catalog responses that is read.
+const MAX_CATALOG_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The reader's messages can name an entity or a table; an error does not.
+fn openmetadata_problem(message: &str) -> &str {
+    if message.starts_with("report dependency ") {
+        "a name in the table map is not project.dataset.table, or an entity has no name"
+    } else if message.starts_with("conflicting saved OpenMetadata identity") {
+        "two OpenMetadata responses give one entity different types or names"
+    } else if message.starts_with("OpenMetadata lineage references entity") {
+        "the OpenMetadata lineage names an entity that no response describes"
+    } else if message.ends_with("needs a saved fullyQualifiedName") {
+        "a table of the OpenMetadata lineage has no fullyQualifiedName"
+    } else {
+        message
+    }
+}
+
+/// `kumosql report-dependencies`: a report dependency file from saved OpenMetadata responses, for
+/// `asset-index add --reports`. The responses are read from the file; nothing is fetched, and SQL
+/// saved in them is ignored. While a table is unmapped the gate fails and no file is written.
+pub fn report_dependencies(
+    args: &ReportDependenciesArgs,
+) -> Result<Envelope<ReportDependenciesOutput>, CliError> {
+    let captured_on = chrono::NaiveDate::parse_from_str(&args.captured_on, "%Y-%m-%d")
+        .map_err(|_| bad_args("--captured-on must be a date, YYYY-MM-DD"))?;
+    let read = |path: &Path, role: &str| {
+        crate::input::read_text_file(path, role, MAX_CATALOG_BYTES, ErrorKind::NotReadable)
+    };
+    // the parse errors can quote the file
+    let records: OpenMetadataRecords =
+        serde_json::from_str(read(&args.records, "OpenMetadata file")?.trim_start_matches('\u{feff}'))
+            .map_err(|_| {
+                bad_input(format!(
+                    "{} is not a JSON object of saved OpenMetadata responses: give dashboards, data_models, pipelines and lineage as arrays",
+                    display_name(&args.records)
+                ))
+            })?;
+    let tables: BTreeMap<String, String> = match &args.tables {
+        None => BTreeMap::new(),
+        Some(path) => {
+            serde_json::from_str(read(path, "table map")?.trim_start_matches('\u{feff}'))
+                .map_err(|_| {
+                    bad_input(format!(
+                        "{} is not a JSON object from catalog table names to project.dataset.table names",
+                        display_name(path)
+                    ))
+                })?
+        }
+    };
+    let source = display_name(&args.records);
+    let (found, unmapped) = import_mapped_openmetadata(&records, &tables, &source, captured_on)
+        .map_err(|e| bad_input(openmetadata_problem(&e.0)))?;
+    let reads = found.declarations();
+    let assets: BTreeSet<_> = reads.iter().map(|r| (&r.asset.kind, &r.asset.id)).collect();
+    let read_tables: BTreeSet<_> = reads.iter().map(|r| &r.table).collect();
+    let document = json!({"version": 1, "dependencies": reads});
+    let saved = match &args.output {
+        Some(path) if unmapped.is_empty() => {
+            Some(save_new(&document, path, "report dependency file")?)
+        }
+        _ => None,
+    };
+    let count = unmapped.len();
+    let gates = vec![gate(
+        "unmapped",
+        count == 0,
+        count,
+        if count == 0 {
+            "every table has a warehouse name".into()
+        } else {
+            format!("{count} table(s) have no entry in the table map")
+        },
+    )];
+    Ok(Envelope::new(
+        Command::ReportDependencies,
+        ReportDependenciesOutput {
+            assets: assets.len(),
+            tables: read_tables.len(),
+            document,
+            unmapped: unmapped.into_iter().collect(),
+            saved,
+            gates,
+        },
+    ))
+}
+
 /// One of the commands of this module.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SavedAssetsRequest {
@@ -1021,6 +1141,8 @@ pub enum SavedAssetsRequest {
         /// Text in place of the JSON document, with this many references per group.
         text: Option<usize>,
     },
+    /// [`report_dependencies`].
+    ReportDependencies(ReportDependenciesArgs),
 }
 
 impl SavedAssetsRequest {
@@ -1035,6 +1157,9 @@ impl SavedAssetsRequest {
                 pretty,
             ),
             Self::Ask(args) => Output::document(asset_index_ask(args), pretty),
+            Self::ReportDependencies(args) => {
+                crate::gates::gated(report_dependencies(args), |r| &r.gates, pretty)
+            }
             Self::Rename {
                 args,
                 text: Some(limit),

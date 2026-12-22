@@ -34,8 +34,9 @@ use kumosql_analysis::metrics::{
     FAIL_ON_NEW_DIVERGENCE,
 };
 use kumosql_analysis::metrics::{
-    cluster_metrics, metric_candidate_inputs, MetricCandidateInput, MetricCandidateOptions,
-    MetricCandidates, MetricId, MetricSelection, DEFAULT_PAIR_THRESHOLD, DEFAULT_SPLIT_THRESHOLD,
+    cluster_metrics, lower_malloy_model_measures, metric_candidate_inputs, MalloyMetric,
+    MetricCandidateInput, MetricCandidateOptions, MetricCandidates, MetricId, MetricSelection,
+    DEFAULT_PAIR_THRESHOLD, DEFAULT_SPLIT_THRESHOLD,
 };
 use kumosql_analysis::metrics::{
     diff_metrics_with, metric_definitions, model_metric_definitions, ColumnRef, MetricDefinition,
@@ -59,6 +60,7 @@ use kumosql_pipeline::job_reads::{
     compare_job_reads, read_job_reads, CompareOptions, JobLineageComparison, JobReadMapping,
     DEFAULT_EXAMPLES, MAX_EXAMPLES,
 };
+use kumosql_pipeline::malloy_model::{read_malloy_dir_ignoring, MalloyUnknown};
 use kumosql_pipeline::{
     docs_keys, malloy as malloy_keys, HistoryWindow, InputResolution, Pipeline, SchemaFile,
 };
@@ -75,10 +77,10 @@ use kumosql_refactor::duplicate_drift::{
 };
 use kumosql_refactor::incremental_fit::{
     advise_pipeline as advise_incremental_fit, report_json as incremental_fit_report_json,
-    AdviseOptions as IncrementalFitOptions,
+    AdviseOptions as IncrementalFitOptions, CostAssumptions,
 };
 use kumosql_refactor::pipeline_equivalence::prover_schema;
-use kumosql_refactor::project_reduction::{reduce_project, ReduceOptions};
+use kumosql_refactor::project_reduction::{reduce_project, resume as state_file, ReduceOptions};
 use kumosql_refactor::proof_tiers::{ProvedBy, Tier, Unlocker};
 use kumosql_refactor::shared_models::{
     candidate_tiers, extract_shared_model, near_duplicate_supersets, read_project_files,
@@ -94,8 +96,8 @@ use serde_json::{json, Map, Value};
 
 use crate::input::read_text_file;
 use crate::{
-    display_name, load_project, load_project_with, load_schema, require_file, CliError, Command,
-    Envelope, ErrorKind,
+    display_name, load_project, load_project_with, load_schema, require_dir, require_file,
+    CliError, Command, Envelope, ErrorKind,
 };
 
 /// Maximum UTF-8 bytes accepted for inline JSON/SQL/stats payloads on these commands.
@@ -2909,6 +2911,9 @@ pub struct MinimizeOutput {
     /// Units of prover work the search used, when a budget was given.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work_units: Option<u64>,
+    /// With a state file: `{resumed, complete}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume: Option<Value>,
     /// What the proof cache did, when one was given: `{lookups, hits, misses, stored, hit_rate}`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proof_cache: Option<Value>,
@@ -2959,6 +2964,10 @@ pub struct MinimizeLimits {
     pub same_tie_breaking: bool,
     /// `--congruence` and `--shared-choice`: prove a step by congruence too.
     pub congruence: crate::CongruenceArgs,
+    /// `--resume`: a state file (see [`kumosql_refactor::project_reduction::resume`]). The search
+    /// continues from it when it exists, and the state it ends in is written back. It holds the
+    /// SQL of the tables.
+    pub resume: Option<std::path::PathBuf>,
 }
 
 fn open_proof_cache(dir: &Path) -> Result<std::sync::Arc<kumosql_prover::ProofCache>, CliError> {
@@ -3165,7 +3174,13 @@ pub(crate) fn minimize_with_schema(
         admit,
         same_tie_breaking,
         congruence,
+        resume,
     } = limits;
+    let saved = match resume {
+        Some(file) => state_file::load(file).map_err(|e| bad_input(e.0))?,
+        None => None,
+    };
+    let resumed = saved.is_some();
     let crate::CongruenceArgs {
         congruence,
         shared_choice,
@@ -3179,7 +3194,7 @@ pub(crate) fn minimize_with_schema(
         work_budget: *work_budget,
         max_attempts: *max_attempts,
         max_sql_bytes,
-        resume: None,
+        resume: saved,
         proof_cache: proof_cache.as_deref().map(open_proof_cache).transpose()?,
         fixed,
         incremental: Vec::new(), // `--pin`, which keeps a table the same way
@@ -3198,8 +3213,17 @@ pub(crate) fn minimize_with_schema(
         ranking,
     };
     let cache_before = options.proof_cache.as_ref().map(|cache| cache.stats());
-    let result = minimize_tables(&table_pairs, protect, &options)
-        .map_err(|_| bad_input("could not minimize the supplied tables"))?;
+    let result = minimize_tables(&table_pairs, protect, &options).map_err(|_| {
+        bad_input(if resumed {
+            "could not minimize the supplied tables; the state file may belong to other tables or options"
+        } else {
+            "could not minimize the supplied tables"
+        })
+    })?;
+    if let Some(file) = resume {
+        state_file::save(file, &result.search)
+            .map_err(|e| CliError::new(ErrorKind::NotReadable, e.0))?;
+    }
     let proof_cache = options
         .proof_cache
         .as_ref()
@@ -3242,6 +3266,9 @@ pub(crate) fn minimize_with_schema(
             evidence: json["evidence"].as_str().unwrap_or_default().to_string(),
             work_budget: limits.work_budget,
             work_units: limits.work_budget.map(|_| result.work_units),
+            resume: resume.as_ref().map(
+                |_| serde_json::json!({"resumed": resumed, "complete": result.search.complete()}),
+            ),
             proof_cache,
             move_details: result.move_ids,
             excluded_moves: result.excluded_moves,
@@ -3769,6 +3796,7 @@ pub fn advisor(
         budget_bytes.map(FloatArg::from_f64).transpose()?,
         limit,
         &StaticAdviceLimits::default(),
+        &AdvisorInputs::default(),
         load_schema(schema)?.as_ref(),
     )
 }
@@ -3796,6 +3824,35 @@ impl StaticAdviceLimits {
     }
 }
 
+/// The bytes of each sized table by the last part of its name, which is how the incremental-fit
+/// advice names a table. A part that two sized tables share names neither.
+fn bytes_by_last_name(sizes: &BTreeMap<String, TableSize>) -> BTreeMap<String, f64> {
+    let mut found: BTreeMap<String, Option<f64>> = BTreeMap::new();
+    for (name, size) in sizes {
+        let last = name.rsplit('.').next().unwrap_or(name).to_lowercase();
+        found
+            .entry(last)
+            .and_modify(|bytes| *bytes = None)
+            .or_insert(size.bytes);
+    }
+    found
+        .into_iter()
+        .filter_map(|(name, bytes)| Some((name, bytes?)))
+        .collect()
+}
+
+/// What [`advisor`] may know beside the project and its job history.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AdvisorInputs {
+    pub pricing: crate::PricingArgs,
+    /// The production schedules: tables that the same ones refresh are judged as refreshed
+    /// together.
+    pub schedules: Option<crate::ScheduleFiles>,
+    /// The share of a table's partitions with new or changed rows per run, for the cost of an
+    /// incremental build (default: one day of a year).
+    pub changed_fraction: Option<FloatArg>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn advisor_with_schema(
     project_dir: &Path,
@@ -3807,8 +3864,15 @@ pub(crate) fn advisor_with_schema(
     budget_bytes: Option<FloatArg>,
     limit: Option<usize>,
     static_limits: &StaticAdviceLimits,
+    inputs: &AdvisorInputs,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<AdvisorOutput>, CliError> {
+    let pricing = inputs.pricing.pricing()?;
+    let assumptions = match inputs.changed_fraction {
+        None => CostAssumptions::default(),
+        Some(share) => CostAssumptions::with_changed_fraction(share.get())
+            .map_err(|_| bad_args("--changed-fraction must be above 0 and at most 1"))?,
+    };
     let pipeline = load_project_with(project_dir, schema, compiled)?;
     let loaded_jobs = match jobs {
         Some(path) => {
@@ -3823,20 +3887,20 @@ pub(crate) fn advisor_with_schema(
         None => Vec::new(),
     };
     let loaded_sizes = read_sizes(sizes)?;
-    let table_bytes: Option<BTreeMap<String, f64>> = (!loaded_sizes.is_empty()).then(|| {
-        loaded_sizes
-            .iter()
-            .filter_map(|(name, sz)| sz.bytes.map(|b| (name.clone(), b)))
-            .collect()
-    });
+    let table_bytes = (!loaded_sizes.is_empty()).then(|| bytes_by_last_name(&loaded_sizes));
     let defaults = MaterializationOptions::default();
     let mat_options = MaterializationOptions {
         sizes: loaded_sizes,
         refresh_per_day: refresh_per_day.map(FloatArg::get),
         days: days.map(FloatArg::get),
         budget_bytes: budget_bytes.map(FloatArg::get),
-        pricing: defaults.pricing,
-        schedules: defaults.schedules,
+        pricing,
+        schedules: inputs
+            .schedules
+            .as_ref()
+            .map(|files| crate::dataform_files::schedule_names(&pipeline, files))
+            .transpose()?
+            .unwrap_or_default(),
         exact_limit: defaults.exact_limit,
     };
     let mat_advice = advise(&pipeline, &loaded_jobs, &mat_options);
@@ -3854,12 +3918,11 @@ pub(crate) fn advisor_with_schema(
             })
             .collect()
     });
-    let defaults = IncrementalFitOptions::default();
     let fit_options = IncrementalFitOptions {
         source_schema: fit_schema,
         table_bytes,
         limit,
-        assumptions: defaults.assumptions,
+        assumptions,
     };
     let fit_advice = advise_incremental_fit(&pipeline, &fit_options);
     let static_advice = advise_static(&pipeline, &static_limits.options());
@@ -4106,6 +4169,54 @@ pub struct MetricCandidateParams {
     /// Workbook files (`.twb`, `.twbx`) or folders of them whose calculated fields are compared
     /// with the warehouse columns. Read from files only.
     pub assets: Vec<PathBuf>,
+    /// Folders of `.malloy` files whose measures are compared with the warehouse columns too.
+    pub malloy: Vec<PathBuf>,
+}
+
+/// The Malloy measures of `--malloy`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MalloySection {
+    /// How many files were read.
+    pub files: usize,
+    /// How many measures took part.
+    pub measures: usize,
+    /// Files and fields that could not be read.
+    pub not_read: Vec<MalloyUnknown>,
+}
+
+/// Add the measures of every `.malloy` file under `folders` to the metrics to compare.
+fn add_malloy_measures(
+    pipeline: &Pipeline,
+    folders: &[PathBuf],
+    inputs: &mut Vec<MetricCandidateInput>,
+) -> Result<Option<MalloySection>, CliError> {
+    if folders.is_empty() {
+        return Ok(None);
+    }
+    let ignore = crate::project_scan::configured_malloy_ignore();
+    let mut section = MalloySection {
+        files: 0,
+        measures: 0,
+        not_read: Vec::new(),
+    };
+    for folder in folders {
+        require_dir(folder, "Malloy folder")?;
+        let mut model = read_malloy_dir_ignoring(folder, &ignore);
+        if folders.len() > 1 {
+            // a file is named by its path in its folder, which two folders can share
+            let name = display_name(folder);
+            let sources = model.sources.iter_mut().map(|s| &mut s.file);
+            for file in sources.chain(model.unknown.iter_mut().map(|u| &mut u.file)) {
+                *file = format!("{name}/{file}");
+            }
+        }
+        section.files += model.files.len();
+        section.not_read.append(&mut model.unknown);
+        let measures = lower_malloy_model_measures(&model, Some(pipeline), "malloy");
+        section.measures += measures.len();
+        inputs.extend(measures.into_iter().map(MalloyMetric::into_candidate_input));
+    }
+    Ok(Some(section))
 }
 
 /// The settings a run used, after flags, the config file and the defaults were combined.
@@ -4127,6 +4238,9 @@ pub struct MetricCandidatesOutput {
     /// What was read of the workbooks, when `assets` were given.
     #[serde(flatten)]
     pub bi: Option<BiSection>,
+    /// What was read of the Malloy folders, when `malloy` was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub malloy: Option<MalloySection>,
     pub unread: Vec<ActionUnknown>,
     /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
     /// SQLX, SQL or JavaScript files.
@@ -4243,6 +4357,7 @@ struct CandidateSetup {
     inputs: Vec<MetricCandidateInput>,
     not_metrics: usize,
     bi: Option<BiMetrics>,
+    malloy: Option<MalloySection>,
 }
 
 /// Combine flags, the config file and the defaults, load the project and read the workbooks.
@@ -4315,6 +4430,7 @@ fn candidate_setup(
         inputs.extend(bi.candidate_inputs());
         Some(bi)
     };
+    let malloy = add_malloy_measures(&pipeline, &params.malloy, &mut inputs)?;
     let settings = MetricCandidateSettings {
         candidate_threshold: pair_threshold,
         split_threshold,
@@ -4329,6 +4445,7 @@ fn candidate_setup(
         inputs,
         not_metrics,
         bi,
+        malloy,
     })
 }
 
@@ -4345,6 +4462,7 @@ pub(crate) fn metric_candidates_with_schema(
         inputs,
         not_metrics,
         bi,
+        malloy,
     } = candidate_setup(project_dir, compiled, params, schema)?;
     let mut candidates = cluster_metrics(&inputs, &options);
     candidates.stats.not_metrics = not_metrics;
@@ -4360,6 +4478,7 @@ pub(crate) fn metric_candidates_with_schema(
             settings,
             candidates: pipeline.restore_masked(candidates),
             bi,
+            malloy,
             unread: read_gaps(&pipeline),
             resolution: pipeline.input_resolution(),
         },
@@ -4563,6 +4682,9 @@ pub struct MetricConsistencyOutput {
     /// Calculated fields that could not be read completely (never dropped silently).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unparsed: Option<Vec<UnparsedField>>,
+    /// What was read of the Malloy folders of `--malloy`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub malloy: Option<MalloySection>,
     pub unread: Vec<ActionUnknown>,
 }
 
@@ -4704,6 +4826,7 @@ pub(crate) fn metric_consistency_with_schema(
         inputs,
         not_metrics,
         bi,
+        malloy,
     } = candidate_setup(project_dir, None, &params.candidates, schema)?;
     let dir = params
         .data_dir
@@ -4766,6 +4889,7 @@ pub(crate) fn metric_consistency_with_schema(
             gate,
             assets,
             unparsed,
+            malloy,
             unread: read_gaps(&pipeline),
         },
     ))

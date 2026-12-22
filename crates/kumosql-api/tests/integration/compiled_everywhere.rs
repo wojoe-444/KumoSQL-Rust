@@ -378,6 +378,7 @@ fn advisor(f: &Fixture, with: bool) -> Value {
         budget_bytes: None,
         limit: None,
         static_limits: Default::default(),
+        inputs: Default::default(),
         schema: None,
     })
 }
@@ -443,6 +444,7 @@ fn metric_candidates(f: &Fixture, with: bool) -> Value {
         compare_within_model: false,
         assume_grain: Vec::new(),
         assets: Vec::new(),
+        malloy: Vec::new(),
         config: None,
         schema: None,
     })

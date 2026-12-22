@@ -118,7 +118,7 @@ pub use business::{
 };
 mod containment_input;
 mod cost_options;
-pub use cost_options::CostOptions;
+pub use cost_options::{CostOptions, PricingArgs};
 mod proof_options;
 pub use proof_options::CongruenceArgs;
 mod cube_plan;
@@ -442,6 +442,8 @@ define_commands! {
     ScriptLineage => ("script-lineage", false),
     TableUsage => ("table-usage", false),
     Workload => ("workload", false),
+    ModelCosts => ("model-costs", false),
+    ReportDependencies => ("report-dependencies", false),
     MeasuredSavings => ("measured-savings", false),
     AsofCheck => ("asof-check", false),
     Optimize => ("optimize", true),
@@ -2091,6 +2093,9 @@ pub enum Request {
         congruence: CongruenceArgs,
         /// What the search must leave alone, and how it judges its moves.
         rules: MinimizeRules,
+        /// A state file to continue the search from (when it exists) and to write the state the
+        /// search ends in to.
+        resume: Option<PathBuf>,
         schema: Option<PathBuf>,
     },
     Reduce {
@@ -2140,6 +2145,8 @@ pub enum Request {
         limit: Option<usize>,
         /// `--min-readers` and `--max-per-kind`: the limits of `static_advice`.
         static_limits: StaticAdviceLimits,
+        /// Prices, schedules and the share of a table that changes between runs.
+        inputs: AdvisorInputs,
         schema: Option<PathBuf>,
     },
     MetricDefinition {
@@ -2182,6 +2189,8 @@ pub enum Request {
         /// Workbook files or folders of workbooks (`.twb`, `.twbx`) whose calculated fields are
         /// compared with the warehouse columns; read from files only.
         assets: Vec<PathBuf>,
+        /// Folders of `.malloy` files whose measures are compared too.
+        malloy: Vec<PathBuf>,
         /// The loaded config file, for its `metrics` section.
         config: Option<LoadedConfig>,
         schema: Option<PathBuf>,
@@ -3399,6 +3408,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             same_tie_breaking,
             congruence,
             rules,
+            resume,
             ..
         } => Output::document(
             parity_analysis::minimize_with_schema(
@@ -3417,6 +3427,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                     admit: *admit,
                     same_tie_breaking: *same_tie_breaking,
                     congruence: *congruence,
+                    resume: resume.clone(),
                 },
                 *max_sql_bytes,
                 rules,
@@ -3480,6 +3491,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             budget_bytes,
             limit,
             static_limits,
+            inputs,
             ..
         } => Output::document(
             parity_analysis::advisor_with_schema(
@@ -3492,6 +3504,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *budget_bytes,
                 *limit,
                 static_limits,
+                inputs,
                 schema,
             ),
             pretty,
@@ -3552,6 +3565,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             compare_within_model,
             assume_grain,
             assets,
+            malloy,
             config,
             ..
         } => Output::document(
@@ -3568,6 +3582,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                     compare_within_model: *compare_within_model,
                     assume_grain: assume_grain.clone(),
                     assets: assets.clone(),
+                    malloy: malloy.clone(),
                     config: config.as_ref().map(|c| c.settings.metrics.clone()),
                 },
                 schema,

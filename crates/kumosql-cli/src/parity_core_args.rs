@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 use kumosql_cli::{
-    read_bounded_json, AdmitPolicy, CliError, CoverageEvidence, ErrorKind, ImpactKind, ImpactView,
-    JsonInput, ParityCoreRequest, RecordFormat, RepresentativeKind, Request, WarehouseChains,
-    WarehouseFormat, WarehouseOutputOptions, WarehouseRowView,
+    read_bounded_json, AdmitPolicy, CliError, CoverageEvidence, ErrorKind, ImpactKind,
+    ImpactSampleArgs, ImpactView, JsonInput, ParityCoreRequest, RecordFormat, RepresentativeKind,
+    Request, WarehouseChains, WarehouseFormat, WarehouseOutputOptions, WarehouseRowView,
 };
 
 use super::Common;
@@ -287,6 +287,13 @@ pub enum ParityCore {
         /// {id: {correct, false_positive, missed}}: scored as precision, recall and accuracy.
         #[arg(long, value_name = "FILE")]
         verdicts: Option<PathBuf>,
+        /// List this many impact reports to review (1 to 1000), each with the id its counts take
+        /// in --verdicts.
+        #[arg(long, value_name = "N")]
+        sample: Option<usize>,
+        /// The same seed picks the same reports.
+        #[arg(long, value_name = "TEXT", default_value = "0", requires = "sample")]
+        sample_seed: String,
         #[command(flatten)]
         common: Common,
     },
@@ -672,6 +679,8 @@ impl ParityCore {
                 thresholds_json,
                 jobs,
                 verdicts,
+                sample,
+                sample_seed,
                 common,
             } => {
                 check_single_stdin(
@@ -680,6 +689,10 @@ impl ParityCore {
                 let evidence = CoverageEvidence {
                     jobs,
                     verdicts: resolve_json_input(verdicts, None, "verdicts JSON")?,
+                    sample: sample.map(|size| ImpactSampleArgs {
+                        size,
+                        seed: sample_seed,
+                    }),
                 };
                 let thresholds =
                     resolve_json_input(thresholds, thresholds_json, "thresholds JSON")?;

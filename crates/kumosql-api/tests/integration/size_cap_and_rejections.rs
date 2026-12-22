@@ -69,6 +69,7 @@ fn minimize_request(max_sql_bytes: Option<usize>) -> Request {
         timeout_seconds: None,
         max_sql_bytes,
         work_budget: None,
+        resume: None,
         proof_cache: None,
         admit: Default::default(),
         rules: Default::default(),

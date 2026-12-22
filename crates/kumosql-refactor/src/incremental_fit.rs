@@ -2639,7 +2639,7 @@ pub fn run_cost(
         return json!({
             "unit": unit, "per": "run", "full_rebuild": null, "incremental_run": null,
             "saving": {"estimate": null, "upper_bound": null, "measured": null},
-            "notes": [format!("no figures: the bytes of {} are unknown (give them in --table-bytes)", missing.join(", "))],
+            "notes": [format!("no figures: the bytes of {} are unknown (give the table sizes)", missing.join(", "))],
         });
     }
     let mut caveats: Vec<String> = assumptions
