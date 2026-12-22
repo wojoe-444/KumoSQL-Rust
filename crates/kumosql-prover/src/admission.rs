@@ -31,6 +31,11 @@ use crate::canonical::{
 use crate::equivalence::{EquivalenceResult, EquivalenceStatus, ProveOptions};
 use crate::schema::{base_type, ProverSchema, DECLARED_FACTS_NOTE};
 use crate::smt::{Condition, SAME_TIE_BREAKING_ASSUMPTION};
+use crate::tie_determinism::{check_tie_determinism_with, TieFacts};
+
+/// Why [`decide`] refuses a proof of a pair whose result depends on tied rows.
+pub const TIE_REFUSAL: &str =
+    "a result depends on how BigQuery breaks ties, so no single output can be promised";
 
 /// The method note of a closed-query proof: it names the successful-results scope.
 pub const CLOSED_EVALUATION_NOTE: &str =
@@ -417,10 +422,7 @@ pub fn decide(assessment: &ProofAssessment, policy: &AdmissionPolicy) -> Admissi
     if !assessment.deterministic
         && !(policy.authorized_facts && assessment.deterministic_given_facts)
     {
-        refusals.push(AdmissionReason::new(
-            AdmissionCode::OutOfScope,
-            "a result depends on how BigQuery breaks ties, so no single output can be promised",
-        ));
+        refusals.push(AdmissionReason::new(AdmissionCode::OutOfScope, TIE_REFUSAL));
     }
     if !assessment.observation.names {
         refusals.push(AdmissionReason::new(
@@ -475,6 +477,74 @@ pub fn grant_execution_premises(assessment: &mut ProofAssessment) -> Vec<Admissi
         }
     }
     granted
+}
+
+/// Grant the same tie-breaking premise (`--same-tie-breaking`, or `--admit execution`) to an
+/// edit that leaves every tie-dependent site as it was: `left` and `right` have the same windows
+/// and `LIMIT`s whose rows depend on ties, so only the premise that both runs break those ties
+/// alike stands between the proof and the edit. The proof must have been made with
+/// [`ProveOptions::same_tie_breaking`], which compares each such site structurally.
+///
+/// Nothing is granted when the two queries have different sites (the edit changed, added or
+/// removed a window), when either cannot be inspected, or for a site whose choice is not between
+/// rows tied on an ordering (`ANY_VALUE`, a `LIMIT` or collecting aggregate without `ORDER BY`,
+/// approximate aggregates, arrays). What is granted is returned as `authorized_premise` reasons.
+pub fn grant_same_tie_breaking(
+    assessment: &mut ProofAssessment,
+    left: &str,
+    right: &str,
+    facts: &TieFacts,
+) -> Vec<AdmissionReason> {
+    if !same_tie_sites(left, right, facts) {
+        return Vec::new();
+    }
+    assessment.deterministic = true;
+    assessment.deterministic_given_facts = true;
+    let mut granted = Vec::new();
+    for premise in &mut assessment.premises {
+        if premise.discharge == Discharge::External && premise.kind == PremiseKind::SameTieBreaking
+        {
+            premise.discharge = Discharge::Input;
+            granted.push(AdmissionReason::new(
+                AdmissionCode::AuthorizedPremise,
+                premise.text.clone(),
+            ));
+        }
+    }
+    if granted.is_empty() {
+        granted.push(AdmissionReason::new(
+            AdmissionCode::AuthorizedPremise,
+            SAME_TIE_BREAKING_ASSUMPTION,
+        ));
+    }
+    granted
+}
+
+/// Whether `left` and `right` have the same, non-empty set of windows and `LIMIT`s whose rows
+/// depend on how ties are broken: an edit that changes, adds or removes one does not.
+pub fn same_tie_sites(left: &str, right: &str, facts: &TieFacts) -> bool {
+    let sites = |sql: &str| -> Option<Vec<(String, String)>> {
+        let report = check_tie_determinism_with(sql, facts);
+        if report.unsupported.is_some() {
+            return None;
+        }
+        let mut sites = Vec::new();
+        for f in report.findings {
+            if !f.breaks_ties() {
+                return None;
+            }
+            sites.push((f.function, f.detail));
+        }
+        sites.sort();
+        Some(sites)
+    };
+    matches!((sites(left), sites(right)), (Some(a), Some(b)) if !a.is_empty() && a == b)
+}
+
+/// Whether `text` is the same tie-breaking assumption, on its own or naming its site.
+pub(crate) fn is_same_tie_breaking(text: &str) -> bool {
+    text.strip_prefix(SAME_TIE_BREAKING_ASSUMPTION)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(": "))
 }
 
 pub(crate) fn check_premises(
@@ -629,7 +699,10 @@ impl Registry {
 
     fn premise(&self, text: &str, structure: &Structure) -> Premise {
         let kind = self.texts.get(text).copied().unwrap_or_else(|| {
-            if is_using_premise(text) {
+            // the prover records the site after the assumption
+            if is_same_tie_breaking(text) {
+                PremiseKind::SameTieBreaking
+            } else if is_using_premise(text) {
                 PremiseKind::NameResolution
             } else {
                 PremiseKind::Unrecognized

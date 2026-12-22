@@ -1224,6 +1224,8 @@ fn untangle_with_schema(
                 // The diff reads the full reports; only the listed findings are cut.
                 let delta = diff_untangle(&report, &head_report);
                 prepared.apply(&mut head_report);
+                let head_report = head_pipeline.restore_masked(head_report);
+                let delta = head_pipeline.restore_masked(pipeline.restore_masked(delta));
                 let head_unread = read_gaps(&head_pipeline);
                 let head_resolution = head_pipeline.input_resolution();
                 (
@@ -1237,6 +1239,7 @@ fn untangle_with_schema(
             None => (None, None, Vec::new(), None, None),
         };
     prepared.apply(&mut report);
+    let report = pipeline.restore_masked(report);
 
     Ok(Envelope::new(
         Command::Untangle,
@@ -1609,6 +1612,11 @@ pub enum Request {
         /// The assumption categories a kept step may rest on (`--admit`, see
         /// [`project_edit_admission`]).
         admit: CategorySet,
+        /// `--same-tie-breaking`: a step may assume tied rows are broken alike, when it leaves
+        /// every tie-dependent window and `LIMIT` as it was.
+        same_tie_breaking: bool,
+        /// `--congruence`: prove the changed subtrees plus an identical context when needed.
+        congruence: bool,
     },
     Prove {
         left: String,
@@ -2013,6 +2021,8 @@ pub enum Request {
         /// Folded tables that may go although a usage export names them.
         allow_delete: Vec<String>,
         schema: Option<PathBuf>,
+        /// `--same-tie-breaking`: assume tied rows are broken alike before and after.
+        same_tie_breaking: bool,
     },
     SharedModels {
         project_dir: PathBuf,
@@ -2056,6 +2066,8 @@ pub enum Request {
         /// [`project_edit_admission`]). With `execution`, tables whose only nondeterminism is
         /// stable-per-query calls may be rewritten, resting on the `stable_query` assumption.
         admit: CategorySet,
+        /// `--same-tie-breaking`: assume tied rows are broken alike before and after.
+        same_tie_breaking: bool,
         /// `--congruence` and `--shared-choice`: prove a step by congruence too.
         congruence: CongruenceArgs,
         schema: Option<PathBuf>,
@@ -2705,6 +2717,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             facts,
             contracts,
             admit,
+            same_tie_breaking,
+            congruence,
             ..
         } => Output::document(
             sql::rewrite_with_inputs(
@@ -2713,7 +2727,11 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 schema,
                 facts.as_ref(),
                 contracts.as_deref(),
-                *admit,
+                sql::RewriteAuthority {
+                    admit: *admit,
+                    same_tie_breaking: *same_tie_breaking,
+                    congruence: *congruence,
+                },
             ),
             pretty,
         ),
@@ -3261,6 +3279,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             timeout_seconds,
             include_generated,
             admission,
+            same_tie_breaking,
             migrate_assertions,
             usage,
             allow_delete,
@@ -3276,6 +3295,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *timeout_seconds,
                 schema,
                 admission,
+                *same_tie_breaking,
                 &parity_analysis::ConsolidateFollowUpArgs {
                     migrate_assertions: *migrate_assertions,
                     usage: usage.clone(),
@@ -3324,6 +3344,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             proof_cache,
             max_sql_bytes,
             admit,
+            same_tie_breaking,
             congruence,
             ..
         } => Output::document(
@@ -3341,6 +3362,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                     work_budget: *work_budget,
                     proof_cache: proof_cache.clone(),
                     admit: *admit,
+                    same_tie_breaking: *same_tie_breaking,
                     congruence: *congruence,
                 },
                 *max_sql_bytes,

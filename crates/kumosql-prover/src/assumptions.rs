@@ -28,7 +28,6 @@ use crate::canonical::{
 use crate::equivalence::{EquivalenceResult, ProveOptions};
 use crate::error_preservation::{analyze, ErrorPreservation, PRESERVED_REASON};
 use crate::schema::{DECLARED_FACTS_NOTE, EXACT_VALUE_PREMISE};
-use crate::smt::SAME_TIE_BREAKING_ASSUMPTION;
 use crate::star_columns::star_columns_subject;
 
 /// What kind of thing an assumption is, which is what an [`AssumptionPolicy`] admits by.
@@ -188,7 +187,7 @@ pub fn classify_text(text: &str) -> Assumption {
         PremiseKind::NoNan
     } else if text == FLOAT_AGGREGATION_ASSUMPTION {
         PremiseKind::FloatAggregationOrder
-    } else if text == SAME_TIE_BREAKING_ASSUMPTION {
+    } else if crate::admission::is_same_tie_breaking(text) {
         PremiseKind::SameTieBreaking
     } else if text == ROUTINE_ASSUMPTION {
         PremiseKind::Routine

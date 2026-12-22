@@ -287,6 +287,7 @@ fn proof_options(
             authorized_column_types: false,
         },
         admit_execution: false,
+        congruence: false,
     })
 }
 

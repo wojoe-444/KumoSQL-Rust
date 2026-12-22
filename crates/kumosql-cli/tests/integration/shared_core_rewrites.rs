@@ -179,3 +179,55 @@ fn an_existing_base_lacking_columns_comes_with_every_rewrite_and_check() {
     );
     every_consumer_is_rewritten(&cluster);
 }
+
+/// Consumers no whole `SELECT` of which fits the base: they read its tables from it one by one.
+const BY_TABLE: [(&str, &str, &str); 4] = [
+    (
+        "orders_with_carriers",
+        "SELECT DISTINCT o.order_id, c.carrier_name FROM ${ref(\"raw\", \"orders\")} AS o LEFT JOIN ${ref(\"raw\", \"shipments\")} AS s ON o.order_id = s.order_id LEFT JOIN ${ref(\"raw\", \"carriers\")} AS c ON s.carrier_id = c.carrier_id",
+        "LEFT JOIN",
+    ),
+    (
+        "weight_per_order",
+        "WITH w AS (SELECT order_id, carrier_id, SUM(weight) AS weight FROM ${ref(\"raw\", \"shipments\")} GROUP BY order_id, carrier_id) SELECT o.order_id, w.weight, c.carrier_name FROM ${ref(\"raw\", \"orders\")} AS o JOIN w ON o.order_id = w.order_id JOIN ${ref(\"raw\", \"carriers\")} AS c ON w.carrier_id = c.carrier_id",
+        "GROUP BY order_id, carrier_id",
+    ),
+    (
+        "all_states",
+        "SELECT e.state, c.carrier_name {joins} FULL JOIN ${ref(\"raw\", \"events\")} AS e ON e.order_id = o.order_id",
+        "FULL JOIN",
+    ),
+    (
+        "order_rows",
+        "SELECT o.*, c.carrier_name {joins}",
+        "o.*",
+    ),
+];
+
+#[test]
+fn consumers_whose_joins_cannot_move_read_the_base_by_table() {
+    let core = "SELECT s.shipment_id, o.order_id, c.carrier_name {joins}";
+    let mut extra = vec![("shipment_core", core)];
+    extra.extend(BY_TABLE.iter().map(|(name, sql, _)| (*name, *sql)));
+    let cluster = cluster(&project("by-table", &extra));
+    assert_eq!(
+        cluster["base"]["table"], "p.mart.shipment_core",
+        "{cluster:#}"
+    );
+    every_consumer_is_rewritten(&cluster);
+    for (name, _, kept) in BY_TABLE {
+        let consumers = cluster["consumers"].as_array().unwrap();
+        let consumer = consumers
+            .iter()
+            .find(|c| c["model"] == format!("p.rpt.{name}"))
+            .unwrap_or_else(|| panic!("{name}: {cluster:#}"));
+        let rewrite = sql(&consumer["rewrite_sql"], consumer);
+        assert!(rewrite.contains("`p.mart.shipment_core`"), "{rewrite}");
+        assert!(rewrite.contains(kept), "{rewrite}");
+        let check = sql(&consumer["check_sql"], consumer);
+        kumosql_sql::validate_generated_readonly_query(&check).unwrap();
+        assert_eq!(consumer["status"], "hypothesis");
+        let notes = consumer["notes"].to_string();
+        assert!(notes.contains("from the base one at a time"), "{notes}");
+    }
+}

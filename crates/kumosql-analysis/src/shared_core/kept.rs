@@ -11,8 +11,11 @@ use kumosql_pipeline::sqlutil::replace_columns;
 use kumosql_sql::ast::*;
 
 use super::canonical::Equal;
+use super::per_table::Gains;
 use super::plan::{grain_node, relation_query, Base, Facts};
-use super::trace::{column, column_of, joins_behind, source_table, Node, Origin, Rel, Step};
+use super::trace::{
+    column, column_of, joins_behind, plain_text, source_table, Node, Origin, Rel, Step,
+};
 use super::{models_reached, rewrite, Engine, Serving};
 
 /// Lookups joined to one base, at most.
@@ -64,9 +67,10 @@ impl Engine<'_> {
             return false;
         }
         let consumers: Vec<usize> = serving.fits.keys().copied().collect();
-        let Some((table, anchor, key)) = self.anchor(&serving.base, &consumers, facts) else {
+        let Some(found) = self.anchor(&serving.base, &consumers, facts) else {
             return false;
         };
+        let ((table, anchor, key), own_grain) = found;
         let (nodes, joins) = self.lookups(&model.key, &table, &consumers, members, facts);
         let columns = kept_columns(&serving.base, &nodes, &anchor, &key);
         let mut rows = Base {
@@ -90,6 +94,10 @@ impl Engine<'_> {
                 facts,
                 shared,
             );
+            let found = found.or_else(|why| {
+                wider = rows.clone();
+                self.table_by_table(i, &mut wider, Gains::Columns, facts, why)
+            });
             match found {
                 Ok(found) => {
                     rows = wider;
@@ -111,8 +119,12 @@ impl Engine<'_> {
         }
         serving.coarse.retain(|i| !scoped.contains_key(i));
         serving.scoped = scoped;
+        // what is finer than the base's rows stays lacking
+        serving.lacking.retain(|c| {
+            let held = |(_, e): &(String, Expr)| plain_text(e, &rows.nodes) == c.expression;
+            !own_grain && !rows.columns.iter().any(held)
+        });
         serving.base = rows;
-        serving.lacking.clear();
         serving.kept = Some(Kept {
             anchor,
             table,
@@ -122,22 +134,29 @@ impl Engine<'_> {
         true
     }
 
-    /// The table most consumers have the grain of that the base carries the key of:
-    /// `(table, the base's column, the table's column)`.
+    /// The table most consumers have the grain of that the base carries the key of, or else one
+    /// they read: `(table, the base's column, the table's column)`, and whether it is their grain.
     fn anchor(
         &self,
         base: &Base,
         consumers: &[usize],
         facts: &Facts<'_>,
-    ) -> Option<(String, String, String)> {
+    ) -> Option<((String, String, String), bool)> {
         let behind = joins_behind(&base.nodes);
         let equal = Equal::of(behind.iter().map(|j| j.1.as_str()));
         let carried = self.carried_keys(base);
-        let mut votes: BTreeMap<String, usize> = BTreeMap::new();
+        let mut votes: BTreeMap<String, (usize, usize)> = BTreeMap::new();
         for &i in consumers {
             let nodes = &self.models[i].rel.nodes;
             if let Some(table) = nodes.get(grain_node(nodes, facts)).and_then(source_table) {
-                *votes.entry(table).or_default() += 1;
+                votes.entry(table).or_default().0 += 1;
+            }
+            for table in nodes
+                .iter()
+                .filter_map(source_table)
+                .collect::<BTreeSet<_>>()
+            {
+                votes.entry(table).or_default().1 += 1;
             }
         }
         votes
@@ -152,7 +171,7 @@ impl Engine<'_> {
                 Some((n, (table, output.clone(), column.clone())))
             })
             .max_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)))
-            .map(|(_, found)| found)
+            .map(|((grain, _), found)| (found, grain > 0))
     }
 
     /// `table` and every table the consumers look up from it by that table's key, as nodes of one

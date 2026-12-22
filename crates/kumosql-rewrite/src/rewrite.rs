@@ -465,13 +465,66 @@ fn same_references((left, right): (&str, &str)) -> bool {
     matches!((names(left), names(right)), (Some(a), Some(b)) if a == b)
 }
 
+/// What the caller of a rewrite authorizes beyond the [`AdmissionPolicy`].
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Authorized {
+    /// The execution assumptions (`--admit execution`).
+    pub(crate) execution: bool,
+    /// The congruence proof (`--congruence`).
+    pub(crate) congruence: bool,
+}
+
+/// The prover's answer under `options`, then by congruence when that is allowed and needed.
+fn prove_statement(
+    before: &str,
+    after: &str,
+    options: &ProveOptions,
+    congruence: bool,
+) -> kumosql_prover::EquivalenceResult {
+    let proof = prove_equivalent(before, after, options);
+    if congruence && !proof.timed_out && proof.status != EquivalenceStatus::Proven {
+        let congruent = kumosql_prover::prove_by_congruence(
+            before,
+            after,
+            &kumosql_prover::CongruenceOptions::new(options.clone()),
+        );
+        if congruent.congruence && congruent.result.status == EquivalenceStatus::Proven {
+            return congruent.result;
+        }
+    }
+    proof
+}
+
+/// Grant the same tie-breaking premise to a step that leaves every tie-dependent site as it was
+/// (see [`kumosql_prover::grant_same_tie_breaking`]). Declared keys count only when authorized.
+fn grant_ties(
+    assessment: &mut ProofAssessment,
+    before: &str,
+    after: &str,
+    options: &ProveOptions,
+    policy: &AdmissionPolicy,
+) -> Vec<AdmissionReason> {
+    let mut facts = options
+        .schema
+        .as_ref()
+        .map(kumosql_prover::ProverSchema::tie_facts)
+        .unwrap_or_default();
+    if !policy.authorized_facts {
+        facts = kumosql_prover::TieFacts {
+            types: facts.types,
+            ..Default::default()
+        };
+    }
+    kumosql_prover::grant_same_tie_breaking(assessment, before, after, &facts)
+}
+
 fn verify_sql(
     before: &str,
     after: &str,
     sqlx_source: Option<(&str, &str)>,
     options: &ProveOptions,
     policy: &AdmissionPolicy,
-    admit_execution: bool,
+    authorized: Authorized,
     notes: &mut ProofNotes,
 ) -> Result<(), Vec<String>> {
     if layout_only_change(before, after) {
@@ -557,27 +610,65 @@ fn verify_sql(
                 (printed.0.as_str(), printed.1.as_str())
             }
         };
-        let proof = prove_equivalent(old_sql, new_sql, options);
+        // tied rows are broken alike when the caller says so; `--admit execution` says so too
+        let mut proof_options = options.clone();
+        proof_options.same_tie_breaking |= authorized.execution;
+        let proof = prove_statement(old_sql, new_sql, &proof_options, authorized.congruence);
         if proof.status == EquivalenceStatus::Unknown && notes.reason.is_none() {
             notes.reason = proof
                 .unknown_reason
                 .clone()
                 .map(|r| r.within(&format!("statement {index}")));
         }
-        let assessment = kumosql_prover::admission::assess(old_sql, new_sql, &proof, options);
+        let assessment =
+            kumosql_prover::admission::assess(old_sql, new_sql, &proof, &proof_options);
         let mut judged = assessment.clone();
-        let granted = if admit_execution {
-            kumosql_prover::admission::grant_execution_premises(&mut judged)
+        let mut granted = if proof_options.same_tie_breaking {
+            grant_ties(&mut judged, old_sql, new_sql, &proof_options, policy)
         } else {
             Vec::new()
         };
+        if authorized.execution {
+            granted.extend(kumosql_prover::admission::grant_execution_premises(
+                &mut judged,
+            ));
+        }
         let mut admission = kumosql_prover::admission::decide(&judged, policy);
         if admission.permitted {
             admission.reasons.extend(granted);
         } else {
-            notes
-                .blocked
-                .extend(blocked_premises(index, &judged, policy));
+            // whether assuming same tie-breaking would prove this step: then report what that
+            // proof needs, not the bare tie-breaking refusal
+            let alike = (!proof_options.same_tie_breaking && !judged.deterministic)
+                .then(|| {
+                    let mut options = proof_options.clone();
+                    options.same_tie_breaking = true;
+                    let proof = prove_statement(old_sql, new_sql, &options, authorized.congruence);
+                    if proof.status != EquivalenceStatus::Proven {
+                        return None;
+                    }
+                    let mut assessment =
+                        kumosql_prover::admission::assess(old_sql, new_sql, &proof, &options);
+                    let granted = grant_ties(&mut assessment, old_sql, new_sql, &options, policy);
+                    (!granted.is_empty()).then_some(assessment)
+                })
+                .flatten();
+            match &alike {
+                Some(assessment) => {
+                    notes
+                        .blocked
+                        .extend(blocked_premises(index, assessment, policy));
+                    notes.blocked.push(json!({
+                        "statement_index": index,
+                        "code": "tie_breaking",
+                        "premise": "a result depends on how BigQuery breaks ties",
+                        "admit": AssumptionCategory::Execution.as_str(),
+                    }));
+                }
+                None => notes
+                    .blocked
+                    .extend(blocked_premises(index, &judged, policy)),
+            }
         }
         for reason in &mut admission.reasons {
             reason.detail = format!("statement {index}: {}", reason.detail);
@@ -704,7 +795,7 @@ fn verify_sqlx(
     after: &str,
     options: &ProveOptions,
     policy: &AdmissionPolicy,
-    admit_execution: bool,
+    authorized: Authorized,
     notes: &mut ProofNotes,
 ) -> Result<(), Vec<String>> {
     let (left, right) = match (
@@ -757,7 +848,7 @@ fn verify_sqlx(
             (l != old.text || r != new.text).then_some((old.text.as_str(), new.text.as_str()));
         // a structural refusal of an earlier section stays
         let structural = notes.structural;
-        if let Err(p) = verify_sql(&l, &r, source, options, policy, admit_execution, notes) {
+        if let Err(p) = verify_sql(&l, &r, source, options, policy, authorized, notes) {
             problems.extend(p);
         }
         notes.structural |= structural;
@@ -838,7 +929,7 @@ pub fn verify_rewrite_admitting(
         None,
         options,
         policy,
-        false,
+        Authorized::default(),
     )
 }
 
@@ -852,7 +943,7 @@ fn verify_inner(
     rule: Option<&str>,
     options: &ProveOptions,
     policy: &AdmissionPolicy,
-    admit_execution: bool,
+    authorized: Authorized,
 ) -> Verification {
     let planner_check = planner_check.map(|mut c| {
         // only planner records may be passed as planner evidence
@@ -923,17 +1014,9 @@ fn verify_inner(
     if problems.is_empty() {
         let outcome = if kumosql_sql::looks_like_sqlx(before) || kumosql_sql::looks_like_sqlx(after)
         {
-            verify_sqlx(before, after, options, policy, admit_execution, &mut notes)
+            verify_sqlx(before, after, options, policy, authorized, &mut notes)
         } else {
-            verify_sql(
-                before,
-                after,
-                None,
-                options,
-                policy,
-                admit_execution,
-                &mut notes,
-            )
+            verify_sql(before, after, None, options, policy, authorized, &mut notes)
         };
         if let Err(p) = outcome {
             problems.extend(p);
@@ -1063,18 +1146,17 @@ pub fn result_from_output_admitting(
     options: &ProveOptions,
     policy: &AdmissionPolicy,
 ) -> RewriteResult {
-    result_from_output_authorized(rule, sql, output, options, policy, false)
+    result_from_output_authorized(rule, sql, output, options, policy, Authorized::default())
 }
 
-/// [`result_from_output_admitting`] that also admits the execution assumptions when
-/// `admit_execution` is set.
+/// [`result_from_output_admitting`] with what else the caller authorizes.
 pub(crate) fn result_from_output_authorized(
     rule: &str,
     sql: &str,
     output: RuleOutput,
     options: &ProveOptions,
     policy: &AdmissionPolicy,
-    admit_execution: bool,
+    authorized: Authorized,
 ) -> RewriteResult {
     let failure_details: Vec<String> = output
         .diagnostics
@@ -1091,7 +1173,7 @@ pub(crate) fn result_from_output_authorized(
         Some(rule),
         options,
         policy,
-        admit_execution,
+        authorized,
     );
     RewriteResult {
         rule: rule.to_string(),
@@ -1278,7 +1360,7 @@ pub fn combine_steps(sql: &str, steps: Vec<RewriteResult>) -> PipelineResult {
             None,
             &ProveOptions::default(),
             &AdmissionPolicy::default(),
-            false,
+            Authorized::default(),
         );
         joined(base, &step_checks)
     } else if let Some(index) = gap {

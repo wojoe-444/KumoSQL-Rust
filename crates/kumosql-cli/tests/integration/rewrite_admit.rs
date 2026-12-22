@@ -123,10 +123,9 @@ fn a_volatile_call_is_never_admitted() {
 fn a_tie_dependent_window_comes_with_a_tie_check() {
     let sql = "WITH o AS (SELECT * FROM t) SELECT customer_id, order_id FROM o \
                QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY ordered_at DESC) = 1";
-    let doc = run(sql, &["--admit", "universal,execution,data"]);
+    let doc = run(sql, &["--admit", "universal,data"]);
     assert_unadmitted(&doc);
-    assert_eq!(doc["unadmitted"]["status"], "unproven");
-    assert_eq!(missing(&doc), [("tie_breaking".into(), Value::Null)]);
+    assert_eq!(missing(&doc), [("tie_breaking".into(), "execution".into())]);
     let tie = doc["unadmitted"]["tie_check_sql"][0]
         .as_str()
         .expect("tie check");
@@ -135,13 +134,16 @@ fn a_tie_dependent_window_comes_with_a_tie_check() {
 }
 
 #[test]
-fn a_premise_no_category_grants_says_so() {
+fn the_using_type_premise_is_granted_by_data_only() {
     let sql = "WITH o AS (SELECT * FROM `demo.raw.orders`), \
                s AS (SELECT store_id, store_name FROM `demo.raw.stores`) \
                SELECT order_id, store_name FROM o JOIN s USING (store_id)";
-    let doc = run(sql, &["--admit", "universal,execution,data"]);
+    let doc = run(sql, &["--admit", "universal,execution"]);
     assert_unadmitted(&doc);
-    assert_eq!(missing(&doc), [("using_column_types".into(), Value::Null)]);
+    assert_eq!(
+        missing(&doc),
+        [("using_column_types".into(), "data".into())]
+    );
 }
 
 #[test]

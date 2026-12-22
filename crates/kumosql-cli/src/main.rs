@@ -30,8 +30,8 @@ use kumosql_cli::{
 use malloy_args::{bad_args, TextArgs};
 use parity_core_args::read_sql;
 use shared_args::{
-    AdmissionArgs, CompiledArg, ConfigSchemaArg, CongruenceArgs, RewriteAdmitArgs, SchemaArg,
-    TieArgs,
+    AdmissionArgs, CompiledArg, ConfigSchemaArg, CongruenceArgs, EditTieArgs, RewriteAdmitArgs,
+    RewriteCongruenceArg, SchemaArg, TieArgs,
 };
 
 mod baseline_args;
@@ -325,6 +325,10 @@ enum Cmd {
         contracts: Option<PathBuf>,
         #[command(flatten)]
         admit: RewriteAdmitArgs,
+        #[command(flatten)]
+        ties: EditTieArgs,
+        #[command(flatten)]
+        congruence: RewriteCongruenceArg,
     },
     /// Prove equivalence of two queries.
     Prove {
@@ -1477,6 +1481,8 @@ fn request(
             facts,
             contracts,
             admit,
+            ties,
+            congruence,
         } => (
             Request::Rewrite {
                 sql: read_sql(query.sql)?,
@@ -1485,6 +1491,8 @@ fn request(
                 facts: facts.map(kumosql_api::JsonInput::File),
                 contracts,
                 admit: admit.categories()?,
+                same_tie_breaking: ties.same_tie_breaking,
+                congruence: congruence.congruence,
             },
             query.output.pretty,
         ),

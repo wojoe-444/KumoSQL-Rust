@@ -51,10 +51,12 @@ mod using_types;
 use join_rules::JoinNeed;
 
 use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::sync::OnceLock;
 
 use indexmap::IndexMap;
 use kumosql_sql::ast::*;
+use kumosql_sql::expr_walk::PartMut;
 use kumosql_sql::printer::{expr_to_sql, query_to_sql_compact, table_factor_to_sql};
 use regex::Regex;
 
@@ -546,104 +548,7 @@ pub(crate) fn child_queries_mut(
     q: &mut Query,
     f: &mut dyn FnMut(&mut Query) -> CResult<()>,
 ) -> CResult<()> {
-    if let Some(with) = &mut q.with {
-        for cte in &mut with.ctes {
-            f(&mut cte.query)?;
-        }
-    }
-    set_expr_children_mut(&mut q.body, f)?;
-    for o in &mut q.order_by {
-        expr_queries_mut(&mut o.expr, f)?;
-    }
-    Ok(())
-}
-
-fn set_expr_children_mut(
-    body: &mut SetExpr,
-    f: &mut dyn FnMut(&mut Query) -> CResult<()>,
-) -> CResult<()> {
-    match body {
-        SetExpr::Select(s) => select_children_mut(s, f),
-        SetExpr::Query(q) => f(q),
-        SetExpr::SetOperation { left, right, .. } => {
-            set_expr_children_mut(left, f)?;
-            set_expr_children_mut(right, f)
-        }
-        SetExpr::From(from) => {
-            for t in from {
-                twj_children_mut(t, f)?;
-            }
-            Ok(())
-        }
-    }
-}
-
-fn select_children_mut(
-    s: &mut Select,
-    f: &mut dyn FnMut(&mut Query) -> CResult<()>,
-) -> CResult<()> {
-    for item in &mut s.projection {
-        match item {
-            SelectItem::Expr { expr, .. } => expr_queries_mut(expr, f)?,
-            SelectItem::Wildcard(o) | SelectItem::QualifiedWildcard { options: o, .. } => {
-                for r in &mut o.replace {
-                    expr_queries_mut(&mut r.expr, f)?;
-                }
-            }
-        }
-    }
-    for t in &mut s.from {
-        twj_children_mut(t, f)?;
-    }
-    for e in s
-        .where_clause
-        .iter_mut()
-        .chain(s.having.iter_mut())
-        .chain(s.qualify.iter_mut())
-    {
-        expr_queries_mut(e, f)?;
-    }
-    if let Some(GroupBy::Items(items)) = &mut s.group_by {
-        for item in items {
-            for e in item.exprs_mut() {
-                expr_queries_mut(e, f)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn twj_children_mut(
-    t: &mut TableWithJoins,
-    f: &mut dyn FnMut(&mut Query) -> CResult<()>,
-) -> CResult<()> {
-    factor_children_mut(&mut t.relation, f)?;
-    for j in &mut t.joins {
-        factor_children_mut(&mut j.relation, f)?;
-        if let JoinConstraint::On(e) = &mut j.constraint {
-            expr_queries_mut(e, f)?;
-        }
-    }
-    Ok(())
-}
-
-fn factor_children_mut(
-    factor: &mut TableFactor,
-    f: &mut dyn FnMut(&mut Query) -> CResult<()>,
-) -> CResult<()> {
-    match factor {
-        TableFactor::Derived { subquery, .. } => f(subquery),
-        TableFactor::NestedJoin { table, .. } => twj_children_mut(table, f),
-        TableFactor::Table {
-            system_time: Some(e),
-            ..
-        } => expr_queries_mut(e, f),
-        TableFactor::Unnest { array, .. } => expr_queries_mut(array, f),
-        TableFactor::Pivot { table, .. } | TableFactor::Unpivot { table, .. } => {
-            factor_children_mut(table, f)
-        }
-        _ => Ok(()),
-    }
+    nested_queries_mut(PartMut::Query(q), f)
 }
 
 /// Call `f` on each query nested in an expression (not descending into it).
@@ -651,22 +556,21 @@ pub(crate) fn expr_queries_mut(
     e: &mut Expr,
     f: &mut dyn FnMut(&mut Query) -> CResult<()>,
 ) -> CResult<()> {
-    let mut result = Ok(());
-    walk_expr_mut(e, false, &mut |x| {
-        if result.is_err() {
-            return;
-        }
-        match x {
-            Expr::Subquery(q) | Expr::Exists(q) | Expr::ArraySubquery(q) => result = f(q),
-            Expr::InSubquery { subquery, .. } => result = f(subquery),
-            Expr::LikeQuantified {
-                patterns: LikePatterns::Subquery(q),
-                ..
-            } => result = f(q),
-            _ => {}
-        }
+    nested_queries_mut(PartMut::Expr(e), f)
+}
+
+fn nested_queries_mut(
+    part: PartMut<'_>,
+    f: &mut dyn FnMut(&mut Query) -> CResult<()>,
+) -> CResult<()> {
+    let flow = part.visit_parts(&mut |child| {
+        let done = match child {
+            PartMut::Query(q) => f(q),
+            other => nested_queries_mut(other, f),
+        };
+        done.map_or_else(ControlFlow::Break, ControlFlow::Continue)
     });
-    result
+    flow.break_value().map_or(Ok(()), Err)
 }
 
 // ---------------------------------------------------------------------- CTE inlining

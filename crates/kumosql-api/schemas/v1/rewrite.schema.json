@@ -57,7 +57,8 @@
               "rule": {"type": "string"},
               "code": {"type": "string"},
               "premise": {"type": "string"},
-              "admit": {"enum": ["universal", "execution", "data", null]}
+              "admit": {"enum": ["universal", "execution", "data", null]},
+              "check_sql": {"type": "string", "description": "Returns no rows when the premise holds. Never run by KumoSQL."}
             }
           }
         },
@@ -68,7 +69,7 @@
         },
         "reasons": {"type": "array", "items": {"type": "string"}},
         "check_sql": {"type": "string", "description": "Returns no rows when sql returns the same rows as the input. Never run by KumoSQL."},
-        "tie_check_sql": {"type": "array", "items": {"type": "string"}, "description": "Each returns no rows when a window ordering of the input leaves no tie."}
+        "tie_check_sql": {"type": "array", "items": {"type": "string"}, "description": "Each counts the tied groups of one window ordering of the input (tied_groups, 0 when none tie)."}
       }
     }
   },

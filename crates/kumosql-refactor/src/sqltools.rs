@@ -418,7 +418,23 @@ pub fn redirect(
 /// A value that changes from run to run whatever is assumed about ties, or `""`: a clock, RAND,
 /// a UUID, a system variable, sampling, an approximate aggregate, a wildcard table or time travel.
 pub fn run_dependent(query: &Query) -> String {
-    let scan = kumosql_prover::volatile::scan_query(query);
+    run_dependent_scan(query, kumosql_prover::volatile::scan_query(query))
+}
+
+/// [`run_dependent`], except that stable-per-query calls (`CURRENT_DATE()`) do not count. A proof
+/// over such a query states [`kumosql_prover::volatile::STABLE_QUERY_ASSUMPTION`] instead.
+pub fn run_dependent_beyond_stable(query: &Query) -> String {
+    let mut scan = kumosql_prover::volatile::scan_query(query);
+    scan.stable.clear();
+    run_dependent_scan(query, scan)
+}
+
+/// The stable-per-query functions a query calls, upper case, sorted and without repeats.
+pub fn stable_calls(query: &Query) -> Vec<String> {
+    call_names(&kumosql_prover::volatile::scan_query(query).stable)
+}
+
+fn run_dependent_scan(query: &Query, scan: Nondeterminism) -> String {
     let value = scan.per_row.first().or(scan.stable.first());
     (value.map(|site| format!("value nondeterminism: {site}")))
         .or_else(|| scan.hard_blocking().into_iter().next())
@@ -565,6 +581,26 @@ pub fn query_volatility(query: &Query) -> RunVolatility {
         None if !stable.is_empty() => RunVolatility::StablePerQuery(stable),
         None => RunVolatility::Deterministic,
     }
+}
+
+/// Whether the only reason `query` can differ between runs is a window whose rows can tie (and,
+/// with `admit_execution`, stable-per-query calls): what a same tie-breaking assumption covers.
+pub(crate) fn only_window_ties(query: &Query, admit_execution: bool) -> bool {
+    let scan = kumosql_prover::volatile::scan_query(query);
+    (!scan.positional_windows.is_empty() || !scan.row_frames.is_empty())
+        && scan.per_row.is_empty()
+        && !scan.sampling
+        && scan.system.is_empty()
+        && scan.approximate.is_empty()
+        && scan.order_dependent.is_empty()
+        && (admit_execution || scan.stable.is_empty())
+        && scan.inner_limits == 0
+        && query.limit.is_none()
+        && !query
+            .pipes
+            .iter()
+            .any(|p| matches!(p, PipeOperator::Limit(_)))
+        && placement_dependent(query).is_none()
 }
 
 /// The [`RunVolatility`] of a query's text. Text that is not exactly one query is

@@ -20,6 +20,7 @@ mod external_consumers;
 mod format_files;
 mod git_refs;
 mod malloy_text;
+mod masked_expressions;
 mod mcp_serve;
 mod parity_core;
 mod plan_partial;
@@ -37,8 +38,10 @@ mod semantic_config;
 mod semantic_e2e;
 mod semantic_parity;
 mod shared_api;
+mod tie_breaking;
 mod untangle;
 mod untangle_expressions;
+mod using_types;
 mod verify_cycles;
 mod verify_reason;
 

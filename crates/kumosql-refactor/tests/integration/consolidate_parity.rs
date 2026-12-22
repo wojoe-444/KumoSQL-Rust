@@ -111,6 +111,64 @@ fn execution_admission_admits_a_fold_resting_on_stable_per_query_calls() {
     );
 }
 
+/// `recent` (upstream of the target) keeps the rows whose filter is `filter`; `totals` groups them.
+fn recent_totals(filter: &str) -> Pipeline {
+    pipeline(vec![
+        model(
+            "recent",
+            ModelKind::View,
+            &format!("SELECT store_id, amount FROM `p.raw.orders` WHERE {filter}"),
+        ),
+        model(
+            "totals",
+            ModelKind::Table,
+            "SELECT store_id, SUM(amount) AS total FROM `p.d.recent` GROUP BY store_id",
+        ),
+    ])
+}
+
+#[test]
+fn execution_admission_reaches_a_stable_call_upstream_of_the_target() {
+    let p = recent_totals("day >= DATE_SUB(CURRENT_DATE(), INTERVAL 30 DAY)");
+    let refused = fold(&p, &["recent"], "totals", &scoped());
+    assert_eq!(refused.status, "unknown", "{}", refused.to_json());
+    assert!(!refused.admission.permitted);
+    // the refusal names the option, the model and the call
+    for part in [STABLE_QUERY_REFUSAL, "p.d.recent calls CURRENT_DATE"] {
+        assert!(refused.reason.contains(part), "{}", refused.reason);
+    }
+    let options = ConsolidateOptions {
+        admit_execution: true,
+        ..scoped()
+    };
+    let admitted = fold(&p, &["recent"], "totals", &options);
+    assert_eq!(admitted.status, "equivalent", "{}", admitted.to_json());
+    assert!(
+        authorized(&admitted, STABLE_QUERY_ASSUMPTION),
+        "{}",
+        admitted.to_json()
+    );
+}
+
+#[test]
+fn execution_admission_never_reaches_a_random_call_upstream_of_the_target() {
+    for filter in ["RAND() < 0.5", "RAND() < 0.5 AND day >= CURRENT_DATE()"] {
+        let p = recent_totals(filter);
+        for admit_execution in [false, true] {
+            let options = ConsolidateOptions {
+                admit_execution,
+                ..scoped()
+            };
+            let result = fold(&p, &["recent"], "totals", &options);
+            assert_eq!(result.status, "unknown", "{}", result.to_json());
+            assert!(!result.admission.permitted, "{}", result.to_json());
+            for part in ["p.d.recent", "RAND"] {
+                assert!(result.reason.contains(part), "{}", result.reason);
+            }
+        }
+    }
+}
+
 #[test]
 fn execution_admission_admits_a_fold_resting_on_float_aggregation_order() {
     let p = pipeline(vec![

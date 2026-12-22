@@ -542,6 +542,7 @@ pub fn check_observable_admitting(
                     shared_choice,
                     conditional,
                     admit_execution,
+                    same_tie_breaking,
                 } = authority;
                 let options = ProveModelsOptions {
                     declared: declared.to_vec(),
@@ -556,6 +557,7 @@ pub fn check_observable_admitting(
                     congruence,
                     shared_choice,
                     admit_execution,
+                    same_tie_breaking,
                 };
                 let outcome = match prove_models(&combined, key, after, &options) {
                     Ok(result) => {

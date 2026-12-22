@@ -79,7 +79,7 @@ fn accepted_sql(a: &str, b: &str) -> bool {
         None,
         &ProveOptions::default(),
         &AdmissionPolicy::default(),
-        false,
+        Authorized::default(),
         &mut ProofNotes::default(),
     )
     .is_ok()
@@ -188,7 +188,7 @@ fn sqlx_pair(left: &str, right: &str) {
                 source,
                 &ProveOptions::default(),
                 &AdmissionPolicy::default(),
-                false,
+                Authorized::default(),
                 &mut ProofNotes::default(),
             )
             .is_ok()
@@ -202,7 +202,7 @@ fn sqlx_pair(left: &str, right: &str) {
         right,
         &ProveOptions::default(),
         &AdmissionPolicy::default(),
-        false,
+        Authorized::default(),
         &mut ProofNotes::default(),
     )
     .is_ok();
@@ -310,7 +310,7 @@ fn labels() {
                         rule,
                         &ProveOptions::default(),
                         &AdmissionPolicy::default(),
-                        false,
+                        Authorized::default(),
                     );
                     println!("STATUS example : result {same} {success} {independent} {proof} {p} = ({},{}) := by decide +kernel",
                         status(v.status),v.trusted());
@@ -355,7 +355,7 @@ fn make_step(x: usize, y: usize, variant: usize) -> RewriteResult {
         Some(rule),
         &ProveOptions::default(),
         &AdmissionPolicy::default(),
-        false,
+        Authorized::default(),
     );
     if variant == 5 {
         v.checks

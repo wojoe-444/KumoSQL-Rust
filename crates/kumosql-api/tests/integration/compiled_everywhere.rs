@@ -277,6 +277,7 @@ fn rollups_finds_the_generated_action() {
 
 fn consolidate(f: &Fixture, with: bool) -> (i32, Value) {
     document(&Request::Consolidate {
+        same_tie_breaking: false,
         project_dir: f.project.clone(),
         compiled: compiled_or_not(f, with),
         tables: vec!["gen_x".into()],

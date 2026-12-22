@@ -115,8 +115,9 @@ pub mod work;
 pub mod z3;
 
 pub use admission::{
-    assess, decide, Admission, AdmissionCode, AdmissionPolicy, AdmissionReason, Discharge,
-    Observation, Premise, PremiseKind, ProofAssessment, ProofOutcome, UnresolvedCause,
+    assess, decide, grant_same_tie_breaking, same_tie_sites, Admission, AdmissionCode,
+    AdmissionPolicy, AdmissionReason, Discharge, Observation, Premise, PremiseKind,
+    ProofAssessment, ProofOutcome, UnresolvedCause,
 };
 pub use assumption_sql::{
     assumption_checks, using_type_check, AssumptionCheck, CheckExpectation, CheckTarget,
@@ -185,7 +186,7 @@ pub use synthetic::{
 };
 pub use tie_determinism::{
     check_query_ties, check_query_ties_with, check_tie_determinism, check_tie_determinism_with,
-    TieFacts, TieFinding, TieKind, TieReport,
+    tie_check_sql, TieFacts, TieFinding, TieKind, TieReport,
 };
 pub use value::Value;
 pub use verdict_reason::{

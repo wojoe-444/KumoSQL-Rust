@@ -34,8 +34,10 @@
 //! ```
 
 use std::collections::BTreeSet;
+use std::ops::ControlFlow;
 
 use kumosql_sql::ast::*;
+use kumosql_sql::expr_walk::PartMut;
 use serde::{Deserialize, Serialize};
 
 use crate::smt::Condition;
@@ -740,306 +742,140 @@ fn lowercase_object_name(name: &mut ObjectName) {
     }
 }
 
-fn lowercase_function_idents(f: &mut Function) {
-    lowercase_object_name(&mut f.name);
-    for arg in &mut f.args {
-        match arg {
-            FunctionArg::Expr(e) => lowercase_expr_idents(e),
-            FunctionArg::Table(n) | FunctionArg::Model(n) => lowercase_object_name(n),
-            FunctionArg::Wildcard => {}
+/// Lower-case every name a node and everything inside it writes, except the names a pipe operator
+/// writes itself (`|> AS t`, `|> DROP c`).
+fn lowercase_names(mut part: PartMut<'_>) -> ControlFlow<()> {
+    match &mut part {
+        PartMut::Expr(e) => lowercase_expr_names(e),
+        PartMut::With(with) => with
+            .ctes
+            .iter_mut()
+            .for_each(|cte| lowercase_ident(&mut cte.name)),
+        PartMut::Query(q) => {
+            if let SetExpr::From(tables) = &mut q.body {
+                tables.iter_mut().for_each(lowercase_using);
+            }
         }
-    }
-    if let Some(WindowType::Named(id)) = &mut f.over {
-        lowercase_ident(id);
-    } else if let Some(WindowType::Spec(spec)) = &mut f.over {
-        if let Some(base) = &mut spec.base {
-            lowercase_ident(base);
+        PartMut::Select(s) => {
+            for item in &mut s.projection {
+                match item {
+                    SelectItem::Expr { alias, .. } => alias.iter_mut().for_each(lowercase_ident),
+                    SelectItem::Wildcard(options)
+                    | SelectItem::QualifiedWildcard { options, .. } => {
+                        options.except.iter_mut().for_each(lowercase_ident);
+                        for r in &mut options.replace {
+                            r.alias.iter_mut().for_each(lowercase_ident);
+                        }
+                    }
+                }
+            }
+            s.from.iter_mut().for_each(lowercase_using);
+            for w in &mut s.window {
+                lowercase_ident(&mut w.name);
+                w.spec.base.iter_mut().for_each(lowercase_ident);
+            }
         }
+        PartMut::Factor(factor) => lowercase_factor_names(factor),
+        PartMut::TableArg(name) => lowercase_object_name(name),
+        PartMut::Statement(_) | PartMut::Label(_) => {}
     }
+    part.visit_parts(&mut |child| lowercase_names(child))
 }
 
-fn lowercase_expr_idents(e: &mut Expr) {
-    walk_expr_mut(e, true, &mut |x| match x {
+fn lowercase_expr_names(e: &mut Expr) {
+    match e {
         Expr::Identifier(id) => lowercase_ident(id),
-        Expr::CompoundIdentifier(parts) => {
-            for p in parts {
-                lowercase_ident(p);
-            }
+        Expr::CompoundIdentifier(parts) | Expr::Lambda { params: parts, .. } => {
+            parts.iter_mut().for_each(lowercase_ident)
         }
-        Expr::FieldAccess { field, .. } => lowercase_ident(field),
-        Expr::NamedArg { name, .. } => lowercase_ident(name),
-        Expr::Lambda { params, .. } => {
-            for p in params {
-                lowercase_ident(p);
-            }
+        Expr::FieldAccess { field: name, .. } | Expr::NamedArg { name, .. } => {
+            lowercase_ident(name)
         }
         Expr::ScalarWith { bindings, .. } => {
-            for (id, _) in bindings {
-                lowercase_ident(id);
-            }
+            bindings.iter_mut().for_each(|(id, _)| lowercase_ident(id))
         }
-        Expr::Struct { fields, .. } => {
-            for f in fields {
-                if let Some(a) = &mut f.alias {
-                    lowercase_ident(a);
-                }
-            }
-        }
-        Expr::Function(f) => {
-            lowercase_object_name(&mut f.name);
-            for arg in &mut f.args {
-                if let FunctionArg::Table(n) | FunctionArg::Model(n) = arg {
-                    lowercase_object_name(n);
-                }
-            }
-            if let Some(WindowType::Named(id)) = &mut f.over {
-                lowercase_ident(id);
-            } else if let Some(WindowType::Spec(spec)) = &mut f.over {
-                if let Some(base) = &mut spec.base {
-                    lowercase_ident(base);
-                }
-            }
-        }
-        Expr::Subquery(q) | Expr::Exists(q) | Expr::ArraySubquery(q) => lowercase_query_idents(q),
-        Expr::InSubquery { subquery, .. } => lowercase_query_idents(subquery),
-        Expr::LikeQuantified {
-            patterns: LikePatterns::Subquery(q),
-            ..
-        } => lowercase_query_idents(q),
+        Expr::Struct { fields, .. } => fields
+            .iter_mut()
+            .flat_map(|f| &mut f.alias)
+            .for_each(lowercase_ident),
+        Expr::Function(f) => lowercase_function_names(f),
         _ => {}
-    });
+    }
 }
 
-fn lowercase_table_factor_idents(f: &mut TableFactor) {
-    match f {
-        TableFactor::Table { name, alias, .. } => {
-            lowercase_object_name(name);
-            if let Some(a) = alias {
-                lowercase_ident(a);
-            }
+/// The names of a call itself; its arguments are parts of their own.
+fn lowercase_function_names(f: &mut Function) {
+    lowercase_object_name(&mut f.name);
+    for arg in &mut f.args {
+        if let FunctionArg::Model(n) = arg {
+            lowercase_object_name(n);
         }
-        TableFactor::Derived {
-            subquery, alias, ..
-        } => {
-            lowercase_query_idents(subquery);
-            if let Some(a) = alias {
-                lowercase_ident(a);
-            }
+    }
+    match &mut f.over {
+        Some(WindowType::Named(id)) => lowercase_ident(id),
+        Some(WindowType::Spec(spec)) => spec.base.iter_mut().for_each(lowercase_ident),
+        None => {}
+    }
+}
+
+fn lowercase_using(t: &mut TableWithJoins) {
+    for join in &mut t.joins {
+        if let JoinConstraint::Using(columns) = &mut join.constraint {
+            columns.iter_mut().for_each(lowercase_ident);
         }
-        TableFactor::Unnest {
-            array,
-            alias,
-            with_offset,
-        } => {
-            lowercase_expr_idents(array);
-            if let Some(a) = alias {
-                lowercase_ident(a);
-            }
-            if let Some(Some(a)) = with_offset {
-                lowercase_ident(a);
-            }
+    }
+}
+
+fn lowercase_factor_names(factor: &mut TableFactor) {
+    match factor {
+        TableFactor::Table { name, .. } => lowercase_object_name(name),
+        TableFactor::Unnest { with_offset, .. } => {
+            with_offset.iter_mut().flatten().for_each(lowercase_ident)
         }
-        TableFactor::NestedJoin { table, alias } => {
-            lowercase_table_with_joins_idents(table);
-            if let Some(a) = alias {
-                lowercase_ident(a);
-            }
-        }
+        TableFactor::NestedJoin { table, .. } => lowercase_using(table),
         TableFactor::Pivot {
-            table,
-            aggregates,
-            value_column,
-            values,
-            alias,
-        } => {
-            lowercase_table_factor_idents(table);
-            for agg in aggregates {
-                lowercase_expr_idents(&mut agg.expr);
-                if let Some(id) = &mut agg.alias {
-                    lowercase_ident(id);
-                }
-            }
-            lowercase_expr_idents(value_column);
-            for v in values {
-                lowercase_expr_idents(&mut v.expr);
-                if let Some(id) = &mut v.alias {
-                    lowercase_ident(id);
-                }
-            }
-            if let Some(a) = alias {
-                lowercase_ident(a);
-            }
-        }
+            aggregates, values, ..
+        } => aggregates
+            .iter_mut()
+            .chain(values)
+            .flat_map(|v| &mut v.alias)
+            .for_each(lowercase_ident),
         TableFactor::Unpivot {
-            table,
             value_columns,
             name_column,
             columns,
-            alias,
             ..
-        } => {
-            lowercase_table_factor_idents(table);
-            for c in value_columns {
-                lowercase_ident(c);
-            }
-            lowercase_ident(name_column);
-            for col in columns {
-                for c in &mut col.columns {
-                    lowercase_ident(c);
-                }
-                if let Some(a) = &mut col.alias {
-                    lowercase_expr_idents(a);
-                }
-            }
-            if let Some(a) = alias {
-                lowercase_ident(a);
-            }
-        }
-        TableFactor::TableFunction { function, alias } => {
-            lowercase_function_idents(function);
-            if let Some(a) = alias {
-                lowercase_ident(a);
-            }
-        }
-        TableFactor::MatchRecognize { table, alias, .. }
-        | TableFactor::Align { table, alias, .. } => {
-            lowercase_table_factor_idents(table);
-            if let Some(a) = alias {
-                lowercase_ident(a);
-            }
-        }
+        } => value_columns
+            .iter_mut()
+            .chain([name_column])
+            .chain(columns.iter_mut().flat_map(|c| &mut c.columns))
+            .for_each(lowercase_ident),
+        TableFactor::TableFunction { function, .. } => lowercase_function_names(function),
+        TableFactor::Derived { .. }
+        | TableFactor::MatchRecognize { .. }
+        | TableFactor::Align { .. } => {}
+    }
+    if let Some(mut alias) = factor.alias().cloned() {
+        lowercase_ident(&mut alias);
+        factor.set_alias(Some(alias));
     }
 }
 
-fn lowercase_join_idents(j: &mut Join) {
-    lowercase_table_factor_idents(&mut j.relation);
-    match &mut j.constraint {
-        JoinConstraint::On(e) => lowercase_expr_idents(e),
-        JoinConstraint::Using(cols) => {
-            for c in cols {
-                lowercase_ident(c);
-            }
-        }
-        JoinConstraint::None => {}
-    }
+/// `l == r`, with `ci` ignoring the case of every name. `wrap` puts a node in a query to walk.
+fn same<T: Clone + PartialEq>(l: &T, r: &T, ci: bool, wrap: impl Fn(T) -> Query) -> bool {
+    let lowered = |node: &T| {
+        let mut query = wrap(node.clone());
+        let _ = lowercase_names(PartMut::Query(&mut query));
+        query
+    };
+    l == r || (ci && lowered(l) == lowered(r))
 }
 
-fn lowercase_table_with_joins_idents(t: &mut TableWithJoins) {
-    lowercase_table_factor_idents(&mut t.relation);
-    for j in &mut t.joins {
-        lowercase_join_idents(j);
-    }
-}
-
-fn lowercase_wildcard_options(opts: &mut WildcardOptions) {
-    for id in &mut opts.except {
-        lowercase_ident(id);
-    }
-    for r in &mut opts.replace {
-        lowercase_expr_idents(&mut r.expr);
-        if let Some(id) = &mut r.alias {
-            lowercase_ident(id);
-        }
-    }
-}
-
-fn lowercase_select_item_idents(item: &mut SelectItem) {
-    match item {
-        SelectItem::Expr { expr, alias } => {
-            lowercase_expr_idents(expr);
-            if let Some(a) = alias {
-                lowercase_ident(a);
-            }
-        }
-        SelectItem::Wildcard(opts) => lowercase_wildcard_options(opts),
-        SelectItem::QualifiedWildcard { qualifier, options } => {
-            lowercase_expr_idents(qualifier);
-            lowercase_wildcard_options(options);
-        }
-    }
-}
-
-fn lowercase_group_by_idents(g: &mut GroupBy) {
-    if let GroupBy::Items(items) = g {
-        for item in items {
-            for e in item.exprs_mut() {
-                lowercase_expr_idents(e);
-            }
-        }
-    }
-}
-
-fn lowercase_select_idents(s: &mut Select) {
-    for item in &mut s.projection {
-        lowercase_select_item_idents(item);
-    }
-    for t in &mut s.from {
-        lowercase_table_with_joins_idents(t);
-    }
-    if let Some(w) = &mut s.where_clause {
-        lowercase_expr_idents(w);
-    }
-    if let Some(g) = &mut s.group_by {
-        lowercase_group_by_idents(g);
-    }
-    if let Some(h) = &mut s.having {
-        lowercase_expr_idents(h);
-    }
-    if let Some(q) = &mut s.qualify {
-        lowercase_expr_idents(q);
-    }
-    for w in &mut s.window {
-        lowercase_ident(&mut w.name);
-        if let Some(base) = &mut w.spec.base {
-            lowercase_ident(base);
-        }
-        for e in &mut w.spec.partition_by {
-            lowercase_expr_idents(e);
-        }
-        for o in &mut w.spec.order_by {
-            lowercase_expr_idents(&mut o.expr);
-        }
-    }
-}
-
-fn lowercase_body_idents(b: &mut SetExpr) {
-    match b {
-        SetExpr::Select(s) => lowercase_select_idents(s),
-        SetExpr::Query(q) => lowercase_query_idents(q),
-        SetExpr::SetOperation { left, right, .. } => {
-            lowercase_body_idents(left);
-            lowercase_body_idents(right);
-        }
-        SetExpr::From(tables) => {
-            for t in tables {
-                lowercase_table_with_joins_idents(t);
-            }
-        }
-    }
-}
-
-fn lowercase_query_idents(q: &mut Query) {
-    if let Some(w) = &mut q.with {
-        for cte in &mut w.ctes {
-            cte.name.value = cte.name.value.to_ascii_lowercase();
-            lowercase_query_idents(&mut cte.query);
-        }
-    }
-    lowercase_body_idents(&mut q.body);
-    for o in &mut q.order_by {
-        lowercase_expr_idents(&mut o.expr);
-    }
-}
-
-/// `l == r`, ignoring identifier case when `ci`: copies of both are lowered by `lower` first.
-fn same<T: Clone + PartialEq>(l: &T, r: &T, ci: bool, lower: fn(&mut T)) -> bool {
-    if !ci {
-        return l == r;
-    }
-    let (mut a, mut b) = (l.clone(), r.clone());
-    lower(&mut a);
-    lower(&mut b);
-    a == b
+/// A query that is only what `fill` puts in its `SELECT`, for [`same`].
+fn in_select(fill: impl FnOnce(&mut Select)) -> Query {
+    let mut select = Select::new(Vec::new());
+    fill(&mut select);
+    Query::from_select(select)
 }
 
 fn diff_query(l: &Query, r: &Query, path: &mut Vec<String>, ci: bool) -> Option<Difference> {
@@ -1060,7 +896,7 @@ fn diff_query(l: &Query, r: &Query, path: &mut Vec<String>, ci: bool) -> Option<
                         Some(format!("CTE {}", y.name.value)),
                     ));
                 }
-                if !same::<Query>(&x.query, &y.query, ci, lowercase_query_idents) {
+                if !same::<Query>(&x.query, &y.query, ci, |q| q) {
                     path.push(format!("CTE `{}`", x.name.value));
                     let d = diff_query(&x.query, &y.query, path, ci);
                     path.pop();
@@ -1078,14 +914,15 @@ fn diff_query(l: &Query, r: &Query, path: &mut Vec<String>, ci: bool) -> Option<
             return Some(found(path, "WITH", Some(count(a)), Some(count(b))));
         }
     }
-    if !same(&l.body, &r.body, ci, lowercase_body_idents) {
+    if !same(&l.body, &r.body, ci, Query::from_body) {
         if let Some(d) = diff_body(&l.body, &r.body, path, ci) {
             return Some(d);
         }
     }
-    if !same(&l.order_by, &r.order_by, ci, |o| {
-        o.iter_mut()
-            .for_each(|x| lowercase_expr_idents(&mut x.expr))
+    if !same(&l.order_by, &r.order_by, ci, |order_by| {
+        let mut query = in_select(|_| ());
+        query.order_by = order_by;
+        query
     }) {
         let text = |q: &Query| {
             Some(clip(
@@ -1135,7 +972,7 @@ fn diff_body(l: &SetExpr, r: &SetExpr, path: &mut Vec<String>, ci: bool) -> Opti
                 };
                 return Some(found(path, "set operation", text(o1, q1), text(o2, q2)));
             }
-            if !same::<SetExpr>(l1, l2, ci, lowercase_body_idents) {
+            if !same::<SetExpr>(l1, l2, ci, Query::from_body) {
                 path.push("left branch".to_string());
                 let d = diff_body(l1, l2, path, ci);
                 path.pop();
@@ -1201,7 +1038,7 @@ fn diff_select(l: &Select, r: &Select, path: &mut Vec<String>, ci: bool) -> Opti
         return Some(found(path, "SELECT list", text(l), text(r)));
     }
     for (i, (a, b)) in l.projection.iter().zip(&r.projection).enumerate() {
-        if !same(a, b, ci, lowercase_select_item_idents) {
+        if !same(a, b, ci, |item| in_select(|s| s.projection = vec![item])) {
             return Some(found(
                 path,
                 &format!("output column {}", i + 1),
@@ -1215,10 +1052,13 @@ fn diff_select(l: &Select, r: &Select, path: &mut Vec<String>, ci: bool) -> Opti
         return Some(found(path, "FROM", text(l), text(r)));
     }
     for (a, b) in l.from.iter().zip(&r.from) {
-        if same(a, b, ci, lowercase_table_with_joins_idents) {
+        if same(a, b, ci, |t| in_select(|s| s.from = vec![t])) {
             continue;
         }
-        if !same(&a.relation, &b.relation, ci, lowercase_table_factor_idents) {
+        if !same(&a.relation, &b.relation, ci, |relation| {
+            let joins = Vec::new();
+            in_select(|s| s.from = vec![TableWithJoins { relation, joins }])
+        }) {
             if let (
                 TableFactor::Derived {
                     subquery: x,
@@ -1250,19 +1090,23 @@ fn diff_select(l: &Select, r: &Select, path: &mut Vec<String>, ci: bool) -> Opti
             return Some(found(path, "JOIN", text(a), text(b)));
         }
         for (x, y) in a.joins.iter().zip(&b.joins) {
-            if !same(x, y, ci, lowercase_join_idents) {
+            if !same(x, y, ci, |join| {
+                let mut table = TableWithJoins::table(ObjectName(Vec::new()));
+                table.joins.push(join);
+                in_select(|s| s.from = vec![table])
+            }) {
                 return Some(found(path, "JOIN", Some(join_text(x)), Some(join_text(y))));
             }
         }
     }
     if !same(&l.where_clause, &r.where_clause, ci, |e| {
-        e.iter_mut().for_each(lowercase_expr_idents)
+        in_select(|s| s.where_clause = e)
     }) {
         let text = |s: &Select| s.where_clause.as_ref().map(expr_text);
         return Some(found(path, "WHERE", text(l), text(r)));
     }
     if !same(&l.group_by, &r.group_by, ci, |g| {
-        g.iter_mut().for_each(lowercase_group_by_idents)
+        in_select(|s| s.group_by = g)
     }) {
         return Some(found(
             path,
@@ -1271,15 +1115,11 @@ fn diff_select(l: &Select, r: &Select, path: &mut Vec<String>, ci: bool) -> Opti
             group_text(&r.group_by),
         ));
     }
-    if !same(&l.having, &r.having, ci, |e| {
-        e.iter_mut().for_each(lowercase_expr_idents)
-    }) {
+    if !same(&l.having, &r.having, ci, |e| in_select(|s| s.having = e)) {
         let text = |s: &Select| s.having.as_ref().map(expr_text);
         return Some(found(path, "HAVING", text(l), text(r)));
     }
-    if !same(&l.qualify, &r.qualify, ci, |e| {
-        e.iter_mut().for_each(lowercase_expr_idents)
-    }) {
+    if !same(&l.qualify, &r.qualify, ci, |e| in_select(|s| s.qualify = e)) {
         let text = |s: &Select| s.qualify.as_ref().map(expr_text);
         return Some(found(path, "QUALIFY", text(l), text(r)));
     }
@@ -1810,5 +1650,25 @@ mod tests {
         let r_case = parse_query("SELECT id FROM sales.customers").unwrap();
         let d_case = locate_difference(&l_case, &r_case).unwrap();
         assert_eq!(d_case.path, ["FROM"], "{d_case:?}");
+    }
+
+    #[test]
+    fn the_case_of_a_name_is_ignored_wherever_a_query_writes_one() {
+        for sql in [
+            "WITH c AS (SELECT a AS x FROM p.t) SELECT c.x, * EXCEPT (y) REPLACE (z AS z) FROM c",
+            "SELECT a FROM t AS u JOIN v USING (k) JOIN (w JOIN q USING (m)) ON u.k = w.k",
+            "SELECT SUM(a) OVER win AS s FROM t WINDOW base AS (PARTITION BY k), win AS (base ORDER BY o)",
+            "SELECT STRUCT(a AS f).f, ARRAY(SELECT x FROM UNNEST(xs) AS x WITH OFFSET AS i) FROM t",
+            "SELECT 1 FROM (SELECT a, b FROM t) PIVOT(SUM(a) AS s FOR b IN (1 AS one)) AS pv",
+            "SELECT 1 FROM t UNPIVOT(v FOR n IN (a, b)) AS up",
+            "SELECT 1 FROM f(TABLE t, (SELECT k FROM r)) AS tf",
+            "SELECT k FROM t GROUP BY k HAVING MAX(a) > 1 ORDER BY k",
+            "FROM t |> JOIN v ON t.k = v.k |> WHERE a > 1",
+        ] {
+            let read = |text: &str| kumosql_sql::parse_query(text).unwrap();
+            let (lower, upper) = (read(sql), read(&sql.to_uppercase()));
+            assert!(same(&lower, &upper, true, |q| q), "{sql}");
+            assert!(!same(&lower, &upper, false, |q| q), "{sql}");
+        }
     }
 }
