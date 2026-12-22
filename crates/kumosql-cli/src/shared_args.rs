@@ -232,6 +232,53 @@ impl ContainmentArgs {
     }
 }
 
+/// `--admit` of `model-reuse`.
+#[derive(Args, Debug, Clone, Default)]
+pub(crate) struct ReuseAdmitArgs {
+    /// Assumption categories to admit, comma-separated: universal (accept a proof that holds
+    /// wherever both sides succeed) and data (authorize every declared key and NOT NULL
+    /// column). Enabled assertions are assumed to pass whatever this says, unless
+    /// --strict-admission.
+    #[arg(long, value_name = "CATEGORIES")]
+    pub(crate) admit: Option<String>,
+}
+
+/// `--admit` of `consolidate`.
+#[derive(Args, Debug, Clone, Default)]
+pub(crate) struct FoldAdmitArgs {
+    /// Assumption categories to admit, comma-separated: universal (accept a proof that holds
+    /// wherever both sides succeed), data (authorize every declared key and NOT NULL column)
+    /// and execution (stable-per-query calls such as CURRENT_DATE() and float aggregation
+    /// order, as reduce admits them; the premise is listed in assumptions). Enabled assertions
+    /// are assumed to pass whatever this says, unless --strict-admission.
+    #[arg(long, value_name = "CATEGORIES")]
+    pub(crate) admit: Option<String>,
+}
+
+/// `--admit` of `optimize`.
+#[derive(Args, Debug, Clone, Default)]
+pub(crate) struct OptimizeAdmitArgs {
+    /// Assumption categories a rewrite may rest on, comma-separated, as for `rewrite`:
+    /// universal and data. Declaring --facts or --contracts admits data. Default: none.
+    #[arg(long, value_name = "CATEGORIES")]
+    admit: Option<String>,
+}
+
+impl OptimizeAdmitArgs {
+    pub(crate) fn categories(&self) -> Result<kumosql_api::CategorySet, CliError> {
+        let Self { admit } = self;
+        kumosql_api::project_edit_admission(admit.as_deref())
+    }
+}
+
+/// `--shared-choice` of `prove-backend`, whose congruence prover is `--backend congruence`.
+#[derive(Args, Debug, Clone, Copy, Default)]
+pub(crate) struct BackendSharedChoiceArg {
+    /// congruence: assume that an unchanged arbitrary choice picks the same rows in both.
+    #[arg(long)]
+    pub(crate) shared_choice: bool,
+}
+
 /// Which assumptions a proof may rest on for admission (`admission_permitted`).
 #[derive(Args, Debug, Default)]
 pub(crate) struct AdmissionArgs {

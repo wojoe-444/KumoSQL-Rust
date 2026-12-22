@@ -77,7 +77,7 @@ fn assert_congruence_reaches(dir: &Path, args: &[&str], list: &str, field: &str)
 }
 
 #[test]
-fn congruence_reaches_minimize() {
+pub(crate) fn congruence_reaches_minimize() {
     let report = format!(
         "WITH x AS ({TIED}), spend AS (SELECT account_id, total FROM (SELECT account_id, total \
          FROM totals) AS w WHERE TRUE) SELECT x.account_id, x.t, spend.total FROM x LEFT JOIN \
@@ -98,7 +98,7 @@ fn congruence_reaches_minimize() {
 }
 
 #[test]
-fn congruence_reaches_reduce() {
+pub(crate) fn congruence_reaches_reduce() {
     let report = format!(
         "config {{ type: \"table\" }}\nWITH x AS ({}), spend AS (SELECT account_id, total FROM \
          (SELECT account_id, total FROM ${{ref(\"totals\")}}) AS w WHERE TRUE) SELECT \
@@ -132,7 +132,7 @@ fn congruence_reaches_reduce() {
 }
 
 #[test]
-fn congruence_reaches_verify_and_apply_plan() {
+pub(crate) fn congruence_reaches_verify_and_apply_plan() {
     let report = |filter: &str| {
         format!(
             "config {{ type: \"table\" }}\nWITH latest AS (SELECT account_id, status, updated_at \
@@ -231,7 +231,7 @@ fn generated_header_lines_reaches_apply_plan() {
 }
 
 #[test]
-fn query_containment_reads_a_schema() {
+pub(crate) fn query_containment_reads_a_schema() {
     let dir = dir(
         "containment",
         &[(

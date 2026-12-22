@@ -9,7 +9,7 @@ use kumosql_cli::{
     ProveBackendArgs, QueryTool, Request, SampleCheckArgs, SampleDataArgs, TableDeclarations,
 };
 
-use crate::shared_args::TieArgs;
+use crate::shared_args::{BackendSharedChoiceArg, OptimizeAdmitArgs, TieArgs};
 
 /// What the caller declares about the tables.
 #[derive(Debug, Args)]
@@ -91,10 +91,8 @@ pub enum QueryTools {
         sql: String,
         #[command(flatten)]
         tables: Tables,
-        /// Assumption categories a rewrite may rest on, comma-separated, as for `rewrite`:
-        /// universal and data. Declaring --facts or --contracts admits data. Default: none.
-        #[arg(long, value_name = "CATEGORIES")]
-        admit: Option<String>,
+        #[command(flatten)]
+        admit: OptimizeAdmitArgs,
         /// Do not look for clauses to delete.
         #[arg(long)]
         no_deletions: bool,
@@ -210,9 +208,8 @@ pub enum QueryTools {
         /// algebraic: also read LEFT SEMI and ANTI JOIN, (VALUES ...) and SUBSTRING(x FROM a FOR b).
         #[arg(long)]
         extended_syntax: bool,
-        /// congruence: assume that an unchanged arbitrary choice picks the same rows in both.
-        #[arg(long)]
-        shared_choice: bool,
+        #[command(flatten)]
+        shared_choice: BackendSharedChoiceArg,
         #[command(flatten)]
         ties: TieArgs,
         /// Compare the order of the rows too.
@@ -245,7 +242,7 @@ impl QueryTools {
                 printing,
             } => (
                 QueryTool::Optimize(OptimizeArgs {
-                    admit: kumosql_api::project_edit_admission(admit.as_deref())?,
+                    admit: admit.categories()?,
                     sql: crate::read_sql(sql)?,
                     tables: tables.into_declarations(),
                     no_deletions,
@@ -355,7 +352,7 @@ impl QueryTools {
                         backend: backend.into(),
                         timeout_seconds: timeout,
                         exact_arithmetic,
-                        shared_choice,
+                        shared_choice: shared_choice.shared_choice,
                         same_tie_breaking: ties.same_tie_breaking,
                         ordered,
                         ignore_names,

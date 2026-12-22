@@ -89,7 +89,7 @@ fn an_interval_moved_past_a_filter_keeps_the_caveat() {
 }
 
 #[test]
-fn the_policy_flags_decide_admission_and_name_the_rule() {
+pub(crate) fn the_policy_flags_decide_admission_and_name_the_rule() {
     let left = "SELECT a / b AS r FROM shop.orders WHERE b <> 0";
     let right = "SELECT r FROM (SELECT a / b AS r, b FROM shop.orders) WHERE b <> 0";
     let (_, doc, err) = cli(&["prove", left, right, "--admit", "universal"]);

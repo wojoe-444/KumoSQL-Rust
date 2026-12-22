@@ -306,7 +306,7 @@ fn minimize_leaves_alone_what_it_is_told_to() {
 }
 
 #[test]
-fn shared_models_can_admit_and_explain_near_duplicates() {
+pub(crate) fn shared_models_can_admit_and_explain_near_duplicates() {
     let folder = Folder::new("near");
     folder.write(
         "schema.sql",

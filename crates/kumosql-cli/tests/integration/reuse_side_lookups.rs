@@ -46,7 +46,7 @@ fn model(body: &str, join: &str, on: &str) -> String {
 }
 
 #[test]
-fn a_side_table_with_one_row_per_key_is_reused() {
+pub(crate) fn a_side_table_with_one_row_per_key_is_reused() {
     let admit: &[&str] = &["--admit", "universal"];
     let distinct = "SELECT DISTINCT customer_id FROM orders";
     let inline = format!(

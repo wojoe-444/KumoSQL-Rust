@@ -127,7 +127,7 @@ const REDUCE: [&str; 6] = [
 ];
 
 #[test]
-fn reduce_moves_the_reader_only_with_data_admission() {
+pub(crate) fn reduce_moves_the_reader_only_with_data_admission() {
     let dir = repo("reduce");
     let mut args = REDUCE.to_vec();
     args.push("contracts");
@@ -227,7 +227,7 @@ fn kumosql_yaml_names_the_stand_ins() {
 }
 
 #[test]
-fn verify_proves_a_moved_reader_with_the_data_assumption() {
+pub(crate) fn verify_proves_a_moved_reader_with_the_data_assumption() {
     let dir = repo("verify");
     let head = dir.join("head");
     fs::create_dir_all(&head).unwrap();
@@ -334,6 +334,76 @@ fn plan_refactor_reads_stand_ins_from_kumosql_yaml() {
     validate(Command::PlanRefactor, &doc);
     assert_eq!(doc["verified"], true, "{doc:#}");
     assert_eq!(doc["plan"]["steps"][0]["op"], "replace_stand_in", "{doc:#}");
+}
+
+#[test]
+pub(crate) fn plan_refactor_takes_the_tie_premise() {
+    let dir = repo("plan-refactor-ties");
+    // a window with ties over the stand-in: the move leaves it as it was
+    let ranked = "config { type: \"table\" }\nSELECT ord_id, gross_amt\nFROM ${ref(\"legacy_orders_mart\")}\nQUALIFY ROW_NUMBER() OVER (PARTITION BY region ORDER BY gross_amt) = 1\n";
+    fs::write(dir.join("proj/definitions/mart_revenue.sqlx"), ranked).unwrap();
+    let plan = |extra: &[&str]| {
+        let args = [
+            "plan-refactor",
+            "proj",
+            "--keep",
+            "mart_revenue",
+            "--stand-ins",
+            "contracts",
+            "--admit",
+            "universal,data",
+        ];
+        let (doc, err, code) = cli(&dir, &[&args[..], extra].concat());
+        assert_eq!(code, Some(0), "{err}\n{doc}");
+        validate(Command::PlanRefactor, &doc);
+        doc
+    };
+    let moved = |doc: &Value| {
+        doc["changed_files"]
+            .to_string()
+            .contains("definitions/mart_revenue.sqlx")
+    };
+    let off = plan(&[]);
+    assert!(!moved(&off), "{off:#}");
+    let on = plan(&["--same-tie-breaking"]);
+    assert!(moved(&on), "{on:#}");
+    assert_eq!(on["verdict"], "proven_with_assumptions", "{on:#}");
+}
+
+#[test]
+pub(crate) fn plan_refactor_takes_congruence_and_shared_choice() {
+    let dir = repo("plan-refactor-congruence");
+    // the move changes one CTE; the window with ties sits in another
+    let report = "config { type: \"table\" }\nWITH latest AS (SELECT order_id, status FROM ${ref(\"orders\")} QUALIFY ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY updated_at) = 1), spend AS (SELECT ord_id, SUM(gross_amt) AS total FROM ${ref(\"legacy_orders_mart\")} GROUP BY ord_id) SELECT latest.order_id, latest.status, spend.total FROM latest LEFT JOIN spend ON spend.ord_id = latest.order_id\n";
+    fs::write(dir.join("proj/definitions/mart_revenue.sqlx"), report).unwrap();
+    let why = |extra: &[&str]| {
+        let args = [
+            "plan-refactor",
+            "proj",
+            "--keep",
+            "mart_revenue",
+            "--stand-ins",
+            "contracts",
+            "--admit",
+            "universal,data",
+        ];
+        let (doc, err, code) = cli(&dir, &[&args[..], extra].concat());
+        assert_eq!(code, Some(0), "{err}\n{doc}");
+        validate(Command::PlanRefactor, &doc);
+        // no admission category covers a shared choice, so the move is never applied
+        assert_eq!(doc["unproven"][0]["stage"], "stand_ins", "{doc:#}");
+        doc["unproven"][0]["unproved"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    for extra in [&[][..], &["--congruence"]] {
+        let off = why(extra);
+        assert!(off.contains("not proven stable"), "{extra:?}: {off}");
+    }
+    let on = why(&["--congruence", "--shared-choice"]);
+    assert!(on.contains("proved, but automatic use"), "{on}");
+    assert!(on.contains("same arbitrary choice"), "{on}");
 }
 
 fn copy(from: &Path, to: &Path) {

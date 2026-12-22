@@ -320,7 +320,7 @@ fn fold(s: &Scratch, table: &str, target: &str, extra: &[&str]) -> (Option<i32>,
 }
 
 #[test]
-fn consolidate_admit_execution_lists_the_stable_query_premise() {
+pub(crate) fn consolidate_admit_execution_lists_the_stable_query_premise() {
     let s = orders();
     let (code, refused, err) = fold(&s, "stg_dates", "dated", &["universal"]);
     assert_eq!(code, Some(0), "{err}");

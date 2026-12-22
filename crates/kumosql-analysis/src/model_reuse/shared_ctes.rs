@@ -163,11 +163,7 @@ pub(super) fn share(
     let mut proofs = Vec::new();
     let mut taken: Vec<usize> = Vec::new();
     for qi in query_ctes {
-        let prove_options = ProveOptions {
-            compare_names: false,
-            schema: Some(options.prover_schema()),
-            ..ProveOptions::default()
-        };
+        let prove_options = super::prove_options(&options);
         let Some(q_body) = standalone(&q, qi) else {
             continue;
         };
@@ -242,11 +238,7 @@ impl Shared {
         let mut admission = reuse.admission.take();
         let mut outcome = reuse.outcome;
         // the body proofs read the synthetic relations of the CTEs before them
-        let schema_options = ProveOptions {
-            compare_names: false,
-            schema: Some(self.options.prover_schema()),
-            ..ProveOptions::default()
-        };
+        let schema_options = super::prove_options(&self.options);
         for (left, right, proof) in &self.proofs {
             for a in &proof.assumptions {
                 if !assumptions.contains(a) {

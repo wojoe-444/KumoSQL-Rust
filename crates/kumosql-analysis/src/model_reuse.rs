@@ -1973,8 +1973,11 @@ struct Proof {
 fn prove_options(options: &ReuseOptions) -> ProveOptions {
     ProveOptions {
         compare_names: false,
-        schema: Some(options.prover_schema()),
-        ..ProveOptions::default()
+        ..ProveOptions::for_caller(
+            Some(options.prover_schema()),
+            false,
+            kumosql_prover::SearchConfig::default(),
+        )
     }
 }
 
