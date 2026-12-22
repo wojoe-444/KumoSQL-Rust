@@ -52,10 +52,11 @@ fn sql_validate(py: Python<'_>, sql: String, max_chars: Option<usize>) -> (i32, 
 }
 
 #[pyfunction]
-fn sql_script(py: Python<'_>, sql: String) -> (i32, String) {
+#[pyo3(signature = (sql, tables=false))]
+fn sql_script(py: Python<'_>, sql: String, tables: bool) -> (i32, String) {
     run(
         py,
-        Request::ParityCore(ParityCoreRequest::SqlScript { sql }),
+        Request::ParityCore(ParityCoreRequest::SqlScript { sql, tables }),
         None,
     )
 }

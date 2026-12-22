@@ -19,7 +19,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::Instant;
 
 use indexmap::IndexMap;
-use kumosql_sql::ast::{CopyKind, InsertSource, Query, SelectItem, SetExpr, Statement, TableName};
+use kumosql_sql::ast::{
+    walk_query, CopyKind, InsertSource, Query, SelectItem, SetExpr, Statement, TableFactor,
+    TableName, Visitor,
+};
 use kumosql_sql::scripts::{
     analyse_script_with, collect_procedures, collect_table_functions, column_words, Disposition,
     Procedure, ScriptAnalysis, TableFunction,
@@ -85,6 +88,9 @@ pub(crate) struct Analysis {
     /// Models whose lineage query calls a registered scalar SQL function: what was modeled and
     /// what was left as written (see [`crate::udf_model`]).
     pub udfs: BTreeMap<String, UdfExpansion>,
+    /// Columns computed by a call that reads tables through its body (`udf_reads_tables`): the
+    /// columns of those tables are not among their sources.
+    pub body_columns: BTreeSet<ColumnRef>,
     /// Tables with loaded job writers ([`Pipeline::job_writers`]): each traced writer's own
     /// records, by writer index and column name.
     pub writer_records: BTreeMap<String, BTreeMap<usize, BTreeMap<String, ColumnLineage>>>,
@@ -570,6 +576,29 @@ fn masked_sql_words(texts: &[String]) -> BTreeSet<String> {
     out
 }
 
+/// The calls in a `FROM` of table functions that BigQuery does not define (`ML.PREDICT` and
+/// `VECTOR_SEARCH` are its own) and no text read here does, by name as written.
+fn undefined_table_functions(query: &Query) -> BTreeSet<String> {
+    struct Calls(BTreeSet<String>);
+    impl Visitor for Calls {
+        fn visit_table_factor(&mut self, factor: &TableFactor) {
+            if let TableFactor::TableFunction { function, .. } = factor {
+                let parts = function.name.parts();
+                let own = parts.len() == 2
+                    && ["ML", "AI"]
+                        .iter()
+                        .any(|n| parts[0].eq_ignore_ascii_case(n));
+                if parts.len() > 1 && !own {
+                    self.0.insert(parts.join("."));
+                }
+            }
+        }
+    }
+    let mut calls = Calls(BTreeSet::new());
+    walk_query(query, &mut calls);
+    calls.0
+}
+
 fn note_side_reads(
     pipeline: &Pipeline,
     key: &str,
@@ -646,6 +675,7 @@ pub(crate) fn merge(parts: &[std::sync::Arc<Analysis>]) -> Analysis {
             queries,
             unresolved,
             udfs,
+            body_columns,
             writer_records,
             writer_scope,
             schema_expansions,
@@ -701,6 +731,7 @@ pub(crate) fn merge(parts: &[std::sync::Arc<Analysis>]) -> Analysis {
         union(&mut out.unresolved, unresolved);
         out.udfs
             .extend(udfs.iter().map(|(k, v)| (k.clone(), v.clone())));
+        out.body_columns.extend(body_columns.iter().cloned());
         out.schema_expansions.extend(
             schema_expansions
                 .iter()
@@ -1204,6 +1235,10 @@ fn end_at_listed_columns(
     a.listed_columns.insert(key.to_string(), ended);
 }
 
+/// Kinds of statements that write a table and give no column of it a value, and the kind of
+/// those that could not be read (each is a `parse_error` already).
+const WRITES_WITHOUT_COLUMNS: &[&str] = &["delete", "truncate", "drop", "opaque"];
+
 /// Run the analysis of `pipeline`.
 pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
     let mut a = Analysis::default();
@@ -1261,6 +1296,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
         texts
             .iter()
             .copied()
+            .chain(pipeline.function_definitions.iter().map(String::as_str))
             .filter(|t| has_word_icase(t, b"table") && function_word.is_match(t)),
     );
     let project_udfs = crate::udf_model::project_registry(pipeline, &texts);
@@ -1285,6 +1321,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
         |t: &TableName| pipeline.resolve(&t.dotted()).unwrap_or_else(|| t.dotted());
     let mut written: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut operation_readers: BTreeSet<String> = BTreeSet::new();
+    let mut table_reading_functions: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut prepared_by_key: BTreeMap<String, Prepared> = BTreeMap::new();
     let mut writes_into: BTreeMap<String, Vec<Unit>> = BTreeMap::new();
     let mut job_units: BTreeMap<String, Vec<Unit>> = BTreeMap::new();
@@ -1364,6 +1401,8 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             .collect();
         let mut analysis: Option<ScriptAnalysis> = None;
         let mut prepared: Option<Prepared> = None;
+        // the table whose columns the SQL of an operation is traced into
+        let mut traced_target: Option<String> = None;
         if !model.sql.trim().is_empty() {
             let sa = pre
                 .as_mut()
@@ -1385,7 +1424,8 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                     _ => false,
                 };
                 if is_write {
-                    match pipeline.resolve(&target.dotted()) {
+                    traced_target = pipeline.resolve(&target.dotted());
+                    match traced_target.clone() {
                         Some(resolved) if &resolved == key => prepared = Some(found),
                         Some(resolved) => writes_into.entry(resolved).or_default().push(Unit {
                             writer: key.clone(),
@@ -1690,6 +1730,35 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                 ));
             }
         }
+        let untraced: Vec<&str> = analysis
+            .iter()
+            .filter(|_| !model.is_query())
+            .flat_map(|sa| &sa.writes)
+            .filter(|write| {
+                !write.sources.is_empty() && !WRITES_WITHOUT_COLUMNS.contains(&write.kind.as_str())
+            })
+            .filter(|write| {
+                pipeline
+                    .resolve(&write.table.dotted())
+                    .is_some_and(|table| {
+                        traced_target.as_ref() != Some(&table)
+                            && !manual_by_key.contains_key(&table)
+                    })
+            })
+            .map(|write| write.kind.as_str())
+            .collect();
+        if !untraced.is_empty() {
+            let kinds: BTreeSet<&str> = untraced.iter().copied().collect();
+            a.diagnostics.push(PipelineDiagnostic::new(
+                key.clone(),
+                "untraced_operation",
+                format!(
+                    "{} write(s) into tables of the project are not traced to columns ({}); lineage of those columns stops here",
+                    untraced.len(),
+                    kinds.into_iter().collect::<Vec<_>>().join(", ")
+                ),
+            ));
+        }
         let kept = analysis.as_ref().map_or(0, |sa| {
             sa.counts().get(&Disposition::Kept).copied().unwrap_or(0)
         });
@@ -1767,8 +1836,50 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             }
         }
         if !udf_expansion.is_empty() {
-            a.diagnostics
-                .extend(crate::udf_model::gap_diagnostics(key, &udf_expansion));
+            // the tables a body reads are read by the model that calls the function
+            let bodies = crate::udf_model::body_reads(&udfs, &udf_expansion);
+            for found in bodies.values() {
+                for table in &found.tables {
+                    let name = table.dotted();
+                    match pipeline.resolve(&name) {
+                        Some(resolved) if &resolved != key => {
+                            parents.insert(resolved);
+                        }
+                        Some(_) => {}
+                        None if pipeline.is_ambiguous(&name) => {
+                            ambiguous_tables
+                                .entry(key.clone())
+                                .or_default()
+                                .insert(name);
+                        }
+                        None => {
+                            unresolved_tables
+                                .entry(key.clone())
+                                .or_default()
+                                .insert(name);
+                        }
+                    }
+                }
+                a.parsed_tables
+                    .entry(key.clone())
+                    .or_default()
+                    .extend(found.tables.iter().map(TableName::dotted));
+                operation_readers.extend(note_side_reads(
+                    pipeline,
+                    key,
+                    &found.tables,
+                    found.words.clone(),
+                    &mut a.script_reads,
+                ));
+            }
+            a.diagnostics.extend(crate::udf_model::gap_diagnostics(
+                key,
+                &udf_expansion,
+                &bodies,
+            ));
+            if !bodies.is_empty() {
+                table_reading_functions.insert(key.clone(), bodies.into_keys().collect());
+            }
             a.udfs.insert(key.clone(), udf_expansion);
         }
         a.upstream.insert(key.clone(), parents);
@@ -2220,7 +2331,19 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                     .or_default()
                     .extend(traced.star_branch_tables.iter().cloned());
             }
-            if traced.function_calls > 0 {
+            let unread = undefined_table_functions(&unit.prepared.query);
+            if !unread.is_empty() {
+                let named: Vec<String> = unread.iter().map(|f| format!("`{f}`")).collect();
+                a.diagnostics.push(PipelineDiagnostic::new(
+                    unit.writer.clone(),
+                    "table_function_unread",
+                    format!(
+                        "calls {}, and no definition of it could be read; the tables it reads and its output columns are unknown",
+                        named.join(", ")
+                    ),
+                ));
+            }
+            if traced.function_calls > 0 && unread.is_empty() {
                 a.diagnostics.push(PipelineDiagnostic::new(
                     unit.writer.clone(),
                     "table_function",
@@ -2563,6 +2686,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
         ));
     }
     a.blind = !blind_models.is_empty() || !templated_models.is_empty();
+    a.body_columns = crate::udf_model::body_columns(&a.records, &table_reading_functions);
     a
 }
 

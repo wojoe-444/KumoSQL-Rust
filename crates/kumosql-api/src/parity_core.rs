@@ -47,10 +47,14 @@ use kumosql_prover::fd_rewrite::{
 use kumosql_prover::schema::{ProverSchema, TableFactsSpec, TableSchema};
 use kumosql_prover::tie_determinism::{check_tie_determinism_with, TieFacts, TieFinding};
 use kumosql_prover::UnknownReasonCode;
+use kumosql_sql::ast::TableName;
 use kumosql_sql::formatting::ComplexityMetrics;
 use kumosql_sql::parser::parse_statements_strict;
 use kumosql_sql::scripts::{analyse_script, split_script, Disposition};
-use kumosql_sql::sqlx::{defuse_comment_templates, is_table_reference, RefTarget, SqlxSectionKind};
+use kumosql_sql::sqlx::{
+    defuse_comment_templates, is_table_reference, literal_table_reference, RefTarget,
+    SqlxSectionKind, TableReference,
+};
 use kumosql_sql::validation::{validate_readonly_query_with_max, MAX_READONLY_QUERY_CHARS};
 use kumosql_sql::{
     has_sqlx_placeholder, looks_like_sqlx, mask_sqlx, parse_sqlx_config, parse_statements,
@@ -805,6 +809,32 @@ pub struct SqlScriptOutput {
     pub untraced_temp_tables_count: usize,
     pub variable_dependencies_count: usize,
     pub statements: Vec<ScriptStmtOutput>,
+    /// The tables by name, when they were asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tables: Option<ScriptTables>,
+}
+
+/// The tables a script names. A table named by `ref()` has the name in the call, and the table of
+/// the model itself is `self()`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ScriptTables {
+    /// Every table read, temporary ones left out.
+    pub reads: Vec<String>,
+    pub writes: Vec<ScriptTableWrite>,
+    /// The temporary tables the script makes.
+    pub temporary: Vec<String>,
+}
+
+/// One statement that writes a table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ScriptTableWrite {
+    pub table: String,
+    /// The kind of statement, as in `statements`.
+    pub kind: String,
+    /// Whether it runs only on a condition.
+    pub conditional: bool,
+    /// The tables its rows come from, through temporary tables and variables.
+    pub sources: Vec<String>,
 }
 
 fn disposition_label(disposition: Disposition) -> &'static str {
@@ -815,18 +845,47 @@ fn disposition_label(disposition: Disposition) -> &'static str {
     }
 }
 
-fn push_masked_preserving_leading_lines(out: &mut String, text: &str) {
+/// The interpolations of a script: what stands for each in the SQL, and how it is shown.
+type Placeholders = Vec<(String, String)>;
+
+fn push_masked_preserving_leading_lines(
+    out: &mut String,
+    text: &str,
+    placeholders: &mut Placeholders,
+) {
     let lead_len = text.len() - text.trim_start().len();
     for _ in 0..text[..lead_len].matches('\n').count() {
         out.push('\n');
     }
     match mask_sqlx(text) {
-        Ok(masked) => out.push_str(&masked.masked),
+        Ok(masked) => {
+            // each section numbers its own from 0
+            let mut section = masked.masked;
+            for item in &masked.restorations {
+                let name = format!("__sqlx_script_{}__", placeholders.len());
+                section = section.replace(&item.token, &name);
+                let shown = match literal_table_reference(&item.original) {
+                    Some(TableReference::SelfRef) => "self()".to_string(),
+                    Some(TableReference::Target(target)) => [target.database, target.schema]
+                        .into_iter()
+                        .flatten()
+                        .chain([target.name])
+                        .collect::<Vec<_>>()
+                        .join("."),
+                    None => item.original.clone(),
+                };
+                placeholders.push((name, shown));
+            }
+            out.push_str(&section);
+        }
         Err(_) => out.push_str(text.trim_start()),
     }
 }
 
-fn prepare_sqlx_for_script(sql: &str) -> std::borrow::Cow<'_, str> {
+fn prepare_sqlx_for_script<'a>(
+    sql: &'a str,
+    placeholders: &mut Placeholders,
+) -> std::borrow::Cow<'a, str> {
     let src = sql.strip_prefix('\u{feff}').unwrap_or(sql);
     if !looks_like_sqlx(src) {
         return std::borrow::Cow::Borrowed(sql);
@@ -855,7 +914,7 @@ fn prepare_sqlx_for_script(sql: &str) -> std::borrow::Cow<'_, str> {
                 if !out.trim().is_empty() && last_non_ws(&out) != Some(';') {
                     out.push_str("\n;\n");
                 }
-                push_masked_preserving_leading_lines(&mut out, body);
+                push_masked_preserving_leading_lines(&mut out, body, placeholders);
                 need_sep = true;
             }
             SqlxSectionKind::Sql => {
@@ -868,7 +927,7 @@ fn prepare_sqlx_for_script(sql: &str) -> std::borrow::Cow<'_, str> {
                 if need_sep && last_non_ws(&out) != Some(';') {
                     out.push_str("\n;\n");
                 }
-                push_masked_preserving_leading_lines(&mut out, &section.text);
+                push_masked_preserving_leading_lines(&mut out, &section.text, placeholders);
                 need_sep = false;
             }
         }
@@ -876,9 +935,11 @@ fn prepare_sqlx_for_script(sql: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
-/// Split and classify GoogleSQL or SQLX script statements without echoing raw SQL text or names.
-pub fn sql_script(sql: &str) -> Result<Envelope<SqlScriptOutput>, CliError> {
-    let prepared = prepare_sqlx_for_script(sql);
+/// Split and classify GoogleSQL or SQLX script statements without echoing raw SQL text. Table
+/// names are printed only with `tables`.
+pub fn sql_script(sql: &str, tables: bool) -> Result<Envelope<SqlScriptOutput>, CliError> {
+    let mut placeholders = Placeholders::new();
+    let prepared = prepare_sqlx_for_script(sql, &mut placeholders);
     let leaf_statements = split_script(&prepared).len();
     let analysis = analyse_script(&prepared);
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
@@ -925,6 +986,34 @@ pub fn sql_script(sql: &str) -> Result<Envelope<SqlScriptOutput>, CliError> {
             error: s.error.clone(),
         })
         .collect();
+    let tables = tables.then(|| {
+        let shown = |name: String| {
+            placeholders
+                .iter()
+                .filter(|_| name.contains("__sqlx_script_"))
+                .fold(name.clone(), |name, (token, text)| {
+                    name.replace(token, text)
+                })
+        };
+        let names = |tables: &[TableName]| -> Vec<String> {
+            let names: BTreeSet<String> = tables.iter().map(|t| shown(t.dotted())).collect();
+            names.into_iter().collect()
+        };
+        ScriptTables {
+            reads: names(&analysis.all_reads()),
+            writes: analysis
+                .writes
+                .iter()
+                .map(|write| ScriptTableWrite {
+                    table: shown(write.table.dotted()),
+                    kind: write.kind.clone(),
+                    conditional: write.conditional,
+                    sources: names(&write.sources),
+                })
+                .collect(),
+            temporary: analysis.temp_names.iter().cloned().collect(),
+        }
+    });
     Ok(Envelope::new(
         Command::SqlScript,
         SqlScriptOutput {
@@ -937,6 +1026,7 @@ pub fn sql_script(sql: &str) -> Result<Envelope<SqlScriptOutput>, CliError> {
             untraced_temp_tables_count: analysis.opaque_temps.len(),
             variable_dependencies_count: analysis.variable_reads.len(),
             statements,
+            tables,
         },
     ))
 }
@@ -4015,13 +4105,23 @@ pub(crate) fn warehouse_lineage_with_schema(
         }
     };
     for path in jobs {
-        if path.is_dir() {
-            require_dir(path, "jobs folder")?;
-            let loaded = job_sql::load_job_sql(path).map_err(|_| {
-                CliError::new(
-                    ErrorKind::BadInput,
-                    format!("the jobs folder {} could not be read", display_name(path)),
-                )
+        // a job history is rarely YAML
+        let manifest = ["yaml", "yml"].iter().any(|suffix| {
+            path.extension()
+                .is_some_and(|found| found.eq_ignore_ascii_case(suffix))
+        });
+        if path.is_dir() || manifest {
+            if !manifest {
+                require_dir(path, "jobs folder")?;
+            } else {
+                require_file(path, "job manifest")?;
+            }
+            let loaded = job_sql::load_job_sql(path).map_err(|err| {
+                let why = err.without_values().map_or_else(
+                    || format!("the jobs input {} could not be read", display_name(path)),
+                    |why| format!("--jobs: {why}"),
+                );
+                CliError::new(ErrorKind::BadInput, why)
             })?;
             add_jobs(&loaded);
             inputs = inputs.with_job_history(loaded);
@@ -4158,6 +4258,8 @@ pub enum ParityCoreRequest {
     },
     SqlScript {
         sql: String,
+        /// List the tables read and written by name.
+        tables: bool,
     },
     TranslateDuckdb {
         sql: String,
@@ -4327,7 +4429,9 @@ impl ParityCoreRequest {
             ParityCoreRequest::SqlValidate { sql, max_chars } => {
                 Output::document(sql_validate(sql, *max_chars), pretty)
             }
-            ParityCoreRequest::SqlScript { sql } => Output::document(sql_script(sql), pretty),
+            ParityCoreRequest::SqlScript { sql, tables } => {
+                Output::document(sql_script(sql, *tables), pretty)
+            }
             ParityCoreRequest::TranslateDuckdb { sql, bindings } => {
                 Output::document(translate_duckdb(sql, bindings.as_ref()), pretty)
             }

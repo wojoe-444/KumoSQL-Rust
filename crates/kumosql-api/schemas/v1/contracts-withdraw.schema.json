@@ -56,6 +56,7 @@
           "label",
           "fact",
           "use",
+          "trusted_claims",
           "still_supplied",
           "other_contracts_changed",
           "pairs"
@@ -77,6 +78,19 @@
               "carried",
               "unresolved"
             ]
+          },
+          "trusted_claims": {
+            "description": "What each claim of the contract that --trust-checks or --trust-enforcement names did for its fact. relied: the proof rests on it. shared: another trusted claim would do as well. superseded: another trusted claim gives stronger support. not_applicable: of no use here, for example a check of another snapshot. unattributed: not known.",
+            "type": "array",
+            "items": {
+              "enum": [
+                "relied",
+                "shared",
+                "superseded",
+                "not_applicable",
+                "unattributed"
+              ]
+            }
           },
           "still_supplied": {
             "description": "Another contract states the same fact.",

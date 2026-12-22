@@ -58,8 +58,7 @@ fn an_option_without_effect_is_refused() {
         ("shared-models . --group-id nothere", "groups"),
         (
             "reconcile-sql --left a --right b --key day --sample-limit 3",
-            // the command takes inline SQL, so the parser's message is not passed on
-            "invalid query arguments",
+            "missing required argument",
         ),
         (
             "reconcile-sql --left a --right b --key day --old-model rpt",

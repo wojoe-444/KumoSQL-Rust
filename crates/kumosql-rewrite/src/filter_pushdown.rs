@@ -32,8 +32,17 @@ use crate::sqlx::{resolver, Input};
 /// The kind of every proposal.
 pub const KIND: &str = "upstream_filter";
 
-const UNPARSED_CODES: &[&str] = &["parse_error", "no_query", "qualify_error"];
-const BLIND_CODES: &[&str] = &["unknown_reads", "unresolved_template"];
+const UNPARSED_CODES: &[&str] = &[
+    "parse_error",
+    "no_query",
+    "qualify_error",
+    "udf_reads_tables",
+];
+const BLIND_CODES: &[&str] = &[
+    "unknown_reads",
+    "unresolved_template",
+    "table_function_unread",
+];
 
 /// Why no filter was proposed for a model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

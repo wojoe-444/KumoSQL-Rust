@@ -115,6 +115,9 @@ pub struct WithdrawnContract {
     /// `applied`, or why no proof uses the contract.
     #[serde(rename = "use")]
     pub usage: &'static str,
+    /// What each claim of the contract that the caller trusted did for its fact: `relied`,
+    /// `shared`, `superseded`, `not_applicable` or `unattributed`.
+    pub trusted_claims: Vec<&'static str>,
     /// Another contract states the same fact.
     pub still_supplied: bool,
     /// Withdrawing it changed which other contracts are used, so every pair is inconclusive.
@@ -217,6 +220,7 @@ pub fn contracts_withdraw(
         withdrawn.push(WithdrawnContract {
             pairs: found.comparisons.iter().map(WithdrawalPair::from).collect(),
             usage: found.rule_use.as_str(),
+            trusted_claims: found.claim_roles.iter().map(|r| r.as_str()).collect(),
             still_supplied: found.still_supplied,
             other_contracts_changed: found.other_facts_changed,
             label: found.label,

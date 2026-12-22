@@ -89,8 +89,8 @@ impl JobReadMapping {
         for pair in pairs {
             let pair = pair.as_ref();
             let Some((field, column)) = pair.split_once('=') else {
-                return Err(JobSqlError(
-                    "a column mapping is written field=COLUMN (fields: job_id, table, column, user, time, destination)".into(),
+                return Err(JobSqlError::new(
+                    "a column mapping is written field=COLUMN (fields: job_id, table, column, user, time, destination)",
                 ));
             };
             mapping.set(field.trim(), column.trim())?;
@@ -101,7 +101,7 @@ impl JobReadMapping {
     /// Name the export column of one field.
     pub fn set(&mut self, field: &str, column: &str) -> R<()> {
         if column.is_empty() {
-            return Err(JobSqlError(format!(
+            return Err(JobSqlError::new(format!(
                 "the column mapped to {} is empty",
                 shown(field)
             )));
@@ -114,14 +114,16 @@ impl JobReadMapping {
             "time" => &mut self.time,
             "destination" => &mut self.destination,
             _ => {
-                return Err(JobSqlError(format!(
+                return Err(JobSqlError::new(format!(
                     "{} is not a job-lineage field (fields: job_id, table, column, user, time, destination)",
                     shown(field)
                 )));
             }
         };
         if slot.is_some() {
-            return Err(JobSqlError(format!("the field {field} is mapped twice")));
+            return Err(JobSqlError::new(format!(
+                "the field {field} is mapped twice"
+            )));
         }
         *slot = Some(column.to_string());
         Ok(())
@@ -211,7 +213,7 @@ impl JobReads {
 /// mapped on its own header; the first file's resolved mapping is reported.
 pub fn read_job_reads(paths: &[PathBuf], mapping: &JobReadMapping) -> R<JobReads> {
     if paths.is_empty() {
-        return Err(JobSqlError("no job-lineage file given".into()));
+        return Err(JobSqlError::new("no job-lineage file given"));
     }
     let mut out = JobReads::default();
     let mut names = BTreeSet::new();
@@ -226,14 +228,14 @@ pub fn read_job_reads(paths: &[PathBuf], mapping: &JobReadMapping) -> R<JobReads
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
             .unwrap_or_default();
         if matches!(ext.as_str(), "parquet" | "pq") {
-            return Err(JobSqlError(format!(
+            return Err(JobSqlError::new(format!(
                 "{name}: Parquet is not read; export the table as CSV or JSON lines"
             )));
         }
         let raw = std::fs::read(path)
-            .map_err(|e| JobSqlError(format!("{name} cannot be read ({:?})", e.kind())))?;
+            .map_err(|e| JobSqlError::new(format!("{name} cannot be read ({:?})", e.kind())))?;
         let text = String::from_utf8(raw)
-            .map_err(|_| JobSqlError(format!("{name} cannot be read (not UTF-8 text)")))?;
+            .map_err(|_| JobSqlError::new(format!("{name} cannot be read (not UTF-8 text)")))?;
         let csv = ext == "csv";
         let (reads, kind) = parse_one(&text, &name, csv, mapping)?;
         formats.insert(kind.to_string());
@@ -443,7 +445,7 @@ fn resolve(
                     }
                 }
                 _ => {
-                    return Err(JobSqlError(format!(
+                    return Err(JobSqlError::new(format!(
                         "{source}: the column {} matches several columns that differ only in case",
                         shown(wanted)
                     )));
@@ -451,7 +453,7 @@ fn resolve(
             }
         }
         if hit.is_none() && (requested.is_some() || matches!(field, "job_id" | "table")) {
-            return Err(JobSqlError(format!(
+            return Err(JobSqlError::new(format!(
                 "{source}: the column {} (field {field}) is not in the export; name the right column with a mapping ({field}=COLUMN)",
                 shown(wanted)
             )));

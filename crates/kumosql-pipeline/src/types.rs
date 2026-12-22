@@ -1379,6 +1379,10 @@ pub const ASSET_FAILURE_CODES: &[&str] = &[
     "template_columns",
     "linked_path",
     "path_rejected",
+    // Reads and writes of a statement that was read but not traced to columns.
+    "untraced_operation",
+    "table_function_unread",
+    "udf_reads_tables",
     // Scheduled-job SQL loaded beside the project (crate::job_sql).
     "job_sql_unread",
     "job_writer_ambiguous",
@@ -1405,6 +1409,9 @@ fn effects_of(code: &str) -> Vec<String> {
         }
         "template_columns" => &["impact", "dead_columns"],
         "dynamic_config" => &[],
+        // the tables the body reads are known; which of their columns give the value is not
+        "udf_reads_tables" => &["lineage"],
+        "untraced_operation" => &["lineage", "impact"],
         // a declared table whose writer is not settled: the trace stops there
         "job_writer_ambiguous"
         | "job_writer_missing"
@@ -1432,7 +1439,7 @@ fn gap_kind(code: &str) -> &str {
             "unmatched_reference"
         }
         "lineage_skipped" => "lineage_skipped",
-        "unknown_reads" => "unattributed_reads",
+        "unknown_reads" | "table_function_unread" | "udf_reads_tables" => "unattributed_reads",
         "job_sql_unread" => "parse_error",
         "job_destination_ambiguous" => "unmatched_reference",
         other => other,

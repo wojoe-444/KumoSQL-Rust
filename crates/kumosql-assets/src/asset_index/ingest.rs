@@ -852,6 +852,9 @@ pub fn ingest_pipeline(
                 | "unknown_reads"
                 | "unresolved_template"
                 | "dynamic_config"
+                | "untraced_operation"
+                | "table_function_unread"
+                | "udf_reads_tables"
         ) {
             let path = pipeline
                 .models

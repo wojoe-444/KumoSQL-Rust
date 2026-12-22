@@ -36,8 +36,8 @@ use regex::Regex;
 use std::sync::OnceLock;
 
 use crate::ast::{
-    walk_expr_mut, walk_query_exprs_mut, CreateFunction, DataType, Expr, FunctionArg, FunctionBody,
-    Ident, ParamType, Query, Statement,
+    walk_expr, walk_expr_mut, walk_query_exprs_mut, CreateFunction, DataType, Expr, FunctionArg,
+    FunctionBody, Ident, ParamType, Query, Statement, Visitor,
 };
 use crate::catalog::{volatility, Volatility};
 use crate::scripts::{script_tree, NodeKind, ScriptNode};
@@ -142,6 +142,45 @@ impl UdfRegistry {
             .filter(|(name, _)| dotted_suffix(name, &key) || dotted_suffix(&key, name))
             .flat_map(|(name, definitions)| definitions.iter().map(move |d| (name.as_str(), d)))
             .collect()
+    }
+
+    /// The SQL bodies with a subquery that a call of `name` ([`UdfGap::function`]) may run, each
+    /// as the query `SELECT <body>`: those of its definitions and of the functions they call.
+    pub fn subqueries_of(&self, name: &str) -> Vec<String> {
+        #[derive(Default)]
+        struct Calls(Vec<Vec<String>>);
+        impl Visitor for Calls {
+            fn visit_expr(&mut self, expr: &Expr) {
+                if let Expr::Function(call) = expr {
+                    self.0.push(call.name.parts());
+                }
+            }
+        }
+        let mut calls = Calls(vec![name.split('.').map(str::to_string).collect()]);
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        let mut out = Vec::new();
+        while let Some(parts) = calls.0.pop() {
+            let found = self.lookup(&parts);
+            let new: BTreeSet<&str> = found
+                .iter()
+                .map(|(name, _)| *name)
+                .filter(|name| !seen.contains(name))
+                .collect();
+            for (name, definition) in found {
+                let FunctionBody::Expr(body) = &definition.body else {
+                    continue;
+                };
+                if is_js(definition) || !new.contains(name) {
+                    continue;
+                }
+                if body.has_subquery() {
+                    out.push(format!("SELECT {}", crate::printer::expr_to_sql(body)));
+                }
+                walk_expr(body, &mut calls);
+            }
+            seen.extend(new);
+        }
+        out
     }
 
     /// Whether some definition the call may mean is not a deterministic SQL expression.

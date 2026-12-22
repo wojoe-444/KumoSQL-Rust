@@ -26,9 +26,13 @@ fn hop_expression(p: &Pipeline, table: &str, column: &str) -> String {
 }
 
 fn udf_gaps(p: &Pipeline, model: &str) -> Vec<String> {
+    messages(p, model, "udf_not_modeled")
+}
+
+fn messages(p: &Pipeline, model: &str, code: &str) -> Vec<String> {
     p.all_diagnostics()
         .into_iter()
-        .filter(|d| d.model == model && d.code == "udf_not_modeled")
+        .filter(|d| d.model == model && d.code == code)
         .map(|d| d.message)
         .collect()
 }
@@ -182,14 +186,15 @@ fn unsafe_calls_stay_as_written_with_their_argument_lineage() {
         hop_expression(&p, "d.gaps", "d"),
         "CAST(v AS FLOAT64) * CAST(v AS FLOAT64)"
     );
-    let gaps = udf_gaps(&p, "d.gaps");
-    assert_eq!(gaps.len(), 3, "{gaps:?}");
+    let mut gaps = udf_gaps(&p, "d.gaps");
+    assert_eq!(gaps.len(), 2, "{gaps:?}");
     assert!(gaps
         .iter()
         .any(|m| m.contains("`js_upper`") && m.contains("(not_sql)")));
-    assert!(gaps
-        .iter()
-        .any(|m| m.contains("`label_of`") && m.contains("(reads_tables)")));
+    let reads = messages(&p, "d.gaps", "udf_reads_tables");
+    assert_eq!(reads.len(), 1, "{reads:?}");
+    assert!(reads[0].contains("`label_of`"), "{reads:?}");
+    gaps.extend(reads);
     assert!(gaps
         .iter()
         .any(|m| m.contains("`sq`") && m.contains("(repeated_argument)")));
@@ -199,6 +204,64 @@ fn unsafe_calls_stay_as_written_with_their_argument_lineage() {
         .any(|m| m.contains("toUpperCase") || m.contains("ref.codes")));
     // The body's table still counts as a read of the script.
     assert!(p.table_reads()["d.gaps"].contains("ref.codes"));
+}
+
+/// The unknown reasons of a column's trace.
+fn unknown(p: &Pipeline, table: &str, column: &str) -> Vec<String> {
+    let trace = p.trace_column(&ColumnRef::new(table, column));
+    trace
+        .unknown
+        .into_iter()
+        .map(|(_, reason)| reason)
+        .collect()
+}
+
+#[test]
+fn a_column_computed_by_a_table_reading_function_is_incomplete_downstream_too() {
+    let p = Pipeline::from_sql([
+        (
+            "d.named",
+            "WITH c AS (SELECT id, acme.util.label(code) AS l, util.total(items) AS n FROM raw.t)\n\
+             SELECT id, CONCAT(l, '!') AS l, n FROM c",
+        ),
+        ("d.last", "SELECT id, l, n FROM d.named"),
+    ])
+    .with_function_definitions(
+        "CREATE FUNCTION util.label(c STRING) AS (util.inner_label(TRIM(c)));\n\
+         CREATE FUNCTION util.inner_label(c STRING) AS ((SELECT label FROM ref.codes WHERE code = c));\n\
+         CREATE FUNCTION util.total(xs ARRAY<INT64>) AS ((SELECT SUM(x) FROM UNNEST(xs) AS x));",
+    );
+    for table in ["d.named", "d.last"] {
+        assert_eq!(unknown(&p, table, "l"), ["udf_reads_tables"], "{table}");
+        assert!(unknown(&p, table, "id").is_empty(), "{table}");
+        // a subquery over the function's own argument reads no table
+        assert!(unknown(&p, table, "n").is_empty(), "{table}");
+    }
+    assert!(p.table_reads()["d.named"].contains("ref.codes"));
+    let reads = messages(&p, "d.named", "udf_reads_tables");
+    assert_eq!(reads.len(), 1, "{reads:?}");
+    assert!(messages(&p, "d.last", "udf_reads_tables").is_empty());
+}
+
+#[test]
+fn a_table_function_without_a_definition_is_a_gap_and_a_builtin_one_is_not() {
+    let codes = |p: &Pipeline| -> Vec<String> {
+        let found = p.all_diagnostics();
+        let codes = found.into_iter().map(|d| d.code);
+        codes.filter(|c| c.starts_with("table_function")).collect()
+    };
+    let own = Pipeline::from_sql([("d.m", "SELECT r.id FROM util.recent(3) AS r")]);
+    assert!(codes(&own).contains(&"table_function_unread".to_string()));
+    let given = own.with_function_definitions(
+        "CREATE TABLE FUNCTION util.recent(n INT64) AS (SELECT id FROM raw.t WHERE age < n)",
+    );
+    assert!(codes(&given).is_empty(), "{:?}", codes(&given));
+    assert_eq!(sources(&given, "d.m", "id"), ["raw.t.id"]);
+    let builtin = Pipeline::from_sql([(
+        "d.m",
+        "SELECT p.id FROM ML.PREDICT(MODEL d.model, (SELECT id FROM raw.t)) AS p",
+    )]);
+    assert!(!codes(&builtin).contains(&"table_function_unread".to_string()));
 }
 
 #[test]

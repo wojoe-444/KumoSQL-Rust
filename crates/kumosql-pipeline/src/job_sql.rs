@@ -108,7 +108,26 @@ const OPAQUE: [&str; 4] = ["call", "execute", "execute_immediate", "other"];
 /// The job folder or job history cannot be used; the message names what is wrong and where.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
-pub struct JobSqlError(pub String);
+pub struct JobSqlError(pub String, Option<String>);
+
+impl JobSqlError {
+    /// An error whose message may quote the input.
+    pub fn new(message: impl Into<String>) -> Self {
+        JobSqlError(message.into(), None)
+    }
+
+    /// An error whose message names at most the file that was given.
+    fn plain(message: impl Into<String>) -> Self {
+        let message = message.into();
+        JobSqlError(message.clone(), Some(message))
+    }
+
+    /// The message without job ids, table names, paths of scripts and SQL, for logs and reports.
+    /// `None` when there is no such form.
+    pub fn without_values(&self) -> Option<&str> {
+        self.1.as_deref()
+    }
+}
 
 type R<T> = std::result::Result<T, JobSqlError>;
 
@@ -226,32 +245,50 @@ pub struct JobSet {
     pub unread: Vec<JobScript>,
 }
 
+/// What is wrong with a manifest: each problem in full, and without the values it quotes.
 #[derive(Default)]
 struct Problems {
     found: Vec<String>,
+    plain: Vec<String>,
+    /// How the entry being read is named in full, and by its place in the list.
+    entry: (String, String),
 }
 
 impl Problems {
+    /// A problem that quotes no value but the name of the entry.
     fn add(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        self.add_quoting(text.clone(), text);
+    }
+
+    /// A problem that quotes a value, and the same one without it.
+    fn add_quoting(&mut self, text: impl Into<String>, plain: impl Into<String>) {
         self.found.push(text.into());
+        let plain = plain.into();
+        let (full, place) = &self.entry;
+        self.plain.push(match plain.strip_prefix(full.as_str()) {
+            Some(rest) if !full.is_empty() => format!("{place}{rest}"),
+            _ => plain,
+        });
     }
 
     fn check(&self, where_: &str) -> R<()> {
         if self.found.is_empty() {
             return Ok(());
         }
-        let shown: Vec<&str> = self
-            .found
-            .iter()
-            .take(MAX_PROBLEMS)
-            .map(String::as_str)
-            .collect();
-        let more = if self.found.len() > shown.len() {
-            format!(" (and {} more)", self.found.len() - shown.len())
-        } else {
-            String::new()
+        let message = |problems: &[String]| {
+            let shown = &problems[..problems.len().min(MAX_PROBLEMS)];
+            let more = if problems.len() > shown.len() {
+                format!(" (and {} more)", problems.len() - shown.len())
+            } else {
+                String::new()
+            };
+            format!("{where_}: {}{more}", shown.join("; "))
         };
-        Err(JobSqlError(format!("{where_}: {}{more}", shown.join("; "))))
+        Err(JobSqlError(
+            message(&self.found),
+            Some(message(&self.plain)),
+        ))
     }
 }
 
@@ -273,14 +310,14 @@ pub fn load_job_sql(path: impl AsRef<Path>) -> R<JobSet> {
                 return read_manifest(path.join(name));
             }
         }
-        return Err(JobSqlError(format!(
+        return Err(JobSqlError::plain(format!(
             "job folder {}: no manifest ({}) was found in it",
             file_name(path),
             MANIFEST_NAMES.join(", ")
         )));
     }
     if !path.is_file() {
-        return Err(JobSqlError(format!(
+        return Err(JobSqlError::plain(format!(
             "job SQL input {} was not found",
             file_name(path)
         )));
@@ -305,7 +342,7 @@ pub fn load_job_sql(path: impl AsRef<Path>) -> R<JobSet> {
             }
         }
         "jsonl" | "ndjson" | "csv" => read_job_history(path),
-        _ => Err(JobSqlError(format!(
+        _ => Err(JobSqlError::plain(format!(
             "job SQL input {}: give a job folder, a jobs.yaml manifest or a job-history export (.json, .jsonl, .csv)",
             file_name(path)
         ))),
@@ -314,17 +351,17 @@ pub fn load_job_sql(path: impl AsRef<Path>) -> R<JobSet> {
 
 fn read_text(path: &Path, what: &str, limit: u64) -> R<String> {
     let meta = kumosql_core::fs_paths::metadata(path)
-        .map_err(|e| JobSqlError(format!("{what} cannot be read ({:?})", e.kind())))?;
+        .map_err(|e| JobSqlError::plain(format!("{what} cannot be read ({:?})", e.kind())))?;
     if meta.len() > limit {
-        return Err(JobSqlError(format!(
+        return Err(JobSqlError::plain(format!(
             "{what} is larger than {} MB",
             limit / 1_000_000
         )));
     }
     let bytes = kumosql_core::fs_paths::read(path)
-        .map_err(|e| JobSqlError(format!("{what} cannot be read ({:?})", e.kind())))?;
-    let text =
-        String::from_utf8(bytes).map_err(|_| JobSqlError(format!("{what} is not UTF-8 text")))?;
+        .map_err(|e| JobSqlError::plain(format!("{what} cannot be read ({:?})", e.kind())))?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| JobSqlError::plain(format!("{what} is not UTF-8 text")))?;
     Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
 }
 
@@ -407,7 +444,10 @@ fn check_keys(
                 Some(c) => format!("; did you mean {c}?"),
                 None => format!("; allowed: {}", allowed.join(", ")),
             };
-            problems.add(format!("{what} has an unknown key '{shown}'{hint}"));
+            problems.add_quoting(
+                format!("{what} has an unknown key '{shown}'{hint}"),
+                format!("{what} has an unknown key{hint}"),
+            );
         }
     }
 }
@@ -420,9 +460,11 @@ fn table_text(value: String, what: &str, problems: &mut Problems) -> String {
     });
     if !value.is_empty() && !re.is_match(&value) {
         let shown: String = value.chars().take(80).collect();
-        problems.add(format!(
-            "{what} '{shown}' is not a table name (table, dataset.table or project.dataset.table)"
-        ));
+        let expected = "is not a table name (table, dataset.table or project.dataset.table)";
+        problems.add_quoting(
+            format!("{what} '{shown}' {expected}"),
+            format!("{what} {expected}"),
+        );
         return String::new();
     }
     value
@@ -472,7 +514,10 @@ pub fn read_manifest(path: impl AsRef<Path>) -> R<JobSet> {
             }
             let script_path = base.join(&relative);
             if !script_path.is_file() {
-                problems.add(format!("{label} script {relative} is not a file"));
+                problems.add_quoting(
+                    format!("{label} script {relative} is not a file"),
+                    format!("{label} script is not a file beside the manifest"),
+                );
                 return None;
             }
             match read_text(
@@ -481,13 +526,19 @@ pub fn read_manifest(path: impl AsRef<Path>) -> R<JobSet> {
                 MAX_SCRIPT_BYTES,
             ) {
                 Err(e) => {
-                    problems.add(e.0);
+                    problems.add_quoting(
+                        e.0,
+                        format!("{label} script cannot be read, is too large or is not UTF-8 text"),
+                    );
                     None
                 }
                 Ok(t) => {
                     files.push(script_path);
                     if t.trim().is_empty() {
-                        problems.add(format!("{label} script {relative} is empty"));
+                        problems.add_quoting(
+                            format!("{label} script {relative} is empty"),
+                            format!("{label} script is empty"),
+                        );
                         None
                     } else {
                         Some((Some(relative.replace('\\', "/")), t))
@@ -507,7 +558,7 @@ pub fn parse_manifest_str(text: &str, source: &str) -> R<JobSet> {
         format!("job manifest {source}")
     };
     if text.len() as u64 > MAX_MANIFEST_BYTES {
-        return Err(JobSqlError(format!(
+        return Err(JobSqlError::new(format!(
             "{where_} is larger than {} MB",
             MAX_MANIFEST_BYTES / 1_000_000
         )));
@@ -565,44 +616,54 @@ where
         &mut Vec<PathBuf>,
     ) -> Option<(Option<String>, String)>,
 {
+    let unsupported = || {
+        JobSqlError::plain(format!(
+            "{where_} is not valid YAML or JSON: unsupported values"
+        ))
+    };
     let data: Value = if is_json {
         match serde_json::from_str(raw) {
             Ok(v) => v,
             Err(json_err) => {
                 let yaml: serde_yaml::Value = serde_yaml::from_str(raw).map_err(|_| {
-                    JobSqlError(format!(
-                        "{where_} is not valid YAML or JSON: {}",
-                        json_err.to_string().chars().take(120).collect::<String>()
-                    ))
+                    JobSqlError(
+                        format!(
+                            "{where_} is not valid YAML or JSON: {}",
+                            json_err.to_string().chars().take(120).collect::<String>()
+                        ),
+                        Some(format!(
+                            "{where_} is not valid YAML or JSON (line {} column {})",
+                            json_err.line(),
+                            json_err.column()
+                        )),
+                    )
                 })?;
-                serde_json::to_value(yaml).map_err(|_| {
-                    JobSqlError(format!(
-                        "{where_} is not valid YAML or JSON: unsupported values"
-                    ))
-                })?
+                serde_json::to_value(yaml).map_err(|_| unsupported())?
             }
         }
     } else {
         let yaml: serde_yaml::Value = serde_yaml::from_str(raw).map_err(|e| {
-            JobSqlError(format!(
-                "{where_} is not valid YAML or JSON: {}",
-                e.to_string()
-                    .lines()
-                    .next()
-                    .unwrap_or("")
-                    .chars()
-                    .take(120)
-                    .collect::<String>()
-            ))
+            let place = e.location().map_or(String::new(), |at| {
+                format!(" (line {} column {})", at.line(), at.column())
+            });
+            JobSqlError(
+                format!(
+                    "{where_} is not valid YAML or JSON: {}",
+                    e.to_string()
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .chars()
+                        .take(120)
+                        .collect::<String>()
+                ),
+                Some(format!("{where_} is not valid YAML or JSON{place}")),
+            )
         })?;
-        serde_json::to_value(yaml).map_err(|_| {
-            JobSqlError(format!(
-                "{where_} is not valid YAML or JSON: unsupported values"
-            ))
-        })?
+        serde_json::to_value(yaml).map_err(|_| unsupported())?
     };
     let Some(top) = data.as_object() else {
-        return Err(JobSqlError(format!(
+        return Err(JobSqlError::plain(format!(
             "{where_} must be a mapping with a `jobs` list"
         )));
     };
@@ -645,7 +706,9 @@ where
     let mut files = initial_paths;
     let mut seen: HashSet<String> = HashSet::new();
     for (index, entry) in entries.iter().enumerate() {
-        let mut label = format!("jobs[{}]", index + 1);
+        let place = format!("jobs[{}]", index + 1);
+        let mut label = place.clone();
+        problems.entry = (label.clone(), place.clone());
         let Some(entry) = entry.as_object() else {
             problems.add(format!("{label} must be a mapping"));
             continue;
@@ -659,6 +722,7 @@ where
         );
         if !job_id.is_empty() {
             label = format!("job {job_id}");
+            problems.entry = (label.clone(), place.clone());
             if !seen.insert(job_id.to_lowercase()) {
                 problems.add(format!("{label} is listed twice"));
             }
@@ -705,17 +769,25 @@ where
                 last_end_time: None,
                 observed_writes: Vec::new(),
             };
-            scripts.push((label, script));
+            scripts.push((label, place, script));
         }
     }
     // steps are checked once every script is read: a CALL may use a procedure another job defines
-    let loaded = ProcedureSet::from_sql(scripts.iter().map(|(_, s)| s.text.as_str()));
-    for (label, script) in &scripts {
+    problems.entry = Default::default();
+    let loaded = ProcedureSet::from_sql(scripts.iter().map(|(_, _, s)| s.text.as_str()));
+    for (label, place, script) in &scripts {
         for problem in script_steps_with(script, &loaded).1 {
-            problems.add(format!("{label}: {problem}"));
+            // a problem of a step names tables
+            let plain = match problem.strip_prefix("step ").and_then(|p| p.split_once(':')) {
+                Some((number, _)) => format!(
+                    "{place}: step {number} does not match one statement of the script that writes its destination"
+                ),
+                None => format!("{place}: {problem}"),
+            };
+            problems.add_quoting(format!("{label}: {problem}"), plain);
         }
     }
-    let scripts: Vec<JobScript> = scripts.into_iter().map(|(_, s)| s).collect();
+    let scripts: Vec<JobScript> = scripts.into_iter().map(|(_, _, s)| s).collect();
     problems.check(where_)?;
     Ok(JobSet {
         source: source_label,
@@ -1061,9 +1133,9 @@ fn load_jobs_str(text: &str, where_: &str, csv: bool) -> R<Vec<ObservedJob>> {
 /// The text of an exported file, and whether its name says it is CSV.
 fn read_export_text(path: &Path, where_: &str) -> R<(String, bool)> {
     let raw = kumosql_core::fs_paths::read(path)
-        .map_err(|e| JobSqlError(format!("{where_} cannot be read ({:?})", e.kind())))?;
+        .map_err(|e| JobSqlError::new(format!("{where_} cannot be read ({:?})", e.kind())))?;
     let text = String::from_utf8(raw)
-        .map_err(|_| JobSqlError(format!("{where_} cannot be read (UnicodeDecodeError)")))?;
+        .map_err(|_| JobSqlError::new(format!("{where_} cannot be read (UnicodeDecodeError)")))?;
     let csv = path
         .extension()
         .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("csv"));
@@ -1088,7 +1160,7 @@ pub(crate) fn read_records(
 ) -> R<Vec<serde_json::Map<String, Value>>> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let bad = |e: String| {
-        JobSqlError(format!(
+        JobSqlError::new(format!(
             "{where_} is not {what} (JSON, JSON lines or CSV): {}",
             e.lines()
                 .next()
@@ -1260,7 +1332,7 @@ impl HistorySource<'_> {
         match self {
             HistorySource::Path(path) => {
                 let file = kumosql_core::fs_paths::open_file(path).map_err(|e| {
-                    JobSqlError(format!("{where_} cannot be read ({:?})", e.kind()))
+                    JobSqlError::new(format!("{where_} cannot be read ({:?})", e.kind()))
                 })?;
                 Ok(Box::new(BufReader::with_capacity(1 << 20, file)))
             }
@@ -1309,7 +1381,7 @@ fn stream_records(
     each: &mut dyn FnMut(serde_json::Map<String, Value>) -> R<()>,
 ) -> R<()> {
     let bad = |e: String| {
-        JobSqlError(format!(
+        JobSqlError::new(format!(
             "{where_} is not a job-history export (JSON, JSON lines or CSV): {}",
             e.lines()
                 .next()
@@ -1319,12 +1391,12 @@ fn stream_records(
                 .collect::<String>()
         ))
     };
-    let unicode = || JobSqlError(format!("{where_} cannot be read (UnicodeDecodeError)"));
+    let unicode = || JobSqlError::new(format!("{where_} cannot be read (UnicodeDecodeError)"));
     let io = |e: std::io::Error| {
         if e.kind() == std::io::ErrorKind::InvalidData {
             unicode()
         } else {
-            JobSqlError(format!("{where_} cannot be read ({:?})", e.kind()))
+            JobSqlError::new(format!("{where_} cannot be read ({:?})", e.kind()))
         }
     };
     if reader

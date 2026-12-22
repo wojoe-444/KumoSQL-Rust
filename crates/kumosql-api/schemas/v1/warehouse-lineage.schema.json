@@ -171,7 +171,9 @@
         "rows_by_kind",
         "tables",
         "tables_with_rows",
-        "tables_by_status"
+        "tables_by_status",
+        "complete",
+        "gaps"
       ],
       "additionalProperties": false,
       "properties": {
@@ -181,7 +183,21 @@
         "rows_by_kind": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
         "tables": {"type": "integer", "minimum": 0},
         "tables_with_rows": {"type": "integer", "minimum": 0},
-        "tables_by_status": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}}
+        "tables_by_status": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
+        "complete": {"description": "Every column row is complete and `gaps` is empty.", "type": "boolean"},
+        "gaps": {
+          "description": "What was loaded and could not be followed, so rows may be missing: for example a statement that was not read, a CALL without its procedure or a table function without its definition.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["asset", "code"],
+            "additionalProperties": false,
+            "properties": {
+              "asset": {"description": "The table, job or file.", "type": "string"},
+              "code": {"description": "A diagnostic code, as in `lineage`.", "type": "string", "minLength": 1}
+            }
+          }
+        }
       }
     }
   },

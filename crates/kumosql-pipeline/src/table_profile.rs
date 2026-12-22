@@ -1371,6 +1371,8 @@ impl<'a> Profiler<'a> {
                             Some(record.reason.clone().unwrap_or_else(|| "unknown".into()));
                     } else if untraced_tables.contains(r.table.as_str()) {
                         first_unknown = Some("job_writer_untraced".into());
+                    } else if a.body_columns.contains(&record.column) {
+                        first_unknown = Some("udf_reads_tables".into());
                     }
                     let mut has_cycle = false;
                     if hop.len() == 1 {

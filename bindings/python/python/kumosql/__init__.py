@@ -1138,9 +1138,12 @@ def sql_validate(sql: str, *, max_chars: int | None = None) -> dict[str, Any]:
     return _document(_native.sql_validate(sql, max_chars))
 
 
-def sql_script(sql: str) -> dict[str, Any]:
-    """Split and classify GoogleSQL script statements (``kumosql sql-script``)."""
-    return _document(_native.sql_script(sql))
+def sql_script(sql: str, *, tables: bool = False) -> dict[str, Any]:
+    """Split and classify GoogleSQL script statements (``kumosql sql-script``).
+
+    ``tables`` lists the tables the script reads and writes by name.
+    """
+    return _document(_native.sql_script(sql, tables))
 
 
 def translate_duckdb(

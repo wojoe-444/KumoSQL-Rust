@@ -33,7 +33,7 @@ A model can use three kinds of definitions:
 | `CREATE [OR REPLACE] FUNCTION ds.f` in any model, operation or script of the project | Every model |
 | SQL you pass to `Pipeline::add_function_definitions` or `Pipeline::with_function_definitions`, or on the command line with [`--functions`](cli.md#functions-defined-outside-the-project) | Every model |
 
-Use the last kind for persistent UDFs defined outside the project, such as routines exported from another repository. Each string can hold one or more `CREATE FUNCTION` statements. Temporary functions you supply this way are also visible to every model.
+Use the last kind for persistent UDFs defined outside the project, such as routines exported from another repository. Each string can hold one or more `CREATE FUNCTION` or `CREATE TABLE FUNCTION` statements. Temporary functions you supply this way are also visible to every model.
 
 ```rust
 let pipeline = Pipeline::from_sql([("mart.people", "SELECT id, util.clean(name) AS name FROM raw.people")])
@@ -54,7 +54,7 @@ A call is replaced only when the replacement means the same thing as the call. O
 | `remote` | It is a remote function |
 | `aggregate` | It is a user-defined aggregate function |
 | `table_parameter` | It takes a `TABLE` parameter |
-| `reads_tables` | The body has a subquery. A subquery could capture a column of the argument, so the body is not substituted. The tables it reads are still listed as reads of a script that defines it |
+| `reads_tables` | The body has a subquery. A subquery could capture a column of the argument, so the body is not substituted |
 | `call_form` | The call uses `*`, `TABLE`, named arguments, `DISTINCT`, `OVER`, or `ORDER BY`, `LIMIT` or `HAVING` inside the call |
 | `argument_count` | The number of arguments differs from the number of parameters |
 | `repeated_argument` | The body uses a parameter more than once and its argument might change between uses, for example because it contains `RAND()`, `GENERATE_UUID()`, a subquery or a non-deterministic function |
@@ -63,7 +63,13 @@ A call is replaced only when the replacement means the same thing as the call. O
 | `recursive` | The function calls itself, directly or through other functions |
 | `depth_limit` | Calls are nested more than 16 functions deep |
 
+A body with a subquery can read a table, directly or through another function. Such a call adds `udf_reads_tables` instead. The tables count as reads of the model: they are its parents in the graph, and `impact` lists the model as an unknown reader of the columns that the body names. The value is traced to the arguments of the call, and its trace is incomplete because the columns of those tables are not among its sources. A subquery over an argument alone, such as `(SELECT SUM(x) FROM UNNEST(items) AS x)`, reads no table and stays `udf_not_modeled`.
+
 Diagnostics contain function names and reason codes. They do not contain function bodies or argument values.
+
+## Table functions
+
+A call of a table function in `FROM` is traced through its query when a `CREATE TABLE FUNCTION` statement for it is in the project or in the definitions you supply. Without one, the call is the gap `table_function_unread`: the tables it reads are not known, so neither the graph nor `impact` is complete. The table functions of BigQuery itself, such as `ML.PREDICT` and `VECTOR_SEARCH`, are not this gap.
 
 ## Types
 

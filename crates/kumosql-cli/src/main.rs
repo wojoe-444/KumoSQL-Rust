@@ -563,8 +563,9 @@ enum Cmd {
         #[arg(long)]
         pretty: bool,
     },
-    /// Generate join match, disjoint key, period overlap and invoice reconciliation checks from
-    /// one kumosql/business-checks-request/v1 file. Nothing is run.
+    /// Generate join match, disjoint key, period overlap, invoice reconciliation and calendar
+    /// (completeness, continuity, freshness) checks from one kumosql/business-checks-request/v1
+    /// file. Nothing is run.
     BusinessChecks {
         /// The request JSON file, or - for stdin (up to 1 MiB).
         #[arg(value_name = "REQUEST", default_value = "-")]
@@ -2166,7 +2167,14 @@ fn sanitize_clap_error(e: &clap::Error, first_arg: Option<&std::ffi::OsString>) 
         .and_then(|a| a.to_str())
         .and_then(Command::from_name)
         .is_some_and(Command::takes_sensitive_inline_input);
-    if sensitive_cmd {
+    // these kinds are told from the definitions of the arguments alone (see `defined_args`)
+    let from_definitions = matches!(
+        e.kind(),
+        ClapErrorKind::MissingRequiredArgument
+            | ClapErrorKind::ValueValidation
+            | ClapErrorKind::ArgumentConflict
+    );
+    if sensitive_cmd && !from_definitions {
         return "invalid query arguments".to_string();
     }
     match e.kind() {
@@ -2192,7 +2200,19 @@ fn sanitize_clap_error(e: &clap::Error, first_arg: Option<&std::ffi::OsString>) 
         | ClapErrorKind::TooManyValues
         | ClapErrorKind::TooFewValues => "wrong number of values for argument".to_string(),
         ClapErrorKind::NoEquals => "expected '=' for argument value".to_string(),
-        ClapErrorKind::ArgumentConflict => "conflicting arguments".to_string(),
+        ClapErrorKind::ArgumentConflict => {
+            let prior = match e.get(ContextKind::PriorArg) {
+                Some(ContextValue::String(arg)) => vec![arg.clone()],
+                Some(ContextValue::Strings(args)) => args.clone(),
+                _ => Vec::new(),
+            };
+            let named: Vec<String> = defined_args(e).into_iter().chain(prior).collect();
+            if named.is_empty() {
+                "conflicting arguments".to_string()
+            } else {
+                format!("conflicting arguments: {}", named.join(", "))
+            }
+        }
         ClapErrorKind::MissingRequiredArgument => match defined_args(e) {
             Some(args) => format!("missing required argument: {args}"),
             None => "missing required argument".to_string(),
@@ -2202,9 +2222,9 @@ fn sanitize_clap_error(e: &clap::Error, first_arg: Option<&std::ffi::OsString>) 
 }
 
 /// The argument an error is about, as the command defines it (`--project <PROJECT>`,
-/// `<PROJECT_DIR>`). For a missing argument and a rejected value clap fills this from the
-/// definition, never from what was typed, so it cannot echo user input. Other error kinds are not
-/// read: for an unknown argument it would be the typed token.
+/// `<PROJECT_DIR>`). For a missing argument, a rejected value and a conflict clap fills this from
+/// the definition, never from what was typed, so it cannot echo user input. Other error kinds are
+/// not read: for an unknown argument it would be the typed token.
 fn defined_args(e: &clap::Error) -> Option<String> {
     match e.get(ContextKind::InvalidArg)? {
         ContextValue::String(arg) => Some(arg.clone()),
