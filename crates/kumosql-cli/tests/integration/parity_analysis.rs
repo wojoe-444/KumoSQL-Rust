@@ -2065,3 +2065,12 @@ fn a_table_dataform_does_not_run_is_neither_folded_nor_pasted_into_a_reader() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[test]
+fn incremental_sees_the_statement_after_a_comment_that_holds_a_quote() {
+    let sqlx = "config { type: \"incremental\" }\nSELECT 1 AS v\npost_operations {\n GRANT SELECT ON TABLE t TO 'a' /* it's */; DELETE FROM t WHERE TRUE;\n}\n";
+    let (out, err, code) = cli(&["incremental", "--sqlx", sqlx, "--seeds", "2"]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc = assert_valid(Command::Incremental, &out);
+    assert!(out.contains("post_operations that change data"), "{doc:#}");
+}
