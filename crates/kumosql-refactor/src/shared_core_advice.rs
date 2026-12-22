@@ -66,7 +66,7 @@ impl Default for SharedCoresOptions<'_> {
 /// The result of [`suggest_shared_cores`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SharedCores {
-    /// Most logic removed first.
+    /// Actionable clusters first, then most logic removed.
     pub clusters: Vec<SharedCoreCluster>,
     /// How many clusters are shown, and how many there were before `top`.
     pub shown: usize,
@@ -126,6 +126,8 @@ pub fn suggest_shared_cores(pipeline: &Pipeline, options: &SharedCoresOptions<'_
     let total = report.clusters.len();
     let mut clusters = report.clusters;
     clusters.truncate(options.top);
+    // the ranking still holds after this: it only drops rewrites of bases that have SQL, and
+    // those clusters stay actionable
     partial |= prove_rewrites(pipeline, &mut clusters, options);
     if partial {
         notes.push("the time budget ran out: the result is partial".into());
