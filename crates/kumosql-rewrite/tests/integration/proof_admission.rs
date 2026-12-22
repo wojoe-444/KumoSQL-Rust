@@ -785,6 +785,10 @@ const AUDITED: &[(&str, &str, usize)] = &[
     ("kumosql-api/src/proofs.rs", "EquivalenceStatus::Proven", 1),
     // Asks whether a proof is missing, to try the layout-only reading; `assess` decides after it.
     ("kumosql-api/src/proofs.rs", ".proven()", 1),
+    // `prove-models`: keeps the attempt with the saved equivalences when the first gave no proof,
+    // searches for a difference when there is none, and names the outcome beside the admission
+    // that decides it. It applies no change.
+    ("kumosql-api/src/prove_models.rs", ".proven()", 3),
     // Names the verdict of `prove-backend` beside its assumptions; it applies no change.
     (
         "kumosql-api/src/query_tools.rs",
