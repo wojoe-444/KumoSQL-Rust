@@ -872,7 +872,7 @@ fn withdraw_unread(
     });
     let mut said: BTreeSet<String> = BTreeSet::new();
     for verdict in &mut out.outputs {
-        if !verdict.holds() {
+        if verdict.label == "missing" {
             continue;
         }
         let Some(why) = before
@@ -885,8 +885,14 @@ fn withdraw_unread(
             "{why}, so what it computes and reads is not known; supply a compiled graph \
              (--compiled) to check it"
         );
+        said.insert(reason.clone());
+        // what the comparison of the masked text found stays, after the cause
+        let reason = if verdict.label == "unknown" && !verdict.reason.is_empty() {
+            format!("{reason} ({})", verdict.reason)
+        } else {
+            reason
+        };
         *verdict = OutputVerdict::plain(&verdict.model, verdict.role, "unknown", &reason);
-        said.insert(reason);
     }
     out.diagnostics.extend(said);
 }

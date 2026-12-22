@@ -181,6 +181,18 @@ fn verify_does_not_call_an_include_edit_unchanged() {
     assert!(!verification.verified());
 }
 
+/// A verdict that is `unknown` for another reason still names what was not evaluated.
+#[test]
+fn verify_names_the_helper_when_the_comparison_fails_too() {
+    let head = with(
+        include_edit(),
+        "definitions/final.sqlx",
+        "config { type: \"table\" }\nSELECT id + 1 AS id FROM ${ref(\"report\")}\n",
+    );
+    let verification = verify(base_project(), head, &["final"]);
+    assert_unknown(&verification, "final", "helpers.filtered");
+}
+
 #[test]
 fn verify_calls_byte_identical_files_unchanged() {
     let verification = verify(base_project(), base_project(), &["final", "via", "other"]);
