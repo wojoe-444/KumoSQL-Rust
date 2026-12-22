@@ -35,13 +35,13 @@ fn run(models: &[(String, String)]) -> SharedCoreReport {
 
 /// The names of the models of each cluster.
 fn groups(report: &SharedCoreReport) -> Vec<Vec<&str>> {
-    fn short(m: &String) -> Option<&str> {
-        m.strip_prefix("p.rpt.")
-    }
     report
         .clusters
         .iter()
-        .map(|c| c.models.iter().filter_map(short).collect())
+        .map(|c| {
+            let models = c.models.iter();
+            models.filter_map(|m| m.strip_prefix("p.rpt.")).collect()
+        })
         .collect()
 }
 
