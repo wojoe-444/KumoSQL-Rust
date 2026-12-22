@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/asset-index-refresh.schema.json",
+  "title": "kumosql asset-index-refresh",
+  "description": "What kumosql asset-index refresh read again.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "index",
+    "sources",
+    "kept",
+    "tables"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/asset-index-refresh/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "index": {
+      "description": "The index file.",
+      "type": "string",
+      "minLength": 1
+    },
+    "sources": {
+      "description": "Each source with what was found in it.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "source",
+          "status"
+        ],
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "status": {
+            "description": "read, or that the source could not be read again and its earlier rows were kept.",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": {
+          "type": [
+            "integer",
+            "number",
+            "string"
+          ]
+        }
+      }
+    },
+    "kept": {
+      "description": "The sources that could not be read again.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "tables": {
+      "description": "The tables the index knows.",
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    }
+  }
+}

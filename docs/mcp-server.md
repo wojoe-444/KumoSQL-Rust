@@ -33,7 +33,7 @@ Most clients take the command in a configuration file:
 | `--malloy DIR` | Malloy models for `find_existing` and `check_malloy`; repeatable |
 | `--boundary FILE` | Producers and consumers outside the project |
 | `--job-sql PATH` | Scheduled job SQL or a job-history export, loaded as models; repeatable |
-| `--asset-index FILE`, `--principals show\|redact\|hide` | A saved asset index for `writers`, `readers`, `freshness`, `owner`, `where_defined` and `references`, and how it shows people (default `redact`) |
+| `--asset-index FILE`, `--principals show\|redact\|hide` | A saved asset index ([`kumosql asset-index add`](cli.md#the-asset-index-and-renames) makes one) for `writers`, `readers`, `freshness`, `owner`, `where_defined` and `references`, and how it shows people (default `redact`) |
 | `--rules PATH`, `--reconcile-results PATH` | Known-difference rules and saved results for `rules_list` and `reconcile_summary`; repeatable |
 | `--data-dir DIR`, `--profiles DIR` | The KumoSQL data folder and the folder of saved data profiles |
 | `--profiles-only` | Only the saved data profiles, as resources, with no tools |

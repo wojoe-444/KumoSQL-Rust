@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/asset-index-ask.schema.json",
+  "title": "kumosql asset-index-ask",
+  "description": "One bounded answer from a saved asset index.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "question",
+    "answer"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/asset-index-ask/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "question": {
+      "enum": [
+        "writers",
+        "readers",
+        "freshness",
+        "owner",
+        "where_defined",
+        "references"
+      ]
+    },
+    "answer": {
+      "description": "The answer. Each question adds its own fields and lists; a list that was cut has a NAME_shown member, and more says how to ask for the rest.",
+      "type": "object",
+      "required": [
+        "answer"
+      ],
+      "properties": {
+        "answer": {
+          "description": "The answer in one sentence.",
+          "type": "string"
+        },
+        "unknown": {
+          "description": "What the index cannot see, each with the reason."
+        },
+        "next": {
+          "description": "The next step."
+        },
+        "more": {
+          "description": "How to ask for what was cut."
+        }
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    }
+  }
+}

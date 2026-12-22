@@ -1375,7 +1375,7 @@ fn the_check_fails_when_a_root_is_missing_or_a_workbook_is_unreadable() {
         .map(|i| dir.path().join(format!("gone{i}")))
         .collect();
     let result = check(&renames, &many, &[], &[], CheckOptions::default());
-    assert!(render_check(&result, 2).contains("  ... 2 more (see --json)"));
+    assert!(render_check(&result, 2).contains("  ... 2 more (raise --limit, or use --format json)"));
 }
 
 #[test]

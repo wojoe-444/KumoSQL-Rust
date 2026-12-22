@@ -191,7 +191,7 @@ impl<'a> Asker<'a> {
         }
         if self.index.is_empty() {
             return Err(ToolError::new("the asset index is empty")
-                .with_next("Load a source through the asset_index::ingest APIs first."));
+                .with_next("Add a source first: kumosql asset-index add --dataform DIR."));
         }
         if let Some(first) = close.first() {
             return Err(ToolError::new(format!(
@@ -312,7 +312,7 @@ impl<'a> Asker<'a> {
         if history.sources == 0 && covered.is_empty() {
             answer.unknown(
                 format!("observed {what}"),
-                "no job history in the index, so only code is listed; pass an INFORMATION_SCHEMA.JOBS export to asset_index::ingest::ingest_jobs",
+                "no job history in the index, so only code is listed; add an INFORMATION_SCHEMA.JOBS export with kumosql asset-index add --job-history FILE",
             );
             return Ok(());
         }
@@ -1746,7 +1746,7 @@ impl<'a> Asker<'a> {
             ),
         );
         answer.next("exact=true adds each reference's character offsets, name parts and file hash (what a rename needs); kind=framework_ref (or qualified_name, yaml_name, markdown_link, ...) narrows the list.");
-        answer.next("To rename the table everywhere: kumosql rename-asset OLD NEW --plan (then --apply and --check).");
+        answer.next("To rename the table everywhere: kumosql rename-asset OLD NEW shows the plan, and --apply writes it.");
         Ok(answer)
     }
 

@@ -45,8 +45,8 @@ pub const RESULT_SUFFIXES: &[&str] = &["json"];
 const SAMPLE_VALUE_CHARS: usize = 24;
 
 const NOTHING_SAVED: &str =
-    "Use analysis::reconcile::plan_reconcile to inspect the query and reconcile to run it. \
-Pass the result object as result, or save it as JSON and set Inputs::reconcile_results to its file or folder.";
+    "Run kumosql reconcile on local rows, or a plan's query in the warehouse. \
+Pass the result object as result, or save it as JSON and start the server with --reconcile-results PATH (its file or folder).";
 
 // ------------------------------------------------------------------ files
 

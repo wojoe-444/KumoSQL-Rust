@@ -40,6 +40,7 @@ mod verify_cycles;
 mod verify_reason;
 
 mod analysis_cache;
+mod asset_index;
 mod baseline_gates;
 mod baseline_gates_schema;
 mod commands;
@@ -65,3 +66,4 @@ mod stack;
 mod stand_in_moves;
 mod suggest_tests;
 mod to_sqlx_project;
+mod workbooks;

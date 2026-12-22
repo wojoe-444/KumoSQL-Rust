@@ -273,6 +273,27 @@ fn the_index_is_saved_only_on_request_and_replayed() {
     assert_eq!(saved.len(), 1, "{saved:?}");
 }
 
+/// The index `kumosql asset-index add` writes is the one the server answers from.
+#[test]
+fn a_saved_asset_index_answers_who_reads_a_table() {
+    let scratch = Scratch::new("assets");
+    scratch.write(
+        "jobs/nightly.sql",
+        "CREATE OR REPLACE TABLE `shop.mart.counts` AS SELECT COUNT(*) AS n FROM `shop.mart.sales`;\n",
+    );
+    let built = Command::new(BIN)
+        .current_dir(&scratch.0)
+        .args(["asset-index", "add", "--sql-jobs", "jobs", "--no-git"])
+        .args(["--index", "assets.json"])
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{built:?}");
+    let mut client = Client::start(&scratch, &["--no-config", "--asset-index", "assets.json"]);
+    let readers = client.call("readers", json!({"table": "mart.sales"}));
+    client.close();
+    assert!(readers.to_string().contains("nightly"), "{readers:#}");
+}
+
 #[test]
 fn without_a_project_it_answers_about_inline_sql_or_serves_profiles_only() {
     let scratch = Scratch::new("inline");

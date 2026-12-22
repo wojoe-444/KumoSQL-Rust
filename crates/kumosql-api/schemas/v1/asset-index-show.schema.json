@@ -1,0 +1,199 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/asset-index-show.schema.json",
+  "title": "kumosql asset-index-show",
+  "description": "The sources of a saved asset index and what could not be read in them.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "index",
+    "schema_version",
+    "principal_storage",
+    "tables",
+    "edges",
+    "jobs",
+    "references",
+    "sources",
+    "gaps"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/asset-index-show/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "index": {
+      "description": "The index file.",
+      "type": "string",
+      "minLength": 1
+    },
+    "schema_version": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "principal_storage": {
+      "description": "How the identities of job history are stored.",
+      "enum": [
+        "raw",
+        "hashed"
+      ]
+    },
+    "tables": {
+      "description": "The tables the index knows.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "edges": {
+      "description": "Reads and writes.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "jobs": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "references": {
+      "description": "Places a table is named.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "location",
+          "project",
+          "first_ingested",
+          "last_ingested",
+          "status",
+          "summary"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "location": {
+            "description": "The file or folder.",
+            "type": "string"
+          },
+          "project": {
+            "type": "string"
+          },
+          "first_ingested": {
+            "type": "string"
+          },
+          "last_ingested": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "summary": {
+            "description": "What was found in it.",
+            "type": "object"
+          }
+        }
+      }
+    },
+    "gaps": {
+      "description": "What could not be seen.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "source",
+          "scope",
+          "what",
+          "reason"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "what": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "matching_tables": {
+      "description": "With --tables: the tables whose name holds the text.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "table",
+          "kind",
+          "defined_in",
+          "writers",
+          "readers"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "table": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "defined_in": {
+            "description": "The files that define it.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "writers": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "readers": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    }
+  }
+}

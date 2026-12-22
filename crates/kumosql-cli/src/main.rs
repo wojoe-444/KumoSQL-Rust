@@ -1,6 +1,7 @@
 //! `kumosql`: parse the arguments, run the command from the `kumosql_cli` library, print its one
 //! JSON document. Nothing else happens here.
 
+mod asset_index_args;
 mod config_args;
 mod cost_args;
 mod equivalence_args;
@@ -9,6 +10,7 @@ mod format_args;
 mod local_data_args;
 mod malloy_args;
 mod mcp_serve_args;
+mod workbook_args;
 
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
@@ -676,6 +678,20 @@ enum Cmd {
     Equivalence(equivalence_args::Equivalence),
     #[command(flatten)]
     LocalData(local_data_args::LocalData),
+    /// Read one Tableau workbook, or change its field names, tables, colors or formats.
+    #[command(subcommand)]
+    Workbook(workbook_args::WorkbookCmd),
+    /// Read one Jupyter notebook.
+    #[command(subcommand)]
+    Notebook(workbook_args::NotebookCmd),
+    /// A saved index of who reads, writes, defines and names each table.
+    #[command(subcommand)]
+    AssetIndex(asset_index_args::AssetIndexCmd),
+    /// Rename tables in code, configs, docs and workbooks. Only shows the plan without --apply.
+    ///
+    /// It reads the references from the asset index (kumosql asset-index add) and searches its
+    /// folders again. The tables in the warehouse are not renamed.
+    RenameAsset(asset_index_args::RenameAsset),
     /// Print the settings of kumosql.yaml after flags are applied; --explain shows each origin.
     Config {
         /// The project folder, overriding project_dir.
@@ -1099,7 +1115,11 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
             let common = cmd.common_mut();
             (&mut common.schema, common.pretty, in_use)
         }
-        Cmd::LocalData(_) => return Ok(None),
+        Cmd::LocalData(_)
+        | Cmd::Workbook(_)
+        | Cmd::Notebook(_)
+        | Cmd::AssetIndex(_)
+        | Cmd::RenameAsset(_) => return Ok(None),
         Cmd::Equivalence(cmd) => match cmd.common_mut() {
             Some(common) => (&mut common.schema, common.pretty, false),
             None => return Ok(None),
@@ -1843,6 +1863,10 @@ fn request(
         Cmd::ProjectReports(inner) => inner.request()?,
         Cmd::Equivalence(inner) => inner.request()?,
         Cmd::LocalData(inner) => inner.request()?,
+        Cmd::Workbook(inner) => inner.request(),
+        Cmd::Notebook(inner) => inner.request(),
+        Cmd::AssetIndex(inner) => inner.request(),
+        Cmd::RenameAsset(inner) => inner.request(),
         Cmd::Config {
             project_dir,
             schema,
