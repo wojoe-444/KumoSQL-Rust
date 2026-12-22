@@ -29,6 +29,7 @@ mod semantic_e2e;
 mod semantic_parity;
 mod shared_api;
 mod untangle;
+mod verify_reason;
 
 mod analysis_cache;
 mod baseline_gates;
