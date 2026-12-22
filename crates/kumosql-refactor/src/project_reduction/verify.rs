@@ -271,13 +271,7 @@ pub fn verify_states(
 ) -> Result<Verification, ReductionError> {
     let project = match (&options.compiled_graph, &options.head_compiled_graph) {
         (Some(graph), Some(_)) => load_compiled(base, graph, options)?,
-        (graph, _) => load_project_with_graph(
-            base,
-            None,
-            graph.as_ref(),
-            options.generated_marker.as_deref(),
-            options.generated_header_lines,
-        )?,
+        _ => load_project_as(base, None, options)?,
     };
     verify_against(&project, head, keep, options, Head::Supplied)
 }
@@ -299,7 +293,7 @@ fn load_compiled(
         },
     )
     .map_err(|e| ReductionError(e.to_string()))?;
-    load_project_with_graph(files, Some(pipeline), None, None, None)
+    load_project(files, Some(pipeline))
 }
 
 /// [`verify_states`] on a loaded base. With stand-in contracts, an output that does not hold

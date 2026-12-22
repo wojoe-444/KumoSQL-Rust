@@ -796,41 +796,45 @@ fn load_project(
     files: BTreeMap<String, String>,
     pipeline: Option<Pipeline>,
 ) -> Result<Project, ReductionError> {
-    load_project_with_graph(files, pipeline, None, None, None)
+    load_project_as(files, pipeline, &ReduceOptions::default())
 }
 
-/// [`load_project`], giving a pipeline loaded here the dependencies and declarations of a compiled
-/// graph. The models keep their raw SQLX text: a patch still edits it, `${...}` and `js` blocks
-/// untouched.
-fn load_project_with_graph(
+/// The pipeline `files` load as under `options`. With a compiled graph it has the graph's
+/// dependencies and declarations (the models keep their raw SQLX text: a patch still edits it,
+/// `${...}` and `js` blocks untouched), returned with what the graph reads outside them.
+fn load_pipeline(
+    files: &BTreeMap<String, String>,
+    options: &ReduceOptions,
+) -> Result<(Pipeline, BTreeSet<String>), ReductionError> {
+    let mut loaded = kumosql_pipeline::loader::load_from_files_with(
+        files,
+        &kumosql_pipeline::LoadOptions {
+            generated_marker: options.generated_marker.clone(),
+            generated_header_lines: options.generated_header_lines,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| ReductionError(e.to_string()))?;
+    let outside_reads = options.compiled_graph.as_ref().map(|graph| {
+        kumosql_pipeline::compiled_input::adopt_structure(
+            &mut loaded,
+            graph,
+            &kumosql_pipeline::LoadOptions::default(),
+        )
+    });
+    Ok((loaded, outside_reads.unwrap_or_default()))
+}
+
+/// [`load_project`] under the load settings of `options`; a `pipeline` already loaded is taken
+/// as it is.
+fn load_project_as(
     files: BTreeMap<String, String>,
     pipeline: Option<Pipeline>,
-    graph: Option<&Value>,
-    generated_marker: Option<&str>,
-    generated_header_lines: Option<usize>,
+    options: &ReduceOptions,
 ) -> Result<Project, ReductionError> {
-    let mut outside_reads = BTreeSet::new();
-    let pipeline = match pipeline {
-        Some(p) => p,
-        None => {
-            let mut loaded = kumosql_pipeline::loader::load_from_files_with(
-                &files,
-                &kumosql_pipeline::LoadOptions {
-                    generated_marker: generated_marker.map(str::to_string),
-                    generated_header_lines,
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| ReductionError(e.to_string()))?;
-            if let Some(graph) = graph {
-                outside_reads = kumosql_pipeline::compiled_input::adopt_structure(
-                    &mut loaded,
-                    graph,
-                    &kumosql_pipeline::LoadOptions::default(),
-                );
-            }
-            loaded
-        }
+    let (pipeline, outside_reads) = match pipeline {
+        Some(p) => (p, BTreeSet::new()),
+        None => load_pipeline(&files, options)?,
     };
     let includes: BTreeSet<String> = files
         .keys()
@@ -2200,13 +2204,7 @@ pub fn stand_in_refusals(
     contracts: &[StandInContract],
     options: &ReduceOptions,
 ) -> Result<Vec<Value>, ReductionError> {
-    let project = load_project_with_graph(
-        files,
-        pipeline,
-        options.compiled_graph.as_ref(),
-        options.generated_marker.as_deref(),
-        options.generated_header_lines,
-    )?;
+    let project = load_project_as(files, pipeline, options)?;
     Ok(stand_in::run(&project, contracts, options).checks)
 }
 
@@ -2217,13 +2215,7 @@ pub fn reduce_files(
     options: &ReduceOptions,
 ) -> Result<ProjectReduction, ReductionError> {
     let started = Instant::now();
-    let project = load_project_with_graph(
-        files,
-        None,
-        options.compiled_graph.as_ref(),
-        options.generated_marker.as_deref(),
-        options.generated_header_lines,
-    )?;
+    let project = load_project_as(files, None, options)?;
     run_reduction(&project, keep, options, started, false)
 }
 
