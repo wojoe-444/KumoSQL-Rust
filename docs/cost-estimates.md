@@ -1,7 +1,7 @@
 # Cost estimates
 
 `change-report`, `ci-check`, `untangle` and `cube-plan` can say how many bytes a model or a plan scans, how much
-slot time that is and what it costs. `reduce` and `minimize` report the bytes that each move saves or adds. Every figure comes from files you give: nothing here runs a
+slot time that is and what it costs. `query-cost` says it for [one query](#one-query). `reduce` and `minimize` report the bytes that each move saves or adds. Every figure comes from files you give: nothing here runs a
 query, runs a dry run or contacts BigQuery.
 
 For what jobs did cost, use [`model-costs`](cli.md#job-history-reports). It prices a saved job history. `repeated-work --jobs` does the same for the models that repeat each other's work.
@@ -10,6 +10,7 @@ For what jobs did cost, use [`model-costs`](cli.md#job-history-reports). It pric
 kumosql change-report main HEAD --stats orders.json --stats partitions.csv --usd-per-tb 6.25
 kumosql untangle . --stats table_storage.csv --dry-run-bytes dry_runs.csv --slot-ms-per-gb 1500
 kumosql cube-plan plan.json --stats table_storage.csv --stats key_profiles.csv
+kumosql query-cost - --stats table_storage.csv --max-bytes 50000000000 < draft.sql
 ```
 
 ## Fields
@@ -41,7 +42,7 @@ a table named with and without its project and dataset is one table. Accepted sh
 array, an object that wraps an array (`tables`, `rows`, `partitions`) or JSON lines:
 
 - `bq show --format=json` output: `tableReference`, `numBytes`, `numRows`, `timePartitioning.field`,
-  `clustering.fields`.
+  `clustering.fields`. A size of 0 on a view or an external table counts as missing.
 - `INFORMATION_SCHEMA.TABLE_STORAGE` rows: `table_schema`, `table_name`, `total_rows`,
   `total_logical_bytes` (or `active_logical_bytes` plus `long_term_logical_bytes`). `TABLES` exports
   with a row count and a byte column work the same.
@@ -91,6 +92,8 @@ block pruning is not visible in any export, so no reduction is claimed.
 | `untangle` | `model_costs`, `compare_model_costs` | one estimate per model, by model key, beside the unchanged score report. |
 | `cube-plan` | `cost_estimate`, `stats_applied` | the plan's `naive` and `planned` estimates and `bytes_saved`. Row counts and distinct counts the request leaves out are filled from statistics (`stats_applied` lists them); a figure the request declares is never overwritten. |
 
+| `query-cost` | the document | `bytes`, `slot_ms`, `money` and `reads` of the query. |
+
 For `cube-plan`, bytes count reads of base tables and of the shared cubes the plan builds. A cube
 that is not a table with statistics is sized as its estimated rows times the average row bytes of
 its fact table, an `estimate` that overstates (the cube is narrower). Bytes written to materialize
@@ -101,11 +104,26 @@ of the whole search then include `scan_bytes`, the estimated bytes the queries r
 ([axes](cli.md#reduce-axes-ranking-and-refusal)). The axis is absent unless
 every table the queries read has statistics or a dry-run entry.
 
+## One query
+
+`kumosql query-cost [SQL]` estimates the cost of one query before you run it. It needs `--stats` or
+`--dry-run-bytes`, and it never contacts BigQuery.
+
+- `--max-bytes N` ends with exit status 3 when the query reads more than N bytes, or when the bytes
+  are not known.
+- `--schema FILE` says how the tables are partitioned, for [partition pruning](#what-the-bytes-mean).
+- `--project DIR` reads `ref()` as a table of a Dataform project and uses the partitioning of its
+  models. `--self-table` says what `${self()}` stands for.
+- `sql_hash` is the key of the query in a dry-run file. With an entry for it, the answer is the bytes
+  of your dry run.
+- The size of a view is not in the statistics. To estimate a query over a view, put the query of the
+  view in its place.
+
 ## From Rust and Python
 
 `kumosql_analysis::cost` holds the parsers, `CostContext::estimate_query` and
 `CostContext::estimate_model`, and the field types. `kumosql_api::CostOptions` is the request
 member (`Request::ChangeReport { cost, .. }`, `Request::CubePlan { cost, .. }`,
-`UntangleOptions { cost, .. }`). Python takes `stats`, `dry_run_bytes`, `slot_ms_per_gb`,
+`UntangleOptions { cost, .. }`, `QueryCostArgs { cost, .. }`). Python takes `stats`, `dry_run_bytes`, `slot_ms_per_gb`,
 `usd_per_tb` and `usd_per_slot_hour` in `kumosql.change_report`, `kumosql.untangle` and
 `kumosql.cube_plan`; Python does not read `kumosql.yaml`, so pass the rates yourself.

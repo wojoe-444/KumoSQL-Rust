@@ -82,7 +82,7 @@ const KNOWN_DIFFERENCES_COMMANDS: [&str; 3] = ["semantic-parity", "reconcile-sql
 
 /// Subcommands whose `--slot-ms-per-gb`, `--usd-per-tb` and `--usd-per-slot-hour` the file's
 /// `cost_rates` key fills in.
-const COST_COMMANDS: [&str; 9] = [
+const COST_COMMANDS: [&str; 10] = [
     "untangle",
     "change-report",
     "ci-check",
@@ -92,6 +92,7 @@ const COST_COMMANDS: [&str; 9] = [
     "suggest-tests",
     "advisor",
     "model-costs",
+    "query-cost",
 ];
 
 /// The argument of a command that takes the compiled graph of the project the file is about

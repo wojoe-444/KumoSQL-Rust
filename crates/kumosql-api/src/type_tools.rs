@@ -54,17 +54,17 @@ pub struct QueryProject {
     pub inputs: crate::McpCallInputs,
 }
 
-struct Known {
+pub(crate) struct Known {
     catalog: TypeCatalog,
-    partitioning: BTreeMap<String, Partitioning>,
+    pub(crate) partitioning: BTreeMap<String, Partitioning>,
 }
 
 /// A query, and what is known of the tables it reads.
-struct Reading {
+pub(crate) struct Reading {
     /// The query body, each reference read as its table.
-    body: String,
-    known: Known,
-    project: Option<Project>,
+    pub(crate) body: String,
+    pub(crate) known: Known,
+    pub(crate) project: Option<Project>,
 }
 
 impl Reading {
@@ -100,7 +100,7 @@ impl TypeSources {
     }
 
     /// Read `sql` against what is declared here.
-    fn read(&self, sql: &str) -> Result<Reading, CliError> {
+    pub(crate) fn read(&self, sql: &str) -> Result<Reading, CliError> {
         let mut known = self.load()?;
         let Some(from) = &self.project else {
             return Ok(Reading {
@@ -921,11 +921,13 @@ fn age_report(age: SnapshotAge) -> SnapshotAgeReport {
     }
 }
 
-/// `types`, `check` with declarations or gates, and `snapshot-check`.
+/// `types`, `check` with declarations or gates, `query-cost` and `snapshot-check`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TypeTool {
     Types(TypesArgs),
     Check(CheckArgs),
+    /// [`crate::query_cost`].
+    QueryCost(crate::QueryCostArgs),
     SnapshotCheck(SnapshotCheckArgs),
 }
 
@@ -934,6 +936,7 @@ impl TypeTool {
         match self {
             TypeTool::Types(args) => gated(query_types(args), |r| &r.gates, pretty),
             TypeTool::Check(args) => gated(check_query(args), |r| &r.gates, pretty),
+            TypeTool::QueryCost(args) => gated(crate::query_cost(args), |r| &r.gates, pretty),
             TypeTool::SnapshotCheck(args) => gated(snapshot_check(args), |r| &r.gates, pretty),
         }
     }

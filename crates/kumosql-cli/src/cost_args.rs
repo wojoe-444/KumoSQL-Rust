@@ -1,5 +1,5 @@
-//! The cost flags shared by `change-report`, `ci-check`, `untangle` and `cube-plan`, and the prices
-//! shared by `advisor`, `model-costs` and `repeated-work`.
+//! The cost flags shared by `change-report`, `ci-check`, `untangle`, `cube-plan` and `query-cost`,
+//! and the prices shared by `advisor`, `model-costs` and `repeated-work`.
 
 use std::path::PathBuf;
 

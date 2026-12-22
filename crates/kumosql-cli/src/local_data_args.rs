@@ -1,13 +1,14 @@
 //! Argument parsing for the checks that read rows: `data-profile`, `key-check`, `reconcile`,
-//! `rules-check`, `compare-outputs` and `audit-columns`.
+//! `rules-check`, `compare-outputs` and `audit-columns`; and for `profile-sql`, which writes the
+//! queries of `data-profile`.
 
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
 use kumosql_cli::{
     default_profiles_dir, CliError, CompareOutputsArgs, ContractsCheckArgs, DataProfileArgs,
-    ErrorKind, FloatArg, KeyCheckArgs, LocalDataRequest, LocalTables, OutputResults, ReconcileArgs,
-    ReconcileSides, Request, RulesCheckArgs,
+    ErrorKind, FloatArg, KeyCheckArgs, LocalDataRequest, LocalTables, OutputResults,
+    ProfileSqlArgs, ReconcileArgs, ReconcileSides, Request, RulesCheckArgs,
 };
 
 #[derive(Debug, Args)]
@@ -18,6 +19,32 @@ pub struct Printed {
     /// Indent the JSON.
     #[arg(long)]
     pretty: bool,
+}
+
+/// What a profile covers.
+#[derive(Debug, Args)]
+pub struct ProfileScope {
+    /// Only these columns (repeatable or comma-separated).
+    #[arg(long = "column", value_name = "COLUMN")]
+    columns: Vec<String>,
+    /// Leave these columns out (repeatable or comma-separated).
+    #[arg(long, value_name = "COLUMN")]
+    exclude: Vec<String>,
+    /// Profile a random share of the rows (above 0, at most 100).
+    #[arg(long, value_name = "PERCENT")]
+    sample_percent: Option<f64>,
+    /// One SQL condition applied to the rows first, e.g. "status = 'open'".
+    #[arg(long = "where", value_name = "CONDITION")]
+    row_filter: Option<String>,
+    /// Most common values listed per column (0 to 50).
+    #[arg(long, value_name = "N", default_value_t = 10)]
+    top_values: usize,
+    /// Leave out the minimum and maximum of text columns and the most common values.
+    #[arg(long)]
+    no_values: bool,
+    /// Profile at most this many columns.
+    #[arg(long, value_name = "N", default_value_t = 500)]
+    max_columns: usize,
 }
 
 /// A local DuckDB database in place of data files.
@@ -165,27 +192,8 @@ pub enum LocalData {
         tables: Vec<String>,
         #[command(flatten)]
         duckdb: DuckDb,
-        /// Only these columns (repeatable or comma-separated).
-        #[arg(long = "column", value_name = "COLUMN")]
-        columns: Vec<String>,
-        /// Leave these columns out (repeatable or comma-separated).
-        #[arg(long, value_name = "COLUMN")]
-        exclude: Vec<String>,
-        /// Profile a random share of the rows (above 0, at most 100).
-        #[arg(long, value_name = "PERCENT")]
-        sample_percent: Option<f64>,
-        /// One SQL condition applied to the rows first, e.g. "status = 'open'".
-        #[arg(long = "where", value_name = "CONDITION")]
-        row_filter: Option<String>,
-        /// Most common values listed per column (0 to 50).
-        #[arg(long, value_name = "N", default_value_t = 10)]
-        top_values: usize,
-        /// Leave out the minimum and maximum of text columns and the most common values.
-        #[arg(long)]
-        no_values: bool,
-        /// Profile at most this many columns.
-        #[arg(long, value_name = "N", default_value_t = 500)]
-        max_columns: usize,
+        #[command(flatten)]
+        scope: ProfileScope,
         /// Save each profile as TABLE.json in the profile folder, which `kumosql mcp serve` reads.
         #[arg(long)]
         save: bool,
@@ -195,6 +203,25 @@ pub enum LocalData {
         /// Add a Markdown summary of the profiles as `markdown`.
         #[arg(long)]
         markdown: bool,
+        #[command(flatten)]
+        output: Printed,
+    },
+    /// Write the queries of `data-profile` for a warehouse table, for you to run. Nothing is run.
+    ///
+    /// The schema file lists the columns. `columns` in the output says which column the figures
+    /// of a result describe: c0_n, c0_d and kumo_col 0 are those of index 0.
+    ProfileSql {
+        /// Tables of the schema file. Write project, dataset and table as BigQuery spells them.
+        #[arg(value_name = "TABLE", required = true)]
+        tables: Vec<String>,
+        /// The columns and types of the tables. Same formats as `prove --schema`.
+        #[arg(long, value_name = "FILE")]
+        schema: Option<PathBuf>,
+        #[command(flatten)]
+        scope: ProfileScope,
+        /// Count distinct values with APPROX_COUNT_DISTINCT, which uses fewer slots.
+        #[arg(long)]
+        approximate: bool,
         #[command(flatten)]
         output: Printed,
     },
@@ -358,13 +385,7 @@ impl LocalData {
             Self::DataProfile {
                 tables,
                 duckdb,
-                columns,
-                exclude,
-                sample_percent,
-                row_filter,
-                top_values,
-                no_values,
-                max_columns,
+                scope,
                 save,
                 profiles,
                 markdown,
@@ -373,15 +394,36 @@ impl LocalData {
                 LocalDataRequest::Profile(Box::new(DataProfileArgs {
                     tables,
                     from: duckdb.tables(Vec::new())?,
-                    columns,
-                    exclude,
-                    sample_percent: sample_percent.map(FloatArg::from_f64).transpose()?,
-                    row_filter,
-                    top_values,
-                    hide_values: no_values,
-                    max_columns,
+                    columns: scope.columns,
+                    exclude: scope.exclude,
+                    sample_percent: scope.sample_percent.map(FloatArg::from_f64).transpose()?,
+                    row_filter: scope.row_filter,
+                    top_values: scope.top_values,
+                    hide_values: scope.no_values,
+                    max_columns: scope.max_columns,
                     save_in: save.then(|| profiles.unwrap_or_else(default_profiles_dir)),
                     markdown,
+                })),
+                output,
+            ),
+            Self::ProfileSql {
+                tables,
+                schema,
+                scope,
+                approximate,
+                output,
+            } => (
+                LocalDataRequest::ProfileSql(Box::new(ProfileSqlArgs {
+                    tables,
+                    schema,
+                    columns: scope.columns,
+                    exclude: scope.exclude,
+                    sample_percent: scope.sample_percent.map(FloatArg::from_f64).transpose()?,
+                    row_filter: scope.row_filter,
+                    top_values: scope.top_values,
+                    hide_values: scope.no_values,
+                    approximate,
+                    max_columns: scope.max_columns,
                 })),
                 output,
             ),

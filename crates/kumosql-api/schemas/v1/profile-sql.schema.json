@@ -1,0 +1,169 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/profile-sql.schema.json",
+  "title": "kumosql profile-sql",
+  "description": "Read-only queries that profile tables of a warehouse. Nothing was run.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "executed",
+    "tables"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/profile-sql/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "executed": {
+      "const": false
+    },
+    "tables": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "table",
+          "columns",
+          "queries",
+          "skipped"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "table": {
+            "description": "The table as given.",
+            "type": "string",
+            "minLength": 1
+          },
+          "columns": {
+            "description": "What the figures of the results describe.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "index",
+                "name",
+                "type",
+                "kind",
+                "unit"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "index": {
+                  "description": "The number in the names of its figures: c0_n, c0_d and kumo_col for index 0.",
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "name": {
+                  "description": "address.city for a field and tags[] for the elements of an array.",
+                  "type": "string",
+                  "minLength": 1
+                },
+                "type": {
+                  "description": "Null when the schema does not give it.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "kind": {
+                  "enum": [
+                    "numeric",
+                    "string",
+                    "boolean",
+                    "temporal",
+                    "array",
+                    "other"
+                  ]
+                },
+                "unit": {
+                  "description": "What is counted.",
+                  "enum": [
+                    "rows",
+                    "elements"
+                  ]
+                }
+              }
+            }
+          },
+          "queries": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": [
+                "kind",
+                "sql"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "description": "statistics returns one row: rows_total and, for the column with index 0, c0_n (not null), c0_d (distinct), c0_min and so on. common_values returns kumo_col (the index), kumo_v and kumo_n.",
+                  "enum": [
+                    "statistics",
+                    "common_values"
+                  ]
+                },
+                "sql": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "reason"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "reason": {
+                  "enum": [
+                    "over_column_limit",
+                    "too_deeply_nested"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    }
+  }
+}

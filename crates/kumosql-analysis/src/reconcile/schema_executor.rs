@@ -10,6 +10,7 @@ use super::{Column, ReconcileError, ReconcileExecutor};
 use crate::data_profile::{Executor, Node, ProfileError};
 
 fn schema_field_to_node(field: &SchemaField) -> Node {
+    let field = &field.expanded();
     let children = if field.fields.is_empty() {
         None
     } else {
@@ -108,7 +109,17 @@ impl Executor for SchemaExecutor<'_> {
             .schema
             .resolve(table)
             .ok_or_else(|| ProfileError::Invalid("table not found in schema".into()))?;
-        Ok(format!("`{resolved}`"))
+        // BigQuery table names are case-sensitive and a schema file folds them: the parts the
+        // caller wrote keep their spelling.
+        let written = table.replace('`', "");
+        let folded = resolved.len().saturating_sub(written.trim().len());
+        let spelled = match resolved.get(folded..) {
+            Some(end) if end.eq_ignore_ascii_case(written.trim()) => {
+                format!("{}{}", &resolved[..folded], written.trim())
+            }
+            _ => resolved.to_string(),
+        };
+        Ok(format!("`{spelled}`"))
     }
 
     fn fields(&self, table: &str) -> Result<Vec<Node>, ProfileError> {

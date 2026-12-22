@@ -1,5 +1,6 @@
 //! The checks that read rows (`data-profile`, `key-check`, `reconcile`, `rules-check`,
-//! `compare-outputs`, `audit-columns`) through the real binary, over data files of their own.
+//! `compare-outputs`, `audit-columns`) through the real binary, over data files of their own, and
+//! `profile-sql`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -94,6 +95,88 @@ impl Drop for Folder {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn profile_sql_writes_the_queries_of_a_profile() {
+    let folder = Folder::new("profile-sql");
+    folder.write(
+        "schema.sql",
+        "CREATE TABLE `acme.Shop.Orders` (id INT64, region STRING, amount NUMERIC, tags ARRAY<STRING>);
+         CREATE TABLE `acme.Shop.Lines` (id INT64);",
+    );
+    let from = ["--schema", "schema.sql"];
+    let write = |args: &[&str]| {
+        let args = [&["profile-sql"], args, &from].concat();
+        folder.ok(Command::ProfileSql, &args)
+    };
+    let both = write(&["acme.Shop.Orders", "acme.Shop.Lines"]);
+    assert_eq!(both["executed"], false);
+    assert_eq!(both["tables"].as_array().unwrap().len(), 2);
+    let orders = &both["tables"][0];
+    assert_eq!(orders["columns"][4]["name"], "tags[]");
+    assert_eq!(orders["columns"][4]["unit"], "elements");
+    let sql = |table: &Value| {
+        let queries = table["queries"].as_array().unwrap();
+        let texts: Vec<_> = queries.iter().map(|q| q["sql"].as_str().unwrap()).collect();
+        texts.join("\n")
+    };
+    let text = sql(orders);
+    // BigQuery table names are case-sensitive
+    assert!(text.contains("FROM `acme.Shop.Orders`"), "{text}");
+    assert!(text.contains("COUNT(DISTINCT k0) AS c0_d"), "{text}");
+    assert!(text.contains("kumo_col"), "{text}");
+
+    let narrow = write(&[
+        "acme.Shop.Orders",
+        "--column",
+        "id,region,amount",
+        "--exclude",
+        "amount",
+        "--sample-percent",
+        "5",
+        "--where",
+        "amount > 3",
+        "--no-values",
+        "--approximate",
+    ]);
+    let table = &narrow["tables"][0];
+    assert_eq!(table["columns"].as_array().unwrap().len(), 2);
+    let text = sql(table);
+    for part in [
+        "TABLESAMPLE SYSTEM (5 PERCENT)",
+        "WHERE (amount > 3)",
+        "APPROX_COUNT_DISTINCT",
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
+    assert!(
+        !text.contains("kumo_col") && !text.contains("c1_min,"),
+        "{text}"
+    );
+    let few = write(&[
+        "acme.Shop.Orders",
+        "--top-values",
+        "0",
+        "--max-columns",
+        "1",
+    ]);
+    let table = &few["tables"][0];
+    assert_eq!(table["queries"].as_array().unwrap().len(), 1);
+    assert_eq!(table["skipped"][0]["reason"], "over_column_limit");
+
+    let refused = |args: &[&str]| folder.refused(&[&["profile-sql"], args].concat());
+    assert!(refused(&["secret", "--schema", "schema.sql"]).contains("schema.sql"));
+    assert!(refused(&["acme.Shop.Orders"]).contains("--schema"));
+    for more in [["--column", "secret"], ["--where", "secret IN (SELECT 1)"]] {
+        let text = refused(&[&["acme.Shop.Orders"], &from[..], &more].concat());
+        assert!(!text.contains("secret"), "{text}");
+    }
+
+    // the other queries written for a warehouse spell the table the same way
+    let keys = ["key-check-sql", "acme.Shop.Orders", "--key", "id"];
+    let keys = folder.ok(Command::KeyCheckSql, &[&keys[..], &from].concat());
+    assert_eq!(keys["table"]["source"], "`acme.Shop.Orders`");
 }
 
 #[test]

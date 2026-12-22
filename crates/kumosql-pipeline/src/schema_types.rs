@@ -47,6 +47,25 @@ impl SchemaField {
         })
     }
 
+    /// The field with a type written as text taken apart: `ARRAY<STRUCT<a INT64>>` becomes a
+    /// repeated record with the field `a`. A type that cannot be read stays as written.
+    pub fn expanded(&self) -> SchemaField {
+        let mut field = self.clone();
+        if !self.fields.is_empty() {
+            field.field_type = Some("STRUCT".into());
+            field.fields = self.fields.iter().map(SchemaField::expanded).collect();
+            if self.is_repeated() {
+                field.mode = Some("REPEATED".into());
+            }
+        } else if let Some(ty @ (GType::Array(_) | GType::Struct(_))) = self.gtype() {
+            let read = field_of_type(&self.name, Some(&ty));
+            field.field_type = read.field_type;
+            field.fields = read.fields;
+            field.mode = read.mode.or(field.mode);
+        }
+        field
+    }
+
     /// Whether the column may hold NULL; `None` when the file does not say.
     pub fn nullable(&self) -> Option<bool> {
         match self.mode.as_deref()?.to_ascii_uppercase().as_str() {
@@ -55,6 +74,30 @@ impl SchemaField {
             _ => None,
         }
     }
+}
+
+fn field_of_type(name: &str, ty: Option<&GType>) -> SchemaField {
+    let mut field = match ty {
+        Some(GType::Array(element)) => SchemaField {
+            mode: Some("REPEATED".into()),
+            ..field_of_type(name, element.as_deref())
+        },
+        Some(GType::Struct(members)) => SchemaField {
+            field_type: Some("STRUCT".into()),
+            fields: members
+                .iter()
+                .filter_map(|m| Some(field_of_type(m.name.as_deref()?, m.ty.as_ref())))
+                .collect(),
+            ..SchemaField::default()
+        },
+        Some(ty) if ty.is_complete() => SchemaField {
+            field_type: Some(ty.to_string()),
+            ..SchemaField::default()
+        },
+        _ => SchemaField::default(),
+    };
+    field.name = name.to_string();
+    field
 }
 
 impl SchemaFile {
@@ -252,6 +295,34 @@ mod tests {
         assert_eq!(types[3], None);
         assert_eq!(catalog.column_nullable("d.t", "id"), Some(false));
         assert_eq!(catalog.column_nullable("d.t", "mystery"), None);
+    }
+
+    #[test]
+    fn a_type_written_as_text_is_taken_apart() {
+        let field = |ty: &str, mode: Option<&str>| {
+            SchemaField {
+                name: "f".into(),
+                field_type: Some(ty.into()),
+                mode: mode.map(String::from),
+                ..SchemaField::default()
+            }
+            .expanded()
+        };
+        let events = field("ARRAY<STRUCT<at TIMESTAMP, tags ARRAY<STRING>>>", None);
+        assert!(events.is_repeated());
+        assert_eq!(events.field_type.as_deref(), Some("STRUCT"));
+        assert_eq!(events.fields[0].field_type.as_deref(), Some("TIMESTAMP"));
+        assert!(events.fields[1].is_repeated());
+        assert_eq!(events.fields[1].field_type.as_deref(), Some("STRING"));
+        let place = field("STRUCT<city STRING>", Some("REQUIRED"));
+        assert_eq!(place.mode.as_deref(), Some("REQUIRED"));
+        assert_eq!(place.fields[0].name, "city");
+        for kept in ["NUMERIC(10, 2)", "RECORD", "FOO"] {
+            assert_eq!(field(kept, None).field_type.as_deref(), Some(kept));
+        }
+        let ids = field("INT64", Some("REPEATED"));
+        assert!(ids.is_repeated());
+        assert_eq!(ids.field_type.as_deref(), Some("INT64"));
     }
 
     #[test]

@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
 use kumosql_analysis::data_profile::*;
+use kumosql_analysis::reconcile::SchemaExecutor;
+use kumosql_pipeline::SchemaFile;
 
 fn options() -> ProfileOptions {
     ProfileOptions {
@@ -202,6 +204,81 @@ fn every_generated_query_is_read_only_and_bounded() {
         ..options()
     };
     assert!(profile_queries("orders", &executor, &o).is_err());
+}
+
+#[test]
+fn a_schema_file_gives_the_queries_of_a_warehouse_table() {
+    let schema = SchemaFile::parse(
+        "table_schema,table_name,column_name,data_type\n\
+         Shop,Events,id,INT64\n\
+         Shop,Events,tags,ARRAY<STRING>\n\
+         Shop,Events,items,\"ARRAY<STRUCT<sku STRING, qty INT64>>\"\n\
+         Shop,Events,place,STRUCT<city STRING>\n",
+        "schema",
+    )
+    .unwrap();
+    let mut executor = SchemaExecutor::new(&schema);
+    let plan = profile_plan("Shop.Events", &executor, &options()).unwrap();
+    let kinds: Vec<(&str, &str)> = plan
+        .items
+        .iter()
+        .map(|i| (i.name.as_str(), i.kind.as_str()))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            ("id", "numeric"),
+            ("tags", "array"),
+            ("tags[]", "string"),
+            ("items", "array"),
+            ("items[]", "other"),
+            ("items[].sku", "string"),
+            ("items[].qty", "numeric"),
+            ("place", "other"),
+            ("place.city", "string"),
+        ]
+    );
+    // BigQuery table names are case-sensitive
+    assert!(plan.queries[0].sql.contains("FROM `Shop.Events`"));
+    let sql = profile_queries("Shop.Events", &executor, &options()).unwrap();
+    assert_eq!(
+        sql,
+        plan.queries
+            .iter()
+            .map(|q| q.sql.clone())
+            .collect::<Vec<_>>()
+    );
+    assert!(Executor::run(&mut executor, &sql[0]).is_err());
+
+    // the same queries run on local rows, apart from BigQuery's own quantiles
+    let mut local = LocalExecutor::new();
+    local
+        .load_text(
+            "Shop.Events",
+            r#"[{"id": 1, "tags": ["a", "b"], "items": [{"sku": "x", "qty": 2}], "place": {"city": "Oslo"}},
+                {"id": 2, "tags": ["a"], "items": [{"sku": "y", "qty": 5}], "place": {"city": null}}]"#,
+            Format::Json,
+        )
+        .unwrap();
+    let mut figures = BTreeMap::new();
+    let mut common = Vec::new();
+    for query in &plan.queries {
+        if query.sql.contains("APPROX_QUANTILES") {
+            continue;
+        }
+        let rows = local.run(&query.sql).unwrap();
+        match query.kind {
+            ProfileQueryKind::Statistics => figures.extend(rows.into_iter().next().unwrap()),
+            ProfileQueryKind::CommonValues => common.extend(rows),
+        }
+    }
+    assert_eq!((&figures["c2_n"], &figures["c2_d"]), (&3.into(), &2.into()));
+    let first = |column: &str| {
+        let row = common.iter().find(|row| row["kumo_col"] == column).unwrap();
+        (row["kumo_v"].clone(), row["kumo_n"].clone())
+    };
+    assert_eq!(first("2"), ("a".into(), 2.into()));
+    assert_eq!(first("8"), ("Oslo".into(), 1.into()));
 }
 
 #[test]

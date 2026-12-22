@@ -1377,10 +1377,48 @@ pub fn profile_queries(
     executor: &dyn Executor,
     options: &ProfileOptions,
 ) -> Result<Vec<String>, ProfileError> {
+    let plan = profile_plan(table, executor, options)?;
+    Ok(plan.queries.into_iter().map(|q| q.sql).collect())
+}
+
+/// What one query of a [`ProfilePlan`] returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileQueryKind {
+    /// One row: `rows_total` and, for the column with index 0, `c0_n` (not null), `c0_d`
+    /// (distinct), `c0_min` and so on.
+    Statistics,
+    /// The most common values: `kumo_col` (the index of the column), `kumo_v` and `kumo_n`.
+    CommonValues,
+}
+
+/// One read-only query of a profile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileQuery {
+    pub kind: ProfileQueryKind,
+    pub sql: String,
+}
+
+/// The queries that profile a table, and the columns their results describe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfilePlan {
+    /// The columns, `STRUCT` fields and array elements, by the index the results use.
+    pub items: Vec<Item>,
+    pub queries: Vec<ProfileQuery>,
+    /// `name` and `reason` of each column or field left out.
+    pub skipped: Vec<BTreeMap<String, String>>,
+}
+
+/// The queries of [`profile_queries`] with the columns they describe. Nothing is run.
+pub fn profile_plan(
+    table: &str,
+    executor: &dyn Executor,
+    options: &ProfileOptions,
+) -> Result<ProfilePlan, ProfileError> {
     let (sample, filter) = clean_options(options)?;
     let flavor = Flavor::of(executor.dialect());
     let table_sql = executor.table_sql(table)?;
-    let (items, _) = plan(table, executor, options)?;
+    let (items, skipped) = plan(table, executor, options)?;
     let fits = |c: &[Item]| {
         stats_sql(
             flavor,
@@ -1399,27 +1437,37 @@ pub fn profile_queries(
     if chunks.is_empty() {
         chunks.push(Vec::new());
     }
-    let mut out = Vec::new();
+    let mut queries = Vec::new();
     for chunk in chunks {
-        out.push(stats_sql(
-            flavor,
-            &chunk,
-            &table_sql,
-            sample,
-            filter.as_deref(),
-            options.approximate,
-            options.include_values,
-        ));
+        queries.push(ProfileQuery {
+            kind: ProfileQueryKind::Statistics,
+            sql: stats_sql(
+                flavor,
+                &chunk,
+                &table_sql,
+                sample,
+                filter.as_deref(),
+                options.approximate,
+                options.include_values,
+            ),
+        });
         let wide = top_items(&chunk);
         if options.top_values > 0 && options.include_values && !wide.is_empty() {
-            out.push(top_sql(
-                &wide,
-                &source_sql(&table_sql, sample, filter.as_deref(), &chunk),
-                options.top_values,
-            ));
+            queries.push(ProfileQuery {
+                kind: ProfileQueryKind::CommonValues,
+                sql: top_sql(
+                    &wide,
+                    &source_sql(&table_sql, sample, filter.as_deref(), &chunk),
+                    options.top_values,
+                ),
+            });
         }
     }
-    Ok(out)
+    Ok(ProfilePlan {
+        items,
+        queries,
+        skipped,
+    })
 }
 
 /// Profile `table` with `executor`.

@@ -381,6 +381,13 @@ impl CostStats {
             Some(active + long)
         })
         .map(to_u64);
+        // A view or an external table has a size of 0 here, but reading it is not free.
+        let stored_elsewhere = first_str(row, &["type", "tabletype"]).is_some_and(|kind| {
+            ["VIEW", "EXTERNAL", "EXTERNAL TABLE"]
+                .iter()
+                .any(|k| kind.eq_ignore_ascii_case(k))
+        });
+        let bytes = bytes.filter(|&bytes| bytes > 0 || !stored_elsewhere);
         let rows = first_num(row, &["totalrows", "numrows", "rowcount", "rows"]).map(to_u64);
         if let Some(id) = first_str(row, &["partitionid"]) {
             entry.partitions.retain(|p| p.id != id);
@@ -1466,6 +1473,19 @@ mod tests {
         assert_eq!(t.clustering, ["customer_id"]);
         assert!(stats.get("acme.shop.orders").is_some());
         assert!(stats.get("orders").is_some());
+    }
+
+    #[test]
+    fn a_view_has_no_size() {
+        for (kind, bytes) in [
+            (r#""type":"VIEW""#, None),
+            (r#""table_type":"EXTERNAL""#, None),
+            (r#""type":"TABLE""#, Some(0)),
+        ] {
+            let text = format!(r#"[{{"table_name":"shop.t",{kind},"numBytes":"0"}}]"#);
+            let stats = CostStats::parse(&text, "t.json").unwrap();
+            assert_eq!(stats.get("shop.t").unwrap().bytes, bytes, "{kind}");
+        }
     }
 
     #[test]
