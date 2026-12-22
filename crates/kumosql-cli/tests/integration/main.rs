@@ -35,6 +35,7 @@ mod semantic_parity;
 mod shared_api;
 mod untangle;
 mod untangle_expressions;
+mod verify_cycles;
 mod verify_reason;
 
 mod analysis_cache;
