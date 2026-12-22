@@ -71,6 +71,27 @@ pub(crate) struct TieArgs {
     pub(crate) same_tie_breaking: bool,
 }
 
+/// `--same-tie-breaking` of the commands that prove an edit: `rewrite`, `minimize`, `reduce`,
+/// `verify`, `apply-plan`, `plan-refactor` and `consolidate`.
+#[derive(Args, Debug, Clone, Copy, Default)]
+pub(crate) struct EditTieArgs {
+    /// Assume rows that tie on an ordering are broken the same way before and after (also
+    /// implied by --admit execution). An edit that leaves every tie-dependent window and LIMIT as
+    /// it was may then be proven, and lists the assumption; one that changes such a clause is
+    /// not.
+    #[arg(long = "same-tie-breaking")]
+    pub(crate) same_tie_breaking: bool,
+}
+
+/// `--congruence` of `rewrite`.
+#[derive(Args, Debug, Clone, Copy, Default)]
+pub(crate) struct RewriteCongruenceArg {
+    /// When the whole-query proof of a rule step fails, prove each changed subtree (a CTE body,
+    /// derived table or set-operation branch) and require the rest to be identical.
+    #[arg(long)]
+    pub(crate) congruence: bool,
+}
+
 /// `--congruence` and `--shared-choice`.
 #[derive(Args, Debug, Clone, Copy, Default)]
 pub(crate) struct CongruenceArgs {

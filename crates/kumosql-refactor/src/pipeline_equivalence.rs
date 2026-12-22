@@ -93,9 +93,34 @@ pub struct Authority {
     /// aggregation order, same tie-breaking and exact arithmetic, as
     /// [`kumosql_prover::assumptions::AssumptionPolicy`] does for `admit.execution`. An admitted
     /// premise is listed as an `authorized_premise` reason. It never admits a result that
-    /// depends on how ties are broken, a per-row volatile call or any other premise. Off by
-    /// default.
+    /// depends on how ties are broken when the two sides order or window their rows
+    /// differently, a per-row volatile call or any other premise. Off by default.
     pub admit_execution: bool,
+    /// `--same-tie-breaking`: rows that tie on an ordering are broken the same way on both sides.
+    /// A proof then holds for an edit that leaves every tie-dependent window and `LIMIT` as it was
+    /// (see [`kumosql_prover::grant_same_tie_breaking`]) and states the assumption. Also granted
+    /// by [`Authority::admit_execution`]. Off by default.
+    pub same_tie_breaking: bool,
+}
+
+impl Authority {
+    /// Whether the same tie-breaking assumption is authorized.
+    pub fn ties_allowed(&self) -> bool {
+        self.same_tie_breaking || self.admit_execution
+    }
+
+    /// The options a proof under this authority is made and judged with.
+    pub(crate) fn prove_options(
+        &self,
+        schema: &ProverSchema,
+        conditional: bool,
+        timeout: Option<Duration>,
+    ) -> ProveOptions {
+        ProveOptions {
+            same_tie_breaking: self.ties_allowed(),
+            ..pair_options(schema, conditional, timeout)
+        }
+    }
 }
 
 impl From<AdmissionPolicy> for Authority {
@@ -107,6 +132,7 @@ impl From<AdmissionPolicy> for Authority {
             shared_choice: false,
             conditional: false,
             admit_execution: false,
+            same_tie_breaking: false,
         }
     }
 }
@@ -190,6 +216,14 @@ pub fn decide_proof(
             notes.push(AdmissionReason::new(
                 AdmissionCode::AuthorizedPremise,
                 "the caller's stable-selection contract: a LIMIT picks the same rows from a stored or a recomputed table",
+            ));
+        }
+        if authority.ties_allowed() && has_choice {
+            notes.extend(kumosql_prover::grant_same_tie_breaking(
+                &mut judged,
+                left,
+                right,
+                &facts,
             ));
         }
     }
@@ -456,6 +490,9 @@ pub struct ProveModelsOptions {
     /// stable-per-query calls or float aggregation order is admitted and lists the premise as an
     /// `authorized_premise` reason. Off by default.
     pub admit_execution: bool,
+    /// Assume tied rows are broken the same way in both models (see
+    /// [`Authority::same_tie_breaking`]). Off by default.
+    pub same_tie_breaking: bool,
 }
 
 impl ProveModelsOptions {
@@ -474,6 +511,7 @@ impl ProveModelsOptions {
             congruence,
             shared_choice,
             admit_execution,
+            same_tie_breaking,
         } = self;
         Authority {
             policy: *admission,
@@ -482,6 +520,7 @@ impl ProveModelsOptions {
             shared_choice: *shared_choice,
             conditional: *conditional,
             admit_execution: *admit_execution,
+            same_tie_breaking: *same_tie_breaking,
         }
     }
 }
@@ -1086,10 +1125,14 @@ pub fn prove_models(
     let mut calls = 0usize;
     // whether some prover call was cut short by `options.timeout`
     let mut timed_out = false;
-    let prove = |left: &str, right: &str, conditional: bool| {
-        prove_pair_within(left, right, &schema, conditional, options.timeout)
-    };
     let authority = options.authority();
+    let prove = |left: &str, right: &str, conditional: bool| {
+        prove_equivalent_shared(
+            left,
+            right,
+            &authority.prove_options(&schema, conditional, options.timeout),
+        )
+    };
     let decide = |step: String,
                   left: &str,
                   right: &str,
@@ -1101,7 +1144,7 @@ pub fn prove_models(
             left,
             right,
             result,
-            &pair_options(&schema, conditional, options.timeout),
+            &authority.prove_options(&schema, conditional, options.timeout),
             authority,
             names_checked,
         )
@@ -1351,7 +1394,7 @@ pub fn prove_models(
             &right_sql,
             &kumosql_prover::CongruenceOptions::new(ProveOptions {
                 compare_names: true,
-                ..pair_options(&schema, false, options.timeout)
+                ..authority.prove_options(&schema, false, options.timeout)
             })
             .with_shared_choice(options.shared_choice),
         );

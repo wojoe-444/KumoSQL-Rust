@@ -197,6 +197,8 @@ fn native(op: Operation) -> Value {
         Operation::Rewrite { sql } => Request::Rewrite {
             sql,
             rules: vec![],
+            same_tie_breaking: false,
+            congruence: false,
             schema: None,
             facts: None,
             contracts: None,

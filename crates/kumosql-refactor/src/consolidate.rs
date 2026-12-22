@@ -195,6 +195,10 @@ pub struct ConsolidationResult {
     pub unknown_reason: Option<VerdictReason>,
     /// For a conditional fold: everything that would settle it, cheapest first. All are needed.
     pub unlockers: Vec<Unlocker>,
+    /// For a fold left unknown only because rows can tie (see
+    /// [`ConsolidateOptions::same_tie_breaking`]): one read-only query per tie-dependent window of
+    /// the folded tables and the target, counting the groups of rows that tie.
+    pub tie_check_sql: Vec<String>,
     /// What else the fold touches: assertions on the folded tables, and folded tables a usage
     /// export names.
     pub follow_up: FoldFollowUp,
@@ -270,6 +274,9 @@ impl ConsolidationResult {
         }
         if !self.unlockers.is_empty() {
             out["unlockers"] = json!(self.unlockers);
+        }
+        if !self.tie_check_sql.is_empty() {
+            out["tie_check_sql"] = json!(self.tie_check_sql);
         }
         self.follow_up.extend_json(&mut out);
         out
@@ -516,6 +523,9 @@ pub struct ConsolidateOptions {
     /// and the premise is listed in `assumptions` and as an `authorized_premise` reason of
     /// `admission`. Off by default.
     pub admit_execution: bool,
+    /// `--same-tie-breaking` (see [`Authority::same_tie_breaking`]): the fold may assume tied
+    /// rows are broken alike, when it leaves every tie-dependent window as it was.
+    pub same_tie_breaking: bool,
     /// Settle the inline `assertions` (`uniqueKey`, `nonNull`, `rowConditions`) of each folded
     /// table as `reduce --migrate-assertions` does, and rewrite each standalone assertion that
     /// reads a folded table to read what the folded tables read. Every move is proved; what cannot
@@ -541,6 +551,7 @@ impl ConsolidateOptions {
             timeout,
             admission,
             admit_execution,
+            same_tie_breaking,
             migrate_assertions: _,
             usage: _,
             allow_delete: _,
@@ -554,6 +565,7 @@ impl ConsolidateOptions {
             shared_choice: false,
             conditional: true,
             admit_execution: *admit_execution,
+            same_tie_breaking: *same_tie_breaking,
         };
         let models = ProveModelsOptions {
             declared: Vec::new(),
@@ -568,6 +580,7 @@ impl ConsolidateOptions {
             congruence: false,
             shared_choice: false,
             admit_execution: *admit_execution,
+            same_tie_breaking: *same_tie_breaking,
         };
         (authority, models)
     }
@@ -686,6 +699,7 @@ pub fn consolidate_tables(
             unknown_reason: None,
             unlockers: Vec::new(),
             follow_up,
+            tie_check_sql: Vec::new(),
         });
     }
     let mut candidate: BTreeMap<String, String> = pipeline
@@ -716,7 +730,13 @@ pub fn consolidate_tables(
     if ok {
         let unstable: Vec<&String> = assumptions
             .iter()
-            .filter(|a| selection_assumption(a))
+            // the caller already assumes tied rows are broken alike, and decide_proof
+            // admitted this only for windows the fold leaves as they were
+            .filter(|a| {
+                selection_assumption(a)
+                    && !((options.same_tie_breaking || options.admit_execution)
+                        && a.starts_with(kumosql_prover::smt::SAME_TIE_BREAKING_ASSUMPTION))
+            })
             .collect();
         if let Some(first) = unstable.first() {
             if !options.stable_selection {
@@ -741,6 +761,7 @@ pub fn consolidate_tables(
                     unknown_reason: None,
                     unlockers: vec![Unlocker::flag(FLAG_STABLE_SELECTION)],
                     follow_up,
+                    tie_check_sql: Vec::new(),
                 });
             }
             notes.push("accepted on your stable-selection contract: a LIMIT picks the same rows from a stored or a recomputed table".into());
@@ -761,6 +782,7 @@ pub fn consolidate_tables(
             unlockers: Vec::new(),
             admission,
             follow_up,
+            tie_check_sql: Vec::new(),
         });
     }
     let timed_out = kumosql_prover::deadline::is_timeout_reason(&why);
@@ -842,6 +864,24 @@ pub fn consolidate_tables(
             unlockers.extend(proof_tiers::unlockers_from_reason(reason));
         }
     }
+    let about_ties = why.contains(kumosql_prover::smt::UNSTABLE_SELECTION_REASON)
+        || why.contains(kumosql_prover::admission::TIE_REFUSAL);
+    let mut tie_check_sql = Vec::new();
+    if about_ties && !(options.same_tie_breaking || options.admit_execution) {
+        // a fold inlines the folded tables' own queries, so their windows stay as they are
+        for key in members.iter().chain(std::iter::once(&target_key)) {
+            let query = pipeline
+                .models
+                .get(key)
+                .and_then(|m| kumosql_sql::parse_query(&m.sql).ok());
+            for check in query.iter().flat_map(kumosql_prover::tie_check_sql) {
+                crate::util::push_unique(&mut tie_check_sql, check);
+            }
+        }
+    }
+    if !tie_check_sql.is_empty() {
+        why.push_str("; --same-tie-breaking assumes tied rows are broken alike (tie_check_sql counts the tied groups)");
+    }
     let unlockers = normalize_unlockers(unlockers);
     Ok(ConsolidationResult {
         status: "unknown".into(),
@@ -863,6 +903,7 @@ pub fn consolidate_tables(
         unknown_reason,
         unlockers,
         follow_up,
+        tie_check_sql,
     })
 }
 

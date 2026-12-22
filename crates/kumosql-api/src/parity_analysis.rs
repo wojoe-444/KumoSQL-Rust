@@ -2192,6 +2192,10 @@ pub struct ConsolidateOutput {
     /// For a conditional fold: what would settle it, cheapest first. All are needed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unlockers: Vec<Unlocker>,
+    /// For a fold left unproven only because rows can tie: one read-only query per tie-dependent
+    /// window, counting the groups of rows that tie (see `--same-tie-breaking`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tie_check_sql: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timed_out: Option<bool>,
     pub unread: Vec<ActionUnknown>,
@@ -2289,6 +2293,7 @@ pub fn consolidate_with(
         timeout,
         load_schema(schema)?.as_ref(),
         admission,
+        false,
         follow_up,
     )
 }
@@ -2314,6 +2319,7 @@ pub fn consolidate_admitting(
         timeout,
         load_schema(schema)?.as_ref(),
         admission,
+        false,
         &ConsolidateFollowUpArgs::default(),
     )
 }
@@ -2329,6 +2335,7 @@ pub(crate) fn consolidate_with_schema(
     timeout_seconds: Option<FloatArg>,
     schema: Option<&SchemaFile>,
     admission: &crate::RefactorAdmission,
+    same_tie_breaking: bool,
     follow_up: &ConsolidateFollowUpArgs,
 ) -> Result<Envelope<ConsolidateOutput>, CliError> {
     let ConsolidateFollowUpArgs {
@@ -2380,6 +2387,7 @@ pub(crate) fn consolidate_with_schema(
         timeout,
         admission: assumed.admission,
         admit_execution: execution,
+        same_tie_breaking,
         migrate_assertions: *migrate_assertions,
         usage,
         allow_delete: allow_delete.clone(),
@@ -2453,6 +2461,7 @@ pub(crate) fn consolidate_with_schema(
             proved_by: result.proved_by,
             unknown_reason: result.unknown_reason,
             unlockers: result.unlockers,
+            tie_check_sql: result.tie_check_sql,
             timed_out: result.timed_out.then_some(true),
             unread: read_gaps(&pipeline),
             record,
@@ -2726,6 +2735,10 @@ pub struct MinimizeOutput {
     pub rejected_moves: Vec<Value>,
     /// Every rejected move by reason code (`rejected_moves` keeps a few examples with their text).
     pub rejections: Rejections,
+    /// Rewrites were rejected because rows can tie: one read-only query per tie-dependent window
+    /// of the given tables, counting the groups of rows that tie (see `--same-tie-breaking`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tie_check_sql: Vec<String>,
     /// The cap on one table's SQL the search ran under, in bytes (`--max-sql-bytes`).
     pub max_sql_bytes: usize,
     /// How many tables the given tables read without being among them had their columns
@@ -2759,6 +2772,8 @@ pub struct MinimizeLimits {
     /// The assumption categories a kept step may rest on (`--admit`, see
     /// [`crate::project_edit_admission`]). The default admits none.
     pub admit: crate::CategorySet,
+    /// `--same-tie-breaking`: assume tied rows are broken alike before and after.
+    pub same_tie_breaking: bool,
     /// `--congruence` and `--shared-choice`: prove a step by congruence too.
     pub congruence: crate::CongruenceArgs,
 }
@@ -2928,6 +2943,7 @@ pub(crate) fn minimize_with_schema(
         work_budget,
         proof_cache,
         admit,
+        same_tie_breaking,
         congruence,
     } = limits;
     let crate::CongruenceArgs {
@@ -2957,6 +2973,7 @@ pub(crate) fn minimize_with_schema(
         congruence,
         shared_choice,
         admit_execution,
+        same_tie_breaking: *same_tie_breaking,
         exclude_moves: Vec::new(),
         ranking: None,
     };
@@ -2996,6 +3013,7 @@ pub(crate) fn minimize_with_schema(
             rejected: result.rejected,
             rejected_moves: result.rejected_moves,
             rejections: result.rejections,
+            tie_check_sql: result.tie_check_sql,
             max_sql_bytes: result.max_sql_bytes,
             column_sources: column_sources.to_json(),
             stopped: result.stopped,
@@ -3059,6 +3077,10 @@ pub struct ReduceOutput {
     /// keeps a few examples with their text): `{total, by_reason: [{code, count}]}`, most frequent
     /// first, then by code.
     pub rejections: Rejections,
+    /// Rewrites were rejected because rows can tie: one read-only query per tie-dependent window
+    /// of the tables read, counting the groups of rows that tie (see `--same-tie-breaking`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tie_check_sql: Vec<String>,
     /// Changes that are not proven and not in the patch, each `{moves, unproved, files, diff,
     /// checks}`: the files apply on top of the patch, and each check returns zero `violations`
     /// when that output keeps its rows.
@@ -3304,6 +3326,7 @@ pub(crate) fn reduce_with_schema(
         allow_worsening: _,
         cost: _,
         admit,
+        same_tie_breaking,
         congruence,
         stand_ins: _, // `stand_in_contracts`
     } = keep_args;
@@ -3342,6 +3365,7 @@ pub(crate) fn reduce_with_schema(
         progress: None,
         admission: policy,
         admit_execution: execution,
+        same_tie_breaking: *same_tie_breaking,
         congruence,
         shared_choice,
         assume_assertions: assume,
@@ -3420,6 +3444,7 @@ pub(crate) fn reduce_with_schema(
             tried: reduction.tried,
             rejected: reduction.rejected,
             rejections: reduction.rejections,
+            tie_check_sql: reduction.tie_check_sql,
             unproven: reduction.unproven,
             max_sql_bytes: reduction.max_sql_bytes,
             column_sources: json["column_sources"].take(),

@@ -42,7 +42,7 @@
 use std::collections::{HashMap, HashSet};
 
 use kumosql_sql::ast::*;
-use kumosql_sql::printer::expr_to_sql;
+use kumosql_sql::printer::{expr_to_sql, query_to_sql};
 use kumosql_sql::sqlx::{parse_sqlx_config, SqlxSectionKind};
 use serde::Serialize;
 
@@ -73,6 +73,27 @@ pub struct TieFinding {
     pub location: String,
     pub detail: String,
     pub fix: String,
+}
+
+const UNORDERED_LIMIT: &str = "LIMIT without ORDER BY returns an arbitrary subset of the rows";
+const UNORDERED_COLLECT: &str = "collects values in an unspecified order";
+
+impl TieFinding {
+    /// Whether the site's choice is between rows that tie on an ordering, which is what a same
+    /// tie-breaking assumption speaks of. `ANY_VALUE`, an aggregate collecting without
+    /// `ORDER BY` and a `LIMIT` without one choose with no ordering at all.
+    pub(crate) fn breaks_ties(&self) -> bool {
+        // arbitrary by definition, as a window function too
+        if self.function == "ANY_VALUE" {
+            return false;
+        }
+        match self.kind {
+            TieKind::Window => true,
+            TieKind::Limit => self.detail != UNORDERED_LIMIT,
+            TieKind::Aggregate => !self.detail.ends_with(UNORDERED_COLLECT),
+            TieKind::Approximate | TieKind::Array => false,
+        }
+    }
 }
 
 /// Every tie-dependent site of one query.
@@ -176,6 +197,167 @@ pub fn check_tie_determinism_with(sql: &str, facts: &TieFacts) -> TieReport {
 /// Analyse a parsed query.
 pub fn check_query_ties(q: &Query, unique_keys: &HashMap<String, Vec<Vec<String>>>) -> TieReport {
     check_query_ties_with(q, &TieFacts::with_unique_keys(unique_keys))
+}
+
+/// For each window of `query` whose result can depend on tied rows: a read-only query that counts
+/// the groups of rows tying on its `PARTITION BY` and `ORDER BY` (`tied_groups`, 0 when none tie,
+/// so the data leaves that window no choice). Windows in `WITH` entries, set operation branches and
+/// derived tables are included. Empty when the analysis finds no tie dependence, or for a window
+/// whose rows are groups.
+pub fn tie_check_sql(query: &Query) -> Vec<String> {
+    if check_query_ties(query, &Default::default()).deterministic() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    tie_checks_of(query, &[], false, &mut out);
+    out
+}
+
+fn tie_checks_of(query: &Query, outer: &[Cte], recursive: bool, out: &mut Vec<String>) {
+    let mut ctes = outer.to_vec();
+    let mut recursive = recursive;
+    if let Some(with) = &query.with {
+        recursive |= with.recursive;
+        for cte in &with.ctes {
+            tie_checks_of(&cte.query, &ctes, recursive, out);
+            ctes.push(cte.clone());
+        }
+    }
+    tie_checks_in(&query.body, &ctes, recursive, out);
+}
+
+fn tie_checks_in(body: &SetExpr, ctes: &[Cte], recursive: bool, out: &mut Vec<String>) {
+    match body {
+        SetExpr::Select(select) => {
+            for from in &select.from {
+                let relations =
+                    std::iter::once(&from.relation).chain(from.joins.iter().map(|j| &j.relation));
+                for relation in relations {
+                    if let TableFactor::Derived { subquery, .. } = relation {
+                        tie_checks_of(subquery, ctes, recursive, out);
+                    }
+                }
+            }
+            tie_checks_of_select(select, ctes, recursive, out);
+        }
+        SetExpr::Query(query) => tie_checks_of(query, ctes, recursive, out),
+        SetExpr::SetOperation { left, right, .. } => {
+            tie_checks_in(left, ctes, recursive, out);
+            tie_checks_in(right, ctes, recursive, out);
+        }
+        _ => {}
+    }
+}
+
+fn tie_checks_of_select(select: &Select, ctes: &[Cte], recursive: bool, out: &mut Vec<String>) {
+    // a grouped query's windows read the groups, not the rows of FROM
+    if select.from.is_empty() || select.group_by.is_some() || select.having.is_some() {
+        return;
+    }
+    let mut windows: Vec<Vec<Expr>> = Vec::new();
+    let items = select.projection.iter().filter_map(|item| match item {
+        SelectItem::Expr { expr, .. } => Some(expr),
+        _ => None,
+    });
+    for expr in items.chain(&select.qualify) {
+        expr.walk_shallow(&mut |e| {
+            if let Expr::Function(f) = e {
+                let name = f
+                    .name
+                    .0
+                    .last()
+                    .map_or(String::new(), |p| p.value.to_uppercase());
+                let spec = match &f.over {
+                    Some(WindowType::Spec(spec)) => Some(spec),
+                    Some(WindowType::Named(name)) => select
+                        .window
+                        .iter()
+                        .find(|w| w.name.value.eq_ignore_ascii_case(&name.value))
+                        .map(|w| &w.spec),
+                    None => None,
+                };
+                if let Some(spec) = spec.filter(|s| {
+                    let by_position = matches!(
+                        name.as_str(),
+                        "ROW_NUMBER"
+                            | "NTILE"
+                            | "LAG"
+                            | "LEAD"
+                            | "FIRST_VALUE"
+                            | "LAST_VALUE"
+                            | "NTH_VALUE"
+                            | "ARRAY_AGG"
+                            | "STRING_AGG"
+                    );
+                    let by_rows = s
+                        .frame
+                        .as_ref()
+                        .is_some_and(|f| f.units == FrameUnits::Rows);
+                    s.base.is_none() && (by_position || by_rows)
+                }) {
+                    let keys: Vec<Expr> = spec
+                        .partition_by
+                        .iter()
+                        .chain(spec.order_by.iter().map(|o| &o.expr))
+                        .cloned()
+                        .collect();
+                    if !windows.contains(&keys) {
+                        windows.push(keys);
+                    }
+                }
+            }
+            true
+        });
+    }
+    for keys in windows {
+        let Ok(mut grouped) =
+            kumosql_sql::parse_query("SELECT COUNT(*) AS tied_rows FROM t HAVING COUNT(*) > 1")
+        else {
+            continue;
+        };
+        let Ok(mut count) =
+            kumosql_sql::parse_query("SELECT COUNT(*) AS tied_groups FROM (SELECT 1) AS ties")
+        else {
+            continue;
+        };
+        let SetExpr::Select(inner) = &mut grouped.body else {
+            continue;
+        };
+        inner.from = select.from.clone();
+        inner.where_clause = select.where_clause.clone();
+        if !keys.is_empty() {
+            inner.group_by = Some(GroupBy::Items(
+                (1..=keys.len())
+                    .map(|i| GroupByItem::Expr(Expr::Literal(Literal::int(i as i64))))
+                    .collect(),
+            ));
+            for (i, key) in keys.into_iter().enumerate() {
+                inner.projection.insert(
+                    i,
+                    SelectItem::expr(key, Some(&format!("tie_key_{}", i + 1))),
+                );
+            }
+        }
+        let SetExpr::Select(outer) = &mut count.body else {
+            continue;
+        };
+        let Some(TableFactor::Derived { subquery, .. }) =
+            outer.from.first_mut().map(|f| &mut f.relation)
+        else {
+            continue;
+        };
+        **subquery = grouped;
+        if !ctes.is_empty() {
+            count.with = Some(With {
+                recursive,
+                ctes: ctes.to_vec(),
+            });
+        }
+        let sql = query_to_sql(&count);
+        if !out.contains(&sql) {
+            out.push(sql);
+        }
+    }
 }
 
 /// [`check_query_ties`] with declared functional dependencies and `NOT NULL` columns.
@@ -351,7 +533,7 @@ impl Analyzer {
                         TieKind::Limit,
                         "LIMIT",
                         location,
-                        "LIMIT without ORDER BY returns an arbitrary subset of the rows",
+                        UNORDERED_LIMIT,
                         "add an ORDER BY over a unique key of the result",
                     );
                 }
@@ -991,7 +1173,7 @@ impl Analyzer {
                                         .extend(group_closure.explain(&goals_of(x)));
                                     continue;
                                 }
-                                self.finding(TieKind::Aggregate, &base, location, &format!("{text} collects values in an unspecified order"), "add ORDER BY inside the aggregate over a unique key of the group's rows");
+                                self.finding(TieKind::Aggregate, &base, location, &format!("{text} {UNORDERED_COLLECT}"), "add ORDER BY inside the aggregate over a unique key of the group's rows");
                                 continue;
                             }
                             let order: HashSet<String> = f
