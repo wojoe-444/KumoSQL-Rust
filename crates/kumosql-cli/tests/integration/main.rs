@@ -42,6 +42,7 @@ mod baseline_gates_schema;
 mod commands;
 mod duplicate_drift;
 mod job_lineage_compare;
+mod local_data;
 mod metric_bi_fields;
 mod metric_candidates;
 mod metric_consistency;

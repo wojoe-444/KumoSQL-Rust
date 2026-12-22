@@ -1,0 +1,283 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/rules-check.schema.json",
+  "title": "kumosql rules-check",
+  "description": "Whether each known-difference rule still explains rows, and not far more than when it was verified.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "left",
+    "right",
+    "dialect",
+    "keys",
+    "growth_factor",
+    "min_growth",
+    "rules",
+    "mismatched_rows",
+    "explained_rows",
+    "unexplained_rows",
+    "estimated_bytes",
+    "bytes_billed",
+    "notes",
+    "summary",
+    "files"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/rules-check/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "left": {
+      "type": "string"
+    },
+    "right": {
+      "type": "string"
+    },
+    "dialect": {
+      "description": "The engine the query ran on.",
+      "enum": [
+        "local",
+        "duckdb"
+      ]
+    },
+    "keys": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "growth_factor": {
+      "type": "number"
+    },
+    "min_growth": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "status",
+          "flags",
+          "verified_at",
+          "verified_count",
+          "current_count",
+          "standalone_count",
+          "growth_limit"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "flagged"
+            ]
+          },
+          "flags": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "no_longer_explains",
+                "grew_significantly"
+              ]
+            }
+          },
+          "verified_at": {
+            "type": "string"
+          },
+          "verified_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "current_count": {
+            "description": "Rows it explains now, after the rules before it.",
+            "type": "integer",
+            "minimum": 0
+          },
+          "standalone_count": {
+            "description": "Rows its predicate holds for.",
+            "type": "integer",
+            "minimum": 0
+          },
+          "growth_limit": {
+            "description": "More rows than this flag the rule.",
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "mismatched_rows": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "explained_rows": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "unexplained_rows": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "estimated_bytes": {
+      "description": "Always null: nothing here is billed.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "bytes_billed": {
+      "description": "Always null: nothing here is billed.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "rules",
+        "ok",
+        "flagged",
+        "no_longer_explains",
+        "grew_significantly"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "rules": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ok": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "flagged": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "no_longer_explains": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "grew_significantly": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "files": {
+      "description": "The data files read, and the table each became. Empty with --duckdb.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "table",
+          "file"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "table": {
+            "type": "string"
+          },
+          "file": {
+            "description": "The file's name, without its folder.",
+            "type": "string"
+          }
+        }
+      }
+    },
+    "gates": {
+      "description": "The gate asked for with --fail-on. Absent without one; a tripped gate sets exit status 3.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/gateResult"
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "gateResult": {
+      "type": "object",
+      "required": [
+        "gate",
+        "passed",
+        "measured",
+        "threshold",
+        "offenders",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "gate": {
+          "type": "string"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "measured": {
+          "description": "How many were found.",
+          "type": "number"
+        },
+        "threshold": {
+          "description": "0: none are allowed.",
+          "type": "number"
+        },
+        "offenders": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

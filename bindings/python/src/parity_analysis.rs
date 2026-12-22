@@ -314,6 +314,7 @@ fn fingerprint_sql(
             normalize,
             keys,
             limit,
+            scope: Default::default(),
             schema,
         },
         schema_text,

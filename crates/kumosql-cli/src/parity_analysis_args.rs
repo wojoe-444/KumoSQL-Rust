@@ -334,6 +334,13 @@ pub enum ParityAnalysis {
         /// Row limit for optional diff SQL.
         #[arg(long)]
         limit: Option<usize>,
+        /// Compare only this model of --project (repeatable).
+        #[arg(long = "model", value_name = "MODEL", requires = "project")]
+        models: Vec<String>,
+        /// Leave this column out of every checksum, e.g. a load time (repeatable). Without
+        /// --project it needs --schema or --column.
+        #[arg(long = "ignore-column", value_name = "COLUMN")]
+        ignore_columns: Vec<String>,
         #[command(flatten)]
         common: Common,
     },
@@ -1591,6 +1598,8 @@ impl ParityAnalysis {
                 normalize,
                 keys,
                 limit,
+                models,
+                ignore_columns,
                 common,
             } => (
                 Request::FingerprintSql {
@@ -1605,6 +1614,10 @@ impl ParityAnalysis {
                     normalize: parse_string_map(normalize, "--normalize")?,
                     keys,
                     limit,
+                    scope: kumosql_cli::FingerprintScope {
+                        models,
+                        ignore_columns,
+                    },
                     schema: common.schema,
                 },
                 common.pretty,

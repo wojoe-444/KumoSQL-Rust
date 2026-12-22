@@ -539,64 +539,77 @@ impl LocalExecutor {
         text: &str,
         format: Format,
     ) -> Result<(), ProfileError> {
-        let records = match format {
-            Format::Csv => delimited(text, b',')?,
-            Format::Tsv => delimited(text, b'\t')?,
-            Format::Json => serde_json::from_str::<Vec<Record>>(text).map_err(|e| {
-                // A serde type mismatch can include the offending value.
-                invalid(format!(
-                    "expected a JSON array of objects at line {}, column {}",
-                    e.line(),
-                    e.column()
-                ))
-            })?,
-            Format::JsonLines => text
-                .lines()
-                .enumerate()
-                .filter(|(_, line)| !line.trim().is_empty())
-                .map(|(i, line)| {
-                    serde_json::from_str::<Record>(line).map_err(|e| {
-                        invalid(format!(
-                            "expected a JSON object on line {}, column {}",
-                            i + 1,
-                            e.column()
-                        ))
-                    })
-                })
-                .collect::<Result<_, _>>()?,
-        };
-        let (nodes, table) = table_from_records(&records);
+        let (nodes, table) = table_from_records(&parse_rows(text, format)?);
         self.add_table(name, nodes, table);
         Ok(())
     }
 
     /// Load a `.csv`, `.txt`, `.tsv`, `.json`, `.jsonl` or `.ndjson` file as table `name`.
     pub fn load_file(&mut self, name: &str, path: &Path) -> Result<(), ProfileError> {
-        let text = kumosql_core::fs_paths::read_to_string(path).map_err(|e| {
-            invalid(format!(
-                "cannot read {}: {e}",
-                kumosql_core::fs_paths::display_path(path)
-            ))
-        })?;
-        let extension = path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_lowercase();
-        let format = match extension.as_str() {
-            "csv" | "txt" => Format::Csv,
-            "tsv" => Format::Tsv,
-            // Files have historically accepted either JSON layout under all three suffixes.
-            "json" | "jsonl" | "ndjson" if text.trim_start().starts_with('[') => Format::Json,
-            "json" | "jsonl" | "ndjson" => Format::JsonLines,
-            other => {
-                return Err(invalid(format!(
-                    "unknown file type .{other}; use .csv, .tsv, .json or .jsonl"
-                )))
-            }
-        };
-        self.load_text(name, &text, format)
+        let (nodes, table) = table_from_records(&read_rows(path)?);
+        self.add_table(name, nodes, table);
+        Ok(())
     }
+}
+
+/// The rows of UTF-8 text in one of the data file formats.
+pub fn parse_rows(text: &str, format: Format) -> Result<Vec<Record>, ProfileError> {
+    let text = text.trim_start_matches('\u{feff}');
+    match format {
+        Format::Csv => delimited(text, b','),
+        Format::Tsv => delimited(text, b'\t'),
+        Format::Json => serde_json::from_str::<Vec<Record>>(text).map_err(|e| {
+            // A serde type mismatch can include the offending value.
+            invalid(format!(
+                "expected a JSON array of objects at line {}, column {}",
+                e.line(),
+                e.column()
+            ))
+        }),
+        Format::JsonLines => text
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| !line.trim().is_empty())
+            .map(|(i, line)| {
+                serde_json::from_str::<Record>(line).map_err(|e| {
+                    invalid(format!(
+                        "expected a JSON object on line {}, column {}",
+                        i + 1,
+                        e.column()
+                    ))
+                })
+            })
+            .collect(),
+    }
+}
+
+/// The rows of a `.csv`, `.txt`, `.tsv`, `.json`, `.jsonl` or `.ndjson` file.
+pub fn read_rows(path: &Path) -> Result<Vec<Record>, ProfileError> {
+    let text = kumosql_core::fs_paths::read_to_string(path).map_err(|e| {
+        invalid(format!(
+            "cannot read {}: {e}",
+            kumosql_core::fs_paths::display_path(path)
+        ))
+    })?;
+    let text = text.trim_start_matches('\u{feff}');
+    let extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let format = match extension.as_str() {
+        "csv" | "txt" => Format::Csv,
+        "tsv" => Format::Tsv,
+        // Files have historically accepted either JSON layout under all three suffixes.
+        "json" | "jsonl" | "ndjson" if text.trim_start().starts_with('[') => Format::Json,
+        "json" | "jsonl" | "ndjson" => Format::JsonLines,
+        other => {
+            return Err(invalid(format!(
+                "unknown file type .{other}; use .csv, .tsv, .json or .jsonl"
+            )))
+        }
+    };
+    parse_rows(text, format)
 }
 
 impl Executor for LocalExecutor {

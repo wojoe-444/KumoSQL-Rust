@@ -82,7 +82,7 @@ const REFACTOR_COMMANDS: [&str; 5] = [
 ];
 
 /// Subcommands whose `--known-differences` the file's `known_differences` key fills in.
-const KNOWN_DIFFERENCES_COMMANDS: [&str; 2] = ["semantic-parity", "reconcile-sql"];
+const KNOWN_DIFFERENCES_COMMANDS: [&str; 3] = ["semantic-parity", "reconcile-sql", "reconcile"];
 
 /// Subcommands whose `--slot-ms-per-gb`, `--usd-per-tb` and `--usd-per-slot-hour` the file's
 /// `cost_rates` key fills in.

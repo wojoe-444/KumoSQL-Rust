@@ -1,0 +1,536 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/reconcile.schema.json",
+  "title": "kumosql reconcile",
+  "description": "The rows of two tables matched by key: matched, explained by a known difference, or unexplained.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "left",
+    "right",
+    "dialect",
+    "keys",
+    "ignored_columns",
+    "skipped_columns",
+    "compared_columns",
+    "column_map",
+    "left_only_columns",
+    "right_only_columns",
+    "left_rows",
+    "right_rows",
+    "keys_only_left",
+    "keys_only_right",
+    "keys_both",
+    "matched_rows",
+    "mismatched_rows",
+    "explained_rows",
+    "unexplained_rows",
+    "unexplained_by_kind",
+    "column_mismatches",
+    "unexplained_column_mismatches",
+    "rules",
+    "duplicate_keys",
+    "null_keys",
+    "column_explanations",
+    "comparisons",
+    "float_tolerance",
+    "samples_included",
+    "samples",
+    "crosswalk",
+    "estimated_bytes",
+    "bytes_billed",
+    "notes",
+    "audit_column_suggestions",
+    "ok",
+    "files"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/reconcile/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "left": {
+      "type": "string"
+    },
+    "right": {
+      "type": "string"
+    },
+    "dialect": {
+      "description": "The engine the query ran on.",
+      "enum": [
+        "local",
+        "duckdb"
+      ]
+    },
+    "keys": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "ignored_columns": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "skipped_columns": {
+      "description": "Columns the crosswalk leaves out.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        }
+      }
+    },
+    "compared_columns": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "column_map": {
+      "description": "Left column to right column, where the names differ.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "left_only_columns": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "right_only_columns": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "left_rows": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "right_rows": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "keys_only_left": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "keys_only_right": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "keys_both": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "matched_rows": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "mismatched_rows": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "explained_rows": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "unexplained_rows": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "unexplained_by_kind": {
+      "type": "object",
+      "required": [
+        "only_left",
+        "only_right",
+        "value_mismatch"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "only_left": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "only_right": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "value_mismatch": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "column_mismatches": {
+      "description": "Rows that differ, per column with a difference.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "unexplained_column_mismatches": {
+      "description": "The same, over rows no rule explains.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "rules": {
+      "description": "Each rule and the rows it explains; the first rule that holds counts.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "verified_at",
+          "matched_rows"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "verified_at": {
+            "type": "string"
+          },
+          "matched_rows": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "known_differences": {
+      "description": "The entries of --known-differences. Absent without one.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "matched_rows",
+          "matching_rows",
+          "stale"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "matched_rows": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "matching_rows": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "stale": {
+            "type": "boolean"
+          },
+          "within_expected": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      }
+    },
+    "duplicate_keys": {
+      "description": "Key values that repeat, per side.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "null_keys": {
+      "description": "Rows with a NULL in the key, per side.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "column_explanations": {
+      "description": "What the crosswalk says about a column.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "comparisons": {
+      "description": "How each column is compared.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "method"
+        ],
+        "properties": {
+          "method": {
+            "enum": [
+              "exact",
+              "tolerance",
+              "whole_value"
+            ]
+          }
+        }
+      }
+    },
+    "float_tolerance": {
+      "type": "object",
+      "required": [
+        "absolute",
+        "relative"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "absolute": {
+          "type": "number"
+        },
+        "relative": {
+          "type": "number"
+        }
+      }
+    },
+    "samples_included": {
+      "type": "boolean"
+    },
+    "samples": {
+      "anyOf": [
+        {
+          "description": "Keys of some unexplained rows, with --include-samples.",
+          "type": "object",
+          "required": [
+            "only_left",
+            "only_right",
+            "value_mismatch",
+            "by_column"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "only_left": {
+              "type": "array",
+              "items": {
+                "description": "One key, by column."
+              }
+            },
+            "only_right": {
+              "type": "array",
+              "items": {
+                "description": "One key, by column."
+              }
+            },
+            "value_mismatch": {
+              "type": "array",
+              "items": {
+                "description": "One key, by column."
+              }
+            },
+            "by_column": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "array",
+                "items": {
+                  "description": "One key, by column."
+                }
+              }
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "crosswalk": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "estimated_bytes": {
+      "description": "Always null: nothing here is billed.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "bytes_billed": {
+      "description": "Always null: nothing here is billed.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "audit_column_suggestions": {
+      "description": "Columns that look like load times. Never applied.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/audit"
+      }
+    },
+    "ok": {
+      "description": "No row is unexplained.",
+      "type": "boolean"
+    },
+    "files": {
+      "description": "The data files read, and the table each became. Empty with --duckdb.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "table",
+          "file"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "table": {
+            "type": "string"
+          },
+          "file": {
+            "description": "The file's name, without its folder.",
+            "type": "string"
+          }
+        }
+      }
+    },
+    "gates": {
+      "description": "The gate asked for with --fail-on. Absent without one; a tripped gate sets exit status 3.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/gateResult"
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "audit": {
+      "type": "object",
+      "required": [
+        "column",
+        "confidence",
+        "evidence",
+        "pairs",
+        "reason",
+        "suggested",
+        "applied"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "column": {
+          "type": "string"
+        },
+        "confidence": {
+          "description": "high: two consecutive runs agree.",
+          "enum": [
+            "low",
+            "high"
+          ]
+        },
+        "evidence": {
+          "enum": [
+            "rows",
+            "checksums",
+            "counts"
+          ]
+        },
+        "pairs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reason": {
+          "type": "string"
+        },
+        "suggested": {
+          "description": "The flag that leaves the column out of a comparison.",
+          "type": "string"
+        },
+        "applied": {
+          "const": false
+        }
+      }
+    },
+    "gateResult": {
+      "type": "object",
+      "required": [
+        "gate",
+        "passed",
+        "measured",
+        "threshold",
+        "offenders",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "gate": {
+          "type": "string"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "measured": {
+          "description": "How many were found.",
+          "type": "number"
+        },
+        "threshold": {
+          "description": "0: none are allowed.",
+          "type": "number"
+        },
+        "offenders": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

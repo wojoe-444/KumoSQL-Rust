@@ -389,7 +389,14 @@ fn ensure_readonly_output(sql: &str, role: &str) -> Result<(), CliError> {
 }
 
 fn sanitize_reconcile_error(err: &kumosql_analysis::reconcile::ReconcileError) -> String {
-    let msg = err.to_string();
+    known_reconcile_error(&err.to_string()).unwrap_or_else(|| {
+        "could not build reconcile SQL for the given sides and schema".to_string()
+    })
+}
+
+/// What a reconciliation error says without the column names, SQL or values its message can
+/// hold; `None` for a message this does not know.
+pub(crate) fn known_reconcile_error(msg: &str) -> Option<String> {
     if msg.contains("-character limit for a generated read-only query")
         || msg.starts_with("the sample limit must be")
         || msg.starts_with("--float-tolerance must be")
@@ -403,40 +410,44 @@ fn sanitize_reconcile_error(err: &kumosql_analysis::reconcile::ReconcileError) -
         || msg.starts_with("the comparison query is not one read-only query")
         || msg.starts_with("the column lookup is not one read-only query")
     {
-        return msg;
+        return Some(msg.to_string());
     }
     if msg.starts_with("the left side has no key column") {
-        return "the left side does not contain the requested key column".to_string();
+        return Some("the left side does not contain the requested key column".to_string());
     }
     if msg.starts_with("the right side has no key column") {
-        return "the right side does not contain the requested key column".to_string();
+        return Some("the right side does not contain the requested key column".to_string());
     }
     if msg.starts_with("the key column ") && msg.contains("STRUCT, array, JSON or GEOGRAPHY") {
-        return "a key column is a STRUCT, array, JSON or GEOGRAPHY value and cannot be joined or grouped on".to_string();
+        return Some("a key column is a STRUCT, array, JSON or GEOGRAPHY value and cannot be joined or grouped on".to_string());
     }
     if msg.starts_with("--tolerance") {
         if msg.contains("is part of the key") {
-            return "--tolerance cannot target a key column".to_string();
+            return Some("--tolerance cannot target a key column".to_string());
         }
         if msg.contains("neither side has this column") {
-            return "--tolerance names a column that neither side has".to_string();
+            return Some("--tolerance names a column that neither side has".to_string());
         }
         if msg.contains("STRUCT or array") {
-            return "--tolerance cannot target a STRUCT or array column".to_string();
+            return Some("--tolerance cannot target a STRUCT or array column".to_string());
         }
         if msg.contains("is not a number on both sides") {
-            return "--tolerance names a column that is not numeric on both sides".to_string();
+            return Some(
+                "--tolerance names a column that is not numeric on both sides".to_string(),
+            );
         }
         if msg.contains("gives ") && msg.contains(" twice") {
-            return "--tolerance names the same column twice".to_string();
+            return Some("--tolerance names the same column twice".to_string());
         }
-        return "invalid --tolerance specification (use column=ABSOLUTE, column=ABSOLUTE:RELATIVE, or column=exact)".to_string();
+        return Some("invalid --tolerance specification (use column=ABSOLUTE, column=ABSOLUTE:RELATIVE, or column=exact)".to_string());
     }
     if msg.starts_with("--ignore") && msg.contains("it is part of the key") {
-        return "--ignore cannot exclude a key column".to_string();
+        return Some("--ignore cannot exclude a key column".to_string());
     }
     if msg.starts_with("the key ") && msg.contains("must be column or left_column=right_column") {
-        return "invalid --key specification (use column or left_column=right_column)".to_string();
+        return Some(
+            "invalid --key specification (use column or left_column=right_column)".to_string(),
+        );
     }
     if msg.starts_with("--left:") || msg.starts_with("--right:") {
         let side = if msg.starts_with("--left:") {
@@ -444,9 +455,11 @@ fn sanitize_reconcile_error(err: &kumosql_analysis::reconcile::ReconcileError) -
         } else {
             "--right"
         };
-        return format!("{side} query input must be a single read-only SELECT or WITH query");
+        return Some(format!(
+            "{side} query input must be a single read-only SELECT or WITH query"
+        ));
     }
-    "could not build reconcile SQL for the given sides and schema".to_string()
+    None
 }
 
 /// Offline [`ReconcileExecutor`] backed purely by a [`SchemaFile`]. Never executes SQL.
@@ -1538,6 +1551,15 @@ pub struct FingerprintSqlOutput {
     pub unmatched: Vec<String>,
 }
 
+/// Which tables and columns [`fingerprint_sql_scoped`] compares.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct FingerprintScope {
+    /// With a project: only these models (empty: every model).
+    pub models: Vec<String>,
+    /// Columns left out of every checksum, such as load times.
+    pub ignore_columns: Vec<String>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn fingerprint_sql(
     project_dir: Option<&Path>,
@@ -1565,6 +1587,41 @@ pub fn fingerprint_sql(
         normalize,
         keys,
         limit,
+        &FingerprintScope::default(),
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+/// [`fingerprint_sql`] of some models of a project, or without some columns.
+#[allow(clippy::too_many_arguments)]
+pub fn fingerprint_sql_scoped(
+    project_dir: Option<&Path>,
+    before: Option<&str>,
+    after: Option<&str>,
+    before_dataset: Option<&str>,
+    after_dataset: Option<&str>,
+    columns: &[String],
+    label: Option<&str>,
+    where_clause: Option<&str>,
+    normalize: &BTreeMap<String, String>,
+    keys: &[String],
+    limit: Option<usize>,
+    scope: &FingerprintScope,
+    schema: Option<&Path>,
+) -> Result<Envelope<FingerprintSqlOutput>, CliError> {
+    fingerprint_sql_with_schema(
+        project_dir,
+        before,
+        after,
+        before_dataset,
+        after_dataset,
+        columns,
+        label,
+        where_clause,
+        normalize,
+        keys,
+        limit,
+        scope,
         load_schema(schema)?.as_ref(),
     )
 }
@@ -1582,6 +1639,7 @@ pub(crate) fn fingerprint_sql_with_schema(
     normalize: &BTreeMap<String, String>,
     keys: &[String],
     limit: Option<usize>,
+    scope: &FingerprintScope,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<FingerprintSqlOutput>, CliError> {
     if let Some(dir) = project_dir {
@@ -1597,6 +1655,18 @@ pub(crate) fn fingerprint_sql_with_schema(
             .filter(|s| !s.is_empty())
             .ok_or_else(|| bad_args("--project mode requires --after-dataset"))?;
         let pipeline = load_project(dir, schema)?;
+        let models = scope
+            .models
+            .iter()
+            .map(|name| {
+                pipeline
+                    .resolve(name)
+                    .filter(|key| pipeline.models.contains_key(key))
+                    .ok_or_else(|| {
+                        CliError::new(ErrorKind::NotFound, "--model names no model of the project")
+                    })
+            })
+            .collect::<Result<BTreeSet<String>, CliError>>()?;
         let options = PlanOptions {
             before_location: Some(Locator::At(Location {
                 dataset: Some(b_ds.to_string()),
@@ -1606,8 +1676,10 @@ pub(crate) fn fingerprint_sql_with_schema(
                 dataset: Some(a_ds.to_string()),
                 ..Location::default()
             })),
+            models: (!models.is_empty()).then_some(models),
             normalize: normalize.clone(),
-            ..PlanOptions::default()
+            ignore_columns: scope.ignore_columns.clone(),
+            r#where: BTreeMap::new(),
         };
         let plan = plan_output_comparison(&pipeline, None, options).map_err(|_| {
             bad_input("before and after locations could not produce a valid comparison plan")
@@ -1680,6 +1752,9 @@ pub(crate) fn fingerprint_sql_with_schema(
         ));
     }
 
+    if !scope.models.is_empty() {
+        return Err(bad_args("--model needs --project"));
+    }
     let before_table = before
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1691,7 +1766,7 @@ pub(crate) fn fingerprint_sql_with_schema(
     if before_table == after_table {
         return Err(bad_args("--before and --after must name different tables"));
     }
-    let resolved_cols: Option<Vec<String>> = if !columns.is_empty() {
+    let mut resolved_cols: Option<Vec<String>> = if !columns.is_empty() {
         Some(columns.to_vec())
     } else if let Some(sf) = schema {
         match (sf.fields(before_table), sf.fields(after_table)) {
@@ -1711,6 +1786,25 @@ pub(crate) fn fingerprint_sql_with_schema(
     } else {
         None
     };
+    let mut ignored = Vec::new();
+    if !scope.ignore_columns.is_empty() {
+        let columns = resolved_cols.as_mut().ok_or_else(|| {
+            bad_args("--ignore-column needs the columns of the tables: give --schema or --column")
+        })?;
+        columns.retain(|column| {
+            let skip = scope
+                .ignore_columns
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(column));
+            if skip {
+                ignored.push(column.clone());
+            }
+            !skip
+        });
+        if columns.is_empty() {
+            return Err(bad_args("--ignore-column leaves no column to compare"));
+        }
+    }
     let model = label.unwrap_or(after_table).to_string();
     let cols = resolved_cols.as_deref();
     let before_sql =
@@ -1755,7 +1849,7 @@ pub(crate) fn fingerprint_sql_with_schema(
                 columns: resolved_cols,
                 only_before: Vec::new(),
                 only_after: Vec::new(),
-                ignored: Vec::new(),
+                ignored,
                 before_sql,
                 after_sql,
                 compare_sql,

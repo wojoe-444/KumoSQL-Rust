@@ -111,8 +111,14 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql join-order <sql> --stats FILE` | An offline join order from a query and a JSON or gzip-JSON statistics file |
 | `kumosql incremental [project-dir]` | Incremental models in a project, or one SQLX model, analyzed offline |
 | `kumosql reconcile-sql --left LEFT --right RIGHT --key KEYS` | Read-only keyed `FULL OUTER JOIN` reconciliation SQL (never run) |
-| `kumosql fingerprint-sql` | Read-only before and after output fingerprint SQL (never run) |
+| `kumosql fingerprint-sql` | Read-only before and after output fingerprint SQL (never run); `--model` and `--ignore-column` narrow it |
 | `kumosql key-check-sql <table> --key KEYS` | Read-only key uniqueness and optional join fan-out check SQL (never run) |
+| `kumosql data-profile FILE...` | Rows and, per column, nulls, distinct values, range and most common values of local data files; see [checks on local rows](#checks-on-local-rows) |
+| `kumosql key-check FILE --key KEYS [--join FILE]` | Whether a key is unique and never NULL in local rows, and how far a join on it fans out |
+| `kumosql reconcile --left FILE --right FILE --key KEYS` | Two local tables matched row by row: matched, explained by a known difference, or unexplained |
+| `kumosql rules-check RULES --left FILE --right FILE --key KEYS` | Whether each known-difference rule still explains rows, and not far more than when it was verified |
+| `kumosql compare-outputs RESULTS` | Which tables match, from the results of the queries `fingerprint-sql` wrote |
+| `kumosql audit-columns SNAPSHOT SNAPSHOT... --key KEYS` | Load-time columns: those that changed on every row between snapshots while the rest stayed the same |
 | `kumosql untangle <project-dir>` | Pipeline complexity, duplication, reshape wrappers and DAG tangle, with `--format markdown\|sarif`; see [untangle](#untangle-groups-axes-and-noise-control). `--baseline FILE` with `--fail-on-regression`, `--tolerance X`, `--max-score-delta N` and `--fail-on new-findings[:KIND]` gate a run against a stored baseline (see [CI gates](baseline-gates.md)) |
 | `kumosql baseline write <project-dir> [--out FILE] [--force]` | Store the project's [quality baseline](baseline-gates.md#what-the-baseline-holds) (scores per axis and group, finding fingerprints) in a file to commit. Writes that one file, only where you say (default `kumosql-baseline.json` in the project folder) |
 | `kumosql baseline update <project-dir> --baseline FILE [--accept-regressions]` | Refresh the baseline file and print what improved. A regression refuses the update (exit status 3) unless `--accept-regressions` |
@@ -204,7 +210,7 @@ The `prove` and `query-containment` responses include `proof_outcome` and `admis
 
 ## Offline guarantee
 
-kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files unless you ask: `prove --record FILE` writes one [proof record](proof-records.md), `reduce --proof-cache DIR` and `minimize --proof-cache DIR` keep a cache folder, `--cache` (or `--cache-dir DIR`, or `cache: true` in `kumosql.yaml`) keeps an [analysis cache](analysis-cache.md) folder that `kumosql cache clear` empties, `reduce --resume FILE` writes a search state file, and `apply-plan --write` writes a proven final state into the project folder (`plan-refactor` never writes). It reads local inputs, including scripts referenced by a job manifest. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
+kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files unless you ask: `prove --record FILE` writes one [proof record](proof-records.md), `reduce --proof-cache DIR` and `minimize --proof-cache DIR` keep a cache folder, `--cache` (or `--cache-dir DIR`, or `cache: true` in `kumosql.yaml`) keeps an [analysis cache](analysis-cache.md) folder that `kumosql cache clear` empties, `reduce --resume FILE` writes a search state file, `apply-plan --write` writes a proven final state into the project folder (`plan-refactor` never writes), and `data-profile --save` writes profiles in the profile folder. It reads local inputs, including scripts referenced by a job manifest. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
 
 ## Common flags
 
@@ -677,9 +683,44 @@ kumosql serve models/runs.malloy --target proj.core.summary --schema schema.json
 {"schema":"kumosql/serve/v1","kumosql_version":"0.4.4","target":"proj.core.summary","target_model":null,"runs":[{"index":0,"source":"orders","line":3,"status":"compiled","reason":null,"compiled_sql":"SELECT ...","output_columns":[{"name":"region_name","type":"STRING","kind":"dimension","additivity":null},{"name":"revenue","type":"FLOAT64","kind":"measure","additivity":"additive"}],"outputs_complete":true,"group_by":["region_name"]}],"stacked_sql":"(...)","columns":{"target_columns":["region_name","revenue","order_count"],"missing_in_target":[],"missing_in_runs":[],"type_mismatches":[],"per_column":[...]},"grain":{"runs":[{"index":0,"keys":["region_name"]}],"union_keys":["region_name"],"target":null,"target_status":"unknown","target_reason":"no target SQL to read a grain from"},"layout":[],"equivalence":null,"assumptions":["join_one `regions` matches at most one row of proj.raw.regions per row, as Malloy assumes"],"unknown":[],"unread":[]}
 ```
 
+### Checks on local rows
+
+`data-profile`, `key-check`, `reconcile` and `rules-check` read rows, not only SQL. Each generates one read-only query, the same one the library sends to a warehouse, and runs it on your machine: in memory for data files, or on a DuckDB database.
+
+```sh
+kumosql data-profile orders.csv customers.json
+kumosql key-check orders.csv --key order_id --join lines.csv
+kumosql reconcile --left old.csv --right new.csv --key order_id --ignore loaded_at
+kumosql reconcile --table o=orders.csv --left "SELECT id, SUM(qty) AS qty FROM o GROUP BY id" --right totals.csv --key id
+kumosql reconcile --duckdb warehouse.duckdb --left main.orders_v1 --right main.orders_v2 --key order_id
+```
+
+- **Data files** are `.csv`, `.tsv` and `.txt` (comma separated) with a header line, `.json` (an array of objects) and `.jsonl` or `.ndjson`. Types are inferred from the rows and an empty field is NULL. A file is read whole into memory, up to 256 MB. Its table is named after the file (`orders`); `NAME=FILE` in `data-profile` and `--table NAME=FILE` elsewhere choose the name.
+- **A side** of `key-check`, `reconcile` and `rules-check` is a data file, a table, a `.sql` file or a `SELECT` over the tables of `--table`.
+- **`--duckdb FILE`** reads tables of a local DuckDB database instead. It runs the `duckdb` program you installed (`--duckdb-cli`, `KUMOSQL_DUCKDB_CLI`, else `duckdb` on `PATH`) with the database opened read-only and external access off.
+
+**What is printed.** A profile holds values of your data. `--no-values` leaves out the minimum and maximum of text columns and the most common values. The other checks print counts and column names; `--include-samples` adds key values. An error message never quotes a value.
+
+**Profiles.** The document can be given to `kumosql containment` as it is: `kumosql data-profile orders.csv customers.csv > profiles.json`, then `kumosql containment profiles.json orders.customer_id customers.id`. `--save` writes each profile as `TABLE.json` in `data-profiles` of the KumoSQL data folder, or in `--profiles DIR`, where [`kumosql mcp serve`](mcp-server.md) finds it.
+
+**Differences you expect.** `--known-differences` takes the [same file](known-differences.md) as `reconcile-sql`. `--rules` takes named rules, and the first one that holds explains a row:
+
+```yaml
+- name: repriced
+  predicate: l.region = 'US' AND l.amount IS DISTINCT FROM r.amount
+  verified_at: 2026-01-31
+  verified_count: 120
+```
+
+`rules-check` flags a rule that no longer explains any row, or that explains more than both `--growth-factor` times its `verified_count` and `--min-growth` rows over it. `--map` says which left column is which right column: a crosswalk file, or `saved` for the entries of `kumosql equivalence`.
+
+**Gates.** `--fail-on` exits with status 3: `unexplained` for `reconcile`, `flagged` for `rules-check`, `problems` for `key-check` and `difference` for `compare-outputs`.
+
+**Tables in a warehouse.** `fingerprint-sql` writes checksum queries that you run yourself. Save the rows as CSV or JSON and `compare-outputs` reads them: those of `compare_sql`, or those of `before_sql` and `after_sql` as `--before` and `--after`. A column that looks like a load time is listed in `audit_columns` with the flag that leaves it out (`fingerprint-sql --ignore-column loaded_at`). It is never left out for you. `--previous` gives an earlier run, which raises the confidence when both propose the column. `audit-columns` finds such columns from two or more exports of one table.
+
 ### `kumosql containment <profiles> <TABLE.COLUMN_A> <TABLE.COLUMN_B>`
 
-Answers from saved data profiles: either one JSON file (a single profile, a list, or `{"profiles": [...]}`) or a folder of them. The result is `contained`, `not_contained`, or `unknown`, with a reason. Only a complete value set can prove containment, and only a complete value set for B can disprove it.
+Answers from saved data profiles, which `kumosql data-profile` makes from local files: either one JSON file (a single profile, a list, or `{"profiles": [...]}`) or a folder of them. The result is `contained`, `not_contained`, or `unknown`, with a reason. Only a complete value set can prove containment, and only a complete value set for B can disprove it.
 
 ```json
 {"schema":"kumosql/containment/v1","kumosql_version":"0.4.4","a":"sales.country","b":"regions.code","status":"not_contained","reason":"2 value(s) known to occur in A are not in B's complete value set","missing_examples":["DE","FR"],"nulls_in_a":0,"comparison":"text","a_values":2,"b_values":3}
