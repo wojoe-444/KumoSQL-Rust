@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
-use kumosql_cli::{read_parity_text, CliError, ErrorKind, FloatArg, Request};
+use kumosql_cli::{read_parity_text, CliError, ErrorKind, FloatArg, IncrementalFacts, Request};
 
 use super::shared_args::{
     ColumnGraphArg, CompiledArg, CongruenceArgs, EditAdmitArgs, EditTieArgs, FoldAdmitArgs,
@@ -641,6 +641,18 @@ pub enum ParityAnalysis {
         /// dimension that never changes can make an append over a join safe.
         #[arg(long = "changing-table", value_name = "TABLE")]
         changing_tables: Vec<String>,
+        /// Assume that these columns identify a row of the source TABLE (repeatable). Without it,
+        /// a column named id is taken as the key.
+        #[arg(long, value_name = "TABLE=COL[,COL]")]
+        assume_grain: Vec<String>,
+        /// The event-time column of the source TABLE (repeatable). Without it, a TIMESTAMP named
+        /// ts or *_at is taken.
+        #[arg(long = "event-time", value_name = "TABLE=COL")]
+        event_times: Vec<String>,
+        /// An output column that may differ from a full refresh, such as a load time (repeatable
+        /// or comma-separated).
+        #[arg(long = "ignore-column", value_name = "COLUMN")]
+        ignore_columns: Vec<String>,
         #[command(flatten)]
         compiled: CompiledArg,
         #[command(flatten)]
@@ -2072,6 +2084,9 @@ impl ParityAnalysis {
                 seed,
                 change_kinds,
                 changing_tables,
+                assume_grain,
+                event_times,
+                ignore_columns,
                 compiled,
                 common,
             } => {
@@ -2089,6 +2104,11 @@ impl ParityAnalysis {
                         seed,
                         change_kinds,
                         changing_tables,
+                        facts: IncrementalFacts {
+                            assume_grain,
+                            event_times,
+                            ignore_columns,
+                        },
                         schema: common.schema,
                     },
                     common.pretty,

@@ -142,7 +142,7 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql model-reuse <query> <model>` | An unconditionally proven rewrite of a query over an existing model, when one exists |
 | `kumosql view-candidates [project-dir]` | Shared join shapes across a project or a JSON SQL workload |
 | `kumosql join-order <sql> --table NAME=FILE... [--save-stats FILE]`<br>`kumosql join-order <sql> --stats FILE` | An offline [join order](joinorder.md#from-the-command-line) from a query and the data files of its tables, or a saved statistics file |
-| `kumosql incremental [project-dir]` | Incremental models in a project, or one SQLX model, analyzed offline; `--changing-table` names the only sources that change between runs (see [below](#incremental-which-sources-change)) |
+| `kumosql incremental [project-dir]` | Incremental models in a project, or one SQLX model, analyzed offline; `--changing-table` names the only sources that change between runs, and `--assume-grain`, `--event-time` and `--ignore-column` state what the names do not show (see [below](#incremental-which-sources-change)) |
 | `kumosql reconcile-sql --left LEFT --right RIGHT --key KEYS [--map FILE] [--rules FILE]` | Read-only keyed `FULL OUTER JOIN` reconciliation SQL (never run). `--map` pairs columns with different names, and `--rules` adds [rules that explain a difference](#checks-on-local-rows), both as in `reconcile` |
 | `kumosql fingerprint-sql` | Read-only before and after output fingerprint SQL (never run); `--model` and `--ignore-column` narrow it, `--where` limits the rows, `--key` adds the query that lists the rows that differ, and `--after-project` compares two states of a project |
 | `kumosql key-check-sql <table> --key KEYS` | Read-only key uniqueness and optional join fan-out check SQL (never run) |
@@ -918,7 +918,7 @@ kumosql contracts-check --contracts facts.json --table shop.orders=orders.csv --
 
 **Tables in a warehouse.** `fingerprint-sql` writes checksum queries that you run yourself. `--where PREDICATE` limits both sides, for example to one partition; with `--project`, `--model-where MODEL=PREDICATE` sets another predicate for one model. `--key COLUMN` adds `diff_sql`, the query that lists the rows that differ; a model without the key column gets the diagnostic `key_not_in_columns`. Save the rows as CSV or JSON and `compare-outputs` reads them: those of `compare_sql`, or those of `before_sql` and `after_sql` as `--before` and `--after`. A column that looks like a load time is listed in `audit_columns` with the flag that leaves it out (`fingerprint-sql --ignore-column loaded_at`). It is never left out for you. `--previous` gives an earlier run, which raises the confidence when both propose the column. `audit-columns` finds such columns from two or more exports of one table.
 
-With `--project`, say where the tables of each side are: `--after-dataset NAME` when one dataset holds them all, or `--after-dataset-suffix`, `--after-table-prefix`, `--after-table-suffix` and `--after-gcp-project` for a Dataform development run. Each has a `--before-` form. `--after-project FOLDER_OR_REV` gives the edited project when the change adds, removes or moves models or columns: only the columns of both states are compared, and `only_before` and `only_after` list the others. `--one-query` adds `one_query`, a single query for all tables, whose rows `compare-outputs` reads like the others:
+With `--project`, say where the tables of each side are: `--after-dataset NAME` when one dataset holds them all, or `--after-dataset-suffix`, `--after-table-prefix`, `--after-table-suffix` and `--after-gcp-project` for a Dataform development run. Each has a `--before-` form. `--after-project FOLDER_OR_REV` gives the edited project when the change adds, removes or moves models or columns: `only_before` and `only_after` list the columns that one state lacks. Such a column counts as a difference in `compare-outputs`, and `--ignore-column` leaves it out. `--one-query` adds `one_query`, a single query for all tables, whose rows `compare-outputs` reads like the others:
 
 ```sh
 kumosql fingerprint-sql --project main --after-project . --after-dataset-suffix _dev --one-query
@@ -1290,6 +1290,7 @@ kumosql project-checks . --check zones --column-attributes attributes.yaml
 - `ratio_reaggregated` lists models that average or sum a ratio from another model, and names the numerator and the denominator.
 - `zones` and `scale` compare the time zones and scales that the project declares for its columns, or that `--column-attributes` or `--docs` declares.
 - `time_zone_default` lists dates taken in the default time zone, UTC. Many projects do this on purpose, so it runs only with `--check time_zone_default`.
+- `query_rules` runs the static rules of [`check`](#checking-a-query-against-a-schema) over the query of every model: a branch of a `CASE` that is never reached, `NOT IN` over a column that may be `NULL`, a `LIMIT` without `ORDER BY` in a CTE that is read twice, and the others. Each finding ends with the name of its rule. It runs only with `--check query_rules`.
 
 `--assume-grain`, `--malloy` and `--profiles` say more about keys, as in `check`. `not_checked` says what a check could not decide.
 
@@ -1499,7 +1500,8 @@ Mines the join shapes that several queries share. Non-recursive `WITH` (each CTE
 | --- | --- |
 | `--usd-per-tb N`, or `--compute editions --usd-per-slot-hour N` | Costs and savings are money in place of bytes billed or slot milliseconds. `cost_rates` of `kumosql.yaml` sets the default rates |
 | `--usd-per-gb-month N` | Counts the storage a new table adds |
-| `--workflows FILE` | The production schedules, as [`schedules`](#config-blocks-and-schedules) reads them, with `--releases`, `--production-release` and `--repository`. Tables that the same schedules refresh are judged as refreshed together. Without it only the build times in `--jobs` show that |
+| `--workflows FILE` | The production schedules, as [`schedules`](#config-blocks-and-schedules) reads them, with `--releases`, `--production-release` and `--repository`. Tables that the same schedules refresh are judged as refreshed together. Without it only the build times in `--jobs` show that. `unresolved_schedules` lists the schedules that could not be used in full, as in `shared-models` |
+| `--sizes FILE` | A JSON object with one entry per table: `rows`, and optionally `bytes`, `columns` (the bytes of each column) and `types`. A file of another shape is an input error |
 | `--changed-fraction X` | The share of a table's partitions that change per run (above 0, at most 1), for the cost of an incremental build. The default is one day of a year |
 | `--late-spread X` | How many partitions of a table one changed parent partition touches when the two are partitioned by different columns (default 2) |
 | `--key-span X` | How many partitions hold the old and new rows of the changed keys, for a build by key (default 3) |
@@ -1560,8 +1562,17 @@ The field is absent when a candidate was simply not proven. The output is determ
 
 `kumosql incremental` runs each incremental model on small made-up tables, changes the sources between runs and compares the result with a full refresh. By default every source may change. `--changing-table TABLE` (repeatable) names the only ones that do, so a join to a dimension that never changes can be `safe`. `--schema FILE` gives the made-up tables the columns and types of the real ones; without it they are read from the query.
 
+The made-up rows are only as good as what is known about the sources. State what the names do not show, and the search leaves out the rows that cannot occur:
+
+- `--assume-grain TABLE=COL[,COL]`: these columns identify a row of the source. Without it, a column named `id` is taken as the key.
+- `--event-time TABLE=COL`: the time column that new rows move forward. Without it, a `TIMESTAMP` named `ts` or `*_at` is taken.
+- `--ignore-column COLUMN`: an output column that may differ from a full refresh, such as a load time.
+
+Each can be given more than once. `assumptions` lists what you stated: nothing checks it, and the verdicts rest on it.
+
 ```sh
 kumosql incremental . --changing-table raw.orders --schema schema.sql
+kumosql incremental . --assume-grain raw.orders=order_no --event-time raw.orders=changed_on --ignore-column loaded_at
 ```
 
 ### `kumosql infer-schema <project-dir> [--schema FILE]`

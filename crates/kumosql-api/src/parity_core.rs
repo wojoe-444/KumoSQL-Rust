@@ -3281,6 +3281,13 @@ const LINT: [(&str, &str, &str); 3] = [
 ];
 const TIME_ZONE_DEFAULT: &str = "time_zone_default";
 
+/// The static rules of `kumosql check` over the query of every model, only when asked for.
+const QUERY_RULES: (&str, &str, &str) = (
+    "query_rules",
+    "a model's query breaks a static rule of `kumosql check` (only listed when asked for)",
+    "Give the model's file to `kumosql check - --project DIR`: it prints the fix of each finding.",
+);
+
 /// Every name that `project-checks --check` takes.
 pub fn project_check_names() -> Vec<&'static str> {
     let lint = LINT.iter().map(|(name, _, _)| *name);
@@ -3289,8 +3296,50 @@ pub fn project_check_names() -> Vec<&'static str> {
         .map(|(name, _, _)| *name)
         .chain(lint)
         .collect();
-    names.push(LOADER.0);
+    names.extend([QUERY_RULES.0, LOADER.0]);
     names
+}
+
+/// What the static rules of `kumosql check` find in the query of each model, and what they could
+/// not decide. The partition rules are left to the partition checks, which know more about a run.
+fn rule_findings(project: &kumosql_mcp::Project) -> (Vec<Finding>, Vec<(String, String)>) {
+    let pipeline = &project.pipeline;
+    let (mut found, mut gaps) = (Vec::new(), Vec::new());
+    for (key, model) in &pipeline.models {
+        let Some(query) = pipeline.model_query(key) else {
+            continue;
+        };
+        let short = kumosql_pipeline::project_checks::short(key);
+        let sql = kumosql_sql::printer::query_to_sql(query);
+        let Ok(draft) = kumosql_mcp::tools::check_query::Draft::parse(project, &sql) else {
+            gaps.push((
+                format!("static rules on {short}"),
+                "the query could not be read on its own".into(),
+            ));
+            continue;
+        };
+        let report = draft.static_report(project);
+        for finding in report.findings {
+            if finding.check.starts_with("partition_") {
+                continue;
+            }
+            found.push(Finding {
+                check: QUERY_RULES.0.into(),
+                line: format!("{short}: {} ({})", finding.what, finding.check),
+                table: key.clone(),
+                related: Vec::new(),
+                join_key: None,
+                file: model.path.clone(),
+            });
+        }
+        gaps.extend(
+            report
+                .gaps
+                .into_iter()
+                .map(|(what, why)| (format!("{short}: {what}"), why)),
+        );
+    }
+    (found, gaps)
 }
 
 /// Findings of [`LINT`] in the queries of the project's models. The default time zone is a habit
@@ -3475,6 +3524,11 @@ pub(crate) fn project_checks_with_schema(
         }
     }
     all.extend(lint_findings(pipeline, check));
+    if check == Some(QUERY_RULES.0) {
+        let (found, gaps) = rule_findings(&project);
+        all.extend(found);
+        not_checked.extend(gaps);
+    }
     all.extend(loader_findings(pipeline, project_dir));
     for finding in &mut all {
         if finding.file.is_none() {
@@ -3494,7 +3548,7 @@ pub(crate) fn project_checks_with_schema(
     let examples = if check.is_some() { 20 } else { 3 };
     summary.extend(
         LINT.into_iter()
-            .chain([LOADER])
+            .chain([QUERY_RULES, LOADER])
             .filter_map(|row| own_summary(row, &all, examples)),
     );
     let gates = options

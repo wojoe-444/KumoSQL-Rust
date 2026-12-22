@@ -37,6 +37,7 @@
     "fact_admission": { "$ref": "#/$defs/fact_admission" },
     "notes": { "$ref": "#/$defs/strings" },
     "schema": { "const": "kumosql/verify/v1" },
+    "usage_rows_skipped": {"description": "Rows of the --usage files that were left out, by reason, as rows.skipped of `kumosql usage` counts them. invalid_frequency counts readers that were kept without a frequency. Left out when there is none.", "type": "object", "minProperties": 1, "additionalProperties": {"type": "integer", "minimum": 1}},
     "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
     "project": { "$ref": "#/$defs/projectLocation" },
     "projects": { "description": "Several project folders were read (a comparison): one entry per folder, in load order.", "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/projectLocation" } },

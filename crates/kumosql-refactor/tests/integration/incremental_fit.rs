@@ -168,7 +168,7 @@ fn partition_aligned_row_by_row_appends_and_is_checkable() {
     assert!(check["message"]
         .as_str()
         .unwrap()
-        .starts_with("checkable with incremental-report once converted"));
+        .starts_with("checkable with `kumosql incremental` once converted"));
 }
 
 #[test]
@@ -640,7 +640,10 @@ fn json_and_text_reports() {
         text.contains("candidate customer_totals") && text.contains("blocked n"),
         "{text}"
     );
-    assert!(text.contains("checkable with incremental-report"), "{text}");
+    assert!(
+        text.contains("checkable with `kumosql incremental`"),
+        "{text}"
+    );
     assert!(text.contains("fix: "), "{text}");
     assert_eq!(report_json(&[])["summary"]["candidate"], 0);
     // a limit takes the first tables in file order

@@ -31,7 +31,8 @@
         "additionalProperties": { "type": "integer", "minimum": 0 }
       }
     },
-    "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } }
+    "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } },
+    "assumptions": { "description": "What --assume-grain, --event-time and --ignore-column state. Nothing checked it, and the verdicts rest on it.", "$ref": "#/$defs/strings" }
   },
   "$defs": {
     "projectLocation": {

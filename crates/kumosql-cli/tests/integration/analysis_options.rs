@@ -344,3 +344,182 @@ pub(crate) fn shared_models_can_admit_and_explain_near_duplicates() {
     folder.refused(&[&["shared-models"], &args[..], &["--admit", "user"]].concat());
     folder.refused(&["shared-models", ".", "--conditions"]);
 }
+
+#[test]
+fn incremental_uses_the_facts_you_state() {
+    let folder = Folder::new("incremental-facts");
+    folder.write(
+        "schema.sql",
+        "CREATE TABLE raw.orders (order_no INT64, changed_on TIMESTAMP, amount NUMERIC, secret STRING);\n",
+    );
+    folder.write(
+        "definitions/orders.sqlx",
+        "config { type: \"declaration\", schema: \"raw\", name: \"orders\" }\n",
+    );
+    folder.write(
+        "definitions/lines.sqlx",
+        r#"config { type: "incremental", uniqueKey: ["order_no"] }
+SELECT order_no, changed_on, amount, CURRENT_TIMESTAMP() AS loaded_at FROM ${ref("raw", "orders")}
+${when(incremental(), `WHERE changed_on > (SELECT COALESCE(MAX(changed_on), TIMESTAMP '1970-01-01') FROM ${self()})`)}
+"#,
+    );
+    let args = [".", "--schema", "schema.sql"];
+    let outcome = |doc: &Value| doc["models"][0]["verdicts"]["append_only"]["outcome"].clone();
+    let plain = folder.ok(Command::Incremental, &args, &[]);
+    assert_eq!(outcome(&plain), "diverges");
+    assert!(plain.get("assumptions").is_none());
+    let facts = [
+        "--assume-grain",
+        "raw.orders=order_no",
+        "--event-time",
+        "raw.orders=changed_on",
+    ];
+    // the load time still differs from a full refresh
+    let two = folder.ok(Command::Incremental, &args, &facts);
+    assert_eq!(outcome(&two), "diverges");
+    let all = [&facts[..], &["--ignore-column", "loaded_at"]].concat();
+    let all = folder.ok(Command::Incremental, &args, &all);
+    assert_ne!(outcome(&all), "diverges", "{all:#}");
+    assert_eq!(
+        all["assumptions"],
+        json!([
+            "raw.orders has one row per order_no",
+            "changed_on is the event time of raw.orders",
+            "loaded_at may differ from a full refresh"
+        ])
+    );
+    for flags in [
+        ["--event-time", "raw.orders=secret"],
+        ["--event-time", "raw.secret=changed_on"],
+        ["--assume-grain", "raw.orders=secret_no"],
+        ["--assume-grain", "secret"],
+        ["--ignore-column", "secret"],
+    ] {
+        folder.refused(&[&["incremental"], &args[..], &flags].concat());
+    }
+}
+
+#[test]
+fn a_fingerprint_counts_a_column_that_one_side_lacks() {
+    let folder = Folder::new("fingerprint-columns");
+    folder.write(
+        "both.sql",
+        "CREATE TABLE a.t (id INT64, amount NUMERIC);\nCREATE TABLE b.t (id INT64, amount NUMERIC, extra STRING);\n",
+    );
+    let pair = ["--before", "a.t", "--after", "b.t", "--schema", "both.sql"];
+    let both = folder.ok(Command::FingerprintSql, &pair, &[]);
+    let both = &both["tables"][0];
+    assert_eq!(both["only_after"], json!(["extra"]), "{both:#}");
+    assert!(both["compare_sql"].as_str().unwrap().contains("extra"));
+    let less = folder.ok(
+        Command::FingerprintSql,
+        &pair,
+        &["--ignore-column", "extra"],
+    );
+    let sql = less["tables"][0]["compare_sql"].as_str().unwrap();
+    assert!(!sql.contains("extra"), "{sql}");
+}
+
+#[test]
+fn a_report_counts_the_usage_rows_it_could_not_read() {
+    let folder = Folder::project("usage-rows");
+    folder.write(
+        "usage.csv",
+        "consumer,table,frequency\nsecret,core.totals,often\nsecret,,3\n",
+    );
+    folder.write(
+        "good.csv",
+        "consumer,table,frequency\nboard,core.daily_a,3\n",
+    );
+    let skipped = json!({"invalid_frequency": 1, "no_table": 1});
+    let usage = ["--usage", "usage.csv"];
+    let untangle = folder.ok(Command::Untangle, &["."], &usage);
+    assert_eq!(untangle["usage_rows_skipped"], skipped);
+    // the reader without a readable count still keeps its table
+    let args = [".", "--schema", "schema.sql"];
+    let reduce = folder.ok(Command::Reduce, &args, &usage);
+    assert_eq!(reduce["usage_rows_skipped"], skipped);
+    assert_eq!(reduce["keep"], json!(["proj.core.totals"]));
+    let metrics = folder.ok(Command::MetricCandidates, &["."], &usage);
+    assert_eq!(metrics["usage_rows_skipped"], skipped);
+    let good = folder.ok(Command::Untangle, &["."], &["--usage", "good.csv"]);
+    assert!(good.get("usage_rows_skipped").is_none());
+    // the usage command has the same counts in its own member
+    let usage = folder.ok(Command::Usage, &["usage.csv"], &[]);
+    assert_eq!(usage["rows"]["skipped"], skipped);
+    assert!(usage.get("usage_rows_skipped").is_none());
+}
+
+#[test]
+fn a_sizes_file_of_another_shape_is_refused() {
+    let folder = Folder::project("sizes-shape");
+    let sized = |text: &str| {
+        folder.write("other.json", text);
+        folder.ok(Command::TableProfile, &["."], &["--sizes", "other.json"])
+    };
+    // BigQuery writes 64-bit integers as text
+    let text =
+        sized(r#"{"proj.core.lines": {"rows": "5000000"}, "proj.core.totals": {"rows": "100"}}"#);
+    let same = folder.ok(Command::TableProfile, &["."], &["--sizes", "sizes.json"]);
+    assert_eq!(text["tables"], same["tables"]);
+    for text in [
+        r#"[{"table": "secret", "rows": 5}]"#,
+        r#"{"secret": {"numRows": 5}}"#,
+        r#"{"secret": {"rows": "many"}}"#,
+        r#"{"secret": {"rows": 5, "columns": {"id": "INT64"}}}"#,
+        "not JSON secret",
+    ] {
+        folder.write("other.json", text);
+        folder.refused(&["table-profile", ".", "--sizes", "other.json"]);
+        folder.refused(&["advisor", ".", "--sizes", "other.json"]);
+    }
+}
+
+#[test]
+fn schedules_that_match_only_in_part_are_reported() {
+    let folder = Folder::project("schedules-part");
+    folder.write(
+        "workflows.json",
+        r#"{"workflowConfigs": [{"name": "nightly", "cronSchedule": "0 3 * * *", "releaseConfig": "production",
+            "invocationConfig": {"includedTargets": [{"schema": "core", "name": "daily_a"}, {"schema": "core", "name": "gone"}]}}]}"#,
+    );
+    for command in [Command::Advisor, Command::SharedModels] {
+        let plain = folder.ok(command, &["."], &[]);
+        assert!(plain.get("unresolved_schedules").is_none());
+        let group = plain["groups"][0]["id"].as_str().map(str::to_string);
+        let mut flags = vec!["--workflows", "workflows.json"];
+        if command == Command::SharedModels {
+            assert!(group.is_none(), "{plain:#}");
+            flags.push("--tiers");
+        }
+        let partly = folder.ok(command, &["."], &flags);
+        let found = &partly["unresolved_schedules"][0];
+        assert_eq!(found["config"], "nightly", "{partly:#}");
+        assert_eq!(found["status"], "resolved");
+        assert!(found["unmatched_targets"][0]
+            .as_str()
+            .unwrap()
+            .ends_with("gone"));
+    }
+}
+
+#[test]
+fn project_checks_run_the_query_rules_when_asked() {
+    let folder = Folder::project("query-rules");
+    folder.write(
+        "definitions/ops/twice.sqlx",
+        "config { type: \"table\" }\nWITH few AS (SELECT order_id FROM ${ref(\"lines\")} LIMIT 5)\nSELECT a.order_id FROM few AS a JOIN few AS b ON a.order_id = b.order_id\n",
+    );
+    let all = folder.ok(Command::ProjectChecks, &["."], &[]);
+    assert!(!all.to_string().contains("query_rules"));
+    let args = [".", "--check", "query_rules"];
+    let rules = folder.ok(Command::ProjectChecks, &args, &[]);
+    let found = &rules["findings"][0];
+    assert_eq!(found["table"], "proj.core.twice", "{rules:#}");
+    assert_eq!(found["file"], "definitions/ops/twice.sqlx");
+    assert!(found["line"].as_str().unwrap().ends_with("(limit_reread)"));
+    assert_eq!(rules["summary"][0]["check"], "query_rules");
+    let (status, _, _) =
+        folder.call(&[&["project-checks"], &args[..], &["--fail-on", "findings"]].concat());
+    assert_eq!(status, 3);
+}

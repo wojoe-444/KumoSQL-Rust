@@ -595,18 +595,57 @@ fn read_schedules(
     Ok((rows, resolved))
 }
 
+/// A production schedule that a report used only in part, or not at all.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UnresolvedSchedule {
+    /// The name of the workflow configuration.
+    pub config: String,
+    pub status: ScheduleStatus,
+    /// Tables it names that are no table of the project.
+    pub unmatched_targets: Vec<String>,
+    /// Tables it names that can be several tables of the project.
+    pub ambiguous_targets: Vec<String>,
+}
+
+/// What production schedules say about each table, and the schedules that could not be used in
+/// full.
+pub(crate) struct TableSchedules {
+    pub(crate) by_table: BTreeMap<String, Vec<String>>,
+    pub(crate) unresolved: Vec<UnresolvedSchedule>,
+}
+
+fn unresolved_schedules(resolved: &ScheduleResolution) -> Vec<UnresolvedSchedule> {
+    let partly = resolved.workflows.iter().filter(|w| unresolved(w));
+    partly
+        .map(|w| UnresolvedSchedule {
+            config: w.config.clone(),
+            status: w.status,
+            unmatched_targets: w.unmatched_targets.clone(),
+            ambiguous_targets: w
+                .ambiguous_targets
+                .iter()
+                .map(|t| t.target.clone())
+                .collect(),
+        })
+        .collect()
+}
+
 /// The names of the production schedules that run each table.
 pub(crate) fn schedule_names(
     pipeline: &kumosql_pipeline::Pipeline,
     files: &ScheduleFiles,
-) -> Result<BTreeMap<String, Vec<String>>, CliError> {
+) -> Result<TableSchedules, CliError> {
     let (_, resolved) = read_schedules(pipeline, files)?;
+    let unresolved = unresolved_schedules(&resolved);
     let names = |entries: Vec<ScheduleEntry>| entries.into_iter().map(|e| e.config).collect();
-    Ok(resolved
-        .schedules
-        .into_iter()
-        .map(|(table, entries)| (table, names(entries)))
-        .collect())
+    Ok(TableSchedules {
+        by_table: resolved
+            .schedules
+            .into_iter()
+            .map(|(table, entries)| (table, names(entries)))
+            .collect(),
+        unresolved,
+    })
 }
 
 /// When the production schedules run each table: the cron expressions, with the time zone of those
@@ -614,8 +653,9 @@ pub(crate) fn schedule_names(
 pub(crate) fn schedule_times(
     pipeline: &kumosql_pipeline::Pipeline,
     files: &ScheduleFiles,
-) -> Result<BTreeMap<String, Vec<String>>, CliError> {
+) -> Result<TableSchedules, CliError> {
     let (_, resolved) = read_schedules(pipeline, files)?;
+    let unresolved = unresolved_schedules(&resolved);
     let time = |entry: ScheduleEntry| {
         let cron = entry.cron?;
         Some(match entry.time_zone {
@@ -623,11 +663,14 @@ pub(crate) fn schedule_times(
             None => cron,
         })
     };
-    Ok(resolved
-        .schedules
-        .into_iter()
-        .map(|(table, entries)| (table, entries.into_iter().filter_map(time).collect()))
-        .collect())
+    Ok(TableSchedules {
+        by_table: resolved
+            .schedules
+            .into_iter()
+            .map(|(table, entries)| (table, entries.into_iter().filter_map(time).collect()))
+            .collect(),
+        unresolved,
+    })
 }
 
 /// `kumosql schedules`: which models each production schedule of a Dataform project runs.

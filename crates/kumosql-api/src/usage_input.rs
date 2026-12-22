@@ -74,8 +74,22 @@ fn parse_failed(path: &Path, error: impl std::fmt::Display) -> CliError {
     ))
 }
 
-/// One usage file in the unified format.
+/// One usage file in the unified format. The rows it leaves out go into the report of the run
+/// ([`note_skipped`]).
 pub fn load_usage_file(path: &Path) -> Result<ConsumerUsage, CliError> {
+    let usage = read_usage_file(path)?;
+    note_skipped(path, &usage);
+    Ok(usage)
+}
+
+/// Keep how many rows of `path` were left out, and why, for the report of this run: a report that
+/// lists the readers of a table must not hide that it could not read some. `kumosql usage` prints
+/// the same counts as `rows.skipped`.
+pub(crate) fn note_skipped(path: &Path, usage: &ConsumerUsage) {
+    crate::project_scan::note_usage_skipped(path, &usage.skipped);
+}
+
+fn read_usage_file(path: &Path) -> Result<ConsumerUsage, CliError> {
     require_file(path, "usage file")?;
     if let Some(kind) = asset_kind(path) {
         let scanned = crate::scan_assets(kind, path)?;
@@ -154,7 +168,10 @@ pub fn usage(files: &[PathBuf]) -> Result<Envelope<UsageOutput>, CliError> {
             "name at least one usage file",
         ));
     }
-    let all = load_usage(files)?;
+    let mut all = ConsumerUsage::default();
+    for file in files {
+        all.merge(read_usage_file(file)?);
+    }
     let mut body = all.to_json();
     Ok(Envelope::new(
         Command::Usage,

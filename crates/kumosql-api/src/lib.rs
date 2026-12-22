@@ -2145,6 +2145,7 @@ pub enum Request {
         change_kinds: Vec<String>,
         /// The source tables that change (empty: every one).
         changing_tables: Vec<String>,
+        facts: IncrementalFacts,
         schema: Option<PathBuf>,
     },
     CiCheck {
@@ -2592,6 +2593,7 @@ pub fn run_with_options(
             project_scan::begin(options);
             let output = run_inner(request, pretty, text);
             let output = project_scan::attach_unused(output, pretty);
+            let output = project_scan::attach_usage_skipped(output, pretty);
             project_scan::attach(output, &project_scan::finish(), pretty)
         }))
     };
@@ -3567,6 +3569,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             seed,
             change_kinds,
             changing_tables,
+            facts,
             ..
         } => Output::document(
             parity_analysis::incremental_with_schema(
@@ -3578,6 +3581,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *seed,
                 change_kinds,
                 changing_tables,
+                facts,
                 schema,
             ),
             pretty,
