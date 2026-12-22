@@ -73,7 +73,7 @@ Set `ReduceOptions::compiled_graph` to a parsed `dataform compile --json` value 
 
 ### Congruence
 
-Set `ProveModelsOptions::congruence` (and `shared_choice`) or `MinimizeOptions::congruence` to try [congruence](prove-and-checks.md#prove-an-edit-by-congruence) when the layer and inlined proofs fail: the changed CTEs, derived tables or branches are proven one by one and everything outside them must be identical. An unchanged tie-dependent clause no longer blocks the model, but a proof that rests on it needs `shared_choice` and is never admitted automatically. The method is `congruence` and `lemmas` lists each changed subtree.
+Pass `--congruence` (and `--shared-choice`) to `minimize`, `reduce`, `verify`, `apply-plan` or `plan-refactor`, or set `ProveModelsOptions::congruence`, `MinimizeOptions::congruence` or `ReduceOptions::congruence`, to try [congruence](prove-and-checks.md#prove-an-edit-by-congruence) when the layer and inlined proofs fail: the changed CTEs, derived tables or branches are proven one by one and everything outside them must be identical. An unchanged tie-dependent clause no longer blocks the model, but a proof that rests on it needs `shared_choice` and is never admitted automatically. The method is `congruence` and `lemmas` lists each changed subtree.
 
 ## Refactor inline SQL and SQLX
 

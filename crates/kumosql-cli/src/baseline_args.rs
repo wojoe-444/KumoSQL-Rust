@@ -9,7 +9,8 @@ use kumosql_cli::{
     UntangleGates, UntangleOptions, FINDING_KINDS,
 };
 
-use super::{Common, CompiledArg};
+use super::shared_args::CompiledArg;
+use super::Common;
 
 fn parse_group_by(text: &str) -> Result<GroupBy, String> {
     text.parse()
