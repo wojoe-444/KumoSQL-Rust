@@ -417,3 +417,17 @@ fn partition_pruning_needs_the_partitioning() {
     );
     assert!(fine.findings.is_empty() && fine.gaps.is_empty(), "{fine:?}");
 }
+
+#[test]
+fn rules_read_every_clause_of_a_query() {
+    // the window clause used to be skipped
+    let result = check(
+        "SELECT SUM(amount) OVER w AS s FROM orders WINDOW w AS (PARTITION BY id NOT IN (1, NULL))",
+    );
+    assert_eq!(
+        found(&result, "not_in_null").len(),
+        1,
+        "{:?}",
+        result.findings
+    );
+}

@@ -59,7 +59,7 @@ impl Evaluator<'_> {
         ) {
             return unsupported("subquery in PIVOT");
         } else {
-            for child in crate::util::children(e) {
+            for child in e.children() {
                 self.mark_columns(child, sources, used)?;
             }
         }

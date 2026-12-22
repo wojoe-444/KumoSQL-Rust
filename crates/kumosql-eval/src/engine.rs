@@ -673,7 +673,8 @@ impl<'d> Compiler<'d> {
         if au::has_query(e) || au::is_volatile(e) {
             return Sig::Unique(addr(e));
         }
-        let kids: Vec<Sig> = au::children(e)
+        let kids: Vec<Sig> = e
+            .children()
             .into_iter()
             .map(|c| self.signature(c, scope))
             .collect();

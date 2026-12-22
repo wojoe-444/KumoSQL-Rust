@@ -1032,7 +1032,7 @@ impl Rewriter {
             return None;
         }
         let mut copy = e.clone();
-        for child in sqlutil::children_mut(&mut copy) {
+        for child in copy.children_mut() {
             let new = self.rewrite(child)?;
             *child = new;
         }
@@ -1714,7 +1714,7 @@ impl AggRewriter<'_> {
             _ => {}
         }
         let mut copy = e.clone();
-        for child in sqlutil::children_mut(&mut copy) {
+        for child in copy.children_mut() {
             *child = self.visit(child)?;
         }
         Some(copy)

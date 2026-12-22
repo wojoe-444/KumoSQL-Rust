@@ -3,9 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kumosql_pipeline::sqlutil::{
-    children_mut, has_aggregate, has_window, is_column, node_count, visit_columns,
-};
+use kumosql_pipeline::sqlutil::{has_aggregate, has_window, is_column, node_count, visit_columns};
 use kumosql_sql::ast::*;
 use kumosql_sql::printer::query_to_sql;
 
@@ -533,7 +531,7 @@ impl<'b> Lookup<'b> {
             }
             return;
         }
-        for child in children_mut(e) {
+        for child in e.children_mut() {
             self.rewrite_in(child, missing);
         }
     }
