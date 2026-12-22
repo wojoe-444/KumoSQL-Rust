@@ -225,7 +225,7 @@ impl Engine<'_> {
     }
 
     /// Whether rows identified by `keys` include one per row of `table`.
-    fn identifies(&self, keys: &BTreeSet<Key>, table: &str, equal: &Equal) -> bool {
+    pub(super) fn identifies(&self, keys: &BTreeSet<Key>, table: &str, equal: &Equal) -> bool {
         let held: BTreeSet<String> = keys.iter().map(|k| equal.root(&k.text)).collect();
         let is_held = |column: &str| held.contains(&equal.root(&format!("{table}.{column}")));
         let declared = self.pipeline.source_unique_keys.get(table);

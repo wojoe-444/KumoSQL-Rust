@@ -1664,3 +1664,22 @@ include_outputs:
         assert!(err.0.contains("include_outputs[0]"), "{bad_path}: {err}");
     }
 }
+
+#[test]
+fn filter_text_is_read_by_the_malloy_lexer() {
+    let t = translate(
+        r#"
+spec: kumosql/output-spec/v1
+outputs:
+  - id: totals
+    source: orders
+    measures:
+      - { name: tabbed, expression: "amount.sum() { where: tier = 'a\\tb' }" }
+      - { name: large, expression: "amount.sum() { where: amount > 1e3 /* whole units */ }" }
+"#,
+    );
+    let outputs = serde_json::to_value(&t.outputs).unwrap();
+    let value = |n: usize| outputs[0]["measures"][n]["filters"][0]["value"].clone();
+    assert_eq!(value(0), "a\tb", "{outputs}");
+    assert_eq!(value(1).as_f64(), Some(1000.0), "{outputs}");
+}
