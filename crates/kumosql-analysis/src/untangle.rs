@@ -831,6 +831,41 @@ pub struct UntangleFinding {
     /// For `diamond_drift`: the branch pairs, how their filters differ and checked examples.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drift: Option<DiamondDrift>,
+    /// For `repeated_expression`: the digest of the whole normalized expression.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
+    /// For `repeated_expression`: the normalized expression (table qualifiers removed), cut after
+    /// [`MAX_SHOWN_EXPRESSION`] characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<String>,
+    /// For `repeated_expression`: table columns of the project that already compute it from the
+    /// same columns.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub computed_by: Vec<ExistingColumn>,
+}
+
+/// A column of a model that computes a repeated expression.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ExistingColumn {
+    pub model: String,
+    pub column: String,
+}
+
+/// The longest [`UntangleFinding::expression`], in characters.
+pub const MAX_SHOWN_EXPRESSION: usize = 160;
+
+/// The expression on one line, cut to [`MAX_SHOWN_EXPRESSION`] characters. Line breaks inside
+/// string literals are already escapes in printed SQL.
+fn shown_expression(text: &str) -> String {
+    let line = text
+        .split(['\n', '\r'])
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ");
+    match line.char_indices().nth(MAX_SHOWN_EXPRESSION) {
+        Some((end, _)) => format!("{}...", &line[..end]),
+        None => line,
+    }
 }
 
 /// One place a finding's repeated code sits.
@@ -874,6 +909,9 @@ impl UntangleFinding {
             sites: Vec::new(),
             groups: BTreeMap::new(),
             drift: None,
+            hash: None,
+            expression: None,
+            computed_by: Vec::new(),
         }
     }
 }
@@ -1943,13 +1981,16 @@ pub fn score_pipeline(
         }
         let penalty = round4(weights.duplication_weight * 0.25 * extra);
         // One finding per expression: its sites list every model and place it occurs at.
+        let shown = shown_expression(text);
         let mut finding = UntangleFinding::new(
             "repeated_expression",
             penalty,
             models.into_iter().collect(),
-            format!("repeated non-trivial expression (hash {hash})"),
+            format!("repeated non-trivial expression `{shown}`"),
             hash,
         );
+        finding.hash = Some(hash.clone());
+        finding.expression = Some(shown);
         finding.nodes = Some(expr_nodes(
             text,
             recorded,
@@ -1964,7 +2005,30 @@ pub fn score_pipeline(
     }
     // A small expression that only occurs inside a larger repeated one (same models and places)
     // is the same repetition: report it once, as the larger expression, and charge it once.
-    for (mut finding, covered) in fold_subexpressions(expr_candidates) {
+    let folded = fold_subexpressions(expr_candidates);
+    let computed_by = crate::untangle_columns::existing_columns(
+        pipeline,
+        folded.iter().filter_map(|(finding, _)| {
+            let hash = finding.hash.as_deref()?;
+            Some((hash, finding.sites.as_slice()))
+        }),
+    );
+    for (mut finding, covered) in folded {
+        if let Some(columns) = finding.hash.as_ref().and_then(|h| computed_by.get(h)) {
+            const NAMED: usize = 3;
+            let mut named = columns
+                .iter()
+                .take(NAMED)
+                .map(|c| format!("{}.{}", c.model, c.column))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if columns.len() > NAMED {
+                named = format!("{named} and {} more", columns.len() - NAMED);
+            }
+            let verb = if columns.len() == 1 { "s" } else { "" };
+            finding.detail = format!("{}; {named} already compute{verb} it", finding.detail);
+            finding.computed_by = columns.clone();
+        }
         if covered > 0 {
             finding.detail = format!(
                 "{}; also covers {covered} smaller repeated sub-expression{}",
