@@ -100,6 +100,7 @@ pub mod source_grain;
 pub mod stand_in_discovery;
 pub mod table_roles;
 pub mod untangle;
+mod untangle_columns;
 pub mod untangle_drift;
 pub mod untangle_groups;
 pub mod untangle_noise;
