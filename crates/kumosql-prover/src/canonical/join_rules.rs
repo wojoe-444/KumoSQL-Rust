@@ -147,6 +147,48 @@ struct Conversion {
 }
 
 impl Canon<'_> {
+    /// A `LEFT JOIN` of a derived table that matches at most one row of it per row before it,
+    /// because the table has one row per value of the columns the `ON` pins with `=`
+    /// ([`unique_on`]) and each of those comparisons can equate only one of its values. Such a
+    /// join neither adds nor drops rows, so it can go when nothing else reads the table (the
+    /// caller checks that). Any other `ON` conjunct only removes matches.
+    pub(super) fn unique_derived_lookup(
+        &self,
+        subquery: &Query,
+        alias: &str,
+        on: &Expr,
+    ) -> Option<Vec<String>> {
+        let inner = plain_select(subquery)?;
+        let mut pinned = HashSet::new();
+        let mut facts = Vec::new();
+        for c in split_conjuncts(on) {
+            let Expr::BinaryOp {
+                left,
+                op: BinaryOperator::Eq,
+                right,
+            } = c.unnested()
+            else {
+                continue;
+            };
+            for (key, probe) in [(left, right), (right, left)] {
+                let Some(column) = d_column(key, alias) else {
+                    continue;
+                };
+                if reads_alias(probe, alias) {
+                    continue;
+                }
+                let Some(types) = column_expr(inner, &column)
+                    .and_then(|k| self.join_comparison(k, probe, JoinNeed::Multiplicity))
+                else {
+                    continue;
+                };
+                facts.extend(types);
+                pinned.insert(column);
+            }
+        }
+        unique_on(subquery, &pinned).then_some(facts)
+    }
+
     /// Read the joins described in the module documentation as `EXISTS` / `NOT EXISTS`.
     pub(super) fn derived_joins_to_exists(&mut self, s: &mut Select, order_by: &[OrderByExpr]) {
         loop {

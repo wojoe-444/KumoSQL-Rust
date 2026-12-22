@@ -23,8 +23,10 @@
 //!   a [`ReasonCode`].
 //! * `LEFT JOIN` spines: a model and a query that join the same tables on the same keys read as
 //!   the same spine. A query may add lookups the model lacks (the replacement joins them over the
-//!   model). A model may carry a lookup the query lacks only when the lookup's key is declared
-//!   unique (`unique_keys`), so it cannot change the row count.
+//!   model). A model may carry a lookup the query lacks only when it cannot change the row count:
+//!   its key is declared unique (`unique_keys`), or it is a CTE or derived table with one row per
+//!   joined key by `GROUP BY` or `DISTINCT`. Otherwise the replacement is only offered as
+//!   unproven, with a check (see `side_lookups`).
 //! * `QUALIFY`: a query's `QUALIFY` is carried onto the replacement, and a model's `QUALIFY` is
 //!   reused only when the query has the identical `QUALIFY` over the identical rows.
 //!
@@ -47,8 +49,10 @@ use crate::sqlutil::{self, Vars};
 
 mod ctes;
 mod shared_ctes;
+mod side_lookups;
 use ctes::inline_ctes;
 pub use shared_ctes::{SHARED_CTE_ASSUMPTION, SHARED_PREFIX};
+pub use side_lookups::UnprovenReuse;
 
 /// The assumption added when the query orders its rows.
 pub const ORDER_ASSUMPTION: &str =
@@ -204,6 +208,13 @@ pub struct ModelReuse {
     /// `kumosql_refactor::assumed_facts`). Set by the caller, never by [`rewrite_over_model`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fact_admission: Option<serde_json::Value>,
+    /// A replacement that is not proven, with the checks to run before using it. `sql` stays
+    /// absent and the status is not `rewritten`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unproven: Option<Box<UnprovenReuse>>,
+    /// The candidate behind a `proven_not_admitted` result.
+    #[serde(skip)]
+    pub(crate) candidate: Option<String>,
 }
 
 impl ModelReuse {
@@ -222,6 +233,8 @@ impl ModelReuse {
             outcome: None,
             admission: None,
             fact_admission: None,
+            unproven: None,
+            candidate: None,
         }
     }
 
@@ -2260,6 +2273,67 @@ fn merge_derived(q: &Query) -> Option<Query> {
 /// the query that is proven equivalent to one of the model's is read on both sides as one opaque
 /// relation, and the pair is tried again (see `shared_ctes`).
 pub fn rewrite_over_model(query_sql: &str, model_sql: &str, options: &ReuseOptions) -> ModelReuse {
+    let shared = rewrite_shared(query_sql, model_sql, options);
+    if shared.rewritten() || shared.status == "proven_not_admitted" || options.identity {
+        return shared;
+    }
+    side_lookups::answer(query_sql, model_sql, options, shared)
+}
+
+/// The result of a candidate the prover proved: `rewritten`, or `proven_not_admitted` when the
+/// options do not admit what the proof rests on.
+fn proven(
+    candidate: Candidate,
+    inlined_sql: String,
+    query_sql: String,
+    model_columns: Vec<String>,
+    proof: &Proof,
+    options: &ReuseOptions,
+    ordered: bool,
+) -> ModelReuse {
+    let mut assumptions = proof.result.assumptions.clone();
+    if ordered {
+        assumptions.push(ORDER_ASSUMPTION.into());
+    }
+    let (outcome, admission) = admit(proof, options, ordered);
+    let permitted = admission.permitted;
+    let reason = if permitted {
+        "proven equivalent to the query with the model's definition substituted".into()
+    } else {
+        format!(
+            "candidate `{}` is proven equivalent but not admitted for automatic use: {}",
+            candidate.sql,
+            admission
+                .reasons
+                .iter()
+                .map(|r| r.detail.as_str())
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+    };
+    ModelReuse {
+        sql: permitted.then(|| candidate.sql.clone()),
+        candidate: Some(candidate.sql),
+        strategy: Some(candidate.strategy),
+        assumptions,
+        model_columns,
+        inlined_sql: Some(inlined_sql),
+        query_sql: Some(query_sql),
+        outcome: Some(outcome),
+        admission: Some(admission),
+        ..ModelReuse::status(
+            if permitted {
+                "rewritten"
+            } else {
+                "proven_not_admitted"
+            },
+            reason,
+        )
+    }
+}
+
+/// [`rewrite_over_model`] reading every lookup the model has.
+fn rewrite_shared(query_sql: &str, model_sql: &str, options: &ReuseOptions) -> ModelReuse {
     let direct = rewrite_with(query_sql, model_sql, options, &[]);
     if direct.rewritten()
         || direct.status == "proven_not_admitted"
@@ -2449,59 +2523,24 @@ fn rewrite_with(
         let replacement_sql = inline_parsed(&replacement, &model_name, model_parsed);
         let proof = prove(&plain_query_sql, &replacement_sql, options);
         if proof.result.status == EquivalenceStatus::Proven {
-            let ordered = !plain_query.order_by.is_empty();
-            let mut assumptions = proof.result.assumptions.clone();
-            if ordered {
-                assumptions.push(ORDER_ASSUMPTION.into());
-            }
-            let (outcome, admission) = admit(&proof, options, ordered);
-            if !admission.permitted {
-                // proved but not admitted: keep the first such proof for the report and try the
-                // other candidates, which may be admitted
-                if refused.is_none() {
-                    refused = Some(ModelReuse {
-                        status: "proven_not_admitted".into(),
-                        reason_code: None,
-                        reason: format!(
-                            "candidate `{}` is proven equivalent but not admitted for automatic use: {}",
-                            candidate.sql,
-                            admission
-                                .reasons
-                                .iter()
-                                .map(|r| r.detail.as_str())
-                                .collect::<Vec<_>>()
-                                .join("; ")
-                        ),
-                        sql: None,
-                        strategy: Some(candidate.strategy.clone()),
-                        assumptions,
-                        model_columns: names.clone(),
-                        candidates_tried: tried,
-                        inlined_sql: Some(replacement_sql),
-                        query_sql: Some(plain_query_sql.clone()),
-                        outcome: Some(outcome),
-                        admission: Some(admission),
-                        fact_admission: None,
-                    });
-                }
-                continue;
-            }
-            return ModelReuse {
-                status: "rewritten".into(),
-                reason_code: None,
-                reason: "proven equivalent to the query with the model's definition substituted"
-                    .into(),
-                sql: Some(candidate.sql.clone()),
-                strategy: Some(candidate.strategy.clone()),
-                assumptions,
-                model_columns: names.clone(),
+            let found = ModelReuse {
                 candidates_tried: tried,
-                inlined_sql: Some(replacement_sql),
-                query_sql: Some(plain_query_sql),
-                outcome: Some(outcome),
-                admission: Some(admission),
-                fact_admission: None,
+                ..proven(
+                    candidate.clone(),
+                    replacement_sql,
+                    plain_query_sql.clone(),
+                    names.clone(),
+                    &proof,
+                    options,
+                    !plain_query.order_by.is_empty(),
+                )
             };
+            if found.status == "rewritten" {
+                return found;
+            }
+            // proved but not admitted: keep the first such proof for the report and try the
+            // other candidates, which may be admitted
+            refused.get_or_insert(found);
         }
     }
     if let Some(mut refused) = refused {
