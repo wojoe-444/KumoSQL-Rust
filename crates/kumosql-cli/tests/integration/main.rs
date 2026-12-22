@@ -59,6 +59,7 @@ mod costs_and_reports;
 mod dataform_files;
 mod duplicate_drift;
 mod job_lineage_compare;
+mod job_procedures;
 mod job_usage;
 mod local_data;
 mod messy_project;

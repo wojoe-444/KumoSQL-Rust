@@ -22,6 +22,9 @@ pub struct ImpactView {
     /// Job history (an export, a manifest or a job folder) whose SQL joins the project's lineage.
     /// The tables that the rows of an export record as read are readers too.
     pub jobs: Option<PathBuf>,
+    /// Stored procedures the jobs call and define nowhere (see
+    /// [`crate::LineageView::procedures`]).
+    pub procedures: Vec<PathBuf>,
     /// Report dependency files (version 1 JSON): what dashboards and other reports read.
     pub reports: Vec<PathBuf>,
     /// The models to list, by glob; the other readers are counted. Every model when this, `tags`

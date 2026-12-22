@@ -210,7 +210,7 @@ An **end** has `table`, `column`, `field` and `end`:
 | `source_missing` | A source table no longer exists. Check whether the job is stale. |
 | `unexpanded_star`, `insert_columns_unknown`, `unknown_column`, `unresolved` | Supply a snapshot that lists the table, or qualify the column in the SQL. |
 | `temporary_table` | A script temporary table was changed in a way the analysis cannot follow. |
-| `writers_untraced` | Some writers have no query text, run a `CALL` that was not inlined, or use dynamic SQL. Supply the procedures (`with_procedures`) or the missing history. |
+| `writers_untraced` | Some writers have no query text, run a `CALL` that was not inlined, or use dynamic SQL. Supply the procedures (`with_procedures`, or [`--procedures`](cli.md#kumosql-lineage---compiled-graph-file---jobs-path) on the command line) or the missing history. |
 | `call_not_inlined`, `dynamic_sql` | As above, for the step itself. |
 | `opaque_view` | Load the view's definition (`view_definitions`) or add the view to the roots. |
 | `dropped` | The lineage goes through a table that has since been dropped. |

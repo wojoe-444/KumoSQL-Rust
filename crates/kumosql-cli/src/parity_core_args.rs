@@ -212,6 +212,11 @@ pub enum ParityCore {
         /// observed and queried, also for jobs without query text.
         #[arg(long, value_name = "PATH")]
         jobs: Option<PathBuf>,
+        /// The stored procedures that the jobs call and do not define: .sql files or folders with
+        /// their CREATE PROCEDURE statements, or an INFORMATION_SCHEMA.ROUTINES export (JSON, JSON
+        /// lines or CSV); repeatable. A CALL is then read as the procedure's body.
+        #[arg(long, requires = "jobs", value_name = "PATH")]
+        procedures: Vec<PathBuf>,
         /// Report dependency file (version 1 JSON, as `report-dependencies` writes): dashboards and
         /// other reports that read a table; repeatable.
         #[arg(long, value_name = "FILE")]
@@ -337,6 +342,11 @@ pub enum ParityCore {
         /// Job history export file (JSON, JSONL, or CSV) or job folder. Repeat for multiple inputs.
         #[arg(long, value_name = "PATH")]
         jobs: Vec<PathBuf>,
+        /// The stored procedures that the jobs call and do not define: .sql files or folders with
+        /// their CREATE PROCEDURE statements, or an INFORMATION_SCHEMA.ROUTINES export (JSON, JSON
+        /// lines or CSV); repeatable. A CALL is then read as the procedure's body.
+        #[arg(long, value_name = "PATH")]
+        procedures: Vec<PathBuf>,
         /// Optional Dataform project folder to extend.
         #[arg(long, value_name = "DIR")]
         project: Option<PathBuf>,
@@ -628,6 +638,7 @@ impl ParityCore {
                 column,
                 target,
                 jobs,
+                procedures,
                 reports,
                 select,
                 tags,
@@ -671,6 +682,7 @@ impl ParityCore {
                         usage,
                         view: ImpactView {
                             jobs,
+                            procedures,
                             reports,
                             select,
                             tags,
@@ -768,6 +780,7 @@ impl ParityCore {
             }
             ParityCore::WarehouseLineage {
                 jobs,
+                procedures,
                 project,
                 columns,
                 root,
@@ -799,6 +812,7 @@ impl ParityCore {
                         compact,
                         detail_job_ids,
                     },
+                    procedures,
                 },
                 common.pretty,
             ),

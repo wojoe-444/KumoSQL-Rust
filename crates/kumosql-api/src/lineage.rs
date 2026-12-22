@@ -1,7 +1,7 @@
 //! Column lineage from a compiled graph, optionally extended with local job SQL.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use kumosql_pipeline::schema_infer::{column_lists, ColumnList};
 use kumosql_pipeline::targeted::{
@@ -135,6 +135,9 @@ pub struct LineageView {
     pub table_statuses: bool,
     /// A table whose job writers to report.
     pub writers: Option<String>,
+    /// Stored procedures the jobs call and define nowhere: `.sql` files or folders with their
+    /// `CREATE PROCEDURE` statements, or `INFORMATION_SCHEMA.ROUTINES` exports.
+    pub procedures: Vec<PathBuf>,
 }
 
 impl LineageView {
@@ -178,6 +181,12 @@ impl LineageView {
             return Err(CliError::new(
                 ErrorKind::BadArguments,
                 "--writers needs --jobs",
+            ));
+        }
+        if !self.procedures.is_empty() && !jobs {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "--procedures needs --jobs",
             ));
         }
         Ok(())
@@ -230,8 +239,19 @@ pub(crate) fn redact_schema_error(error: CliError) -> CliError {
 }
 
 /// Extend a pipeline with the SQL of a job history export, manifest or job folder.
-pub(crate) fn attach_jobs(pipeline: &Pipeline, path: &Path) -> Result<Pipeline, CliError> {
-    Ok(job_sql::with_jobs(pipeline, &[read_jobs(path, "--jobs")?]))
+/// A `CALL` is read as the body of the procedure, from the scripts or from `procedures`.
+pub(crate) fn attach_jobs(
+    pipeline: &Pipeline,
+    path: &Path,
+    procedures: &[PathBuf],
+) -> Result<Pipeline, CliError> {
+    let procedures = crate::script_lineage::load_procedures(procedures)?;
+    let jobs = read_jobs(path, "--jobs")?;
+    Ok(job_sql::with_jobs_and_procedures(
+        pipeline,
+        &[jobs],
+        &procedures,
+    ))
 }
 
 /// [`attach_jobs`], and the reads that the rows of a history export record. Rows that only name the
@@ -239,10 +259,15 @@ pub(crate) fn attach_jobs(pipeline: &Pipeline, path: &Path) -> Result<Pipeline, 
 pub(crate) fn attach_recorded_jobs(
     pipeline: &Pipeline,
     path: &Path,
+    procedures: &[PathBuf],
 ) -> Result<(Pipeline, Vec<ObservedRead>), CliError> {
+    let procedures = crate::script_lineage::load_procedures(procedures)?;
     let reads = crate::job_history::recorded_reads(path);
     let jobs = load_jobs(path, "--jobs", reads.is_empty())?;
-    Ok((job_sql::with_jobs(pipeline, &[jobs]), reads))
+    Ok((
+        job_sql::with_jobs_and_procedures(pipeline, &[jobs], &procedures),
+        reads,
+    ))
 }
 
 /// The scripts of a job history export, manifest or job folder given with `flag`.
@@ -361,7 +386,7 @@ fn report(
 ) -> Result<Envelope<CompiledLineageOutput>, CliError> {
     let resolution = pipeline.input_resolution();
     if let Some(path) = jobs {
-        pipeline = attach_jobs(&pipeline, path)?;
+        pipeline = attach_jobs(&pipeline, path, &view.procedures)?;
     }
     let records = view.format == RecordFormat::Ndjson;
     let json_edges = |edges: &[LineageEdge]| edges.iter().map(LineageEdge::to_json).collect();

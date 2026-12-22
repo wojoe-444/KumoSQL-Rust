@@ -359,6 +359,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "dataform-project",
                 "compiled-graph-json",
                 "job-history",
+                "sql-definitions",
                 "table-schema",
             ],
         ),
@@ -531,6 +532,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "table-schema",
                 "usage-export",
                 "job-history",
+                "sql-definitions",
                 "report-dependencies",
             ],
         ),
@@ -570,6 +572,7 @@ fn entry(command: Command) -> Option<Entry> {
             "kumosql_pipeline::lineage_table",
             &[
                 "job-history",
+                "sql-definitions",
                 "dataform-project",
                 "compiled-graph-json",
                 "table-schema",
