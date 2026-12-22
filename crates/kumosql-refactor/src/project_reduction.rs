@@ -2865,7 +2865,7 @@ fn plan_in(
         .filter(|k| !fixed_why.contains_key(*k))
         .cloned()
         .collect();
-    for key in cyclic_models(&unfixed, &project.reads, &project.sql) {
+    for key in model_cycles(&unfixed, &project.reads, &project.sql).concat() {
         fixed_why.insert(key, "part of a dependency cycle; stays as written".into());
     }
     // The search only sees the tables a model's SQL names, so it must not remove or fold what it
@@ -3023,14 +3023,14 @@ fn fact_admission_json(plan: &Plan) -> Value {
     })
 }
 
-/// Every table of `active` on a dependency cycle (a self-read or a mutual loop), through the reads
-/// the project declares and the tables its SQL names. Pinning these lets `minimize_tables` reduce
-/// the acyclic remainder of a project instead of aborting the whole run.
-pub(crate) fn cyclic_models(
+/// The dependency cycles among `active` (a self-read or a mutual loop), through the reads the
+/// project declares and the tables its SQL names. Pinning their members lets `minimize_tables`
+/// reduce the acyclic remainder of a project instead of aborting the whole run.
+pub(crate) fn model_cycles(
     active: &BTreeSet<String>,
     reads: &BTreeMap<String, BTreeSet<String>>,
     sql: &BTreeMap<String, String>,
-) -> BTreeSet<String> {
+) -> Vec<Vec<String>> {
     let upstream: BTreeMap<String, BTreeSet<String>> = active
         .iter()
         .map(|key| {
@@ -3042,7 +3042,7 @@ pub(crate) fn cyclic_models(
             (key.clone(), read)
         })
         .collect();
-    cyclic_components(&upstream).into_iter().flatten().collect()
+    cyclic_components(&upstream)
 }
 
 fn removal_reasons(moves: &[String]) -> BTreeMap<String, String> {
