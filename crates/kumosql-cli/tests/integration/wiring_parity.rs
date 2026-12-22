@@ -603,6 +603,8 @@ const OTHERS: &[(&str, &[&str])] = &[
     ("asof-check", &[]),
     ("canonicalize", &["--schema"]),
     ("measured-savings", &["--schema", "--compiled"]),
+    ("model-costs", &["--schema", "--compiled"]),
+    ("report-dependencies", &[]),
     ("rewrite-rules", &[]),
     ("sample-check", &["--schema"]),
     ("sample-data", &["--schema"]),
