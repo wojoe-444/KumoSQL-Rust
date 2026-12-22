@@ -56,10 +56,11 @@
       "type": "string"
     },
     "dialect": {
-      "description": "The engine the query ran on.",
+      "description": "The engine the query ran on: bigquery with --results.",
       "enum": [
         "local",
-        "duckdb"
+        "duckdb",
+        "bigquery"
       ]
     },
     "keys": {
@@ -211,7 +212,7 @@
       }
     },
     "files": {
-      "description": "The data files read, and the table each became. Empty with --duckdb.",
+      "description": "The data files read, and the table each became. Empty with --duckdb and --results.",
       "type": "array",
       "items": {
         "type": "object",

@@ -2278,10 +2278,11 @@ fn result_of(
                 "stale": standalone == 0,
             });
             if known.entry.expected.is_some() {
-                item["within_expected"] = row
-                    .get(&format!("k{j}_within"))
-                    .cloned()
-                    .unwrap_or(Json::Null);
+                // BigQuery's API returns a BOOL as text
+                item["within_expected"] = match row.get(&format!("k{j}_within")) {
+                    Some(Json::String(text)) => text.parse::<bool>().map_or(Json::Null, Json::Bool),
+                    other => other.cloned().unwrap_or(Json::Null),
+                };
             }
             item
         })

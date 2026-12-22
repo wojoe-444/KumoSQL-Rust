@@ -462,6 +462,36 @@ pub trait Executor {
     fn bytes_billed(&self) -> Option<u64> {
         None
     }
+    /// Whether the rows come from files of an earlier run, which may have been cut off.
+    fn rows_were_saved(&self) -> bool {
+        false
+    }
+}
+
+/// The columns, by index, whose list of common values has fewer entries than their statistics
+/// say. `bq query` prints 100 rows unless it is told otherwise.
+fn cut_off(
+    items: &[&Item],
+    profiles: &BTreeMap<usize, ColumnProfile>,
+    found: &BTreeMap<usize, Vec<TopValue>>,
+    rows: usize,
+    limit: usize,
+    sampled: bool,
+    exact: bool,
+) -> bool {
+    items.iter().any(|item| {
+        let Some(profile) = profiles.get(&item.index) else {
+            return false;
+        };
+        let listed = found.get(&item.index).map_or(0, Vec::len);
+        let expected = match profile.distinct {
+            // two samples of a table hold different rows
+            _ if sampled => usize::from(rows == 100 && profile.non_null > 0),
+            Some(distinct) if exact => limit.min(distinct as usize),
+            _ => usize::from(profile.non_null > 0),
+        };
+        listed < expected
+    })
 }
 
 fn eval_to_json(v: &Value) -> Json {
@@ -1580,6 +1610,7 @@ pub fn profile_table(
                 )),
                 Ok(found) => {
                     let mut by_item: BTreeMap<usize, Vec<TopValue>> = BTreeMap::new();
+                    let returned = found.len();
                     for r in found {
                         let i = match r.get("kumo_col") {
                             Some(Json::String(s)) => s.parse::<usize>().unwrap_or(usize::MAX),
@@ -1598,7 +1629,25 @@ pub fn profile_table(
                             fraction: None,
                         });
                     }
+                    if executor.rows_were_saved()
+                        && cut_off(
+                            &wide,
+                            &profiles,
+                            &by_item,
+                            returned,
+                            options.top_values,
+                            sample.is_some(),
+                            !options.approximate,
+                        )
+                    {
+                        return Err(ProfileError::Stopped(format!(
+                            "{}the common values are not all there, or the table changed between the two queries (bq query prints 100 rows unless --max_rows is given)",
+                            crate::saved_results::REFUSED
+                        )));
+                    }
                     for (i, mut list) in by_item {
+                        // the branches of the query sort their rows, its UNION ALL need not
+                        list.sort_by_key(|value| std::cmp::Reverse(value.count));
                         if let Some(p) = profiles.get_mut(&i) {
                             for t in &mut list {
                                 t.fraction = fraction(t.count, p.non_null);

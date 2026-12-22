@@ -91,6 +91,7 @@ pub mod reconcile_rules;
 pub mod repeated_work;
 pub mod report_map;
 pub mod rollups;
+pub mod saved_results;
 pub mod semantic_contracts;
 pub mod semantic_coverage;
 pub mod semantic_parity;

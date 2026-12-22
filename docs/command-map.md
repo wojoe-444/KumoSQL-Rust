@@ -266,6 +266,7 @@ means adding a command or writing down why not.
 | `kumosql_analysis::repeated_work` | `repeated-work` | |
 | `kumosql_analysis::report_map` | `report-map` | |
 | `kumosql_analysis::rollups` | `rollups` | |
+| `kumosql_analysis::saved_results` | `data-profile`, `key-check`, `reconcile`, `rules-check` | |
 | `kumosql_analysis::semantic_contracts` | `fd-contracts`, `stand-ins` | |
 | `kumosql_analysis::contract_tables` | | Contract table name resolution (exact key, Dataform naming settings, unique table name, logical names): used by `fd-contracts`, `stand-ins`, the MCP tools `check_fd_contracts` and `check_stand_ins` (`logical_tables`, `logical_tables_text`, or `semantic.logical_tables`) and the stand-in rewrites of `reduce`, `verify`, `apply-plan` and `plan-refactor` (`--logical-tables` or `semantic.logical_tables`). |
 | `kumosql_analysis::semantic_coverage` | `semantic-coverage` | |

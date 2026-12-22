@@ -424,7 +424,8 @@ pub enum ParityAnalysis {
         #[command(flatten)]
         common: Common,
     },
-    /// Generate read-only keyed FULL OUTER JOIN reconciliation SQL (never runs).
+    /// Generate read-only keyed FULL OUTER JOIN reconciliation SQL (never runs). `reconcile --results`
+    /// reads what the warehouse returned for it.
     ReconcileSql {
         /// Left table name or SELECT/WITH query (or - for stdin).
         #[arg(long, value_name = "LEFT")]
@@ -551,7 +552,8 @@ pub enum ParityAnalysis {
         #[command(flatten)]
         common: Common,
     },
-    /// Generate read-only key uniqueness and optional join fanout check SQL (never runs).
+    /// Generate read-only key uniqueness and optional join fanout check SQL (never runs). `key-check
+    /// --results` reads what the warehouse returned for it.
     KeyCheckSql {
         /// Table name or SELECT/WITH query (or - for stdin).
         #[arg(value_name = "TABLE")]

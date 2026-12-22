@@ -4,7 +4,8 @@
 //! The rows are the caller's. A data file (CSV, TSV, JSON or JSON lines) is read into memory and
 //! the generated read-only query runs on the built-in evaluator. With [`LocalTables::duckdb`] the
 //! same query runs on a local DuckDB database, opened read-only by the DuckDB program the caller
-//! installed. No warehouse is contacted. [`data_profile`] writes a file only when asked to save;
+//! installed. With [`LocalTables::results`] the query runs nowhere: its rows are read from files
+//! that hold what a warehouse returned for it. No warehouse is contacted. [`data_profile`] writes a file only when asked to save;
 //! the others write nothing.
 //!
 //! An error never quotes a value or a column name: the first line of a file without a header is
@@ -22,13 +23,17 @@ use kumosql_analysis::reconcile::{
     self as reconciling, InputSpec, ReconcileExecutor, ReconcileOptions,
 };
 use kumosql_analysis::reconcile_rules::{self, KnownDiffRule};
+use kumosql_analysis::saved_results::{ResultFormat, SavedResult, SavedResults, REFUSED};
 use kumosql_analysis::{audit_columns as audit, join_sql, key_check as keys_of};
 use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::gates::gated;
 use crate::parity_analysis::{bad_args, bad_input, known_reconcile_error, parse_split};
-use crate::{display_name, require_file, CliError, Command, Envelope, ErrorKind, FloatArg, Output};
+use crate::{
+    display_name, load_schema, require_file, CliError, Command, Envelope, ErrorKind, FloatArg,
+    Output,
+};
 
 /// The largest data file read into memory. DuckDB reads larger tables.
 pub const MAX_DATA_FILE_BYTES: u64 = 256 * 1024 * 1024;
@@ -49,6 +54,12 @@ pub struct LocalTables {
     pub duckdb_cli: Option<PathBuf>,
     /// Seconds one DuckDB query may run (default 600).
     pub duckdb_timeout: Option<FloatArg>,
+    /// Read the rows of the generated queries from these files instead: what a warehouse returned
+    /// for the queries of `profile-sql`, `key-check-sql` or `reconcile-sql` with the same options.
+    /// A folder stands for its data files.
+    pub results: Vec<PathBuf>,
+    /// The columns and types of the tables, for `results`. Same formats as `prove --schema`.
+    pub schema: Option<PathBuf>,
 }
 
 /// A data file that was read, and the name of its table.
@@ -61,6 +72,7 @@ pub struct TableFile {
 enum Engine {
     Memory(LocalExecutor),
     DuckDb(DuckDbExecutor),
+    Saved(Box<SavedResults>),
 }
 
 pub(crate) struct Data {
@@ -106,8 +118,102 @@ fn check_size(path: &Path, role: &str, advice: &str) -> Result<(), CliError> {
     Ok(())
 }
 
+/// The data files `paths` name. A folder stands for the ones in it, by name.
+fn result_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>, CliError> {
+    let mut files = Vec::new();
+    for path in paths {
+        if !path.is_dir() {
+            files.push(path.clone());
+            continue;
+        }
+        let entries = std::fs::read_dir(path).map_err(|_| {
+            bad_input(format!(
+                "the --results folder {} could not be read",
+                display_name(path)
+            ))
+        })?;
+        let mut inside: Vec<PathBuf> = entries
+            .filter_map(|entry| Some(entry.ok()?.path()))
+            .filter(|file| is_data_file(file) && file.is_file())
+            .collect();
+        if inside.is_empty() {
+            return Err(bad_input(format!(
+                "the --results folder {} has no .csv, .tsv, .json or .jsonl file",
+                display_name(path)
+            )));
+        }
+        inside.sort();
+        files.append(&mut inside);
+    }
+    Ok(files)
+}
+
+fn saved_result(path: &Path) -> Result<SavedResult, CliError> {
+    check_size(path, "--results file", "")?;
+    let name = display_name(path);
+    let suffix = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let format = match suffix.to_ascii_lowercase().as_str() {
+        "csv" | "txt" => ResultFormat::Csv,
+        "tsv" => ResultFormat::Tsv,
+        "json" | "jsonl" | "ndjson" => ResultFormat::Json,
+        _ => {
+            return Err(bad_input(format!(
+                "the --results file {name} is not a .csv, .tsv, .json or .jsonl file"
+            )))
+        }
+    };
+    kumosql_pipeline::fs_paths::read_to_string(path)
+        .ok()
+        .and_then(|text| SavedResult::parse(&name, &text, format))
+        .ok_or_else(|| {
+            bad_input(format!(
+                "the --results file {name} could not be read as the rows of a query"
+            ))
+        })
+}
+
 impl Data {
+    fn saved(from: &LocalTables) -> Result<Self, CliError> {
+        if from.duckdb.is_some() || !from.tables.is_empty() {
+            return Err(bad_args(
+                "--results holds the rows of the queries, so it takes no --table and no --duckdb",
+            ));
+        }
+        let schema = from.schema.as_deref().ok_or_else(|| {
+            bad_args("--results needs --schema: the columns the queries were written for")
+        })?;
+        let schema = load_schema(Some(schema))?.unwrap_or_default();
+        let files = result_files(&from.results)?;
+        let results = files.iter().map(|file| saved_result(file));
+        let results = results.collect::<Result<Vec<_>, _>>()?;
+        Ok(Data {
+            engine: Engine::Saved(Box::new(SavedResults::new(schema, results))),
+            files: Vec::new(),
+        })
+    }
+
+    /// Refuse a file of `--results` that belongs to no query of the check.
+    fn all_read(&self) -> Result<(), CliError> {
+        let Engine::Saved(saved) = &self.engine else {
+            return Ok(());
+        };
+        let unused = saved.unused();
+        if unused.is_empty() {
+            return Ok(());
+        }
+        Err(bad_input(format!(
+            "{REFUSED}no query of these options has the rows of {}",
+            unused.join(", ")
+        )))
+    }
+
     pub(crate) fn open(from: &LocalTables) -> Result<Self, CliError> {
+        if !from.results.is_empty() {
+            return Self::saved(from);
+        }
+        if from.schema.is_some() {
+            return Err(bad_args("--schema needs --results here"));
+        }
         let Some(database) = &from.duckdb else {
             if from.duckdb_cli.is_some() || from.duckdb_timeout.is_some() {
                 return Err(bad_args("--duckdb-cli and --duckdb-timeout need --duckdb"));
@@ -179,10 +285,18 @@ impl Data {
             Some(name) => name.to_string(),
             None => self.free_name(file),
         };
-        let Engine::Memory(tables) = &mut self.engine else {
-            return Err(bad_args(
-                "with --duckdb, name a table of the database, not a data file",
-            ));
+        let tables = match &mut self.engine {
+            Engine::Memory(tables) => tables,
+            Engine::DuckDb(_) => {
+                return Err(bad_args(
+                    "with --duckdb, name a table of the database, not a data file",
+                ))
+            }
+            Engine::Saved(_) => {
+                return Err(bad_args(
+                    "with --results, name a table of the schema file, not a data file",
+                ))
+            }
         };
         let plain = |part: &str| {
             !part.is_empty()
@@ -242,6 +356,7 @@ impl Data {
         match &mut self.engine {
             Engine::Memory(tables) => tables,
             Engine::DuckDb(db) => db,
+            Engine::Saved(saved) => saved.as_mut(),
         }
     }
 
@@ -258,6 +373,7 @@ impl Data {
         match &mut self.engine {
             Engine::Memory(tables) => tables,
             Engine::DuckDb(db) => db,
+            Engine::Saved(saved) => saved.as_mut(),
         }
     }
 }
@@ -312,7 +428,8 @@ fn data_error(error: &ProfileError, file: &Path, role: &str) -> CliError {
 
 /// What a failed check says. Anything that can hold a value or a column name is replaced.
 pub(crate) fn failure(error: impl std::fmt::Display) -> CliError {
-    const SAFE: [&str; 8] = [
+    const SAFE: [&str; 9] = [
+        REFUSED,
         "--key ",
         "--top ",
         "the growth factor ",
@@ -366,6 +483,9 @@ pub struct DataProfileArgs {
     /// Leave out the minimum and maximum of text columns and the most common values.
     pub hide_values: bool,
     pub max_columns: usize,
+    /// The distinct values of `from.results` were counted with `APPROX_COUNT_DISTINCT`, as
+    /// `profile-sql --approximate` writes the query.
+    pub approximate: bool,
     /// Save each profile in this folder.
     pub save_in: Option<PathBuf>,
     /// Add a Markdown summary of the profiles.
@@ -419,10 +539,20 @@ pub fn data_profile(args: &DataProfileArgs) -> Result<Envelope<DataProfileOutput
         kumosql_core::state::require_writes_at(dir, "the profile")
             .map_err(|e| bad_args(e.to_string()))?;
     }
+    let saved_rows = !args.from.results.is_empty();
+    if saved_rows && args.tables.len() > 1 {
+        // the queries of two tables return the same columns
+        return Err(bad_args("with --results, profile one table at a time"));
+    }
+    if args.approximate && !saved_rows {
+        return Err(bad_args(
+            "--approximate says how the rows of --results were counted",
+        ));
+    }
     let mut data = Data::open(&args.from)?;
     let mut names = Vec::new();
     for table in &args.tables {
-        names.push(if args.from.duckdb.is_some() {
+        names.push(if saved_rows || args.from.duckdb.is_some() {
             table.clone()
         } else {
             let (name, file) = named_file(table);
@@ -437,7 +567,7 @@ pub fn data_profile(args: &DataProfileArgs) -> Result<Envelope<DataProfileOutput
         row_filter: args.row_filter.clone(),
         top_values: args.top_values,
         include_values: !args.hide_values,
-        approximate: false,
+        approximate: args.approximate,
         max_columns: args.max_columns,
         chunk_size: profiles::DEFAULT_CHUNK,
         generated_at: None,
@@ -446,6 +576,7 @@ pub fn data_profile(args: &DataProfileArgs) -> Result<Envelope<DataProfileOutput
     for name in &names {
         found.push(profiles::profile_table(name, data.profiler(), &options).map_err(stopped_or)?);
     }
+    data.all_read()?;
     let mut saved = Vec::new();
     if let Some(dir) = &args.save_in {
         for profile in &found {
@@ -488,6 +619,7 @@ pub fn data_profile(args: &DataProfileArgs) -> Result<Envelope<DataProfileOutput
 
 fn stopped_or(error: ProfileError) -> CliError {
     match error {
+        ProfileError::Stopped(text) if text.starts_with(REFUSED) => bad_input(text),
         ProfileError::Stopped(_) => {
             bad_input("the DuckDB query was stopped at its time limit (--duckdb-timeout)")
         }
@@ -601,6 +733,7 @@ pub fn key_check(args: &KeyCheckArgs) -> Result<Envelope<LocalCheckOutput>, CliE
             .map_err(failure)?;
         document["join"]["split"] = unmatched_by(data.executor(), &plan, split)?;
     }
+    data.all_read()?;
     let problems = result.problems();
     let gate = args.fail_on_problems.then(|| {
         let message = if problems.is_empty() {
@@ -757,6 +890,7 @@ pub fn reconcile(args: &ReconcileArgs) -> Result<Envelope<LocalCheckOutput>, Cli
         &options,
     )
     .map_err(failure)?;
+    data.all_read()?;
     let gate = args.fail_on_unexplained.then(|| {
         let rows = result.unexplained_rows;
         crate::gates::zero_gate(
@@ -790,6 +924,7 @@ pub fn rules_check(args: &RulesCheckArgs) -> Result<Envelope<LocalCheckOutput>, 
         args.min_growth,
     )
     .map_err(failure)?;
+    data.all_read()?;
     let gate = args.fail_on_flagged.then(|| {
         let flagged = result.flagged().len();
         crate::gates::zero_gate("flagged", flagged, format!("{flagged} rule(s) are flagged"))
