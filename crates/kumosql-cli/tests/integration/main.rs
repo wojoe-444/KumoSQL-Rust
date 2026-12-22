@@ -25,6 +25,7 @@ mod parity_core;
 mod plan_partial;
 mod project_reports;
 mod proof_decisions;
+mod reduce_unproven;
 mod refactor_admission;
 mod repo_root;
 mod report_map;
