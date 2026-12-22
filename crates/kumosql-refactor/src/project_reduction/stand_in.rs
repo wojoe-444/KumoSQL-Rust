@@ -1295,7 +1295,9 @@ fn rewrite_select(
     }
     if let Some(GroupBy::Items(items)) = &mut select.group_by {
         for item in items {
-            fix_group(item, ctx, &scope)?;
+            for e in item.exprs_mut() {
+                fix_expr(e, ctx, &scope, true)?;
+            }
         }
     }
     if let Some(having) = &mut select.having {
@@ -1318,25 +1320,6 @@ fn rewrite_select(
         }
     }
     Ok(count)
-}
-
-fn fix_group(item: &mut GroupByItem, ctx: &Ctx, scope: &Scope) -> Result<(), Refusal> {
-    match item {
-        GroupByItem::Expr(e) => fix_expr(e, ctx, scope, true),
-        GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-            for e in es {
-                fix_expr(e, ctx, scope, true)?;
-            }
-            Ok(())
-        }
-        GroupByItem::GroupingSets(items) => {
-            for i in items {
-                fix_group(i, ctx, scope)?;
-            }
-            Ok(())
-        }
-        GroupByItem::Empty => Ok(()),
-    }
 }
 
 fn fix_factor(factor: &mut TableFactor, ctx: &Ctx, scope: &Scope) -> Result<(), Refusal> {
@@ -1713,18 +1696,6 @@ fn select_any(
             _ => {}
         }
     }
-    fn group_exprs<'a>(item: &'a GroupByItem, out: &mut Vec<&'a Expr>) {
-        match item {
-            GroupByItem::Expr(e) => out.push(e),
-            GroupByItem::Rollup(es) | GroupByItem::Cube(es) => out.extend(es.iter()),
-            GroupByItem::GroupingSets(items) => {
-                for i in items {
-                    group_exprs(i, out);
-                }
-            }
-            GroupByItem::Empty => {}
-        }
-    }
     let mut exprs: Vec<&Expr> = Vec::new();
     for item in &select.projection {
         if let SelectItem::Expr { expr, .. } = item {
@@ -1742,9 +1713,7 @@ fn select_any(
         }
     }
     if let Some(GroupBy::Items(items)) = &select.group_by {
-        for item in items {
-            group_exprs(item, &mut exprs);
-        }
+        exprs.extend(items.iter().flat_map(GroupByItem::exprs));
     }
     exprs.extend(select.having.iter());
     exprs.extend(select.qualify.iter());

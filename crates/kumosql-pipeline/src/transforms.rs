@@ -1812,15 +1812,9 @@ impl Reader<'_> {
         exprs.extend(select.qualify.iter());
         match &select.group_by {
             Some(GroupBy::Items(group)) => {
-                let mut keys = Vec::new();
-                for g in group {
-                    group_exprs(g, &mut keys);
-                }
+                let keys = group.iter().flat_map(GroupByItem::exprs);
                 // an ordinal or alias groups by the projection expression it names
-                exprs.extend(
-                    keys.into_iter()
-                        .map(|e| projection_expr(e, select).unwrap_or(e)),
-                );
+                exprs.extend(keys.map(|e| projection_expr(e, select).unwrap_or(e)));
             }
             // `GROUP BY ALL` groups by every projection expression that does not aggregate
             Some(GroupBy::All) => {
@@ -2122,12 +2116,11 @@ impl Reader<'_> {
             }
             Some(GroupBy::Items(group)) => {
                 if !aggregated {
-                    let mut text = Vec::new();
-                    for g in group {
-                        let mut exprs = Vec::new();
-                        group_exprs(g, &mut exprs);
-                        text.extend(exprs.iter().map(|e| expr_to_sql(e)));
-                    }
+                    let text: Vec<String> = group
+                        .iter()
+                        .flat_map(GroupByItem::exprs)
+                        .map(expr_to_sql)
+                        .collect();
                     rel.conditions.push(condition(
                         "group_by",
                         format!("GROUP BY {}", text.join(", ")),
@@ -2559,19 +2552,6 @@ fn is_aggregate(f: &Function) -> bool {
 fn function_name(f: &Function) -> String {
     let name = f.upper_name();
     name.strip_prefix("SAFE.").unwrap_or(&name).to_string()
-}
-
-fn group_exprs<'e>(item: &'e GroupByItem, out: &mut Vec<&'e Expr>) {
-    match item {
-        GroupByItem::Expr(e) => out.push(e),
-        GroupByItem::Rollup(list) | GroupByItem::Cube(list) => out.extend(list.iter()),
-        GroupByItem::GroupingSets(items) => {
-            for i in items {
-                group_exprs(i, out);
-            }
-        }
-        GroupByItem::Empty => {}
-    }
 }
 
 /// A `GROUP BY` ordinal or alias as the projection expression it names.

@@ -5,6 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
+use kumosql_prover::volatile::Nondeterminism;
+use kumosql_rewrite::value_variation;
 use kumosql_sql::ast::*;
 use regex::Regex;
 
@@ -413,34 +415,47 @@ pub fn redirect(
 
 // ---------------------------------------------------------------------------------- nondeterminism
 
-/// A value that changes from run to run even on the same input (a clock, RAND, a UUID), or `""`.
+/// A value that changes from run to run whatever is assumed about ties, or `""`: a clock, RAND,
+/// a UUID, a system variable, sampling, an approximate aggregate, a wildcard table or time travel.
 pub fn run_dependent(query: &Query) -> String {
     let scan = kumosql_prover::volatile::scan_query(query);
-    match scan.per_row.first().or(scan.stable.first()) {
-        Some(site) => format!("value nondeterminism: {site}"),
-        None => String::new(),
-    }
+    let value = scan.per_row.first().or(scan.stable.first());
+    (value.map(|site| format!("value nondeterminism: {site}")))
+        .or_else(|| scan.hard_blocking().into_iter().next())
+        .or_else(|| placement_dependent(query).map(str::to_string))
+        .unwrap_or_default()
 }
 
-/// Why two evaluations of the query can return different rows, or `""`.
+/// [`run_dependent`], and the rows that ties and `LIMIT` choose: every reason two evaluations over
+/// the same tables can differ, taking user routines as deterministic as the prover does.
+pub fn rows_vary(query: &Query) -> String {
+    let scan = kumosql_prover::volatile::scan_query(query);
+    variation(&scan, query).unwrap_or_default()
+}
+
+/// The one judgment every question above and below is derived from (user routines aside).
+fn variation(scan: &Nondeterminism, query: &Query) -> Option<String> {
+    let limited = || {
+        scan.inner_limits > 0
+            || query.limit.is_some()
+            || query
+                .pipes
+                .iter()
+                .any(|p| matches!(p, PipeOperator::Limit(_)))
+    };
+    value_variation(scan)
+        .or_else(|| {
+            limited().then(|| "LIMIT or OFFSET may select different rows on each run".into())
+        })
+        .or_else(|| placement_dependent(query).map(str::to_string))
+}
+
+/// [`rows_vary`], also doubting user routines; `""` when none.
 pub fn nondeterministic(query: &Query) -> String {
     let scan = kumosql_prover::volatile::scan_query(query);
-    if let Some(reason) = scan.blocking().into_iter().next() {
-        return reason;
-    }
-    if let Some(site) = scan.stable.first() {
-        return format!("value nondeterminism: {site}");
-    }
-    if let Some(site) = scan.positional_windows.first().or(scan.row_frames.first()) {
-        return format!("depends on how ties are broken: {site}");
-    }
-    if scan.inner_limits > 0 || query.limit.is_some() {
-        return "LIMIT or OFFSET may select different rows on each run".into();
-    }
-    if !scan.routines.is_empty() {
-        return format!("calls routine {}", scan.routines[0]);
-    }
-    String::new()
+    variation(&scan, query)
+        .or_else(|| scan.routines.first().map(|r| format!("calls routine {r}")))
+        .unwrap_or_default()
 }
 
 /// How a query's rows can change between two evaluations over the same tables, judged on its
@@ -520,18 +535,11 @@ fn placement_dependent(query: &Query) -> Option<&'static str> {
 
 /// The function names of scanned call sites, upper case, sorted and without repeats.
 fn call_names(sites: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = sites
+    let names = sites
         .iter()
-        .map(|s| {
-            s.split(|c: char| c == '(' || c.is_whitespace())
-                .next()
-                .unwrap_or_default()
-                .to_ascii_uppercase()
-        })
-        .collect();
-    out.sort();
-    out.dedup();
-    out
+        .filter_map(|s| s.split(['(', ' ', '\n']).next());
+    let names: BTreeSet<String> = names.map(str::to_ascii_uppercase).collect();
+    names.into_iter().collect()
 }
 
 /// The [`RunVolatility`] of one parsed query, from [`kumosql_prover::volatile::scan_query`]:
@@ -539,42 +547,22 @@ fn call_names(sites: &[String]) -> Vec<String> {
 /// `STRING_AGG(s, ',' ORDER BY s)` is deterministic exactly when the prover decides it
 /// (`ORDER BY` holds the aggregated value, so ties hold equal values).
 pub fn query_volatility(query: &Query) -> RunVolatility {
-    let scan = kumosql_prover::volatile::scan_query(query);
-    let reason = if !scan.per_row.is_empty() {
-        Some(format!(
-            "per-row volatile call {}",
-            call_names(&scan.per_row).join(", ")
-        ))
-    } else if scan.sampling {
-        Some("TABLESAMPLE picks random rows".to_string())
-    } else if !scan.system.is_empty() {
-        Some("a system variable can differ between runs".to_string())
-    } else if !scan.approximate.is_empty() {
-        Some(format!(
-            "approximate aggregate {}",
-            call_names(&scan.approximate).join(", ")
-        ))
-    } else if !scan.order_dependent.is_empty() {
-        Some(format!(
-            "order-dependent aggregate {} without an ORDER BY that decides it",
-            call_names(&scan.order_dependent).join(", ")
-        ))
-    } else if !scan.positional_windows.is_empty() || !scan.row_frames.is_empty() {
-        Some("a window that depends on how ties are broken".to_string())
-    } else if scan.inner_limits > 0
-        || query.limit.is_some()
-        || query
-            .pipes
-            .iter()
-            .any(|p| matches!(p, PipeOperator::Limit(_)))
-    {
-        Some("LIMIT or OFFSET may select different rows on each run".to_string())
-    } else {
-        placement_dependent(query).map(str::to_string)
-    };
-    match reason {
+    let mut scan = kumosql_prover::volatile::scan_query(query);
+    // reasons name functions, never SQL text
+    for sites in [
+        &mut scan.per_row,
+        &mut scan.stable,
+        &mut scan.approximate,
+        &mut scan.order_dependent,
+        &mut scan.positional_windows,
+        &mut scan.row_frames,
+    ] {
+        *sites = call_names(sites);
+    }
+    let stable = std::mem::take(&mut scan.stable);
+    match variation(&scan, query) {
         Some(reason) => RunVolatility::Volatile(reason),
-        None if !scan.stable.is_empty() => RunVolatility::StablePerQuery(call_names(&scan.stable)),
+        None if !stable.is_empty() => RunVolatility::StablePerQuery(stable),
         None => RunVolatility::Deterministic,
     }
 }
@@ -741,6 +729,26 @@ mod tests {
         assert!(run_dependent(&single_query("SELECT 1 AS d").unwrap()).is_empty());
         assert!(volatile("SELECT x FROM t LIMIT 1"));
         assert!(!volatile("SELECT x FROM t"));
+    }
+
+    #[test]
+    fn run_dependence_covers_every_value_class_and_rows_vary_adds_row_choice() {
+        let parsed = |sql: &str| single_query(sql).unwrap();
+        for sql in [
+            "SELECT @@current_job_id AS job",
+            "SELECT id FROM shop.orders TABLESAMPLE SYSTEM (1 PERCENT)",
+            "SELECT APPROX_COUNT_DISTINCT(id) AS n FROM shop.orders",
+            "SELECT id FROM `shop.events_*`",
+        ] {
+            assert!(!run_dependent(&parsed(sql)).is_empty(), "{sql}");
+        }
+        for sql in [
+            "SELECT ANY_VALUE(id) AS id FROM shop.orders",
+            "SELECT id FROM shop.orders LIMIT 1",
+        ] {
+            assert!(run_dependent(&parsed(sql)).is_empty(), "{sql}");
+            assert!(!rows_vary(&parsed(sql)).is_empty(), "{sql}");
+        }
     }
 
     #[test]

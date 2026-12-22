@@ -1453,23 +1453,13 @@ fn collect_ref_columns(
             GroupBy::All => {}
             GroupBy::Items(items) => {
                 for item in items {
-                    match item {
-                        GroupByItem::Expr(e) => check_expr(e, ref_lower, None, &mut used)?,
-                        GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-                            for e in es {
-                                check_expr(e, ref_lower, None, &mut used)?;
-                            }
-                        }
-                        GroupByItem::GroupingSets(gs) => {
-                            for g in gs {
-                                if let GroupByItem::Expr(e) = g {
-                                    check_expr(e, ref_lower, None, &mut used)?;
-                                } else {
-                                    return Err("unsupported GROUPING SETS item".to_owned());
-                                }
-                            }
-                        }
-                        GroupByItem::Empty => {}
+                    if matches!(item, GroupByItem::GroupingSets(sets)
+                        if sets.iter().any(|g| !matches!(g, GroupByItem::Expr(_))))
+                    {
+                        return Err("unsupported GROUPING SETS item".to_owned());
+                    }
+                    for e in item.exprs() {
+                        check_expr(e, ref_lower, None, &mut used)?;
                     }
                 }
             }
@@ -1645,25 +1635,8 @@ fn apply_shortcut(
     if let Some(w) = &mut sel.where_clause {
         rewrite_expr(w, src_alias, &ref_lower, col_map);
     }
-    if let Some(GroupBy::Items(items)) = &mut sel.group_by {
-        for item in items {
-            match item {
-                GroupByItem::Expr(e) => rewrite_expr(e, src_alias, &ref_lower, col_map),
-                GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-                    for e in es {
-                        rewrite_expr(e, src_alias, &ref_lower, col_map);
-                    }
-                }
-                GroupByItem::GroupingSets(gs) => {
-                    for g in gs {
-                        if let GroupByItem::Expr(e) = g {
-                            rewrite_expr(e, src_alias, &ref_lower, col_map);
-                        }
-                    }
-                }
-                GroupByItem::Empty => {}
-            }
-        }
+    for e in sel.group_by.iter_mut().flat_map(GroupBy::exprs_mut) {
+        rewrite_expr(e, src_alias, &ref_lower, col_map);
     }
     if let Some(h) = &mut sel.having {
         rewrite_expr(h, src_alias, &ref_lower, col_map);
@@ -1738,25 +1711,8 @@ fn rewrite_subquery(
     if let Some(w) = &mut sel.where_clause {
         rewrite_expr(w, src_alias, ref_lower, col_map);
     }
-    if let Some(GroupBy::Items(items)) = &mut sel.group_by {
-        for item in items {
-            match item {
-                GroupByItem::Expr(e) => rewrite_expr(e, src_alias, ref_lower, col_map),
-                GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-                    for e in es {
-                        rewrite_expr(e, src_alias, ref_lower, col_map);
-                    }
-                }
-                GroupByItem::GroupingSets(gs) => {
-                    for g in gs {
-                        if let GroupByItem::Expr(e) = g {
-                            rewrite_expr(e, src_alias, ref_lower, col_map);
-                        }
-                    }
-                }
-                GroupByItem::Empty => {}
-            }
-        }
+    for e in sel.group_by.iter_mut().flat_map(GroupBy::exprs_mut) {
+        rewrite_expr(e, src_alias, ref_lower, col_map);
     }
     if let Some(h) = &mut sel.having {
         rewrite_expr(h, src_alias, ref_lower, col_map);

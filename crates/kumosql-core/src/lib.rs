@@ -2,6 +2,7 @@
 //! redaction, timing, and persistent local state for KumoSQL-Rust.
 
 pub mod ci_output;
+pub mod date;
 pub mod error;
 pub mod fs;
 pub mod fs_paths;

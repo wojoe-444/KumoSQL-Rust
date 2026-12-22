@@ -577,6 +577,22 @@ pub(super) fn is_date_bucket(e: &Expr) -> bool {
     }
 }
 
+/// The expression a date truncation cuts to a period; `e` itself when it is none.
+pub(super) fn below_date_bucket(e: &Expr) -> &Expr {
+    if !is_date_bucket(e) {
+        return e;
+    }
+    match e.unnested() {
+        Expr::Function(f) => match f.args.first() {
+            // `DATE(year, month, day)` builds a date rather than cutting one
+            Some(FunctionArg::Expr(x)) if nodes_of(x) == nodes_of(e) => below_date_bucket(x),
+            _ => e,
+        },
+        Expr::Extract { expr, .. } | Expr::Cast { expr, .. } => below_date_bucket(expr),
+        _ => e,
+    }
+}
+
 type Env = BTreeMap<String, Rc<Rel>>;
 
 struct Source {

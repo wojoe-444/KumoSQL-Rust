@@ -1593,17 +1593,7 @@ pub(crate) fn unsatisfiable(e: &Expr) -> bool {
             Expr::BinaryOp { left, op, right } => {
                 let (x, n, op) = match (&**left, &**right) {
                     (x, Expr::Literal(Literal::Int(n))) => (x, n, *op),
-                    (Expr::Literal(Literal::Int(n)), x) => (
-                        x,
-                        n,
-                        match op {
-                            BinaryOperator::Lt => BinaryOperator::Gt,
-                            BinaryOperator::LtEq => BinaryOperator::GtEq,
-                            BinaryOperator::Gt => BinaryOperator::Lt,
-                            BinaryOperator::GtEq => BinaryOperator::LtEq,
-                            o => *o,
-                        },
-                    ),
+                    (Expr::Literal(Literal::Int(n)), x) => (x, n, op.flipped()),
                     _ => continue,
                 };
                 let Ok(n) = n.trim().parse::<i128>() else {
@@ -1724,28 +1714,6 @@ fn linear(e: &Expr) -> (&Expr, i128) {
     (e, 0)
 }
 
-fn flip(op: BinaryOperator) -> BinaryOperator {
-    match op {
-        BinaryOperator::Lt => BinaryOperator::Gt,
-        BinaryOperator::LtEq => BinaryOperator::GtEq,
-        BinaryOperator::Gt => BinaryOperator::Lt,
-        BinaryOperator::GtEq => BinaryOperator::LtEq,
-        o => o,
-    }
-}
-
-fn negate(op: BinaryOperator) -> Option<BinaryOperator> {
-    Some(match op {
-        BinaryOperator::Lt => BinaryOperator::GtEq,
-        BinaryOperator::LtEq => BinaryOperator::Gt,
-        BinaryOperator::Gt => BinaryOperator::LtEq,
-        BinaryOperator::GtEq => BinaryOperator::Lt,
-        BinaryOperator::Eq => BinaryOperator::NotEq,
-        BinaryOperator::NotEq => BinaryOperator::Eq,
-        _ => return None,
-    })
-}
-
 /// The facts a condition gives about the values it compares, when it holds (`positive`) or
 /// when it does not hold (it is FALSE or NULL).
 pub(crate) fn cond_facts(cond: &Expr, positive: bool) -> Vec<(&Expr, Fact)> {
@@ -1794,7 +1762,7 @@ pub(crate) fn cond_facts(cond: &Expr, positive: bool) -> Vec<(&Expr, Fact)> {
                 };
                 let (x, op2, n) = match (lit_int(left), lit_int(right)) {
                     (None, Some(n)) => (&**left, *op, Some(n)),
-                    (Some(n), None) => (&**right, flip(*op), Some(n)),
+                    (Some(n), None) => (&**right, op.flipped(), Some(n)),
                     _ => (&**left, *op, None),
                 };
                 if positive {
@@ -1817,7 +1785,7 @@ pub(crate) fn cond_facts(cond: &Expr, positive: bool) -> Vec<(&Expr, Fact)> {
                     }
                 }
                 let Some(n) = n else { continue };
-                let op2 = if positive { Some(op2) } else { negate(op2) };
+                let op2 = if positive { Some(op2) } else { op2.negated() };
                 let Some(op2) = op2 else { continue };
                 let (target, add) = linear(x);
                 let m = n - add;

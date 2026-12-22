@@ -596,32 +596,12 @@ fn select_children_mut(
     }
     if let Some(GroupBy::Items(items)) = &mut s.group_by {
         for item in items {
-            group_item_queries_mut(item, f)?;
+            for e in item.exprs_mut() {
+                expr_queries_mut(e, f)?;
+            }
         }
     }
     Ok(())
-}
-
-fn group_item_queries_mut(
-    item: &mut GroupByItem,
-    f: &mut dyn FnMut(&mut Query) -> CResult<()>,
-) -> CResult<()> {
-    match item {
-        GroupByItem::Expr(e) => expr_queries_mut(e, f),
-        GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-            for e in es {
-                expr_queries_mut(e, f)?;
-            }
-            Ok(())
-        }
-        GroupByItem::GroupingSets(items) => {
-            for i in items {
-                group_item_queries_mut(i, f)?;
-            }
-            Ok(())
-        }
-        GroupByItem::Empty => Ok(()),
-    }
 }
 
 fn twj_children_mut(
@@ -995,15 +975,7 @@ impl<'a> Canon<'a> {
         if !replaced.is_empty() {
             let mut clauses: Vec<&Expr> = s.having.iter().chain(s.qualify.iter()).collect();
             clauses.extend(order_by.iter().map(|o| &o.expr));
-            if let Some(GroupBy::Items(items)) = &s.group_by {
-                for item in items {
-                    match item {
-                        GroupByItem::Expr(e) => clauses.push(e),
-                        GroupByItem::Rollup(es) | GroupByItem::Cube(es) => clauses.extend(es),
-                        _ => {}
-                    }
-                }
-            }
+            clauses.extend(s.group_by.iter().flat_map(GroupBy::exprs));
             if clauses.iter().any(|e| names_any(e, &replaced)) {
                 return unsupported(
                     "a column replaced by SELECT * REPLACE is named in GROUP BY, HAVING, QUALIFY or ORDER BY",
@@ -2648,7 +2620,27 @@ impl<'a> Canon<'a> {
                             if let Some(facts) =
                                 self.removable_join(s, ti, ji, j.kind, on, b, &preserved, order_by)
                             {
-                                done = Some((ti, ji, facts));
+                                done = Some((ti, ji, facts, "join eliminated on a declared key"));
+                                break 'outer;
+                            }
+                        }
+                    }
+                    if let (
+                        JoinKind::Left,
+                        false,
+                        JoinConstraint::On(on),
+                        TableFactor::Derived {
+                            subquery,
+                            alias: Some(alias),
+                            sample: None,
+                        },
+                    ) = (j.kind, j.natural, &j.constraint, &j.relation)
+                    {
+                        if !read_without_join(s, ti, ji, &alias.value, order_by) {
+                            if let Some(facts) =
+                                self.unique_derived_lookup(subquery, &alias.value, on)
+                            {
+                                done = Some((ti, ji, facts, UNIQUE_DERIVED_STEP));
                                 break 'outer;
                             }
                         }
@@ -2663,12 +2655,12 @@ impl<'a> Canon<'a> {
                 }
             }
             match done {
-                Some((ti, ji, facts)) => {
+                Some((ti, ji, facts, step)) => {
                     s.from[ti].joins.remove(ji);
                     for f in facts {
                         self.assume(f);
                     }
-                    self.step("join eliminated on a declared key");
+                    self.step(step);
                 }
                 None => break,
             }
@@ -2688,24 +2680,7 @@ impl<'a> Canon<'a> {
         order_by: &[OrderByExpr],
     ) -> Option<Vec<String>> {
         // b must not be read anywhere else
-        let mut copy = s.clone();
-        copy.from[ti].joins.remove(ji);
-        let mut q = Query::from_select(copy);
-        q.order_by = order_by.to_vec();
-        let mut used = false;
-        q.walk_exprs(|e| {
-            if let Expr::CompoundIdentifier(parts) = e {
-                if parts[0].value == b {
-                    used = true;
-                }
-            }
-            if let Expr::Identifier(id) = e {
-                if id.value == b {
-                    used = true;
-                }
-            }
-        });
-        if used {
+        if read_without_join(s, ti, ji, b, order_by) {
             return None;
         }
         let (b_key, b_table) = self.table_of(b)?;
@@ -2998,16 +2973,8 @@ impl<'a> Canon<'a> {
             {
                 rewrite(e);
             }
-            if let Some(GroupBy::Items(items)) = &mut candidate.group_by {
-                for item in items {
-                    match item {
-                        GroupByItem::Expr(e) => rewrite(e),
-                        GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-                            es.iter_mut().for_each(&mut rewrite)
-                        }
-                        _ => {}
-                    }
-                }
+            for e in candidate.group_by.iter_mut().flat_map(GroupBy::exprs_mut) {
+                rewrite(e);
             }
             let mut new_order: Vec<OrderByExpr> = order_by.to_vec();
             for o in &mut new_order {
@@ -3100,16 +3067,8 @@ impl<'a> Canon<'a> {
         {
             rewrite(e);
         }
-        if let Some(GroupBy::Items(items)) = &mut s.group_by {
-            for item in items {
-                match item {
-                    GroupByItem::Expr(e) => rewrite(e),
-                    GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-                        es.iter_mut().for_each(&mut rewrite)
-                    }
-                    _ => {}
-                }
-            }
+        for e in s.group_by.iter_mut().flat_map(GroupBy::exprs_mut) {
+            rewrite(e);
         }
         for o in order_by.iter_mut() {
             rewrite(&mut o.expr);
@@ -3712,7 +3671,7 @@ impl<'a> Canon<'a> {
                 };
                 self.norm_logic(dual, negated)
             }
-            Expr::BinaryOp { left, op, right } if is_comparison(op) => {
+            Expr::BinaryOp { left, op, right } if op.is_comparison() => {
                 // NaN makes both ordered comparisons FALSE. Keep the NOT unless
                 // both operands are ordered, and record only facts we actually use.
                 if !matches!(op, BinaryOperator::Eq | BinaryOperator::NotEq) {
@@ -3726,14 +3685,7 @@ impl<'a> Canon<'a> {
                         self.assume(fact);
                     }
                 }
-                let flipped = match op {
-                    BinaryOperator::Eq => BinaryOperator::NotEq,
-                    BinaryOperator::NotEq => BinaryOperator::Eq,
-                    BinaryOperator::Lt => BinaryOperator::GtEq,
-                    BinaryOperator::LtEq => BinaryOperator::Gt,
-                    BinaryOperator::Gt => BinaryOperator::LtEq,
-                    _ => BinaryOperator::Lt,
-                };
+                let flipped = op.negated().expect("a comparison");
                 self.step("NOT of a comparison to the opposite comparison");
                 self.norm_binary(*left, flipped, *right)
             }
@@ -3828,7 +3780,7 @@ impl<'a> Canon<'a> {
     }
 
     fn norm_binary(&mut self, l: Expr, op: BinaryOperator, r: Expr) -> Expr {
-        if is_comparison(op) {
+        if op.is_comparison() {
             if let Some(b) = fold_comparison(&l, op, &r) {
                 return b;
             }
@@ -3844,7 +3796,7 @@ impl<'a> Canon<'a> {
             };
             if swap {
                 self.step("comparison operands oriented");
-                return Expr::binary(r, mirror(op), l);
+                return Expr::binary(r, op.flipped(), l);
             }
             return Expr::binary(l, op, r);
         }
@@ -4317,33 +4269,11 @@ fn ordinal(text: &str, projection: &[SelectItem]) -> CResult<Expr> {
 fn rejects_null_operand(q: &Expr, x: &Expr) -> bool {
     let x = x.unnested();
     match q.unnested() {
-        Expr::BinaryOp { left, op, right } if is_comparison(*op) => {
+        Expr::BinaryOp { left, op, right } if op.is_comparison() => {
             left.unnested() == x || right.unnested() == x
         }
         Expr::InList { expr, .. } | Expr::Like { expr, .. } => expr.unnested() == x,
         _ => false,
-    }
-}
-
-fn is_comparison(op: BinaryOperator) -> bool {
-    matches!(
-        op,
-        BinaryOperator::Eq
-            | BinaryOperator::NotEq
-            | BinaryOperator::Lt
-            | BinaryOperator::LtEq
-            | BinaryOperator::Gt
-            | BinaryOperator::GtEq
-    )
-}
-
-fn mirror(op: BinaryOperator) -> BinaryOperator {
-    match op {
-        BinaryOperator::Lt => BinaryOperator::Gt,
-        BinaryOperator::LtEq => BinaryOperator::GtEq,
-        BinaryOperator::Gt => BinaryOperator::Lt,
-        BinaryOperator::GtEq => BinaryOperator::LtEq,
-        other => other,
     }
 }
 
@@ -4598,6 +4528,31 @@ fn is_flat(s: &Select) -> bool {
         .all(|t| t.joins.is_empty() && !matches!(t.relation, TableFactor::NestedJoin { .. }))
 }
 
+const UNIQUE_DERIVED_STEP: &str =
+    "LEFT JOIN of a derived table with one row per join key removed (nothing else reads it)";
+
+/// Whether anything but the join itself reads the relation aliased `b`.
+fn read_without_join(s: &Select, ti: usize, ji: usize, b: &str, order_by: &[OrderByExpr]) -> bool {
+    let mut copy = s.clone();
+    copy.from[ti].joins.remove(ji);
+    let mut q = Query::from_select(copy);
+    q.order_by = order_by.to_vec();
+    let mut used = false;
+    q.walk_exprs(|e| {
+        if let Expr::CompoundIdentifier(parts) = e {
+            if parts[0].value == b {
+                used = true;
+            }
+        }
+        if let Expr::Identifier(id) = e {
+            if id.value == b {
+                used = true;
+            }
+        }
+    });
+    used
+}
+
 fn is_base(f: &TableFactor) -> bool {
     matches!(
         f,
@@ -4828,7 +4783,7 @@ fn truth(e: &Expr, alias: &str) -> u8 {
             let t = truth(expr, alias);
             (if t & T != 0 { F } else { 0 }) | (if t & F != 0 { T } else { 0 }) | (t & N)
         }
-        Expr::BinaryOp { left, op, right } if is_comparison(*op) => {
+        Expr::BinaryOp { left, op, right } if op.is_comparison() => {
             if nullness(left, alias) == Some(true) || nullness(right, alias) == Some(true) {
                 N
             } else {
