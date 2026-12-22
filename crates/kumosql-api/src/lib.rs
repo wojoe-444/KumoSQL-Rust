@@ -180,6 +180,10 @@ mod query_tools;
 pub use query_tools::*;
 mod type_tools;
 pub use type_tools::*;
+mod contract_tools;
+pub use contract_tools::*;
+mod semantic_tools;
+pub use semantic_tools::*;
 mod script_lineage;
 pub use script_lineage::*;
 mod asof_check;
@@ -448,6 +452,10 @@ define_commands! {
     RewriteRules => ("rewrite-rules", false),
     Types => ("types", true),
     SnapshotCheck => ("snapshot-check", false),
+    ContractsWithdraw => ("contracts-withdraw", true),
+    FdContracts => ("fd-contracts", false),
+    StandIns => ("stand-ins", false),
+    SemanticCoverage => ("semantic-coverage", false),
     CatalogImport => ("catalog-import", false),
     CatalogCheck => ("catalog-check", false),
     CatalogExport => ("catalog-export", false),
@@ -1824,6 +1832,8 @@ pub enum Request {
     QueryTool(QueryTool),
     /// A query read against a schema file, or a check of that file.
     TypeTool(TypeTool),
+    /// Prove pairs of queries with and without one contract.
+    ContractsWithdraw(ContractsWithdrawArgs),
     /// Whether an as-of join can match several periods.
     AsofCheck(AsOfCheckArgs),
     /// Read or change one Tableau workbook, or read one notebook.
@@ -2489,6 +2499,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::ScriptLineage(_)
         | Request::QueryTool(_)
         | Request::TypeTool(_)
+        | Request::ContractsWithdraw(_)
         | Request::AsofCheck(_)
         | Request::Workbook(_)
         | Request::SavedAssets(_)
@@ -2530,6 +2541,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::ScriptLineage(_)
         | Request::QueryTool(_)
         | Request::TypeTool(_)
+        | Request::ContractsWithdraw(_)
         | Request::AsofCheck(_)
         | Request::Workbook(_)
         | Request::SavedAssets(_)
@@ -2948,6 +2960,9 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         Request::ScriptLineage(args) => args.run(pretty),
         Request::QueryTool(tool) => tool.run(pretty),
         Request::TypeTool(tool) => tool.run(pretty),
+        Request::ContractsWithdraw(args) => {
+            gates::gated(contracts_withdraw(args), |r| &r.gates, pretty)
+        }
         Request::AsofCheck(args) => args.run(pretty),
         Request::Workbook(inner) => inner.run(pretty),
         Request::SavedAssets(inner) => inner.run(pretty),

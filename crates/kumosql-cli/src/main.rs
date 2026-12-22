@@ -35,6 +35,7 @@ use shared_args::{
 };
 
 mod baseline_args;
+mod contract_args;
 mod local_args;
 mod metrics_args;
 mod parity_analysis_args;
@@ -653,6 +654,10 @@ enum Cmd {
     QueryTools(query_tool_args::QueryTools),
     #[command(flatten)]
     TypeTools(type_tool_args::TypeTools),
+    /// Prove pairs of queries with and without one contract, and say which verdicts change.
+    ///
+    /// Each named contract is withdrawn alone. A verdict that changes rests on that contract.
+    ContractsWithdraw(contract_args::ContractsWithdraw),
     /// Say whether an as-of join can match several periods, from recorded runs of the overlap
     /// check, and print the check's SQL.
     AsofCheck(asof_args::AsOfCheck),
@@ -1075,6 +1080,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
         | Cmd::ScriptLineage(_)
         | Cmd::QueryTools(_)
         | Cmd::TypeTools(_)
+        | Cmd::ContractsWithdraw(_)
         | Cmd::AsofCheck(_)
         | Cmd::Workbook(_)
         | Cmd::Notebook(_)
@@ -1848,6 +1854,7 @@ fn request(
         Cmd::ScriptLineage(inner) => inner.request()?,
         Cmd::QueryTools(inner) => inner.request()?,
         Cmd::TypeTools(inner) => inner.request()?,
+        Cmd::ContractsWithdraw(inner) => inner.request()?,
         Cmd::AsofCheck(inner) => inner.request(),
         Cmd::Workbook(inner) => inner.request(),
         Cmd::Notebook(inner) => inner.request(),

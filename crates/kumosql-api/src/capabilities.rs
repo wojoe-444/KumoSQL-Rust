@@ -20,7 +20,7 @@ pub struct InputFormat {
 }
 
 /// The input formats a command can read, by [`InputFormat::id`].
-pub const INPUT_FORMATS: [InputFormat; 43] = [
+pub const INPUT_FORMATS: [InputFormat; 44] = [
     InputFormat {
         id: "sql",
         description: "SQL or SQLX text, a local file, or - for stdin",
@@ -132,6 +132,10 @@ pub const INPUT_FORMATS: [InputFormat; 43] = [
     InputFormat {
         id: "stand-in-contracts",
         description: "kumosql/stand-in/v1 contracts (YAML or JSON, one per file) or header-less equivalence files (version: 1 and a contracts list), as files or folders: a stand-in table, its canonical table, keys and mapped columns (names or expressions), with optional scopes, grouping, pivot or a stand-in function",
+    },
+    InputFormat {
+        id: "fd-contracts",
+        description: "kumosql/fd-contract/v1 contracts (YAML or JSON) or header-less functional dependency specs, as files or folders",
     },
     InputFormat {
         id: "boundary-file",
@@ -1149,6 +1153,49 @@ fn entry(command: Command) -> Option<Entry> {
             "snapshot_check",
             "kumosql_types::schema_snapshot",
             &["table-schema"],
+        ),
+        Command::ContractsWithdraw => e(
+            "contracts-withdraw",
+            "contracts_withdraw",
+            "kumosql_contracts::withdrawal",
+            &["contracts", "sql", "table-schema", "json-input"],
+        ),
+        Command::FdContracts => e(
+            "fd-contracts",
+            "fd_contracts",
+            "kumosql_analysis::semantic_contracts",
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "fd-contracts",
+                "json-input",
+            ],
+        ),
+        Command::StandIns => e(
+            "stand-ins",
+            "stand_ins",
+            "kumosql_analysis::semantic_contracts",
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "stand-in-contracts",
+            ],
+        ),
+        Command::SemanticCoverage => e(
+            "semantic-coverage",
+            "semantic_coverage",
+            "kumosql_analysis::semantic_coverage",
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "malloy-dir",
+                "output-spec",
+                "semantic-catalog",
+                "json-input",
+            ],
         ),
         Command::CatalogImport => e(
             "catalog import",

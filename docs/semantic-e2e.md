@@ -1,6 +1,6 @@
 # Semantic layer repository layout
 
-A Dataform project with a Malloy semantic layer can declare every semantic input once in `kumosql.yaml`, so `malloy`, `check-malloy`, `serve`, `cube-plan`, `plan-refactor`, and the MCP tools (`check_fd_contracts`, `check_stand_ins`, `semantic_coverage`, `cube_plan`) all read the same paths without repeating flags.
+A Dataform project with a Malloy semantic layer can declare every semantic input once in `kumosql.yaml`, so `malloy`, `check-malloy`, `serve`, `cube-plan`, `fd-contracts`, `stand-ins`, `semantic-coverage`, `plan-refactor`, and the MCP tools (`check_fd_contracts`, `check_stand_ins`, `semantic_coverage`, `cube_plan`) all read the same paths without repeating flags.
 
 See [config.md](config.md#semantic-paths) for full precedence rules and [mcp-server.md](mcp-server.md#semantic-tools-and-kumosqlyaml) for MCP tool arguments.
 
@@ -59,9 +59,9 @@ kumosql malloy
 kumosql check-malloy --project . --schema semantic/profiles/schema_snapshot.json
 kumosql serve semantic/models/runs/revenue_by_region.malloy --target retail_reporting.region_sales
 kumosql cube-plan
-kumosql mcp call . check_fd_contracts
-kumosql mcp call . check_stand_ins
-kumosql mcp call . semantic_coverage --arguments coverage.json
+kumosql fd-contracts .
+kumosql stand-ins .
+kumosql semantic-coverage .
 kumosql plan-refactor --keep auto --admit data --max-seconds 300
 ```
 
