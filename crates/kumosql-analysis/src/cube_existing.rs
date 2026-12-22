@@ -553,7 +553,7 @@ fn read_join(
         ));
     }
     let mut keys = Vec::new();
-    for conjunct in conjuncts(on) {
+    for conjunct in on.split_conjuncts() {
         let bad = || {
             unread(
                 "join_not_representable",
@@ -612,27 +612,11 @@ fn read_join(
     })
 }
 
-/// The operands of a chain of `AND`.
-fn conjuncts(expr: &Expr) -> Vec<&Expr> {
-    match expr.unnested() {
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::And,
-            right,
-        } => {
-            let mut all = conjuncts(left);
-            all.extend(conjuncts(right));
-            all
-        }
-        other => vec![other],
-    }
-}
-
 // ---------------------------------------------------------------------------- filters
 
 fn read_filters(expr: &Expr, shape: &Shape) -> Result<Vec<Filter>, (&'static str, String)> {
     let mut filters = Vec::new();
-    for conjunct in conjuncts(expr) {
+    for conjunct in expr.split_conjuncts() {
         read_filter(conjunct, shape, &mut filters)?;
     }
     Ok(filters)

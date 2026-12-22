@@ -2,18 +2,24 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/report-map.schema.json",
   "title": "kumosql report-map",
-  "description": "The columns of a SQL report mapped onto the fields of a Malloy model, with evidence, what the model lacks, and a draft Malloy query.",
+  "description": "The columns of a SQL report mapped onto the fields of a Malloy model, with evidence, what the model lacks, a draft Malloy query and the result of compiling it, one read-only comparison query and next steps.",
   "type": "object",
   "required": [
     "schema",
     "kumosql_version",
+    "executed",
     "report",
+    "headline",
+    "problems",
+    "summary",
     "primary_sources",
     "columns",
     "draft_malloy",
     "unmapped",
     "not_carried_over",
-    "summary",
+    "draft",
+    "reconciliation",
+    "next_steps",
     "warnings",
     "unread",
     "resolution"
@@ -59,6 +65,20 @@
       "description": "The report's model key.",
       "type": "string",
       "minLength": 1
+    },
+    "executed": {
+      "const": false,
+      "description": "Always false: nothing ran against a warehouse."
+    },
+    "headline": {
+      "type": "string"
+    },
+    "problems": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "What must be settled before the draft is used."
     },
     "primary_sources": {
       "description": "The Malloy sources the draft runs.",
@@ -111,6 +131,18 @@
     },
     "not_carried_over": {
       "description": "Parts of the report the draft does not express.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "draft": {
+      "$ref": "#/$defs/draft"
+    },
+    "reconciliation": {
+      "$ref": "#/$defs/reconciliation"
+    },
+    "next_steps": {
       "type": "array",
       "items": {
         "type": "string"
@@ -515,6 +547,378 @@
             "likely",
             "name_only"
           ]
+        }
+      }
+    },
+    "reconciliation": {
+      "type": "object",
+      "required": [
+        "sql",
+        "reason",
+        "missing_input",
+        "command",
+        "left",
+        "keys",
+        "compared",
+        "not_compared",
+        "expect",
+        "notes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "sql": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "One read-only BigQuery query comparing the report with the draft. It is never run."
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Why there is no query."
+        },
+        "missing_input": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "left": {
+          "enum": [
+            "report_sql",
+            "deployed_table",
+            null
+          ]
+        },
+        "keys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "compared": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "not_compared": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "column",
+              "reason"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "column": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "expect": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "draft": {
+      "type": "object",
+      "required": [
+        "compiles",
+        "runs",
+        "columns",
+        "grain",
+        "equivalence",
+        "assumptions",
+        "unknown"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "compiles": {
+          "type": "boolean",
+          "description": "Every run: statement compiled."
+        },
+        "runs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/run"
+          }
+        },
+        "columns": {
+          "type": "object",
+          "required": [
+            "missing",
+            "extra",
+            "type_mismatches"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "missing": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "extra": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "type_mismatches": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/type_mismatch"
+              }
+            }
+          }
+        },
+        "grain": {
+          "type": "object",
+          "required": [
+            "status",
+            "draft_keys",
+            "report_keys",
+            "reason"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "enum": [
+                "matches",
+                "differs",
+                "unknown"
+              ]
+            },
+            "draft_keys": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "report_keys": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              }
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        },
+        "equivalence": {
+          "description": "The static comparison of the whole draft with the report. It never raises a column's label.",
+          "type": "object",
+          "required": [
+            "status",
+            "reason",
+            "only_null_sums"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "enum": [
+                "proved",
+                "proved_on_shared_columns",
+                "refuted",
+                "unknown",
+                "not_run"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            },
+            "only_null_sums": {
+              "type": "boolean",
+              "description": "The refutation found is only the NULL a SQL SUM gives for a group with no values where Malloy gives 0."
+            }
+          }
+        },
+        "assumptions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "unknown": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/unknown_item"
+          }
+        }
+      }
+    },
+    "unknown_item": {
+      "type": "object",
+      "required": [
+        "what",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "what": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "run": {
+      "type": "object",
+      "required": [
+        "index",
+        "source",
+        "line",
+        "status",
+        "reason",
+        "compiled_sql",
+        "output_columns",
+        "outputs_complete",
+        "group_by"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "status": {
+          "enum": [
+            "compiled",
+            "unknown"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "compiled_sql": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "output_columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/output_column"
+          }
+        },
+        "outputs_complete": {
+          "type": "boolean"
+        },
+        "group_by": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "output_column": {
+      "type": "object",
+      "required": [
+        "name",
+        "type",
+        "kind",
+        "additivity"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "enum": [
+            "dimension",
+            "measure"
+          ]
+        },
+        "additivity": {
+          "enum": [
+            "additive",
+            "non_additive",
+            "reaggregable",
+            "unknown",
+            null
+          ]
+        }
+      }
+    },
+    "type_mismatch": {
+      "type": "object",
+      "required": [
+        "column",
+        "run_type",
+        "target_type",
+        "runs"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "column": {
+          "type": "string"
+        },
+        "run_type": {
+          "type": "string"
+        },
+        "target_type": {
+          "type": "string"
+        },
+        "runs": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
         }
       }
     }

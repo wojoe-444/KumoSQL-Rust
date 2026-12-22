@@ -3,15 +3,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kumosql_pipeline::sqlutil::{
-    children_mut, has_aggregate, has_window, is_column, node_count, visit_columns,
-};
+use kumosql_pipeline::sqlutil::{has_aggregate, has_window, is_column, node_count, visit_columns};
 use kumosql_sql::ast::*;
 use kumosql_sql::printer::query_to_sql;
 
 use super::trace::{
     below_aggregate, case_branches, column_of, nodes_of, path_text, plain_text, renumber,
-    unresolved, Naming, Node, Open, Rel, Step,
+    unresolved, Key, Naming, Node, Open, Origin, Rel, Step,
 };
 use crate::stand_in_discovery::{last_part, singular};
 
@@ -33,6 +31,21 @@ pub(super) struct Base {
     pub own_nodes: usize,
     /// Why it cannot be followed whole.
     pub blockers: BTreeSet<String>,
+    /// Its `GROUP BY`, when it has one.
+    pub group: Option<Vec<Expr>>,
+    /// Its `QUALIFY ROW_NUMBER() = 1`, when it keeps one row per key.
+    pub qualify: Vec<Expr>,
+    /// The expressions that identify its rows; `None` when it is one row per joined row.
+    pub grain: Option<BTreeSet<Key>>,
+    /// For an existing model, where each of its `existing` columns comes from on source tables.
+    pub origins: Vec<Option<BTreeSet<Origin>>>,
+}
+
+impl Base {
+    /// It is not one row per row of its joined tables, so no model can be rewritten over it here.
+    pub fn reshapes_rows(&self) -> bool {
+        self.group.is_some() || !self.qualify.is_empty()
+    }
 }
 
 /// An equality join between two nodes.
@@ -118,7 +131,7 @@ impl Facts<'_> {
     }
 }
 
-pub(super) fn is_own_id(table: &str, column: &str) -> bool {
+pub(crate) fn is_own_id(table: &str, column: &str) -> bool {
     let strip = |name: &str| -> Vec<String> {
         crate::stand_in_discovery::tokens(name)
             .into_iter()
@@ -155,8 +168,65 @@ pub(super) fn may_repeat(nodes: &[Node], node: usize, facts: &Facts<'_>) -> bool
     })
 }
 
+/// The node whose rows a relation keeps: the last one a join can repeat rows by, else the first.
+pub(super) fn grain_node(nodes: &[Node], facts: &Facts<'_>) -> usize {
+    (1..nodes.len())
+        .rev()
+        .find(|&n| may_repeat(nodes, n, facts))
+        .unwrap_or(0)
+}
+
 fn short(table: &str) -> &str {
     last_part(table)
+}
+
+/// The columns of node `node` that `rel` reads anywhere.
+pub(super) fn node_columns(rel: &Rel, node: usize) -> BTreeSet<String> {
+    let steps = rel.nodes.iter().filter_map(|n| n.step.as_ref());
+    let exprs = rel
+        .columns
+        .iter()
+        .map(|(_, e)| e)
+        .chain(&rel.filters)
+        .chain(rel.group.iter().flatten())
+        .chain(&rel.having)
+        .chain(&rel.qualify)
+        .chain(
+            rel.nodes
+                .iter()
+                .flat_map(|n| n.filters.iter().chain(&n.qualify)),
+        )
+        .chain(steps.flat_map(|s| {
+            let on = s.on.iter().flat_map(|(a, b)| [a, b]);
+            on.chain(&s.extra)
+        }));
+    let mut out = BTreeSet::new();
+    for e in exprs {
+        visit_columns(e, &mut |c| {
+            if let Some((n, path)) = column_of(c) {
+                if n == node {
+                    out.extend(path.first().map(|p| p.value.to_lowercase()));
+                }
+            }
+        });
+    }
+    out
+}
+
+/// Whether two reads differ only by unfiltered copies of one source that carry `columns`.
+fn same_rows(a: &Node, b: &Node, columns: &BTreeSet<String>) -> bool {
+    fn source(n: &Node) -> &str {
+        n.mirror
+            .as_ref()
+            .map_or(n.read.as_str(), |m| m.root.as_str())
+    }
+    let mut copies = [a, b]
+        .into_iter()
+        .filter_map(|n| n.mirror.as_deref())
+        .peekable();
+    copies.peek().is_some()
+        && source(a) == source(b)
+        && copies.all(|m| m.unfiltered && columns.iter().all(|c| m.carries(c)))
 }
 
 /// Place `rel` in `base`, or say why it does not fit.
@@ -165,6 +235,9 @@ pub(super) fn fit(rel: &Rel, base: &Base, facts: &Facts<'_>) -> Result<Fit, BTre
     let mut notes: BTreeSet<String> = BTreeSet::new();
     if rel.limited {
         refused.insert("limits its rows".into());
+    }
+    if base.reshapes_rows() {
+        refused.insert("the base groups or deduplicates its rows".into());
     }
     if rel.open.iter().any(|o| !o.known) {
         refused.insert("selects every column of a table whose columns are unknown".into());
@@ -263,7 +336,8 @@ pub(super) fn fit(rel: &Rel, base: &Base, facts: &Facts<'_>) -> Result<Fit, BTre
             ));
         }
         if node.read != theirs_node.read {
-            if (facts.in_repo)(&node.read) || (facts.in_repo)(&theirs_node.read) {
+            let mirrored = same_rows(node, theirs_node, &node_columns(rel, i));
+            if !mirrored && ((facts.in_repo)(&node.read) || (facts.in_repo)(&theirs_node.read)) {
                 refused.insert(format!(
                     "reads {} where the base reads {}",
                     node.read, theirs_node.read
@@ -533,7 +607,7 @@ impl<'b> Lookup<'b> {
             }
             return;
         }
-        for child in children_mut(e) {
+        for child in e.children_mut() {
             self.rewrite_in(child, missing);
         }
     }
@@ -578,8 +652,8 @@ fn table_factor(node: &Node, alias: &str) -> TableFactor {
         relation: TableFactor::table(name, Some(Ident::new("t"))),
         joins: Vec::new(),
     }];
-    select.where_clause = conjunction(node.filters.iter().map(own).collect());
-    select.qualify = conjunction(node.qualify.iter().map(own).collect());
+    select.where_clause = Expr::and_all(node.filters.iter().map(own));
+    select.qualify = Expr::and_all(node.qualify.iter().map(own));
     if select.qualify.is_some() && select.where_clause.is_none() {
         select.where_clause = Some(Expr::Literal(Literal::Bool(true)));
     }
@@ -588,10 +662,6 @@ fn table_factor(node: &Node, alias: &str) -> TableFactor {
         alias: ident,
         sample: None,
     }
-}
-
-fn conjunction(items: Vec<Expr>) -> Option<Expr> {
-    kumosql_pipeline::sqlutil::and_all(items)
 }
 
 fn aliases_of<'n>(nodes: impl Iterator<Item = (usize, &'n Node)>) -> BTreeMap<usize, String> {
@@ -693,7 +763,7 @@ pub(super) fn thin(
             }
             None => (JoinKind::Inner, turned),
         };
-        let on = conjunction(on);
+        let on = Expr::and_all(on);
         from.joins.push(Join {
             kind: if on.is_none() { JoinKind::Cross } else { kind },
             natural: false,
@@ -781,10 +851,10 @@ pub(super) fn thin(
     select.from = vec![from];
     let mut seen: BTreeSet<String> = BTreeSet::new();
     filters.retain(|f| seen.insert(kumosql_sql::expr_to_sql(f)));
-    select.where_clause = conjunction(filters);
+    select.where_clause = Expr::and_all(filters);
     select.group_by = (!group.is_empty()).then_some(GroupBy::Items(group));
-    select.having = conjunction(having);
-    select.qualify = conjunction(qualify);
+    select.having = Expr::and_all(having);
+    select.qualify = Expr::and_all(qualify);
     if select.qualify.is_some() && select.where_clause.is_none() {
         select.where_clause = Some(Expr::Literal(Literal::Bool(true)));
     }
@@ -838,6 +908,8 @@ impl Base {
             columns: self.columns.clone(),
             open: self.open.clone(),
             blockers: self.blockers.clone(),
+            group: self.group.clone(),
+            qualify: self.qualify.clone(),
             ..Rel::default()
         })
     }
@@ -892,7 +964,7 @@ pub(super) fn relation_query(rel: &Rel) -> Option<Query> {
             .map(|(a, b)| eq(write(a), write(b)))
             .collect();
         on.extend(step.extra.iter().map(write));
-        let on = conjunction(on);
+        let on = Expr::and_all(on);
         from.joins.push(Join {
             kind: if on.is_none() {
                 JoinKind::Cross
@@ -906,7 +978,7 @@ pub(super) fn relation_query(rel: &Rel) -> Option<Query> {
     }
     let mut select = Select::new(projection);
     select.from = vec![from];
-    select.where_clause = conjunction(rel.filters.iter().map(write).collect());
+    select.where_clause = Expr::and_all(rel.filters.iter().map(write));
     let keys = rel
         .group
         .iter()
@@ -914,8 +986,8 @@ pub(super) fn relation_query(rel: &Rel) -> Option<Query> {
         .filter(|g| !nodes_of(g).is_empty());
     let keys: Vec<GroupByItem> = keys.map(|g| GroupByItem::Expr(write(g))).collect();
     select.group_by = (!keys.is_empty()).then_some(GroupBy::Items(keys));
-    select.having = conjunction(rel.having.iter().map(write).collect());
-    select.qualify = conjunction(rel.qualify.iter().map(write).collect());
+    select.having = Expr::and_all(rel.having.iter().map(write));
+    select.qualify = Expr::and_all(rel.qualify.iter().map(write));
     if select.qualify.is_some() && select.where_clause.is_none() {
         select.where_clause = Some(Expr::Literal(Literal::Bool(true)));
     }

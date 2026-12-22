@@ -23,9 +23,12 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use kumosql_eval::{evaluate, group_key, Database, EvalOptions, EvalType, Key, Table, Value};
+use kumosql_pipeline::templates::{split_args, string_literal};
 use kumosql_sql::ast::*;
+use kumosql_sql::catalog::{is_volatile_function, volatility, Volatility};
+use kumosql_sql::js::skip_js_braces;
 use kumosql_sql::printer::{expr_to_sql, query_to_sql_compact};
-use kumosql_sql::sqlx::{split_sqlx_sections, SqlxSectionKind};
+use kumosql_sql::sqlx::{parse_sqlx_config, split_sqlx_sections, SqlxSectionKind};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use regex::Regex;
@@ -116,89 +119,10 @@ impl SourceTable {
 // SQLX
 // ---------------------------------------------------------------------------
 
+/// The value of a JavaScript string or template literal; any other text as written.
 fn js_string(token: &str) -> String {
-    let t = token.trim();
-    let b = t.as_bytes();
-    if b.len() >= 2 && matches!(b[0], b'\'' | b'"' | b'`') && b[b.len() - 1] == b[0] {
-        return t[1..t.len() - 1].to_string();
-    }
-    t.to_string()
-}
-
-/// Split call arguments on top-level commas, respecting quotes and brackets.
-fn split_args(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut depth = 0i32;
-    let mut quote: Option<char> = None;
-    let mut current = String::new();
-    let mut escape = false;
-    for ch in text.chars() {
-        if let Some(q) = quote {
-            current.push(ch);
-            if escape {
-                escape = false;
-            } else if ch == '\\' {
-                escape = true;
-            } else if ch == q {
-                quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '\'' | '"' | '`' => {
-                quote = Some(ch);
-                current.push(ch);
-            }
-            '(' | '[' | '{' => {
-                depth += 1;
-                current.push(ch);
-            }
-            ')' | ']' | '}' => {
-                depth -= 1;
-                current.push(ch);
-            }
-            ',' if depth == 0 => out.push(std::mem::take(&mut current)),
-            _ => current.push(ch),
-        }
-    }
-    if !current.trim().is_empty() || !out.is_empty() {
-        out.push(current);
-    }
-    out
-}
-
-/// The end (exclusive) of the `${...}` starting at `start`.
-fn interpolation_end(text: &str, start: usize) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let mut depth = 0i32;
-    let mut quote: Option<u8> = None;
-    let mut i = start;
-    while i < bytes.len() {
-        let c = bytes[i];
-        if let Some(q) = quote {
-            if c == b'\\' {
-                i += 2;
-                continue;
-            }
-            if c == q {
-                quote = None;
-            }
-        } else {
-            match c {
-                b'\'' | b'"' | b'`' => quote = Some(c),
-                b'{' => depth += 1,
-                b'}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(i + 1);
-                    }
-                }
-                _ => {}
-            }
-        }
-        i += 1;
-    }
-    None
+    let token = token.trim();
+    string_literal(token).map_or_else(|| token.to_string(), |(value, _)| value)
 }
 
 fn evaluate_interpolation(expression: &str, target: &str, incremental: bool) -> String {
@@ -252,7 +176,7 @@ pub fn resolve(text: &str, target: &str, incremental: bool) -> String {
     while let Some(found) = text[cursor..].find("${") {
         let start = cursor + found;
         out.push_str(&text[cursor..start]);
-        let Some(end) = interpolation_end(text, start + 1) else {
+        let Some(end) = skip_js_braces(text, start + 1) else {
             out.push_str(&text[start..]);
             return out;
         };
@@ -363,21 +287,6 @@ pub fn variable_statement(statement: &str) -> Option<VariableStatement> {
     }
 }
 
-fn config_list(config: &str, key: &str) -> Vec<String> {
-    let Ok(re) = Regex::new(&format!(r"\b{key}\s*:\s*\[([^\]]*)\]")) else {
-        return Vec::new();
-    };
-    re.captures(config)
-        .map(|c| {
-            split_args(&c[1])
-                .iter()
-                .map(|a| js_string(a))
-                .filter(|a| !a.is_empty())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 fn string_re() -> &'static str {
     r#""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`"#
 }
@@ -394,11 +303,9 @@ pub fn parse_incremental_sqlx(
         .find(|s| s.kind == SqlxSectionKind::Config)
         .map(|s| s.text.clone())
         .unwrap_or_default();
-    if !config.is_empty()
-        && !Regex::new(r#"\btype\s*:\s*["']incremental["']"#)
-            .expect("regex")
-            .is_match(&config)
-    {
+    let declared = parse_sqlx_config(&config)
+        .map_err(|e| unsupported(format!("cannot read the SQLX config: {e}")))?;
+    if !config.is_empty() && declared.action_type.as_deref() != Some("incremental") {
         return Err(unsupported("config type is not incremental"));
     }
     let body: String = sections
@@ -446,12 +353,14 @@ pub fn parse_incremental_sqlx(
             unmodelled.push("post_operations that change data".into());
         }
     }
-    let unique_key = config_list(&config, "uniqueKey");
-    if unique_key.is_empty()
-        && Regex::new(r"\buniqueKey\s*:")
-            .expect("regex")
-            .is_match(&config)
-    {
+    // Only the top-level `uniqueKey` is the merge key; `assertions.uniqueKey` is a check.
+    let written = declared.raw.get("uniqueKey");
+    let mut unique_key = declared.unique_key.clone();
+    unique_key.retain(|k| !k.is_empty());
+    if written.is_some_and(|v| v.as_array().is_none()) {
+        unique_key.clear();
+    }
+    if unique_key.is_empty() && written.is_some() {
         unmodelled.push("a uniqueKey that is not a literal list of names".into());
     }
     let mut partition_filter = String::new();
@@ -459,16 +368,9 @@ pub fn parse_incremental_sqlx(
         .expect("regex")
         .is_match(&config)
     {
-        let re = Regex::new(&format!(
-            r"\bupdatePartitionFilter\s*:\s*({})\s*[,}}\n]",
-            string_re()
-        ))
-        .expect("regex");
-        match re.captures(&config) {
+        match &declared.bigquery.update_partition_filter {
             None => unmodelled.push("an updatePartitionFilter that is not a plain string".into()),
-            Some(c) if !unique_key.is_empty() => {
-                partition_filter = js_string(&c[1]).trim().to_string()
-            }
+            Some(filter) if !unique_key.is_empty() => partition_filter = filter.trim().to_string(),
             Some(_) => {}
         }
     }
@@ -1844,13 +1746,6 @@ fn watermark_predicate(
     Some(if !strict || lookback { ">=" } else { ">" })
 }
 
-fn is_clock(f: &Function) -> bool {
-    matches!(
-        f.upper_name().as_str(),
-        "CURRENT_TIMESTAMP" | "CURRENT_DATE" | "CURRENT_DATETIME" | "CURRENT_TIME"
-    )
-}
-
 /// A single-table select-project-filter with no state across rows; the clock only as an
 /// ignored audit column.
 fn row_wise(q: &Query, ignore: &BTreeSet<String>) -> bool {
@@ -1878,9 +1773,8 @@ fn row_wise(q: &Query, ignore: &BTreeSet<String>) -> bool {
             sqlutil::has_aggregate(e) || sqlutil::has_window(e) || sqlutil::has_subquery(e);
         sqlutil::walk(e, &mut |n| {
             if let Expr::Function(f) = n {
-                if matches!(f.upper_name().as_str(), "RAND" | "GENERATE_UUID" | "UNNEST")
-                    || is_clock(f)
-                {
+                let name = f.upper_name();
+                if name == "UNNEST" || is_volatile_function(&name) {
                     bad = true;
                 }
             }
@@ -1890,10 +1784,13 @@ fn row_wise(q: &Query, ignore: &BTreeSet<String>) -> bool {
     for item in &s.projection {
         match item {
             SelectItem::Expr { expr, alias } => {
-                let audit = matches!(expr.unnested(), Expr::Function(f) if is_clock(f))
-                    && alias
-                        .as_ref()
-                        .is_some_and(|a| ignore.contains(&a.value.to_lowercase()));
+                // the run's clock or user
+                let audit = matches!(expr.unnested(), Expr::Function(f) if matches!(
+                    volatility(&f.upper_name()),
+                    Some(Volatility::Clock | Volatility::User)
+                )) && alias
+                    .as_ref()
+                    .is_some_and(|a| ignore.contains(&a.value.to_lowercase()));
                 if !audit && banned(expr) {
                     return false;
                 }
@@ -2271,11 +2168,7 @@ pub fn prove_full_rerun_merge(
             let mut volatile = sqlutil::has_window(expr);
             sqlutil::walk(expr, &mut |n| {
                 if let Expr::Function(f) = n {
-                    if matches!(
-                        f.upper_name().as_str(),
-                        "RAND" | "GENERATE_UUID" | "ANY_VALUE" | "ARRAY_AGG" | "STRING_AGG"
-                    ) || is_clock(f)
-                    {
+                    if volatility(&f.upper_name()).is_some() {
                         volatile = true;
                     }
                 }

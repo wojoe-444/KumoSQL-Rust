@@ -8,11 +8,22 @@ kumosql shared-core PROJECT_DIR --schema schema.json
 
 The command returns a `kumosql/shared-core/v1` document (`kumosql schema shared-core`). It traces every model through CTEs, subqueries, in-repo models and stand-in hints down to base columns, groups the models that repeat join edges and derived expressions, and proposes per group an existing model as the base, or a new unfiltered core when none fits.
 
+## Which table is the base
+
+An existing **canonical** table is preferred over a new table and over an ad-hoc report, even when no consumer can be rewritten over it automatically. It must hold at least half of the cluster's joins, be unfiltered, and be read by other models or named as shared (`core`, `base`, `dim`, `fact`, `int`, `enriched` and the like in its dataset or table name). A model nothing reads, or one named as a report, is not canonical unless its name says it is shared.
+
+- **Lineage.** Joins count through every upstream model and every branch of a `UNION`, including models too large to inline. A join on a union column is read as a join on the source column when all branches agree on it. Lineage only finds bases; it never justifies a rewrite.
+- **Grouped and deduplicated tables.** A `GROUP BY` or `QUALIFY ROW_NUMBER() = 1` table is a base only when it is canonical and as fine as its consumers: one row per route cannot serve a model that reads a row per stop. A consumer it is too coarse for says so in `notes`.
+- **What it lacks.** When no rewrite can be written over the base (it groups, deduplicates or unions), `base.columns_to_add` still lists the source columns and expressions its consumers need and it has no equal column for, `base.joins_to_add` the core joins it lacks, and `base.sql` is `null` if there is anything to add.
+
 ## What a cluster says
 
 - **Residuals never block.** Filters, date ranges, grain and extra columns do not keep models apart. They are what each consumer keeps on top of the base (`consumers[].residual`).
-- **Ranking.** Clusters rank by repeated logic removed (`score`): joins weigh 3, CASE expressions 3 to 8 by branches, other derived expressions 1. `removed` counts each kind.
+- **Grouping.** Models that repeat two or more of the same joins (calendar joins aside) belong to one cluster, whatever lookup joins or own definitions each adds: those are residuals and `conflicts`. Models that each repeat such a core and share at most one join of it have different cores and stay apart, so one common join does not chain them together.
+- **Ranking.** Actionable clusters come first: those with an `existing` base (even when no rewrite could be written), a base with `sql` or a consumer with a rewrite. A `new` base with neither ranks after all of them, whatever its score. Within each, clusters rank by repeated logic removed (`score`), then by `id`: joins weigh 3, CASE expressions 3 to 8 by branches, other derived expressions 1. `removed` counts each kind.
+- **Real tables only.** A base is never built on something that is not a table, such as the result of a set operation or an unnested array. A cluster with no real table to build on and no existing base is left out and counted in `skipped` as `cluster_without_a_real_base_table`.
 - **Rewrites and checks.** Each consumer carries `rewrite_sql` (the model as a thin query over the base) and `check_sql`. The check compares the rewrite with that model's own old query. It never compares consumers with each other. `expect` is `violations = 0`.
+- **Staging mirrors count as their source.** A model that copies one source table, even through joins of that table to itself on its key or a `LEFT JOIN` to its own previous rows, shares table names and joins with that source. A filtered or deduplicating copy still clusters, but never stands in for the source in a rewrite.
 - **Joined rollups stay.** A joined subquery that groups, ranks or filters its table is kept as a derived table: the consumer joins it to the base.
 - **Decisions.** Models that define the same column or join differently are listed under `conflicts` as a decision for the owner, not a rejection.
 - **Inline, do not share.** CTEs that only list columns of one table appear under `pass_through_ctes`.

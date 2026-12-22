@@ -176,7 +176,7 @@ fn tidy(e: &mut Expr, parent: Parent) {
         }
     }
     let me = parent_kind(e);
-    for child in sqlutil::children_mut(e) {
+    for child in e.children_mut() {
         tidy(child, me);
     }
 }
@@ -232,12 +232,7 @@ fn nodes_of(e: &Expr) -> usize {
     match e {
         Expr::Identifier(_) => 2,
         Expr::CompoundIdentifier(parts) => 1 + parts.len(),
-        other => {
-            1 + sqlutil::children(other)
-                .into_iter()
-                .map(nodes_of)
-                .sum::<usize>()
-        }
+        other => 1 + other.children().into_iter().map(nodes_of).sum::<usize>(),
     }
 }
 
@@ -304,7 +299,7 @@ fn sized_nodes(e: &Expr) -> Vec<(&Expr, usize, usize)> {
             _ => 1,
         };
         let mut ast_nodes = 1;
-        for child in sqlutil::children(e) {
+        for child in e.children() {
             let (cs, ca) = walk(child, out);
             size += cs;
             ast_nodes += ca;

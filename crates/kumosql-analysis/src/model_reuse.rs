@@ -1032,7 +1032,7 @@ impl Rewriter {
             return None;
         }
         let mut copy = e.clone();
-        for child in sqlutil::children_mut(&mut copy) {
+        for child in copy.children_mut() {
             let new = self.rewrite(child)?;
             *child = new;
         }
@@ -1119,25 +1119,10 @@ fn permutations<'a>(items: &[&'a str], k: usize) -> Vec<Vec<&'a str>> {
 
 fn combine(parts: Vec<Expr>) -> Option<Expr> {
     let many = parts.len() > 1;
-    sqlutil::and_all(
+    Expr::and_all(
         parts
             .into_iter()
-            .map(|p| {
-                if many
-                    && matches!(
-                        p,
-                        Expr::BinaryOp {
-                            op: BinaryOperator::Or,
-                            ..
-                        }
-                    )
-                {
-                    Expr::Nested(Box::new(p))
-                } else {
-                    p
-                }
-            })
-            .collect(),
+            .map(|p| if many { p.parenthesized_if_or() } else { p }),
     )
 }
 
@@ -1714,7 +1699,7 @@ impl AggRewriter<'_> {
             _ => {}
         }
         let mut copy = e.clone();
-        for child in sqlutil::children_mut(&mut copy) {
+        for child in copy.children_mut() {
             *child = self.visit(child)?;
         }
         Some(copy)

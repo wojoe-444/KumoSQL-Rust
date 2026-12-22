@@ -367,3 +367,34 @@ fn assertions_hint_when_the_documents_hold_no_keys_blocks() {
     let doc = checked(&run, "assertions");
     assert!(doc.get("hints").is_none(), "{doc}");
 }
+
+#[test]
+fn join_shortcuts_read_inside_arrays() {
+    let dir = scratch("shortcut_array");
+    let contracts = dir.join("contracts.json");
+    std::fs::write(
+        &contracts,
+        r#"{"schema": "kumosql/contracts/v1", "contracts": [
+  {"fact": {"kind": "column_agreement",
+    "source": {"relation": "orders", "keys": ["customer_id"], "columns": ["sales_region"]},
+    "reference": {"relation": "customers", "keys": ["customer_id"], "columns": ["region"]}}},
+  {"fact": {"kind": "unique", "relation": "customers", "columns": ["customer_id"]}},
+  {"fact": {"kind": "inclusion",
+    "child": {"relation": "orders", "columns": ["customer_id"]},
+    "parent": {"relation": "customers", "columns": ["customer_id"]}}},
+  {"fact": {"kind": "not_null", "relation": "orders", "column": "customer_id"}}]}"#,
+    )
+    .unwrap();
+    // the array used to overflow the stack
+    let run = kumosql(&[
+        "prove",
+        "SELECT [c.region] AS r FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id",
+        "SELECT [o.sales_region] AS r FROM orders o",
+        "--offline",
+        "--contracts",
+        contracts.to_str().unwrap(),
+    ]);
+    let proof = checked(&run, "prove");
+    assert_eq!(proof["status"], "proven", "{proof}");
+    std::fs::remove_dir_all(dir).unwrap();
+}

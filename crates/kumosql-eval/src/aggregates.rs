@@ -158,7 +158,7 @@ fn outer_only(c: &Compiler, exprs: &[&Expr], cx: &Cx) -> bool {
             out.push(e);
             return;
         }
-        for k in au::children(e) {
+        for k in e.children() {
             paths(k, out);
         }
     }

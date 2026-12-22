@@ -33,7 +33,11 @@ use std::sync::Arc;
 
 use indexmap::IndexMap;
 use kumosql_bq::{BqTransport, TokenProvider};
-use kumosql_prover::admission::{Admission, AdmissionCode, AdmissionPolicy, AdmissionReason};
+use kumosql_prover::admission::{
+    Admission, AdmissionCode, AdmissionPolicy, AdmissionReason, Discharge, PremiseKind,
+    ProofAssessment,
+};
+use kumosql_prover::assumptions::{category_of, Assumption, AssumptionCategory};
 use kumosql_prover::{prove_equivalent, EquivalenceStatus, ProveOptions, VerdictReason};
 use kumosql_sql::ast::*;
 use serde::Serialize;
@@ -427,6 +431,10 @@ struct ProofNotes {
     admission: Option<Admission>,
     /// Why the first statement that was not proven stayed open.
     reason: Option<VerdictReason>,
+    /// Each premise that kept a changed statement from being admitted.
+    blocked: Vec<Value>,
+    /// A guard outside the prover refused the change, so no premise could make it safe.
+    structural: bool,
 }
 
 impl ProofNotes {
@@ -460,6 +468,7 @@ fn verify_sql(
     sqlx_source: Option<(&str, &str)>,
     options: &ProveOptions,
     policy: &AdmissionPolicy,
+    admit_execution: bool,
     notes: &mut ProofNotes,
 ) -> Result<(), Vec<String>> {
     if layout_only_change(before, after) {
@@ -470,6 +479,7 @@ fn verify_sql(
         )));
         return Ok(());
     }
+    notes.structural = true;
     let (left, left_script) =
         script_statements(before).map_err(|e| vec![format!("strict parse failed: {e}")])?;
     let (right, right_script) =
@@ -494,11 +504,13 @@ fn verify_sql(
                 .to_string(),
         ]);
     }
+    notes.structural = false;
     let mut problems = Vec::new();
     for (index, (old, new)) in left.iter().zip(&right).enumerate() {
         let (old_shell, old_query) = statement_shell(old);
         let (new_shell, new_query) = statement_shell(new);
         if old_shell != new_shell {
+            notes.structural = true;
             problems.push(format!("statement {index}: text outside the query changed"));
             continue;
         }
@@ -509,6 +521,7 @@ fn verify_sql(
             continue;
         }
         if let Some(t) = unknown_type(&old_query).or_else(|| unknown_type(&new_query)) {
+            notes.structural = true;
             problems.push(format!(
                 "statement {index}: the query would not run on BigQuery: unknown type {t}"
             ));
@@ -516,6 +529,7 @@ fn verify_sql(
         }
         // the prover compares result bags; a rewrite must also keep ordering
         if old_query.order_by != new_query.order_by {
+            notes.structural = true;
             problems.push(format!("statement {index}: final ORDER BY changed"));
             continue;
         }
@@ -548,7 +562,20 @@ fn verify_sql(
                 .map(|r| r.within(&format!("statement {index}")));
         }
         let assessment = kumosql_prover::admission::assess(old_sql, new_sql, &proof, options);
-        let mut admission = kumosql_prover::admission::decide(&assessment, policy);
+        let mut judged = assessment.clone();
+        let granted = if admit_execution {
+            kumosql_prover::admission::grant_execution_premises(&mut judged)
+        } else {
+            Vec::new()
+        };
+        let mut admission = kumosql_prover::admission::decide(&judged, policy);
+        if admission.permitted {
+            admission.reasons.extend(granted);
+        } else {
+            notes
+                .blocked
+                .extend(blocked_premises(index, &judged, policy));
+        }
         for reason in &mut admission.reasons {
             reason.detail = format!("statement {index}: {}", reason.detail);
         }
@@ -611,11 +638,58 @@ fn verify_sql(
     }
 }
 
+/// The premises of `assessment` that `policy` does not authorize, each with the `--admit`
+/// category that would (`null` when none does).
+fn blocked_premises(
+    index: usize,
+    assessment: &ProofAssessment,
+    policy: &AdmissionPolicy,
+) -> Vec<Value> {
+    let entry = |code: &str, premise: &str, admit: Option<AssumptionCategory>| {
+        json!({
+            "statement_index": index,
+            "code": code,
+            "premise": premise,
+            "admit": admit.map(AssumptionCategory::as_str),
+        })
+    };
+    let mut out = Vec::new();
+    for premise in &assessment.premises {
+        let admit = match (&premise.discharge, premise.kind) {
+            (Discharge::Input | Discharge::Proved(_), _) => continue,
+            (Discharge::Scope, _) if policy.accept_error_scope => continue,
+            (Discharge::Scope, _) => Some(AssumptionCategory::Universal),
+            (Discharge::External, PremiseKind::DeclaredFact) if policy.authorized_facts => continue,
+            (Discharge::External, PremiseKind::DeclaredFact) => Some(AssumptionCategory::Data),
+            (Discharge::External, kind) => Some(category_of(kind))
+                .filter(|category| *category == AssumptionCategory::Execution),
+        };
+        let code = Assumption::of_premise(premise).code;
+        out.push(entry(&code, &premise.text, admit));
+    }
+    for condition in &assessment.missing {
+        out.push(entry("unmet_condition", &condition.text, None));
+    }
+    if !assessment.deterministic
+        && !(policy.authorized_facts && assessment.deterministic_given_facts)
+    {
+        out.push(entry(
+            "tie_breaking",
+            "a result depends on how BigQuery breaks ties",
+            assessment
+                .deterministic_given_facts
+                .then_some(AssumptionCategory::Data),
+        ));
+    }
+    out
+}
+
 fn verify_sqlx(
     before: &str,
     after: &str,
     options: &ProveOptions,
     policy: &AdmissionPolicy,
+    admit_execution: bool,
     notes: &mut ProofNotes,
 ) -> Result<(), Vec<String>> {
     let (left, right) = match (
@@ -635,6 +709,7 @@ fn verify_sqlx(
     for (old, new) in left.iter().zip(&right) {
         if old.is_block() {
             if old.text != new.text {
+                notes.structural = true;
                 problems.push("a SQLX config/js/operations block changed".to_string());
             }
             continue;
@@ -649,6 +724,7 @@ fn verify_sqlx(
             kumosql_sql::sqlx::dynamic_sentinels(&new.text),
         );
         let (Ok(l), Ok(r), Ok(dl), Ok(dr)) = masked else {
+            notes.structural = true;
             problems.push("SQLX interpolations could not be masked".to_string());
             continue;
         };
@@ -656,6 +732,7 @@ fn verify_sqlx(
         // ending in a line comment makes even a single newline significant.
         // Guard changed sections before either layout or AST comparisons.
         if !dl.is_empty() || !dr.is_empty() {
+            notes.structural = true;
             problems.push(
                 "a dynamic Dataform expression can change how surrounding SQL is parsed".into(),
             );
@@ -663,9 +740,12 @@ fn verify_sqlx(
         }
         let source =
             (l != old.text || r != new.text).then_some((old.text.as_str(), new.text.as_str()));
-        if let Err(p) = verify_sql(&l, &r, source, options, policy, notes) {
+        // a structural refusal of an earlier section stays
+        let structural = notes.structural;
+        if let Err(p) = verify_sql(&l, &r, source, options, policy, admit_execution, notes) {
             problems.extend(p);
         }
+        notes.structural |= structural;
     }
     if problems.is_empty() {
         Ok(())
@@ -743,6 +823,7 @@ pub fn verify_rewrite_admitting(
         None,
         options,
         policy,
+        false,
     )
 }
 
@@ -756,6 +837,7 @@ fn verify_inner(
     rule: Option<&str>,
     options: &ProveOptions,
     policy: &AdmissionPolicy,
+    admit_execution: bool,
 ) -> Verification {
     let planner_check = planner_check.map(|mut c| {
         // only planner records may be passed as planner evidence
@@ -826,9 +908,17 @@ fn verify_inner(
     if problems.is_empty() {
         let outcome = if kumosql_sql::looks_like_sqlx(before) || kumosql_sql::looks_like_sqlx(after)
         {
-            verify_sqlx(before, after, options, policy, &mut notes)
+            verify_sqlx(before, after, options, policy, admit_execution, &mut notes)
         } else {
-            verify_sql(before, after, None, options, policy, &mut notes)
+            verify_sql(
+                before,
+                after,
+                None,
+                options,
+                policy,
+                admit_execution,
+                &mut notes,
+            )
         };
         if let Err(p) = outcome {
             problems.extend(p);
@@ -852,6 +942,13 @@ fn verify_inner(
     }
     if !notes.conditions.is_empty() {
         proof = proof.with_evidence("conditions", Value::Array(notes.conditions));
+    }
+    if !notes.blocked.is_empty() {
+        proof = proof.with_evidence("blocked_premises", Value::Array(notes.blocked));
+    }
+    // a guard outside the prover refused: no admission makes such a change safe
+    if notes.structural || independent.iter().any(|c| c.outcome == "failed") {
+        proof = proof.with_evidence("structural", json!(true));
     }
     if !notes.proofs.is_empty() {
         proof = proof.with_evidence("proofs", Value::Array(notes.proofs));
@@ -951,6 +1048,19 @@ pub fn result_from_output_admitting(
     options: &ProveOptions,
     policy: &AdmissionPolicy,
 ) -> RewriteResult {
+    result_from_output_authorized(rule, sql, output, options, policy, false)
+}
+
+/// [`result_from_output_admitting`] that also admits the execution assumptions when
+/// `admit_execution` is set.
+pub(crate) fn result_from_output_authorized(
+    rule: &str,
+    sql: &str,
+    output: RuleOutput,
+    options: &ProveOptions,
+    policy: &AdmissionPolicy,
+    admit_execution: bool,
+) -> RewriteResult {
     let failure_details: Vec<String> = output
         .diagnostics
         .iter()
@@ -966,6 +1076,7 @@ pub fn result_from_output_admitting(
         Some(rule),
         options,
         policy,
+        admit_execution,
     );
     RewriteResult {
         rule: rule.to_string(),
@@ -1152,6 +1263,7 @@ pub fn combine_steps(sql: &str, steps: Vec<RewriteResult>) -> PipelineResult {
             None,
             &ProveOptions::default(),
             &AdmissionPolicy::default(),
+            false,
         );
         joined(base, &step_checks)
     } else if let Some(index) = gap {

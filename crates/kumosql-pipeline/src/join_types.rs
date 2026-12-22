@@ -498,20 +498,6 @@ fn strip(mut expr: &Expr) -> &Expr {
     expr
 }
 
-fn conjuncts<'e>(expr: &'e Expr, out: &mut Vec<&'e Expr>) {
-    match strip(expr) {
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::And,
-            right,
-        } => {
-            conjuncts(left, out);
-            conjuncts(right, out);
-        }
-        other => out.push(other),
-    }
-}
-
 fn is_temporal(ty: &GType) -> bool {
     matches!(
         ty,
@@ -612,9 +598,7 @@ impl<'a> Walker<'a> {
     }
 
     fn on(&mut self, condition: &Expr, linkage: Linkage) {
-        let mut parts = Vec::new();
-        conjuncts(condition, &mut parts);
-        for part in parts {
+        for part in condition.split_conjuncts() {
             match part {
                 Expr::BinaryOp {
                     left,

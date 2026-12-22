@@ -33,7 +33,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use indexmap::IndexMap;
-use kumosql_sql::js::{skip_js_braces, skip_js_string};
+use kumosql_sql::js::{regex_end, skip_js_braces, skip_js_string};
 
 /// Steps one evaluation may take.
 const FUEL: usize = 20_000;
@@ -211,32 +211,6 @@ fn expects_operand(tok: &Tok) -> bool {
     }
 }
 
-/// End (exclusive) of the regular expression literal opening at `start` (a `/`), flags included:
-/// escapes and `[...]` classes are skipped, so a `/` or a quote inside them does not end it.
-fn regex_literal_end(text: &str, start: usize) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let mut i = start + 1;
-    let mut class = false;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' => i += 1,
-            b'\r' | b'\n' => return None,
-            b'[' => class = true,
-            b']' => class = false,
-            b'/' if !class => {
-                i += 1;
-                while bytes.get(i).is_some_and(u8::is_ascii_alphabetic) {
-                    i += 1;
-                }
-                return Some(i);
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    None
-}
-
 /// Tokens of `text`. Comments are skipped here, not beforehand: a `//` or a quote inside a string,
 /// a template or a regular expression literal is part of that literal.
 fn lex(text: &str) -> Res<Vec<Tok>> {
@@ -255,7 +229,7 @@ fn lex(text: &str) -> Res<Vec<Tok>> {
                 .map(|e| i + 2 + e + 2)
                 .ok_or_else(|| Fail::syntax("unterminated comment"))?;
         } else if c == '/' && operand {
-            i = regex_literal_end(text, i).ok_or_else(|| Fail::syntax("regular expression"))?;
+            i = regex_end(text, i).ok_or_else(|| Fail::syntax("regular expression"))?;
             toks.push(Tok::Regex);
         } else if c.is_alphabetic() || c == '_' || c == '$' {
             let end = text[i..]

@@ -752,6 +752,17 @@ mod tests {
     }
 
     #[test]
+    fn the_shared_catalog_is_this_catalog() {
+        use kumosql_sql::catalog as c;
+        assert_eq!(PER_ROW, c::PER_ROW_FUNCTIONS);
+        assert_eq!(STABLE, [c::CLOCK_FUNCTIONS, c::USER_FUNCTIONS].concat());
+        assert_eq!(ORDER_DEPENDENT, c::ORDER_DEPENDENT_AGGREGATES);
+        for name in APPROXIMATE {
+            assert_eq!(c::volatility(name), Some(c::Volatility::Approximate));
+        }
+    }
+
+    #[test]
     fn inner_limits_are_counted() {
         let q = parse_query("SELECT * FROM (SELECT a FROM t LIMIT 5) LIMIT 3").unwrap();
         assert_eq!(scan_query(&q).inner_limits, 1);

@@ -34,7 +34,8 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use kumosql_assets::asset_index::AssetIndex;
-use kumosql_pipeline::{Pipeline, SourceSchema};
+use kumosql_pipeline::project_discovery::IgnoreRules;
+use kumosql_pipeline::{LoadOptions, Pipeline, SchemaFile, SourceSchema};
 
 use crate::cache::{self, FileState, SavedIndex};
 use crate::json::J;
@@ -42,6 +43,10 @@ use crate::project::{Inputs, Project, Saved, Settings};
 use crate::warehouse::Warehouse;
 
 pub const DEFAULT_WAIT_SECONDS: f64 = 3.0;
+
+/// The stack of the thread that builds the index: parsing recurses as deeply as the SQL nests, and
+/// an overflow would stop the whole server.
+const INDEX_STACK_BYTES: usize = 256 * 1024 * 1024;
 
 /// What the server loads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,8 +90,20 @@ impl Source {
 #[derive(Debug, Clone)]
 pub struct Options {
     pub source: Option<Source>,
+    /// Column types of tables the project only reads: a table to column to type JSON map or any
+    /// file [`kumosql_pipeline::SchemaFile`] reads (JSON, YAML, `CREATE TABLE` DDL, an
+    /// `INFORMATION_SCHEMA.COLUMNS` export).
     pub source_schema: Option<PathBuf>,
     pub column_attributes: Option<PathBuf>,
+    /// The JSON of `dataform compile --json` for a [`Source::Folder`]: its SQL, targets,
+    /// dependencies and declarations are the truth and the folder keeps supplying the paths.
+    pub compiled_graph: Option<PathBuf>,
+    /// The folders of a project folder that are left out (`ignore` of `kumosql.yaml`).
+    pub ignore: IgnoreRules,
+    /// The comment that marks a generated file and how many header lines are searched for it
+    /// (`generated_marker` and `generated_header_lines` of `kumosql.yaml`); `None` is the default.
+    pub generated_marker: Option<String>,
+    pub generated_header_lines: Option<usize>,
     /// `--cache-dir` (never inside the project; see [`cache::choose_dir`]).
     pub cache_dir: Option<PathBuf>,
     pub no_cache: bool,
@@ -100,6 +117,10 @@ impl Default for Options {
             source: None,
             source_schema: None,
             column_attributes: None,
+            compiled_graph: None,
+            ignore: IgnoreRules::minimal(),
+            generated_marker: None,
+            generated_header_lines: None,
             cache_dir: None,
             no_cache: false,
             refresh_interval: Duration::ZERO,
@@ -280,6 +301,7 @@ impl Session {
         let session = self.clone();
         let spawned = std::thread::Builder::new()
             .name("kumosql-mcp-index".into())
+            .stack_size(INDEX_STACK_BYTES)
             .spawn(move || {
                 // a panic here is in loading: warm-up panics are caught inside the build
                 if let Err(place) = crate::failure::guarded(|| session.build()) {
@@ -329,6 +351,7 @@ impl Session {
         let mut extra: Vec<PathBuf> = Vec::new();
         extra.extend(self.options.source_schema.clone());
         extra.extend(self.options.column_attributes.clone());
+        extra.extend(self.options.compiled_graph.clone());
         extra.extend(self.settings.schema_snapshot.clone());
         extra.extend(self.inputs.boundary.clone());
         // the job folders and histories are part of what the index is built from
@@ -357,6 +380,10 @@ impl Session {
         parts.push(format!("{:?}", self.settings.schema_snapshot));
         parts.push(format!("{:?}", self.inputs.job_sql));
         parts.push(format!("views billed {}", self.inputs.fetch_views_billed));
+        parts.push(format!("{:?}", self.options.compiled_graph));
+        parts.push(format!("{:?}", self.options.ignore));
+        parts.push(format!("{:?}", self.options.generated_marker));
+        parts.push(format!("{:?}", self.options.generated_header_lines));
         cache::sha(parts.join("\n").as_bytes())
     }
 
@@ -637,7 +664,7 @@ impl Session {
 }
 
 fn no_project(error: Option<&String>) -> J {
-    let mut next = vec!["Start the server with a project: kumosql-mcp PROJECT_FOLDER (a Dataform folder, a folder of .sql files or a compiled graph JSON)."];
+    let mut next = vec!["Start the server with a project: kumosql mcp serve PROJECT_FOLDER (a Dataform folder, a folder of .sql files or a compiled graph JSON)."];
     if error.is_some_and(|e| e.contains("ui.log")) {
         // an unexpected failure, not a project that cannot be read
         next = vec![crate::failure::SEE_UI_LOG];
@@ -730,17 +757,31 @@ fn load_parts(
                     kumosql_core::fs_paths::display_path(path)
                 )
             })?;
-            Some(serde_json::from_str(&text).map_err(|e| {
-                format!("source schema file must be a JSON object of table -> column -> type ({e})")
-            })?)
+            Some(match serde_json::from_str(&text) {
+                Ok(schema) => schema,
+                Err(_) => SchemaFile::parse(&text, "source schema file")
+                    .map_err(|e| e.to_string())?
+                    .to_source_schema(),
+            })
         }
         None => None,
     };
     let mut pipeline = match source {
-        Source::Folder(root) => kumosql_pipeline::load_sqlx_project(root, schema),
+        Source::Folder(root) => {
+            let mut load = LoadOptions::with_schema(schema);
+            load.generated_marker = options.generated_marker.clone();
+            load.generated_header_lines = options.generated_header_lines;
+            if let Some(graph) = &options.compiled_graph {
+                load = load
+                    .with_compiled_graph_file(graph)
+                    .map_err(|e| e.to_string())?;
+            }
+            kumosql_pipeline::loader::load_sqlx_project_ignoring(root, &load, &options.ignore)
+                .map(|(pipeline, _)| pipeline)
+        }
         Source::Compiled(path) => kumosql_pipeline::load_compiled_graph(path, schema),
         Source::Git { path, commit } => {
-            use kumosql_pipeline::{git_repo, LoadOptions};
+            use kumosql_pipeline::git_repo;
             git_repo::read_repository(path, commit).map(|project| {
                 git_repo::pipeline_from_fetched(&project, &LoadOptions::with_schema(schema))
             })

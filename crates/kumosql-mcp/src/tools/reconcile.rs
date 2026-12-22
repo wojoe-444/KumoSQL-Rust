@@ -484,7 +484,7 @@ fn crosswalk_lookup(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     }
     if let (false, Some(t)) = (found.is_empty(), table) {
         answer.next(format!(
-            "kumosql equivalence list --table {t} > map.json writes these entries as a crosswalk file for reconcile --map."
+            "kumosql equivalence list --table {t} prints these entries; equivalence add and remove change them."
         ));
         if !p.inputs.reconcile_results.is_empty() {
             answer.next(format!(
@@ -698,7 +698,7 @@ fn rules_list(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     if uncounted > 0 {
         let one = uncounted == 1;
         answer.summary.push_str(&format!(
-            " {uncounted} {} no verified_count, so rules check flags {} only when {} no row.",
+            " {uncounted} {} no verified_count, so rules-check flags {} only when {} no row.",
             if one { "has" } else { "have" },
             if one { "it" } else { "them" },
             if one { "it explains" } else { "they explain" }
@@ -741,7 +741,7 @@ fn rules_list(p: &Project, args: &Args) -> Result<Answer, ToolError> {
             format!("the file could not be read: {problem}"),
         );
     }
-    answer.unknown("whether the rules still hold", "this lists them as written; kumosql rules check runs them on current data (one read-only query, dry-run first with --dry-run)");
+    answer.unknown("whether the rules still hold", "this lists them as written; kumosql rules-check runs them on the current rows, from local data files or a DuckDB database");
     if let Some((_, _, rule)) = rules
         .iter()
         .find(|(_, _, r)| r.predicate.chars().count() > 160)
@@ -752,7 +752,7 @@ fn rules_list(p: &Project, args: &Args) -> Result<Answer, ToolError> {
         ));
     }
     if !rules.is_empty() {
-        answer.next("kumosql rules check --rules FILE --left OLD --right NEW --key KEY --dry-run prints the check's query and byte estimate; without --dry-run it runs it.");
+        answer.next("kumosql rules-check FILE --left OLD --right NEW --key KEY runs the rules on local rows (OLD and NEW: data files, tables or queries).");
     } else if !filtered.is_empty() {
         answer.next("rules_list without name or column lists every rule.");
     }
@@ -809,10 +809,10 @@ fn one_rule(
     if rule.verified_count.is_none() {
         answer.unknown(
             "how many rows it explained when verified",
-            "it has no verified_count, so rules check can flag it only when it explains no row",
+            "it has no verified_count, so rules-check can flag it only when it explains no row",
         );
     }
-    answer.unknown("whether it still holds", "kumosql rules check runs every rule on current data (one read-only query, dry-run first with --dry-run)");
+    answer.unknown("whether it still holds", "kumosql rules-check runs every rule on the current rows, from local data files or a DuckDB database");
     answer.next(format!(
         "Edit {file} to change it; the server only reads the file."
     ));

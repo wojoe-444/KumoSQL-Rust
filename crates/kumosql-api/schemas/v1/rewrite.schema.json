@@ -37,7 +37,40 @@
       "description": "The premises the kept steps rest on (declared keys, contract facts). Absent for an unconditional proof.",
       "items": {"type": "string"}
     },
-    "unknown_reason": {"$ref": "#/$defs/unknown_reason"}
+    "unknown_reason": {"$ref": "#/$defs/unknown_reason"},
+    "unadmitted": {
+      "type": "object",
+      "description": "A rewrite that was found but is NOT proven and admitted. It is never part of sql: check it before applying it.",
+      "required": ["sql", "status", "rules", "missing_premises", "admit", "reasons"],
+      "additionalProperties": false,
+      "properties": {
+        "sql": {"type": "string"},
+        "status": {"enum": ["not_admitted", "unproven"]},
+        "rules": {"type": "array", "items": {"type": "string"}},
+        "missing_premises": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["rule", "code", "premise", "admit"],
+            "additionalProperties": false,
+            "properties": {
+              "rule": {"type": "string"},
+              "code": {"type": "string"},
+              "premise": {"type": "string"},
+              "admit": {"enum": ["universal", "execution", "data", null]}
+            }
+          }
+        },
+        "admit": {
+          "type": "array",
+          "description": "The --admit categories that make this sql the proven output; empty when none does.",
+          "items": {"enum": ["universal", "execution", "data"]}
+        },
+        "reasons": {"type": "array", "items": {"type": "string"}},
+        "check_sql": {"type": "string", "description": "Returns no rows when sql returns the same rows as the input. Never run by KumoSQL."},
+        "tie_check_sql": {"type": "array", "items": {"type": "string"}, "description": "Each returns no rows when a window ordering of the input leaves no tie."}
+      }
+    }
   },
   "$defs": {
     "skipped_rule": {

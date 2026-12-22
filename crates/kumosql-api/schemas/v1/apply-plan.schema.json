@@ -142,6 +142,7 @@
       "description": "For example why --write wrote nothing.",
       "$ref": "#/$defs/strings"
     },
+    "skipped_cycles": {"description": "Dependency cycles no kept output reads. There is no output of them to prove, so they are left out of the proofs and listed here; one the head touches (status unknown) makes the verdict unknown. Left out when none.", "type": "array", "items": { "type": "object", "required": ["models", "status", "changed", "reason"], "additionalProperties": false, "properties": { "models": { "type": "array", "items": { "type": "string" } }, "status": { "enum": ["unchanged", "removed", "unknown"] }, "changed": { "description": "The actions on the cycle, or upstream of it, that differ between the two states.", "type": "array", "items": { "type": "string" } }, "reason": { "type": "string" } } } },
     "stand_in_checks": {
       "description": "Every stand-in rewrite a replace_stand_in step refused, with typed reasons and the contract's read-only check query.",
       "type": "array",

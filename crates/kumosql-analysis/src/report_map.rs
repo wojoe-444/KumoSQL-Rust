@@ -17,7 +17,8 @@
 //!   source is implied by the report's. A name never contributes to it.
 //! * [`CandidateLabel::Likely`]: the structure is shared but something differs or could not be
 //!   read; the differences say what and `check` says how to settle it.
-//! * [`CandidateLabel::NameOnly`]: only the name supports it.
+//! * [`CandidateLabel::NameOnly`]: only the name supports it. A field that computes the same
+//!   aggregate over another column of the same table is not offered at all; `check` names it.
 //!
 //! "Proven" is a statement about definitions, not a run over data. It rests on what Malloy itself
 //! assumes (a `primary_key` is unique, `::date` and `DATE()` in UTC) and lists those in `notes`.

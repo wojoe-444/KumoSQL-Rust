@@ -40,6 +40,9 @@ use crate::known_differences::{
 use crate::reconcile_rules::{self, KnownDiffRule, RuleError};
 use crate::sqlutil;
 
+mod schema_executor;
+pub use schema_executor::SchemaExecutor;
+
 pub const DEFAULT_SAMPLE_LIMIT: usize = 5;
 pub const MAX_SAMPLE_LIMIT: usize = 100;
 pub const DEFAULT_GROWTH_FACTOR: f64 = 2.0;

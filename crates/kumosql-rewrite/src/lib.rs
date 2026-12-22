@@ -71,8 +71,9 @@ pub use filter_pushdown::{
 };
 pub use format::{layout_only_change, FormatSqlRule};
 pub use incremental::{
-    apply_rules_incremental, apply_rules_incremental_in, IncrementalOptions, IncrementalResult,
-    SkipStatus, SkippedRule, MAX_PASSES,
+    apply_rules_incremental, apply_rules_incremental_in, unadmitted_rewrite, IncrementalOptions,
+    IncrementalResult, MissingPremise, SkipStatus, SkippedRule, UnadmittedRewrite,
+    UnadmittedStatus, MAX_PASSES,
 };
 pub use inline_ctes::InlineSingleUseCtesRule;
 pub use kumosql_prover::admission::{Admission, AdmissionCode, AdmissionPolicy, AdmissionReason};

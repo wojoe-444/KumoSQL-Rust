@@ -564,8 +564,16 @@ impl<'a> Checker<'a> {
                 }
             }
             Expr::Lambda { .. } => {}
+            // the part (`WEEK(MONDAY)`) is not a value
+            Expr::Extract {
+                expr, time_zone, ..
+            } => {
+                for x in std::iter::once(expr).chain(time_zone) {
+                    self.expr(x, place);
+                }
+            }
             other => {
-                for child in children(other) {
+                for child in other.children() {
                     self.expr(child, place);
                 }
             }
@@ -971,96 +979,5 @@ fn frame_of(from: &[TableWithJoins]) -> Frame {
     Frame {
         single: joins == 0 && from.len() == 1,
         tables,
-    }
-}
-
-/// The direct sub-expressions of an expression (subqueries excluded).
-fn children(e: &Expr) -> Vec<&Expr> {
-    match e {
-        Expr::Identifier(_)
-        | Expr::CompoundIdentifier(_)
-        | Expr::Parameter(_)
-        | Expr::Default
-        | Expr::Lambda { .. }
-        | Expr::Subquery(_)
-        | Expr::Exists(_)
-        | Expr::ArraySubquery(_) => vec![],
-        Expr::Literal(Literal::Interval(i)) => vec![&i.value],
-        Expr::Literal(_) => vec![],
-        Expr::UnaryOp { expr, .. }
-        | Expr::IsNull { expr, .. }
-        | Expr::IsBool { expr, .. }
-        | Expr::Nested(expr)
-        | Expr::FieldAccess { expr, .. } => vec![expr],
-        Expr::NamedArg { value, .. } => vec![value],
-        Expr::BinaryOp { left, right, .. } | Expr::IsDistinctFrom { left, right, .. } => {
-            vec![left, right]
-        }
-        Expr::InList { expr, list, .. } => std::iter::once(&**expr).chain(list).collect(),
-        Expr::InSubquery { expr, .. } => vec![expr],
-        Expr::InUnnest { expr, array, .. } => vec![expr, array],
-        Expr::Between {
-            expr, low, high, ..
-        } => vec![expr, low, high],
-        Expr::Like { expr, pattern, .. } => vec![expr, pattern],
-        Expr::LikeQuantified { expr, patterns, .. } => {
-            let mut out = vec![&**expr];
-            match patterns {
-                LikePatterns::List(list) => out.extend(list),
-                LikePatterns::Unnest(a) => out.push(a),
-                LikePatterns::Subquery(_) => {}
-            }
-            out
-        }
-        Expr::Case {
-            operand,
-            branches,
-            else_result,
-        } => {
-            let mut out: Vec<&Expr> = operand.iter().map(|o| &**o).collect();
-            for b in branches {
-                out.push(&b.condition);
-                out.push(&b.result);
-            }
-            out.extend(else_result.iter().map(|e| &**e));
-            out
-        }
-        Expr::Cast {
-            expr,
-            format,
-            time_zone,
-            ..
-        } => {
-            let mut out = vec![&**expr];
-            out.extend(format.iter().map(|e| &**e));
-            out.extend(time_zone.iter().map(|e| &**e));
-            out
-        }
-        Expr::Extract {
-            expr, time_zone, ..
-        } => {
-            let mut out = vec![&**expr];
-            out.extend(time_zone.iter().map(|e| &**e));
-            out
-        }
-        Expr::Struct { fields, .. } => fields.iter().map(|f| &f.expr).collect(),
-        Expr::Tuple(items)
-        | Expr::Array {
-            elements: items, ..
-        } => items.iter().collect(),
-        Expr::Subscript { expr, index, .. } => vec![expr, index],
-        Expr::Function(f) => f
-            .args
-            .iter()
-            .filter_map(|a| match a {
-                FunctionArg::Expr(e) => Some(e),
-                _ => None,
-            })
-            .collect(),
-        Expr::ScalarWith { bindings, body } => {
-            let mut out: Vec<&Expr> = bindings.iter().map(|(_, e)| e).collect();
-            out.push(body);
-            out
-        }
     }
 }

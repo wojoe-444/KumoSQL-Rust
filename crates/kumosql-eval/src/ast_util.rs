@@ -1,8 +1,9 @@
 //! Walking `kumosql-sql` expressions at one query level: direct children, column paths, aggregate and window calls.
 
+use kumosql_sql::catalog::is_volatile_function;
 use kumosql_sql::{
-    visit_expr_mut_top_down, walk_query, Expr, FrameBound, Function, FunctionArg, LikePatterns,
-    Query, TableFactor, TopDown, Visitor, WindowSpec, WindowType,
+    visit_expr_mut_top_down, walk_query, Expr, Function, LikePatterns, Query, TableFactor, TopDown,
+    Visitor,
 };
 
 /// The identity of an AST node during one compilation (its address).
@@ -94,41 +95,6 @@ pub(crate) fn is_window_call(f: &Function) -> bool {
     f.over.is_some()
 }
 
-fn spec_exprs<'a>(spec: &'a WindowSpec, out: &mut Vec<&'a Expr>) {
-    out.extend(spec.partition_by.iter());
-    out.extend(spec.order_by.iter().map(|o| &o.expr));
-    if let Some(frame) = &spec.frame {
-        for b in std::iter::once(&frame.start).chain(frame.end.iter()) {
-            if let FrameBound::Preceding(e) | FrameBound::Following(e) = b {
-                out.push(e);
-            }
-        }
-    }
-}
-
-/// The direct expression children of a node at the same query level (subqueries are not entered).
-pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
-    e.children()
-}
-
-pub(crate) fn function_children<'a>(f: &'a Function, out: &mut Vec<&'a Expr>) {
-    for a in &f.args {
-        if let FunctionArg::Expr(e) = a {
-            out.push(e);
-        }
-    }
-    if let Some(h) = &f.having {
-        out.push(&h.expr);
-    }
-    out.extend(f.order_by.iter().map(|o| &o.expr));
-    if let Some(l) = &f.limit {
-        out.push(l);
-    }
-    if let Some(WindowType::Spec(spec)) = &f.over {
-        spec_exprs(spec, out);
-    }
-}
-
 /// Whether a node is (or wraps) a query: its children are another query level.
 pub(crate) fn has_query(e: &Expr) -> bool {
     matches!(
@@ -150,15 +116,13 @@ pub(crate) fn collect<'a>(e: &'a Expr, aggs: &mut Vec<&'a Expr>, wins: &mut Vec<
         Expr::Subquery(_) | Expr::Exists(_) | Expr::ArraySubquery(_) => {}
         Expr::Function(f) if is_window_call(f) => {
             wins.push(e);
-            let mut kids = Vec::new();
-            function_children(f, &mut kids);
-            for k in kids {
+            for k in e.children() {
                 collect(k, aggs, wins);
             }
         }
         Expr::Function(f) if is_aggregate_call(f) => aggs.push(e),
         other => {
-            for c in children(other) {
+            for c in other.children() {
                 collect(c, aggs, wins);
             }
         }
@@ -182,7 +146,7 @@ pub(crate) fn has_column(e: &Expr) -> bool {
     if path_parts(e).is_some() {
         return true;
     }
-    children(e).into_iter().any(has_column)
+    e.children().into_iter().any(has_column)
 }
 
 /// Apply `f` top-down at this query level; a node `f` replaces is not entered.
@@ -219,19 +183,5 @@ pub(crate) fn references_table(q: &Query, name: &str) -> bool {
 
 /// Volatile calls never match each other in GROUP BY.
 pub(crate) fn is_volatile(e: &Expr) -> bool {
-    match e {
-        Expr::Function(f) => {
-            let (name, _) = function_name(f);
-            matches!(
-                name.as_str(),
-                "RAND"
-                    | "GENERATE_UUID"
-                    | "CURRENT_TIMESTAMP"
-                    | "CURRENT_DATE"
-                    | "CURRENT_DATETIME"
-                    | "CURRENT_TIME"
-            )
-        }
-        _ => false,
-    }
+    matches!(e, Expr::Function(f) if is_volatile_function(&function_name(f).0))
 }

@@ -106,6 +106,7 @@ __all__ = [
     "plan_refactor",
     "suggest_tests",
     "shared_core",
+    "report_map",
     "transforms",
     "untangle",
 ]
@@ -2620,8 +2621,8 @@ def shared_core(
 ) -> dict[str, Any]:
     """Find models that repeat one core of joins and derived columns, and the base they could share.
 
-    Returns a ``kumosql/shared-core/v1`` document: ``clusters`` ranked by repeated logic removed,
-    each with the proposed base, what every consumer keeps (filters, date ranges, grain and extra
+    Returns a ``kumosql/shared-core/v1`` document: ``clusters`` actionable ones first and then by
+    repeated logic removed, each with the proposed base, what every consumer keeps (filters, date ranges, grain and extra
     columns are residuals, never blockers), a rewrite, and a check that compares the rewrite with
     that model's own old query. Every cluster is an unverified hypothesis. Strictly offline: never
     runs a query and never writes a file.
@@ -2638,6 +2639,43 @@ def shared_core(
             discover_stand_ins,
             max_seconds,
             timeout_seconds,
+        )
+    )
+
+
+def report_map(
+    project: StrPath,
+    report: str,
+    models: StrPath | None = None,
+    *,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+    compiled: StrPath | None = None,
+    top: int | None = None,
+    config: StrPath | None = None,
+) -> dict[str, Any]:
+    """Map a SQL report model's columns onto the Malloy models in the folder ``models``
+    (``kumosql report-map``).
+
+    Returns a ``kumosql/report-map/v1`` document: per column a label (``proven``, ``likely`` or
+    ``no_measure_yet``), ranked candidate fields and the check that settles each column that is not
+    proven; a ``draft`` ``.malloy`` file with the result of compiling it; a ``reconciliation``
+    query comparing the report with the draft (``sql`` is ``None`` with the missing input when it
+    cannot be written); and ``next_steps``. ``proven`` is about definitions, not data.
+
+    ``config`` is the path of a ``kumosql.yaml`` file (no file is discovered): without
+    ``models`` its ``semantic.models`` is read, and its Malloy ignore globs leave files out.
+    Strictly offline: never runs a query and never writes a file.
+    """
+    return _document(
+        _native.report_map(
+            project,
+            report,
+            models,
+            *_schema_args(schema, schema_text),
+            compiled,
+            top,
+            config,
         )
     )
 
