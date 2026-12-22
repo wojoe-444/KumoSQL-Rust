@@ -420,7 +420,7 @@ fn normalize_table(name: &str) -> String {
     name.replace('`', "").trim().to_ascii_lowercase()
 }
 
-fn table_names_match(a: &str, b: &str) -> bool {
+pub(crate) fn table_names_match(a: &str, b: &str) -> bool {
     let na = normalize_table(a);
     let nb = normalize_table(b);
     if na == nb {

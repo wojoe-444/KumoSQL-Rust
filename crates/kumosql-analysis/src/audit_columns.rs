@@ -324,7 +324,7 @@ fn cell_int(v: Option<&Json>) -> Option<i64> {
     }
 }
 
-fn truthy(v: Option<&Json>) -> bool {
+pub(crate) fn truthy(v: Option<&Json>) -> bool {
     match v {
         Some(Json::Bool(b)) => *b,
         Some(Json::String(s)) => s.trim().eq_ignore_ascii_case("true"),

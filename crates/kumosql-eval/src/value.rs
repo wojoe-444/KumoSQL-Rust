@@ -209,21 +209,6 @@ pub(crate) fn num_check(v: i128) -> R<i128> {
     Ok(v)
 }
 
-/// `n / d` rounded half away from zero (`d > 0`).
-pub(crate) fn div_round_half_away(n: i128, d: i128) -> i128 {
-    let q = n / d;
-    let r = n % d;
-    if r.unsigned_abs() * 2 >= d.unsigned_abs() {
-        if n < 0 {
-            q - 1
-        } else {
-            q + 1
-        }
-    } else {
-        q
-    }
-}
-
 pub(crate) fn num_value(v: i128) -> R<Value> {
     Numeric::from_scaled(num_check(v)?)
         .map(Value::Numeric)
@@ -999,7 +984,7 @@ pub(crate) fn cast(v: &Value, target: &EvalType, zone: Zone) -> R<Value> {
         (Value::Numeric(d), T::BigNumeric) => Value::BigNumeric(BigNumeric::from_numeric(*d)),
         (Value::Numeric(d), T::Int64) => {
             let s = d.scaled();
-            let r = div_round_half_away(s, NUM_ONE);
+            let r = crate::numeric::div_round_half_away_i128(s, NUM_ONE);
             if r < i64::MIN as i128 || r > i64::MAX as i128 {
                 return Err(rt(format!("int64 out of range: {}", format_scaled(s))));
             }

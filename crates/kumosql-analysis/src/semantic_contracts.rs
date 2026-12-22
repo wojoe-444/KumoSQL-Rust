@@ -20,6 +20,7 @@
 //!
 //! All checks run strictly offline on in-memory inputs.
 
+use crate::semantic_coverage::table_names_match;
 use std::collections::{BTreeMap, BTreeSet};
 
 use kumosql_contracts::fd::{FdContract, FdContractError, FdKind, SortDirection};
@@ -682,20 +683,6 @@ fn resolve_pipeline_table(name: &str, pipeline: &Pipeline) -> String {
         Some(key) => key.to_ascii_lowercase(),
         None => name.replace('`', "").trim().to_ascii_lowercase(),
     }
-}
-
-fn table_names_match(a: &str, b: &str) -> bool {
-    let na = a.replace('`', "").trim().to_ascii_lowercase();
-    let nb = b.replace('`', "").trim().to_ascii_lowercase();
-    if na == nb {
-        return true;
-    }
-    let (long, short) = if na.len() >= nb.len() {
-        (&na, &nb)
-    } else {
-        (&nb, &na)
-    };
-    long.ends_with(&format!(".{short}"))
 }
 
 /// Inspect a model's SQL AST to check whether it references the stand-in table and whether it uses

@@ -26,6 +26,7 @@
 //! skipped as `incomplete_lineage` only when no column could be compared, or when the ratio is
 //! below [`RollupOptions::min_coverage`].
 
+use kumosql_prover::util::dedup;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 
@@ -930,16 +931,6 @@ fn availability(
     out
 }
 
-fn dedup(items: Vec<String>) -> Vec<String> {
-    let mut out = Vec::new();
-    for i in items {
-        if !out.contains(&i) {
-            out.push(i);
-        }
-    }
-    out
-}
-
 fn one_attribute(
     ctx: &Ctx<'_>,
     measure: &PreppedMeasure<'_>,
@@ -1069,7 +1060,7 @@ fn one_attribute(
         derivability: kind.into(),
         aggregate: functions.clone(),
         columns: columns.clone(),
-        conditions: dedup(conditions.iter().cloned().chain(extra).collect()),
+        conditions: dedup(conditions.iter().cloned().chain(extra)),
         missing: dedup(gaps),
         checks: checks.clone(),
         role: None,

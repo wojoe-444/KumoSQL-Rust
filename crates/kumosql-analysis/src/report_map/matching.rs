@@ -792,7 +792,7 @@ fn value(d: &MetricDefinition) -> String {
     let mut out = match &d.aggregate {
         Some(a) => format!(
             "{}({}{expression})",
-            function_name(&a.function),
+            a.function.sql_name(),
             if a.distinct { "DISTINCT " } else { "" }
         ),
         None => expression,
@@ -842,7 +842,7 @@ fn formula(definition: &MetricDefinition, shape: &BranchShape) -> ColumnFormula 
         aggregate: definition.aggregate.as_ref().map(|a| {
             format!(
                 "{}{}",
-                function_name(&a.function),
+                a.function.sql_name(),
                 if a.distinct { " DISTINCT" } else { "" }
             )
         }),
@@ -851,20 +851,6 @@ fn formula(definition: &MetricDefinition, shape: &BranchShape) -> ColumnFormula 
         grain,
         trace: shape.trace.clone(),
         unresolved: definition.unresolved.clone(),
-    }
-}
-
-pub(super) fn function_name(function: &AggregateFunction) -> String {
-    match function {
-        AggregateFunction::Sum => "SUM".into(),
-        AggregateFunction::Count => "COUNT".into(),
-        AggregateFunction::Avg => "AVG".into(),
-        AggregateFunction::Min => "MIN".into(),
-        AggregateFunction::Max => "MAX".into(),
-        AggregateFunction::AnyValue => "ANY_VALUE".into(),
-        AggregateFunction::ApproxCountDistinct => "APPROX_COUNT_DISTINCT".into(),
-        AggregateFunction::ApproxQuantiles => "APPROX_QUANTILES".into(),
-        AggregateFunction::Other(name) => name.clone(),
     }
 }
 
