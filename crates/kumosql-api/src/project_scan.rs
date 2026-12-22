@@ -91,6 +91,11 @@ pub struct RunOptions {
     /// commands whose request has no such field. A contract with an `expires_at` is used only when
     /// this is given and is before it.
     pub contracts_now: Option<i64>,
+    /// The project whose columns, types, keys and `NOT NULL` columns the proof commands use
+    /// (`--project`): `prove`, `query-containment`, `difference`, `rewrite`, `optimize`,
+    /// `canonicalize`, `simplify-fd`, `sample-check`, `sample-data`, `prove-backend` and
+    /// `contracts-withdraw`. The other commands do not read it.
+    pub proof_project: Option<crate::ProofProject>,
 }
 
 impl RunOptions {
@@ -111,6 +116,7 @@ impl RunOptions {
             metrics: config.settings.metrics.clone(),
             proof_timeout_seconds: None,
             contracts_now: None,
+            proof_project: None,
         }
     }
 }
@@ -126,6 +132,7 @@ struct Scan {
     views: Vec<std::path::PathBuf>,
     metrics: crate::MetricsConfig,
     contracts_now: Option<i64>,
+    proof_project: Option<crate::ProofProject>,
     unused_contracts: std::collections::BTreeSet<crate::UnusedContract>,
     loaded: Vec<ProjectLocation>,
 }
@@ -147,10 +154,16 @@ pub(crate) fn begin(options: &RunOptions) {
             views: options.views.clone(),
             metrics: options.metrics.clone(),
             contracts_now: options.contracts_now,
+            proof_project: options.proof_project.clone(),
             unused_contracts: Default::default(),
             loaded: Vec::new(),
         });
     });
+}
+
+/// The project of this run's proofs ([`RunOptions::proof_project`]).
+pub(crate) fn configured_proof_project() -> Option<crate::ProofProject> {
+    SCAN.with(|s| s.borrow().as_ref().and_then(|s| s.proof_project.clone()))
 }
 
 /// The moment this run judges contracts at.

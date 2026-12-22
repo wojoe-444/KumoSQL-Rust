@@ -284,6 +284,19 @@ pub(crate) fn read_tables(tables: &[String]) -> Result<BTreeMap<String, TableDat
     Ok(out)
 }
 
+/// The rows of `NAME=FILE` data files, for a command that runs a query of its own.
+pub(crate) fn read_rows(tables: &[String]) -> Result<Vec<(String, kumosql_eval::Table)>, CliError> {
+    let data = Data::open(&LocalTables {
+        tables: tables.to_vec(),
+        ..LocalTables::default()
+    })?;
+    let Engine::Memory(rows) = &data.engine else {
+        return Ok(Vec::new());
+    };
+    let read = |file: &TableFile| Some((file.table.clone(), rows.table(&file.table)?.clone()));
+    Ok(data.files.iter().filter_map(read).collect())
+}
+
 /// A failure to read a data file. The parsers name a line or a column number, never a value; an
 /// operating-system error is not repeated.
 fn data_error(error: &ProfileError, file: &Path, role: &str) -> CliError {

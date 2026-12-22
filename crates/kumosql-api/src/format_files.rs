@@ -61,6 +61,9 @@ pub struct FileReport {
     /// Why a file was skipped (a code, never SQL).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The first line that could not be read, when that is why the file was skipped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
     /// The fix codes that changed the file (`fix` only).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub applied: Vec<String>,
@@ -463,7 +466,8 @@ enum Edit {
         applied: Vec<String>,
         unparsed: usize,
     },
-    Skip(String),
+    /// A code, and the line that could not be read.
+    Skip(String, Option<usize>),
 }
 
 fn edit_text(text: &str, op: &Op<'_>, prefs: &FormatPreferences, codes: Option<&[String]>) -> Edit {
@@ -478,7 +482,10 @@ fn edit_text(text: &str, op: &Op<'_>, prefs: &FormatPreferences, codes: Option<&
                 .iter()
                 .find(|d| d.code != "statements_not_formatted")
             {
-                return Edit::Skip(d.code.clone());
+                // the formatter does not place every error
+                let line = usize::try_from(d.line).ok().filter(|line| *line > 0);
+                let line = line.or_else(|| crate::sql::syntax_error_line(text));
+                return Edit::Skip(d.code.clone(), line);
             }
             (outcome.sql, Vec::new(), outcome.kept_statements)
         }
@@ -499,7 +506,10 @@ fn edit_text(text: &str, op: &Op<'_>, prefs: &FormatPreferences, codes: Option<&
                     out.applied.iter().map(|c| c.to_string()).collect(),
                     0,
                 ),
-                Err(_) => return Edit::Skip("not_one_parseable_query".into()),
+                Err(_) => {
+                    let line = crate::sql::syntax_error_line(text);
+                    return Edit::Skip("not_one_parseable_query".into(), line);
+                }
             }
         }
     };
@@ -515,7 +525,7 @@ fn edit_text(text: &str, op: &Op<'_>, prefs: &FormatPreferences, codes: Option<&
             unparsed,
         }
     } else {
-        Edit::Skip("template_changed".into())
+        Edit::Skip("template_changed".into(), None)
     }
 }
 
@@ -548,6 +558,7 @@ fn run(
             path: item.label.clone(),
             status: "skipped",
             reason: Some(reason.to_string()),
+            line: None,
             applied: Vec::new(),
             unparsed_statements: 0,
             written: false,
@@ -630,11 +641,15 @@ fn run(
                 path: item.label.clone(),
                 status: "unchanged",
                 reason: None,
+                line: None,
                 applied: Vec::new(),
                 unparsed_statements: 0,
                 written: false,
             }),
-            Edit::Skip(reason) => files.push(skipped(&reason)),
+            Edit::Skip(reason, line) => files.push(FileReport {
+                line,
+                ..skipped(&reason)
+            }),
             Edit::New {
                 text: after,
                 applied,
@@ -662,6 +677,7 @@ fn run(
                     path: item.label.clone(),
                     status: "changed",
                     reason: None,
+                    line: None,
                     applied,
                     unparsed_statements: unparsed,
                     written: did_write,

@@ -909,11 +909,7 @@ pub fn prover_schema_checked(
 ) -> (ProverSchema, ConfigFacts) {
     let mut config = ConfigFacts::default();
     let mut schema = ProverSchema::new();
-    let listed: BTreeSet<String> = pipeline
-        .source_schema
-        .keys()
-        .map(|k| k.to_lowercase())
-        .collect();
+    let listed = listed_tables(pipeline);
     for (key, columns) in &pipeline.source_schema {
         let table = TableSchema::new(columns.keys().map(|c| c.to_lowercase())).with_types(
             columns
@@ -931,7 +927,15 @@ pub fn prover_schema_checked(
         schema.add_table(key, table);
     }
     for (key, model) in &pipeline.models {
-        let columns = pipeline.output_columns(key);
+        let mut columns = pipeline.output_columns(key);
+        // `*` and a template in the SELECT list stand for columns that are not known: a partial
+        // list would make a query that reads the others look wrong
+        if columns
+            .iter()
+            .any(|c| c == "*" || kumosql_sql::has_sqlx_placeholder(c))
+        {
+            columns.clear();
+        }
         let mut table = TableSchema::new(columns.iter().map(|c| c.to_lowercase()));
         let facts = checked_model_facts(model, denied, Some(pipeline));
         config.withheld.extend(facts.withheld);
@@ -948,11 +952,21 @@ pub fn prover_schema_checked(
     (schema, config)
 }
 
+/// The tables of the project's schema, in lower case, for [`source_table_key`].
+pub fn listed_tables(pipeline: &Pipeline) -> BTreeSet<String> {
+    pipeline
+        .source_schema
+        .keys()
+        .map(|k| k.to_lowercase())
+        .collect()
+}
+
 /// The key the project reads the schema table `name` by. A schema may leave out the project (or
 /// dataset) of a source that the project's SQL, once its `ref()`s are resolved, spells in full;
 /// the prover matches a shorter name against a longer one, never the other way round. A name the
-/// schema also `listed` in full, and the name of a model the project builds, stay as written.
-fn source_table_key(pipeline: &Pipeline, name: &str, listed: &BTreeSet<String>) -> String {
+/// schema also `listed` in full ([`listed_tables`]), and the name of a model the project builds,
+/// stay as written.
+pub fn source_table_key(pipeline: &Pipeline, name: &str, listed: &BTreeSet<String>) -> String {
     let suffix = format!(".{}", name.to_lowercase());
     pipeline
         .resolve(name)

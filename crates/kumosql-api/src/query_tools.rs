@@ -28,7 +28,7 @@ use kumosql_prover::{
     Counterexample, DifferenceSurface, EquivalenceResult, EquivalenceStatus, ProveOptions,
     ProverSchema, SearchConfig, Value, VerdictReason,
 };
-use kumosql_rewrite::query_optimizer::{optimize, prove_admitted, rewrite_candidates};
+use kumosql_rewrite::query_optimizer::{optimize, prove_with_reason, rewrite_candidates};
 use kumosql_rewrite::sql_simplify::{simpler_forms_with_limit, Columns};
 use kumosql_rewrite::{Catalog, EvalRunner, OptimizeOptions, DEFAULT_SEEDS};
 use serde::Serialize;
@@ -66,6 +66,7 @@ impl TableDeclarations {
         let schema = crate::load_schema(self.schema.as_deref())?;
         let facts = crate::parity_core::parse_table_facts(self.facts.as_ref())?;
         let mut out = crate::parity_core::build_prover_schema(schema.as_ref(), &facts);
+        crate::proof_project::add_tables(&mut out, schema.as_ref())?;
         if let Some(path) = &self.contracts {
             crate::proofs::apply_contracts(&crate::proofs::load_contracts(path)?, &mut out);
         }
@@ -183,6 +184,8 @@ pub struct OptimizeCandidate {
     pub steps: Vec<String>,
     /// Whether the form is proven to return the same rows and admitted. Never use one that is not.
     pub proven: bool,
+    /// Why it is proven, or not.
+    pub reason: String,
 }
 
 /// The report of [`optimize_sql`].
@@ -234,7 +237,7 @@ pub fn optimize_sql(args: &OptimizeArgs) -> Result<Envelope<OptimizeReport>, Cli
     let schema = args.tables.load(&[&body])?;
     let catalog = rewrite_catalog(&schema);
     let (mut admission, _) = crate::edit_policy(args.admit);
-    admission.authorized_facts |= args.tables.vouches();
+    admission.authorized_facts |= args.tables.vouches() || crate::proof_project::given();
     let defaults = OptimizeOptions::default();
     let outcome = optimize(
         &args.sql,
@@ -252,8 +255,10 @@ pub fn optimize_sql(args: &OptimizeArgs) -> Result<Envelope<OptimizeReport>, Cli
         let mut out: Vec<OptimizeCandidate> = Vec::new();
         let mut add = |sql: String, source, steps| {
             if sql != args.sql && !out.iter().any(|c| c.sql == sql) {
+                let (proven, reason) = prove_with_reason(&args.sql, &sql, &catalog, &admission);
                 out.push(OptimizeCandidate {
-                    proven: prove_admitted(&args.sql, &sql, &catalog, &admission),
+                    proven,
+                    reason,
                     sql,
                     source,
                     steps,
@@ -666,6 +671,44 @@ fn sample_schema(sqls: &[&str], declared: &ProverSchema) -> Result<SyntheticSche
     )
 }
 
+/// The error for a column type that is not generated.
+fn not_generated(name: &str) -> CliError {
+    // the text after `<` can name fields
+    let name = name
+        .split(['<', '(', ')'])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    let known = kumosql_sql::ast::DataType::is_type_name(name);
+    CliError::new(
+        ErrorKind::BadInput,
+        format!(
+            "a column has {} that is not generated (INT64, FLOAT64, NUMERIC, STRING, BOOL, DATE and arrays of them are)",
+            if known {
+                format!("the type {}, one", name.to_ascii_uppercase())
+            } else {
+                "a type".to_string()
+            }
+        ),
+    )
+}
+
+/// The error for [`sample_schema`]'s reason, which can name tables and columns.
+fn not_sampled(reason: &str) -> CliError {
+    if let Some((_, ty)) = reason.split_once(" has a type the generator does not fill (") {
+        return not_generated(ty);
+    }
+    let star = reason.starts_with("a query reads * from a table");
+    CliError::new(
+        ErrorKind::BadInput,
+        if star {
+            "the query reads * from a table whose columns are not known: give them with --schema"
+        } else {
+            "the tables of the query cannot be sampled: give their columns and types with --schema"
+        },
+    )
+}
+
 /// The arguments of [`sample_check`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SampleCheckArgs {
@@ -825,16 +868,17 @@ pub fn sample_data(args: &SampleDataArgs) -> Result<Envelope<SampleDataReport>, 
     let sqls: Vec<&str> = body.iter().map(|b| &**b).collect();
     let facts = args.tables.load(&sqls)?;
     let schema = if body.is_some() {
-        sample_schema(&sqls, &facts).map_err(|_| {
-            CliError::new(
-                ErrorKind::BadInput,
-                "the tables of the query cannot be sampled: give their columns and types with --schema",
-            )
-        })?
-    } else if args.tables.schema.is_some() {
+        sample_schema(&sqls, &facts).map_err(|reason| not_sampled(&reason))?
+    } else if args.tables.schema.is_some() || crate::proof_project::given() {
+        // a project also declares tables without the types of all their columns
+        let typed = |table: &kumosql_prover::TableSchema| {
+            !table.columns.is_empty() && table.columns.iter().all(|c| table.types.contains_key(c))
+        };
+        let project = crate::proof_project::given();
         facts
             .tables
             .iter()
+            .filter(|(_, table)| !project || typed(table))
             .map(|(name, table)| {
                 let columns = table
                     .columns
@@ -847,6 +891,12 @@ pub fn sample_data(args: &SampleDataArgs) -> Result<Envelope<SampleDataReport>, 
     } else {
         return Err(bad_args("give a query, or the tables with --schema"));
     };
+    if body.is_none() && schema.is_empty() && crate::proof_project::given() {
+        return Err(CliError::new(
+            ErrorKind::BadInput,
+            "the project states the types of all columns for none of its tables: give the types of its sources with --schema",
+        ));
+    }
     let dataset = generate_synthetic_dataset_with(
         &schema,
         args.seed,
@@ -854,10 +904,7 @@ pub fn sample_data(args: &SampleDataArgs) -> Result<Envelope<SampleDataReport>, 
         (!facts.is_empty()).then_some(&facts),
     )
     .map_err(|error| match error {
-        SyntheticError::UnsupportedType(_) => CliError::new(
-            ErrorKind::BadInput,
-            "a column has a type that is not generated (INT64, FLOAT64, NUMERIC, STRING, BOOL, DATE and arrays of them are)",
-        ),
+        SyntheticError::UnsupportedType(name) => not_generated(&name),
         SyntheticError::Invalid(_) => {
             CliError::new(ErrorKind::BadInput, "a table has no columns to generate")
         }

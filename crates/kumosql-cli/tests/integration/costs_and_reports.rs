@@ -204,6 +204,16 @@ fn every_job_is_counted_once_in_the_cost_of_a_table_or_with_a_reason() {
         .map(|r| r["reason"].as_str().unwrap())
         .collect();
     assert_eq!(reasons, ["unmatched_destination", "no_matching_references"]);
+    // and the jobs themselves, the most expensive first
+    let jobs = bytes["unattributed_jobs"].as_array().unwrap();
+    let ids: Vec<&str> = jobs.iter().map(|j| j["job_id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["scratch", "labelled"]);
+    assert_eq!(jobs[0]["reason"], "unmatched_destination");
+    assert_eq!(jobs[0]["bytes_billed"], 3 * TB);
+    for (count, listed) in [("1", 1), ("0", 0)] {
+        let fewer = with(&["--unattributed-jobs", count]);
+        assert_eq!(fewer["unattributed_jobs"].as_array().unwrap().len(), listed);
+    }
     assert!(bytes.get("invoice_exclusions").is_none());
 
     // a label names the table of a job that wrote none

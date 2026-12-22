@@ -17,7 +17,7 @@ use kumosql_analysis::semantic_contracts::{
 };
 use kumosql_analysis::semantic_coverage::{
     compute_semantic_coverage, load_coverage_profile_json, CatalogDashboardRef,
-    SemanticCoverageInput, SemanticCoverageReport,
+    CoverageProfileAttachment, SemanticCoverageInput, SemanticCoverageReport,
 };
 use kumosql_contracts::contract_files::{
     document_shape, read_fd_document, read_stand_in_document, DocumentShape, LoadedFdContract,
@@ -207,6 +207,9 @@ pub struct FdContractState {
     /// A read-only query that returns the rows that break the contract.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub check_sql: Option<String>,
+    /// Why there is no `check_sql`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assertion: Option<AssertionFile>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -287,6 +290,7 @@ pub fn fd_contracts(
         });
         let found = fd_contract_consumers(&contract, &pipeline, &resolver);
         let checked = found.resolved_contract(&contract);
+        let check = checked.violation_sql();
         contracts.push(FdContractState {
             file,
             kind: contract.kind.as_str(),
@@ -294,7 +298,8 @@ pub fn fd_contracts(
                 && found.source.as_ref().is_none_or(|s| s.key.is_some()),
             ties,
             usable_in_proofs: contract.kind == FdKind::Entity && contract.to_prover_fd().is_ok(),
-            check_sql: checked.violation_sql().ok(),
+            check_error: check.as_ref().err().map(|e| e.to_string()),
+            check_sql: check.ok(),
             assertion: checked.dataform_assertion(None).ok().map(Into::into),
             related_owner_checks: checked
                 .related_owner_checks()
@@ -665,7 +670,14 @@ pub fn semantic_coverage(
             let text = crate::reduce_keep::read_text(path, "dashboard list")?;
             inputs.push("dashboards");
             parse_dashboards(&text, "--dashboards").map_err(|_| {
-                bad_input("--dashboards must be a JSON or YAML list of {name, tables, metrics}")
+                // a YAML list starts with neither
+                let place = match text.trim_start_matches('\u{feff}').trim_start() {
+                    json if json.starts_with(['[', '{']) => crate::json_place::json_place(&text),
+                    _ => String::new(),
+                };
+                bad_input(format!(
+                    "--dashboards must be a JSON or YAML list of {{name, tables, metrics}}{place}"
+                ))
             })?
         }
         None => Vec::new(),
@@ -673,7 +685,16 @@ pub fn semantic_coverage(
     let profile = match &args.profile {
         Some(path) => {
             let text = crate::reduce_keep::read_text(path, "coverage profile")?;
-            Some(load_coverage_profile_json(&display_name(path), &text).map_err(bad_input)?)
+            let json = text.strip_prefix('\u{feff}').unwrap_or(&text);
+            let place = serde_json::from_str::<CoverageProfileAttachment>(json)
+                .err()
+                .map_or(String::new(), |e| {
+                    crate::json_place::at(e.line(), e.column())
+                });
+            Some(
+                load_coverage_profile_json(&display_name(path), &text)
+                    .map_err(|e| bad_input(format!("{e}{place}")))?,
+            )
         }
         None => None,
     };

@@ -175,6 +175,10 @@
             "description": "A read-only query that returns the rows that break the contract. Not run.",
             "type": "string"
           },
+          "check_error": {
+            "description": "Why there is no check_sql.",
+            "type": "string"
+          },
           "assertion": {
             "$ref": "#/$defs/assertion"
           },

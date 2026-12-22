@@ -42,7 +42,7 @@ fn compared_kind(kind: ModelKind) -> bool {
 
 /// Where one side of the comparison lives, relative to each model's target
 /// (`dataset_suffix: "_dev"` maps `proj.analytics.orders` to `proj.analytics_dev.orders`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Location {
     pub project: Option<String>,
     pub dataset: Option<String>,

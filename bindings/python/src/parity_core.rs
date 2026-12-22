@@ -100,6 +100,7 @@ fn eval_sql(
             tables,
             time_zone,
             now_micros,
+            files: Default::default(),
         }),
         None,
     )
@@ -308,6 +309,7 @@ fn schema_change(
             compiled: None,
             before,
             after,
+            renames: Vec::new(),
         }),
         None,
     )
@@ -435,6 +437,7 @@ fn warehouse_lineage(
                 detail_job_ids,
             },
             procedures: Vec::new(),
+            files: Default::default(),
         }),
         schema_text,
     )

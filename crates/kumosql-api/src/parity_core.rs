@@ -26,7 +26,8 @@ use kumosql_pipeline::coverage::{Coverage, Thresholds};
 use kumosql_pipeline::fact_propagation::propagate_pipeline;
 use kumosql_pipeline::graph::{build_query_graph, GraphEdge, GraphNode, GraphOptions};
 use kumosql_pipeline::impact::{
-    assess_change_with_reports, ChangeImpact, ChangeKind, ImpactOptions,
+    assess_change, assess_change_with_reports, ChangeImpact, ChangeKind, ImpactOptions, Severity,
+    UnknownReader,
 };
 use kumosql_pipeline::lineage_table::{
     build_lineage_table, ChainOutput, HistoryWindow, LineageTable, LineageTableInputs,
@@ -38,7 +39,7 @@ use kumosql_pipeline::schema_change::{
 };
 use kumosql_pipeline::{
     apply_markdown_docs, column_docs::DocsReport, job_sql, InputResolution, Pipeline,
-    PipelineError, ReportOptions, RootSet, SchemaFile, WarehouseSchema,
+    PipelineError, ReportOptions, RootSet, SchemaField, SchemaFile, WarehouseSchema,
 };
 use kumosql_prover::fd_rewrite::{
     simplify_sql, AppliedRewrite, Declined, Representative, RewriteKind, SimplifyOptions,
@@ -1334,6 +1335,78 @@ pub fn eval_sql(
     time_zone: Option<&str>,
     now_micros: Option<i64>,
 ) -> Result<Envelope<EvalOutput>, CliError> {
+    eval_sql_with(sql, tables, &EvalFiles::default(), time_zone, now_micros)
+}
+
+/// The files `eval` reads beside its tables JSON.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct EvalFiles {
+    /// `NAME=FILE`: data files (CSV, TSV, JSON or JSON lines), each the rows of one table. The
+    /// types are those of the values.
+    pub tables: Vec<String>,
+    /// Files with `CREATE TABLE FUNCTION` statements that the query calls.
+    pub table_functions: Vec<PathBuf>,
+}
+
+/// Add the rows and the table functions of `files` to `db`.
+fn add_eval_files(db: &mut Database, files: &EvalFiles) -> Result<(), CliError> {
+    for (name, table) in crate::local_data::read_rows(&files.tables)? {
+        if db.names().any(|known| known.eq_ignore_ascii_case(&name)) {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "--table names a table that the tables JSON holds too",
+            ));
+        }
+        db.add(&name, table);
+    }
+    for path in &files.table_functions {
+        require_file(path, "--table-function file")?;
+        let limit = kumosql_pipeline::schema_file::MAX_BYTES;
+        let text = crate::input::read_text_file(
+            path,
+            "--table-function file",
+            limit,
+            ErrorKind::BadInput,
+        )?;
+        let mut found = false;
+        for statement in split_script(&text) {
+            let words = statement.text.to_ascii_uppercase();
+            if !words.contains("TABLE FUNCTION") {
+                continue;
+            }
+            db.add_table_function_sql(&statement.text).map_err(|e| {
+                CliError::new(
+                    ErrorKind::BadInput,
+                    format!(
+                        "a table function of {} cannot be used: {}",
+                        display_name(path),
+                        crate::eval_reasons::safe_reason(&e, &statement.text)
+                    ),
+                )
+            })?;
+            found = true;
+        }
+        if !found {
+            return Err(CliError::new(
+                ErrorKind::BadInput,
+                format!(
+                    "the --table-function file {} has no CREATE TABLE FUNCTION statement",
+                    display_name(path)
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// [`eval_sql`], with rows and table functions that are read from files.
+pub fn eval_sql_with(
+    sql: &str,
+    tables: Option<&JsonInput>,
+    files: &EvalFiles,
+    time_zone: Option<&str>,
+    now_micros: Option<i64>,
+) -> Result<Envelope<EvalOutput>, CliError> {
     let spec: EvalSpec = match tables {
         None => EvalSpec::default(),
         Some(input) => {
@@ -1360,7 +1433,7 @@ pub fn eval_sql(
         .to_string();
     zone(&tz).map_err(|_| CliError::new(ErrorKind::BadArguments, "invalid time_zone for eval"))?;
     let mut db = Database::new();
-    for (name, table_spec) in spec.tables {
+    for (number, (name, table_spec)) in (1..).zip(spec.tables) {
         let mut columns = Vec::with_capacity(table_spec.columns.len());
         for col in table_spec.columns {
             let ty = EvalType::parse(&col.data_type).ok_or_else(|| {
@@ -1372,16 +1445,27 @@ pub fn eval_sql(
             columns.push((col.name, ty));
         }
         let mut rows = Vec::with_capacity(table_spec.rows.len());
-        for raw_row in table_spec.rows {
+        for (line, raw_row) in (1..).zip(table_spec.rows) {
             if raw_row.len() != columns.len() {
                 return Err(CliError::new(
                     ErrorKind::BadInput,
-                    "table row length does not match declared column count",
+                    format!(
+                        "table row length does not match declared column count: row {line} of table {number} by name"
+                    ),
                 ));
             }
             let mut row = Vec::with_capacity(columns.len());
-            for (cell, (_, ty)) in raw_row.iter().zip(&columns) {
-                row.push(json_to_eval_value(cell, ty, &tz)?);
+            for (position, (cell, (_, ty))) in (1..).zip(raw_row.iter().zip(&columns)) {
+                let value = json_to_eval_value(cell, ty, &tz).map_err(|e| {
+                    CliError::new(
+                        e.kind,
+                        format!(
+                            "{}: column {position} in row {line} of table {number} by name",
+                            e.message
+                        ),
+                    )
+                })?;
+                row.push(value);
             }
             rows.push(row);
         }
@@ -1389,6 +1473,7 @@ pub fn eval_sql(
         table.validate().map_err(|_| bad_eval_data())?;
         db.add(&name, table);
     }
+    add_eval_files(&mut db, files)?;
     let defaults = EvalOptions::default();
     let mut options = EvalOptions {
         time_zone: tz.clone(),
@@ -1410,17 +1495,10 @@ pub fn eval_sql(
         EvalFailure::Unsupported(_) if crate::sql::syntax_error(sql).is_some() => {
             crate::sql::unparsed(sql)
         }
-        EvalFailure::Unsupported(_) => CliError::new(
+        failure => CliError::new(
             ErrorKind::BadInput,
-            "query uses a construct not supported by the offline evaluator",
+            crate::eval_reasons::safe_reason(&failure, sql),
         ),
-        EvalFailure::AnalysisError(_) => CliError::new(
-            ErrorKind::BadInput,
-            "query analysis failed in the offline evaluator",
-        ),
-        EvalFailure::RuntimeError(_) => {
-            CliError::new(ErrorKind::BadInput, "query evaluation failed at runtime")
-        }
     })?;
     Ok(Envelope::new(
         Command::Eval,
@@ -2006,6 +2084,7 @@ pub(crate) fn simplify_fd_with_schema(
 ) -> Result<Envelope<SimplifyFdOutput>, CliError> {
     let facts = parse_table_facts(fds)?;
     let mut prover_schema = build_prover_schema(schema, &facts);
+    crate::proof_project::add_tables(&mut prover_schema, schema)?;
     align_prover_schema_to_sql(&mut prover_schema, sql);
     let defaults = SimplifyOptions::default();
     let opts = SimplifyOptions {
@@ -2211,7 +2290,15 @@ pub(crate) fn ties_with_schema(
         if msg.starts_with("parse error:") {
             crate::sql::unparsed(sql).message
         } else {
-            "unsupported SQL or SQLX construct for tie analysis".to_string()
+            match msg {
+                "pipe syntax" => "the tie analysis does not read pipe syntax",
+                "named windows" => "the tie analysis does not read named windows (WINDOW w AS ...)",
+                m if m.starts_with("dynamic SQLX") => {
+                    "a SQLX expression can stand for any SQL, so ties cannot be judged: compile the SQLX first"
+                }
+                _ => "unsupported SQL or SQLX construct for tie analysis",
+            }
+            .to_string()
         }
     });
     let deterministic = unsupported.is_none() && report.findings.is_empty();
@@ -2629,10 +2716,51 @@ pub struct SkippedSchemaChange {
     pub reason: &'static str,
 }
 
+/// A model that a change of a table or a nested field reaches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SnapshotReader {
+    pub model: String,
+    pub severity: Severity,
+    /// 1 for a model that reads the table itself.
+    pub distance: usize,
+}
+
+/// A table that only one of the two snapshots lists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SnapshotTable {
+    pub table: String,
+    /// `removed`: only the earlier snapshot lists it. `added`: only the later one does.
+    pub change: &'static str,
+    /// The models that a removed table takes down, the closest first.
+    pub readers: Vec<SnapshotReader>,
+    /// Models whose use of the table cannot be read.
+    pub unknown: Vec<UnknownReader>,
+}
+
+/// A change inside a record column.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NestedFieldChange {
+    pub table: String,
+    /// The path of the field: `payload.customer.id`.
+    pub field: String,
+    /// `removed`, `added` or `retyped`.
+    pub change: &'static str,
+    /// The new type of a retyped field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// The models that read a removed or retyped field, the closest first.
+    pub readers: Vec<SnapshotReader>,
+    pub unknown: Vec<UnknownReader>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SchemaChangeOutput {
     pub diff: PipelineDiff,
     pub effects: Vec<SchemaChangeReport>,
+    /// Tables that only one snapshot lists.
+    pub tables: Vec<SnapshotTable>,
+    /// Fields of record columns that differ.
+    pub nested_fields: Vec<NestedFieldChange>,
     pub skipped: Vec<SkippedSchemaChange>,
     pub unread: Vec<ActionUnknown>,
     /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
@@ -2640,59 +2768,276 @@ pub struct SchemaChangeOutput {
     pub resolution: InputResolution,
 }
 
-fn infer_schema_changes(before: &SchemaFile, after: &SchemaFile) -> Vec<(String, SchemaChange)> {
+/// The type of a field, with `ARRAY<...>` for a repeated one. `None` when the file gives none.
+fn whole_type(field: &SchemaField) -> Option<String> {
+    let name = field.field_type.as_ref()?.trim();
+    let name = match name.to_ascii_uppercase().as_str() {
+        "INTEGER" => "INT64",
+        "FLOAT" => "FLOAT64",
+        "BOOLEAN" => "BOOL",
+        "RECORD" => "STRUCT",
+        _ => name,
+    };
+    let array = name.to_ascii_uppercase().starts_with("ARRAY");
+    Some(if field.is_repeated() && !array {
+        format!("ARRAY<{name}>")
+    } else {
+        name.to_string()
+    })
+}
+
+/// The new type of a field whose type is known in both snapshots and differs.
+fn new_type(before: &SchemaField, after: &SchemaField) -> Option<String> {
+    let (old, new) = (whole_type(before)?, whole_type(after)?);
+    // a bare STRUCT leaves its fields out, so it does not differ from one that lists them
+    let bare = |short: &str, long: &str| {
+        let short = short.trim_end_matches('>').to_ascii_uppercase();
+        short.ends_with("STRUCT") && long.to_ascii_uppercase().starts_with(&short)
+    };
+    let same = old.eq_ignore_ascii_case(&new) || bare(&old, &new) || bare(&new, &old);
+    (!same).then_some(new)
+}
+
+fn named<'f>(fields: &'f [SchemaField], name: &str) -> Option<&'f SchemaField> {
+    fields.iter().find(|f| f.name.eq_ignore_ascii_case(name))
+}
+
+/// `--rename TABLE.OLD=NEW`, by table and by old column, both in lower case.
+type ColumnRenames = BTreeMap<String, BTreeMap<String, String>>;
+
+/// Read the renames. Each one names a table of both snapshots, a column that only the earlier one
+/// has and a column that only the later one has.
+fn column_renames(
+    specs: &[String],
+    before: &SchemaFile,
+    after: &SchemaFile,
+) -> Result<ColumnRenames, CliError> {
+    let bad = |message: &str| CliError::new(ErrorKind::BadArguments, message);
+    let mut out = ColumnRenames::new();
+    for spec in specs {
+        let text = spec.replace('`', "");
+        let parts = text.split_once('=').and_then(|(left, to)| {
+            let (table, column) = left.trim().rsplit_once('.')?;
+            Some((table.trim(), column.trim(), to.trim()))
+        });
+        let (table, old, new) = parts
+            .filter(|(table, old, new)| !table.is_empty() && !old.is_empty() && !new.is_empty())
+            .ok_or_else(|| bad("--rename takes TABLE.OLD=NEW"))?;
+        let ending = format!(".{}", table.to_lowercase());
+        let mut keys = before.tables.keys().filter(|key| {
+            let key = key.to_lowercase();
+            key == ending[1..] || key.ends_with(&ending)
+        });
+        let (Some(key), None) = (keys.next(), keys.next()) else {
+            return Err(bad(
+                "--rename names no single table of the --before snapshot",
+            ));
+        };
+        let after_fields = after
+            .tables
+            .get(key)
+            .ok_or_else(|| bad("--rename names a table that the --after snapshot does not list"))?;
+        let fields = &before.tables[key];
+        if named(fields, old).is_none() || named(after_fields, old).is_some() {
+            return Err(bad(
+                "the old column of --rename must be in the --before snapshot and not in --after",
+            ));
+        }
+        let Some(target) = named(after_fields, new).filter(|_| named(fields, new).is_none()) else {
+            return Err(bad(
+                "the new column of --rename must be in the --after snapshot and not in --before",
+            ));
+        };
+        let of_table = out.entry(key.clone()).or_default();
+        if of_table.values().any(|to| to.eq_ignore_ascii_case(new))
+            || of_table
+                .insert(old.to_lowercase(), target.name.clone())
+                .is_some()
+        {
+            return Err(bad("two --rename options are about the same column"));
+        }
+    }
+    Ok(out)
+}
+
+/// The changes of the columns of the tables that both snapshots list.
+fn column_changes(
+    before: &SchemaFile,
+    after: &SchemaFile,
+    renames: &ColumnRenames,
+) -> Vec<(String, SchemaChange)> {
+    let none = BTreeMap::new();
     let mut changes = Vec::new();
-    let all_tables: BTreeSet<&String> = before.tables.keys().chain(after.tables.keys()).collect();
-    for table in all_tables {
-        let (Some(b_fields), Some(a_fields)) = (before.tables.get(table), after.tables.get(table))
-        else {
+    for (table, old) in &before.tables {
+        let Some(new) = after.tables.get(table) else {
             continue;
         };
-        let b_map: BTreeMap<String, Option<String>> = b_fields
-            .iter()
-            .map(|f| (f.name.to_lowercase(), f.field_type.clone()))
-            .collect();
-        let a_map: BTreeMap<String, Option<String>> = a_fields
-            .iter()
-            .map(|f| (f.name.to_lowercase(), f.field_type.clone()))
-            .collect();
-        for col in b_map.keys() {
-            if !a_map.contains_key(col) {
-                changes.push((
-                    table.clone(),
-                    SchemaChange::DropColumn {
-                        column: col.clone(),
-                    },
-                ));
+        let renamed = renames.get(table).unwrap_or(&none);
+        let mut push = |change| changes.push((table.clone(), change));
+        let sorted = |fields: &[SchemaField]| -> BTreeMap<String, SchemaField> {
+            let by_name = |f: &SchemaField| (f.name.to_lowercase(), f.clone());
+            fields.iter().map(by_name).collect()
+        };
+        let (old, new) = (sorted(old), sorted(new));
+        for column in old.keys().filter(|column| !new.contains_key(*column)) {
+            push(match renamed.get(column) {
+                Some(to) => SchemaChange::RenameColumn {
+                    column: column.clone(),
+                    to: to.clone(),
+                },
+                None => SchemaChange::DropColumn {
+                    column: column.clone(),
+                },
+            });
+        }
+        let is_target = |column: &str| renamed.values().any(|to| to.eq_ignore_ascii_case(column));
+        for column in new.keys() {
+            if !old.contains_key(column) && !is_target(column) {
+                push(SchemaChange::AddColumn {
+                    column: column.clone(),
+                });
             }
         }
-        for col in a_map.keys() {
-            if !b_map.contains_key(col) {
-                changes.push((
-                    table.clone(),
-                    SchemaChange::AddColumn {
-                        column: col.clone(),
-                    },
-                ));
-            }
-        }
-        for (col, b_type) in &b_map {
-            if let Some(a_type) = a_map.get(col) {
-                if b_type != a_type {
-                    if let Some(new_type) = a_type {
-                        changes.push((
-                            table.clone(),
-                            SchemaChange::RetypeColumn {
-                                column: col.clone(),
-                                to: new_type.clone(),
-                            },
-                        ));
-                    }
-                }
+        for (column, field) in &old {
+            let now = match renamed.get(column) {
+                Some(to) => new.get(&to.to_lowercase()),
+                None => new.get(column),
+            };
+            if let Some(to) = now.and_then(|now| new_type(field, now)) {
+                push(SchemaChange::RetypeColumn {
+                    column: column.clone(),
+                    to,
+                });
             }
         }
     }
     changes
+}
+
+/// A change of one field inside a record: its path, what happened, and its new type.
+type FieldChange = (String, &'static str, Option<String>);
+
+/// Collect the changes below a record. Nothing is said of a record whose fields one snapshot does
+/// not list.
+fn nested_changes(
+    path: &str,
+    before: &[SchemaField],
+    after: &[SchemaField],
+    out: &mut Vec<FieldChange>,
+) {
+    if before.is_empty() || after.is_empty() {
+        return;
+    }
+    let at = |field: &SchemaField| format!("{path}.{}", field.name.to_lowercase());
+    for old in before {
+        match named(after, &old.name) {
+            None => out.push((at(old), "removed", None)),
+            Some(new) => {
+                if let Some(to) = new_type(old, new) {
+                    out.push((at(old), "retyped", Some(to)));
+                }
+                nested_changes(&at(old), &old.fields, &new.fields, out);
+            }
+        }
+    }
+    for new in after.iter().filter(|f| named(before, &f.name).is_none()) {
+        out.push((at(new), "added", None));
+    }
+}
+
+/// The models a change reaches, the closest first, and those whose use of it cannot be read.
+fn snapshot_readers(
+    pipeline: &Pipeline,
+    kind: ChangeKind,
+    table: &str,
+    column: Option<&str>,
+) -> (Vec<SnapshotReader>, Vec<UnknownReader>) {
+    let Ok(impact) = assess_change(pipeline, kind, table, column, &[]) else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut readers: Vec<SnapshotReader> = impact
+        .affected
+        .into_iter()
+        .map(|a| SnapshotReader {
+            model: a.model,
+            severity: a.severity,
+            distance: a.distance,
+        })
+        .collect();
+    readers.sort_by(|a, b| (a.distance, &a.model).cmp(&(b.distance, &b.model)));
+    (readers, impact.unknown)
+}
+
+fn table_changes(
+    pipeline: &Pipeline,
+    before: &SchemaFile,
+    after: &SchemaFile,
+) -> Vec<SnapshotTable> {
+    let removed = before
+        .tables
+        .keys()
+        .filter(|t| !after.tables.contains_key(*t));
+    let added = after
+        .tables
+        .keys()
+        .filter(|t| !before.tables.contains_key(*t));
+    let mut out: Vec<SnapshotTable> = removed
+        .map(|table| {
+            let (readers, unknown) = snapshot_readers(pipeline, ChangeKind::DropTable, table, None);
+            SnapshotTable {
+                table: table.clone(),
+                change: "removed",
+                readers,
+                unknown,
+            }
+        })
+        .collect();
+    out.extend(added.map(|table| SnapshotTable {
+        table: table.clone(),
+        change: "added",
+        readers: Vec::new(),
+        unknown: Vec::new(),
+    }));
+    out
+}
+
+fn nested_field_changes(
+    pipeline: &Pipeline,
+    before: &SchemaFile,
+    after: &SchemaFile,
+) -> Vec<NestedFieldChange> {
+    let mut out = Vec::new();
+    for (table, fields) in &before.tables {
+        let Some(now) = after.tables.get(table) else {
+            continue;
+        };
+        let mut changes = Vec::new();
+        for field in fields {
+            if let Some(new) = named(now, &field.name) {
+                let path = field.name.to_lowercase();
+                nested_changes(&path, &field.fields, &new.fields, &mut changes);
+            }
+        }
+        for (field, change, to) in changes {
+            let kind = match change {
+                "removed" => Some(ChangeKind::DropColumn),
+                "retyped" => Some(ChangeKind::ChangeExpression),
+                _ => None,
+            };
+            let (readers, unknown) = kind.map_or_else(Default::default, |kind| {
+                snapshot_readers(pipeline, kind, table, Some(&field))
+            });
+            out.push(NestedFieldChange {
+                table: table.clone(),
+                field,
+                change,
+                to,
+                readers,
+                unknown,
+            });
+        }
+    }
+    out
 }
 
 /// Compare two schema snapshots against a Dataform project: pipeline diff plus downstream effects.
@@ -2701,14 +3046,17 @@ pub fn schema_change(
     before_schema: &Path,
     after_schema: &Path,
 ) -> Result<Envelope<SchemaChangeOutput>, CliError> {
-    schema_change_compiled(project_dir, None, before_schema, after_schema)
+    schema_change_with(project_dir, None, before_schema, after_schema, &[])
 }
 
-pub(crate) fn schema_change_compiled(
+/// [`schema_change`] of a project with its compiled graph, and with the columns that were renamed
+/// (`TABLE.OLD=NEW`). A rename that is not given is a dropped column and an added one.
+pub fn schema_change_with(
     project_dir: &Path,
     compiled: Option<&Path>,
     before_schema: &Path,
     after_schema: &Path,
+    renames: &[String],
 ) -> Result<Envelope<SchemaChangeOutput>, CliError> {
     let before = load_schema(Some(before_schema))?.ok_or_else(|| {
         CliError::new(ErrorKind::BadArguments, "a before schema file is required")
@@ -2716,12 +3064,13 @@ pub(crate) fn schema_change_compiled(
     let after = load_schema(Some(after_schema))?.ok_or_else(|| {
         CliError::new(ErrorKind::BadArguments, "an after schema file is required")
     })?;
+    let renames = column_renames(renames, &before, &after)?;
     let before_pipeline = load_project_and_views(project_dir, Some(&before), compiled)?;
     let after_pipeline = load_project_and_views(project_dir, Some(&after), compiled)?;
     let diff = diff_pipelines(&before_pipeline, &after_pipeline);
     let mut effects = Vec::new();
     let mut skipped = Vec::new();
-    for (table, change) in infer_schema_changes(&before, &after) {
+    for (table, change) in column_changes(&before, &after, &renames) {
         match assess_schema_change(&before_pipeline, &table, &change) {
             Ok(report) => effects.push(report),
             Err(_) => skipped.push(SkippedSchemaChange {
@@ -2736,6 +3085,8 @@ pub(crate) fn schema_change_compiled(
         SchemaChangeOutput {
             diff,
             effects,
+            tables: table_changes(&before_pipeline, &before, &after),
+            nested_fields: nested_field_changes(&before_pipeline, &before, &after),
             skipped,
             unread: read_gaps(&before_pipeline),
             resolution: before_pipeline.input_resolution(),
@@ -3393,6 +3744,86 @@ pub struct WarehouseLineageOutput {
     /// With `--jobs`: as for [`crate::CompiledLineageOutput::jobs_read`].
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub jobs_read: BTreeMap<String, usize>,
+    /// The files written ([`WarehouseFiles`]); absent when none was asked for.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub written: Vec<WarehouseFileWritten>,
+}
+
+/// One file of [`WarehouseFiles`] that was written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WarehouseFileWritten {
+    /// `columns` or `tables`.
+    pub rows: &'static str,
+    /// The file name, without its folder.
+    pub file: String,
+    pub count: usize,
+}
+
+/// Files to write the rows of a lineage table to, one row per line or element. The suffix picks
+/// the format: `.csv`, `.jsonl` or `.ndjson` (JSON lines), or a JSON array for any other. An
+/// existing file is replaced.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WarehouseFiles {
+    pub columns: Option<PathBuf>,
+    pub tables: Option<PathBuf>,
+}
+
+impl WarehouseFiles {
+    /// Refuse a target that cannot be written, or that is one of the `inputs`.
+    fn check(&self, inputs: &[&Path]) -> Result<(), CliError> {
+        let real = |path: &Path| std::fs::canonicalize(path).ok();
+        let bad = |message: String| CliError::new(ErrorKind::BadArguments, message);
+        for (path, flag) in [
+            (&self.columns, "--columns-out"),
+            (&self.tables, "--tables-out"),
+        ] {
+            let Some(path) = path else { continue };
+            crate::proofs::check_write_target(path, flag)?;
+            let target = real(path);
+            if target.is_some() && inputs.iter().any(|input| real(input) == target) {
+                return Err(bad(format!("the {flag} path is one of the inputs")));
+            }
+        }
+        if let (Some(columns), Some(tables)) = (&self.columns, &self.tables) {
+            if columns == tables || (real(columns).is_some() && real(columns) == real(tables)) {
+                return Err(bad(
+                    "--columns-out and --tables-out name the same file".to_string()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn write(&self, table: &LineageTable) -> Result<Vec<WarehouseFileWritten>, CliError> {
+        let mut written = Vec::new();
+        let failed = |flag: &str| {
+            CliError::new(
+                ErrorKind::NotReadable,
+                format!("the {flag} file could not be written"),
+            )
+        };
+        if let Some(path) = &self.columns {
+            table
+                .write_columns_file(path)
+                .map_err(|_| failed("--columns-out"))?;
+            written.push(WarehouseFileWritten {
+                rows: "columns",
+                file: display_name(path),
+                count: table.columns.len(),
+            });
+        }
+        if let Some(path) = &self.tables {
+            table
+                .write_tables_file(path)
+                .map_err(|_| failed("--tables-out"))?;
+            written.push(WarehouseFileWritten {
+                rows: "tables",
+                file: display_name(path),
+                count: table.tables.len(),
+            });
+        }
+        Ok(written)
+    }
 }
 
 /// Build a warehouse column-lineage table from local BigQuery job-history exports (JSON/JSONL/CSV)
@@ -3664,6 +4095,7 @@ pub(crate) fn warehouse_lineage_with_schema(
             table,
             resolution,
             jobs_read,
+            written: Vec::new(),
         },
     ))
 }
@@ -3692,6 +4124,8 @@ pub enum ParityCoreRequest {
         tables: Option<JsonInput>,
         time_zone: Option<String>,
         now_micros: Option<i64>,
+        /// Rows and table functions that are read from files.
+        files: EvalFiles,
     },
     FactsPropagate {
         project_dir: PathBuf,
@@ -3762,6 +4196,8 @@ pub enum ParityCoreRequest {
         compiled: Option<PathBuf>,
         before: PathBuf,
         after: PathBuf,
+        /// Columns that were renamed, each `TABLE.OLD=NEW`.
+        renames: Vec<String>,
     },
     ProjectChecks {
         project_dir: PathBuf,
@@ -3802,6 +4238,8 @@ pub enum ParityCoreRequest {
         /// Stored procedures the jobs call and define nowhere (see
         /// [`crate::LineageView::procedures`]).
         procedures: Vec<PathBuf>,
+        /// Files to write the rows to.
+        files: WarehouseFiles,
     },
 }
 
@@ -3850,8 +4288,15 @@ impl ParityCoreRequest {
                 tables,
                 time_zone,
                 now_micros,
+                files,
             } => Output::document(
-                eval_sql(sql, tables.as_ref(), time_zone.as_deref(), *now_micros),
+                eval_sql_with(
+                    sql,
+                    tables.as_ref(),
+                    files,
+                    time_zone.as_deref(),
+                    *now_micros,
+                ),
                 pretty,
             ),
             ParityCoreRequest::FactsPropagate {
@@ -3988,8 +4433,9 @@ impl ParityCoreRequest {
                 compiled,
                 before,
                 after,
+                renames,
             } => Output::document(
-                schema_change_compiled(project_dir, compiled.as_deref(), before, after),
+                schema_change_with(project_dir, compiled.as_deref(), before, after, renames),
                 pretty,
             ),
             ParityCoreRequest::ProjectChecks {
@@ -4052,8 +4498,19 @@ impl ParityCoreRequest {
                 window_end,
                 output,
                 procedures,
-                ..
+                files,
+                schema: schema_file,
             } => {
+                let single = [project, compiled, columns, schema_file];
+                let inputs: Vec<&Path> = jobs
+                    .iter()
+                    .chain(procedures)
+                    .chain(single.into_iter().flatten())
+                    .map(PathBuf::as_path)
+                    .collect();
+                if let Err(e) = files.check(&inputs) {
+                    return Output::error(&e, pretty);
+                }
                 let document = warehouse_lineage_with_schema(
                     jobs,
                     project.as_deref(),
@@ -4067,7 +4524,11 @@ impl ParityCoreRequest {
                     schema,
                     output,
                     procedures,
-                );
+                )
+                .and_then(|mut document| {
+                    document.report.written = files.write(&document.report.table)?;
+                    Ok(document)
+                });
                 match (output.format, document) {
                     (WarehouseFormat::Jsonl, Ok(document)) => {
                         match records_text(&document.report.table) {

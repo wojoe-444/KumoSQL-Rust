@@ -523,6 +523,32 @@ fn sanitize_reconcile_error(err: &kumosql_analysis::reconcile::ReconcileError) -
     })
 }
 
+/// What a key check error says without the column names, SQL or values its message can hold.
+fn key_check_reason(message: &str) -> String {
+    if let Some(known) = known_reconcile_error(message) {
+        return known;
+    }
+    let fixed = match message {
+        m if m.starts_with("--top ") || m.starts_with("--key ") => return m.to_string(),
+        m if m.starts_with("--on maps the key") => return m.to_string(),
+        m if m.starts_with("the table has no column") => {
+            "a --key column is not in the table; the schema lists its columns"
+        }
+        m if m.starts_with("the --join table has no column") => {
+            "a key column is not in the --join table; map it with --on KEY=COLUMN"
+        }
+        m if m.contains("write key_column=other_column") => "--on takes KEY=COLUMN pairs",
+        m if m.contains("is not one of the --key columns") => {
+            "the left side of --on is not one of the --key columns"
+        }
+        m if m.starts_with("--on maps ") && m.ends_with(" twice") => {
+            "--on maps the same key column twice"
+        }
+        _ => "could not build key-check SQL for the given inputs and schema",
+    };
+    fixed.to_string()
+}
+
 /// What a reconciliation error says without the column names, SQL or values its message can
 /// hold; `None` for a message this does not know.
 pub(crate) fn known_reconcile_error(msg: &str) -> Option<String> {
@@ -589,6 +615,14 @@ pub(crate) fn known_reconcile_error(msg: &str) -> Option<String> {
         ));
     }
     None
+}
+
+/// Whether the text is a query, or a script with one.
+fn holds_query(sql: &str) -> bool {
+    let query =
+        |s: &kumosql_sql::ast::Statement| matches!(s, kumosql_sql::ast::Statement::Query(_));
+    kumosql_sql::parse_query(sql).is_ok()
+        || kumosql_sql::parse_statements(sql).is_ok_and(|all| all.iter().any(query))
 }
 
 fn check_project_sql(sql: &str) -> Result<(), CliError> {
@@ -1616,12 +1650,24 @@ pub struct FingerprintTableSql {
 pub struct FingerprintDiagnostic {
     pub model: String,
     pub code: String,
+    pub message: String,
+}
+
+/// One query for all the tables of a comparison, in place of one for each table.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FingerprintAllSql {
+    pub before_sql: String,
+    pub after_sql: String,
+    pub compare_sql: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct FingerprintSqlOutput {
     pub executed: bool,
     pub tables: Vec<FingerprintTableSql>,
+    /// The same checksums for every table in one query, when asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub one_query: Option<FingerprintAllSql>,
     pub diagnostics: Vec<FingerprintDiagnostic>,
     pub unmatched: Vec<String>,
     /// How many actions of the project were resolved from a compiled graph (`--compiled`) and how
@@ -1640,6 +1686,14 @@ pub struct FingerprintScope {
     /// With a project: `MODEL=PREDICATE` limits both reads of that model, in place of the predicate
     /// for every model.
     pub model_where: Vec<String>,
+    /// With a project: where each side's tables are, relative to the target of each model.
+    pub before_location: Location,
+    pub after_location: Location,
+    /// With a project: the edited project, a folder or a git revision, when the change adds,
+    /// removes or moves models or columns.
+    pub after_project: Option<PathBuf>,
+    /// With a project: also write one query that covers every table.
+    pub one_query: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1739,19 +1793,40 @@ pub(crate) fn fingerprint_sql_with_schema(
         if limit == Some(0) {
             return Err(bad_args("--limit must be at least 1"));
         }
-        let b_ds = before_dataset
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| bad_args("--project mode requires --before-dataset"))?;
-        let a_ds = after_dataset
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| bad_args("--project mode requires --after-dataset"))?;
-        let pipeline = load_project_with(dir, schema, compiled)?;
+        // `--before-dataset` is the dataset of the location
+        let place = |location: &Location, dataset: Option<&str>| {
+            let given = |part: &Option<String>| {
+                part.as_deref()
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_string)
+            };
+            Location {
+                project: given(&location.project),
+                dataset: given(&dataset.map(str::to_string)).or_else(|| given(&location.dataset)),
+                ..location.clone()
+            }
+        };
+        let before_place = place(&scope.before_location, before_dataset);
+        let after_place = place(&scope.after_location, after_dataset);
+        if before_place == after_place && scope.after_project.is_none() {
+            return Err(bad_args(
+                "--project needs to know where the tables of the two sides are: give one side its own dataset (--after-dataset), dataset suffix, table prefix or suffix, or project",
+            ));
+        }
+        let (pipeline, after_pipeline) = match &scope.after_project {
+            None => (load_project_with(dir, schema, compiled)?, None),
+            Some(edited) => {
+                let anchors = crate::git_input::Anchors::new(None, &[dir, edited]);
+                let before = crate::git_input::load_side(dir, &anchors, schema, compiled)?;
+                let after = crate::git_input::load_side(edited, &anchors, schema, None)?;
+                (before.pipeline, Some(after.pipeline))
+            }
+        };
+        let pipelines = || std::iter::once(&pipeline).chain(after_pipeline.as_ref());
         let model_key = |name: &str, flag: &str| {
-            pipeline
-                .resolve(name)
-                .filter(|key| pipeline.models.contains_key(key))
+            pipelines()
+                .find_map(|p| p.resolve(name).filter(|key| p.models.contains_key(key)))
                 .ok_or_else(|| {
                     CliError::new(
                         ErrorKind::NotFound,
@@ -1766,7 +1841,7 @@ pub(crate) fn fingerprint_sql_with_schema(
             .collect::<Result<BTreeSet<String>, CliError>>()?;
         let mut predicates: BTreeMap<String, String> = BTreeMap::new();
         if let Some(predicate) = where_clause {
-            for key in pipeline.models.keys() {
+            for key in pipelines().flat_map(|p| p.models.keys()) {
                 predicates.insert(key.clone(), predicate.to_string());
             }
         }
@@ -1779,22 +1854,34 @@ pub(crate) fn fingerprint_sql_with_schema(
             predicates.insert(model_key(name, "--model-where")?, predicate.to_string());
         }
         let options = PlanOptions {
-            before_location: Some(Locator::At(Location {
-                dataset: Some(b_ds.to_string()),
-                ..Location::default()
-            })),
-            after_location: Some(Locator::At(Location {
-                dataset: Some(a_ds.to_string()),
-                ..Location::default()
-            })),
+            before_location: Some(Locator::At(before_place)),
+            after_location: Some(Locator::At(after_place)),
             models: (!models.is_empty()).then_some(models),
             normalize: normalize.clone(),
             ignore_columns: scope.ignore_columns.clone(),
             r#where: predicates,
         };
-        let plan = plan_output_comparison(&pipeline, None, options).map_err(|_| {
-            bad_input("before and after locations could not produce a valid comparison plan")
-        })?;
+        let plan = plan_output_comparison(&pipeline, after_pipeline.as_ref(), options).map_err(
+            |_| {
+                bad_input(
+                    "a model has the same table on both sides: give one side another dataset, dataset suffix, table prefix or suffix, or project",
+                )
+            },
+        )?;
+        let one_query = if scope.one_query {
+            let whole = |sql: Result<String, String>| {
+                let sql = sql.map_err(|_| bad_input("the project has no table to compare"))?;
+                ensure_readonly_output(&sql, "query for every table")?;
+                Ok::<_, CliError>(sql)
+            };
+            Some(FingerprintAllSql {
+                before_sql: whole(plan.fingerprint_sql("before"))?,
+                after_sql: whole(plan.fingerprint_sql("after"))?,
+                compare_sql: whole(plan.compare_sql())?,
+            })
+        } else {
+            None
+        };
         let mut tables = Vec::new();
         let mut diagnostics = Vec::new();
         for t in plan.tables {
@@ -1832,6 +1919,7 @@ pub(crate) fn fingerprint_sql_with_schema(
                 diagnostics.push(FingerprintDiagnostic {
                     model: t.model.clone(),
                     code: "key_not_in_columns".to_string(),
+                    message: "a --key column is not among the compared columns, so there is no query for the rows that differ".to_string(),
                 });
                 None
             } else {
@@ -1866,6 +1954,11 @@ pub(crate) fn fingerprint_sql_with_schema(
                 diagnostics.push(FingerprintDiagnostic {
                     model: t.model,
                     code: code.to_string(),
+                    message: if code == "query_too_long" {
+                        "a generated query is over the length limit; leave columns out with --ignore-column".to_string()
+                    } else {
+                        "a generated query is not one read-only query, so none is given".to_string()
+                    },
                 });
                 continue;
             }
@@ -1886,6 +1979,7 @@ pub(crate) fn fingerprint_sql_with_schema(
         diagnostics.extend(plan.diagnostics.into_iter().map(|d| FingerprintDiagnostic {
             model: d.model,
             code: d.code,
+            message: d.message,
         }));
         let unmatched = plan.unmatched.into_iter().map(|u| u.model).collect();
         return Ok(Envelope::new(
@@ -1893,6 +1987,7 @@ pub(crate) fn fingerprint_sql_with_schema(
             FingerprintSqlOutput {
                 executed: false,
                 tables,
+                one_query,
                 diagnostics,
                 unmatched,
                 resolution: Some(pipeline.input_resolution()),
@@ -1906,6 +2001,15 @@ pub(crate) fn fingerprint_sql_with_schema(
     if before_dataset.is_some() || after_dataset.is_some() {
         return Err(bad_args(
             "--before-dataset and --after-dataset need --project",
+        ));
+    }
+    if scope.one_query
+        || scope.after_project.is_some()
+        || scope.before_location != Location::default()
+        || scope.after_location != Location::default()
+    {
+        return Err(bad_args(
+            "the options that place the two sides, --after-project and --one-query need --project",
         ));
     }
     let before_table = before
@@ -1995,6 +2099,7 @@ pub(crate) fn fingerprint_sql_with_schema(
         Command::FingerprintSql,
         FingerprintSqlOutput {
             executed: false,
+            one_query: None,
             tables: vec![FingerprintTableSql {
                 model,
                 before_table: before_table.to_string(),
@@ -2086,7 +2191,7 @@ pub(crate) fn key_check_sql_with_schema(
         top,
     };
     let plan = plan_key_check_inputs(table_spec, keys, &mut executor, &options)
-        .map_err(|_| bad_input("could not build key-check SQL for the given inputs and schema"))?;
+        .map_err(|error| bad_input(key_check_reason(&error.to_string())))?;
     ensure_readonly_output(&plan.sql, "key-check query")?;
     let standalone_join_sql = match (&plan.other, &parsed_split) {
         (Some(other), Some(_)) => {
@@ -2155,6 +2260,9 @@ pub struct JoinOrderOutput {
     pub plan_text: String,
     pub plan: JoinPlanNode,
     pub optimized_sql: Option<String>,
+    /// Why there is no `optimized_sql`, although there is a plan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_rewritten: Option<String>,
     /// What was collected from the data files, when the statistics came from them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collected: Option<CollectedStats>,
@@ -2259,6 +2367,17 @@ fn collect_join_stats(
     Ok((stats, collected))
 }
 
+/// Why joins cannot be reordered, without the names a reason can hold.
+fn join_order_reason(reason: &str) -> String {
+    if reason.starts_with("relation name ") {
+        "two tables of the query have the same name; give each its own alias".to_string()
+    } else if reason.starts_with("unknown relation ") {
+        "a condition names a table that the query does not join".to_string()
+    } else {
+        reason.to_string()
+    }
+}
+
 /// Plan join order offline from a query and a JSON or gzip-JSON statistics cache.
 pub fn join_order(
     sql: &str,
@@ -2294,8 +2413,15 @@ pub fn join_order_with(
     if from_files && (stats.is_some() || stats_json.is_some()) {
         return Err(bad_args("give either --stats or --table, not both"));
     }
-    let query = parse_join_query(sql)
-        .map_err(|_| bad_input("query is not a supported reorderable inner-join query"))?;
+    let query = parse_join_query(sql).map_err(|reason| {
+        if crate::sql::syntax_error(sql).is_some() {
+            return crate::sql::unparsed(sql);
+        }
+        bad_input(format!(
+            "the joins of this query cannot be reordered: {}",
+            join_order_reason(&reason)
+        ))
+    })?;
     let mut collected = None;
     let loaded_stats = match (stats, stats_json) {
         (None, None) if from_files => {
@@ -2342,13 +2468,20 @@ pub fn join_order_with(
     } else {
         joinorder_optimize(&query, &mut card, &model)
     }
-    .map_err(|_| bad_input("could not build a connected join plan for this query"))?;
+    .map_err(|_| {
+        bad_input(
+            "no join plan covers every table: a condition such as a.x = b.y has to connect them",
+        )
+    })?;
     let algorithm = if greedy || query.aliases().len() > 14 {
         "greedy"
     } else {
         "dpccp"
     };
-    let optimized_sql = try_to_sql(&query, &plan).ok();
+    let (optimized_sql, not_rewritten) = match try_to_sql(&query, &plan) {
+        Ok(sql) => (Some(sql), None),
+        Err(reason) => (None, Some(join_order_reason(&reason))),
+    };
     Ok(Envelope::new(
         Command::JoinOrder,
         JoinOrderOutput {
@@ -2360,6 +2493,7 @@ pub fn join_order_with(
             plan_text: plan.to_string(),
             plan: JoinPlanNode::from(&plan),
             optimized_sql,
+            not_rewritten,
             collected,
         },
     ))
@@ -2479,7 +2613,23 @@ pub(crate) fn incremental_with_schema(
             // a single model has no project, so no compiled graph
             check_project_sql(text)?;
             let model = kumosql_analysis::incremental::parse_incremental_sqlx(text, "model")
-                .map_err(|_| bad_input("could not parse incremental SQLX model"))?;
+                .map_err(|error| {
+                    let reason = error.to_string();
+                    let safe = [
+                        "config type is not incremental",
+                        "an interpolation that is not",
+                    ];
+                    bad_input(if safe.iter().any(|start| reason.starts_with(start)) {
+                        format!("the --sqlx model cannot be checked: {reason}")
+                    } else if reason.starts_with("cannot read the SQLX config") {
+                        "the config block of the --sqlx model could not be read".to_string()
+                    } else {
+                        "could not parse incremental SQLX model".to_string()
+                    })
+                })?;
+            if !holds_query(&model.incremental_sql) {
+                return Err(bad_input("the --sqlx model has no query"));
+            }
             let sources = infer_sources(&model, &known_source_columns(&model, &overrides));
             check_changing(&mut sources.keys().cloned())?;
             let verdicts = if change_kinds.is_empty() {

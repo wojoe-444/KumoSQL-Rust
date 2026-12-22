@@ -1634,6 +1634,16 @@ pub fn prove_admitted(
     prove_reason(original, rewritten, catalog, policy).0
 }
 
+/// [`prove_admitted`], and why the rewrite is or is not proven.
+pub fn prove_with_reason(
+    original: &str,
+    rewritten: &str,
+    catalog: &Catalog,
+    policy: &AdmissionPolicy,
+) -> (bool, String) {
+    prove_reason(original, rewritten, catalog, policy)
+}
+
 fn prove_reason(
     original: &str,
     rewritten: &str,

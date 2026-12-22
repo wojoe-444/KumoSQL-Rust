@@ -11,6 +11,7 @@ use super::shared_args::{
     OptionalProjectGraphArg, PatchGraphArg, ProjectGraphArg, RefactorAdmissionArgs, ReuseAdmitArgs,
     SearchArgs, SnapshotGraphArgs,
 };
+use super::table_place_args::TablePlaceArgs;
 use super::{Common, SqlOutput};
 
 /// What `metric-diff` prints.
@@ -500,12 +501,24 @@ pub enum ParityAnalysis {
         /// After table name (single-pair mode).
         #[arg(long)]
         after: Option<String>,
-        /// Before dataset override (project mode).
+        /// The dataset that holds every table before the change (with --project). Without it each
+        /// table is in the dataset of its model.
         #[arg(long)]
         before_dataset: Option<String>,
-        /// After dataset override (project mode).
+        /// The dataset that holds every table after the change (with --project).
         #[arg(long)]
         after_dataset: Option<String>,
+        #[command(flatten)]
+        places: TablePlaceArgs,
+        /// The edited project, when the change adds, removes or moves models or columns: a folder
+        /// or a git revision (committed files only). --project is then the state before it, and
+        /// may be a revision too.
+        #[arg(long, value_name = "FOLDER_OR_REV", requires = "project")]
+        after_project: Option<PathBuf>,
+        /// Also write one query that covers every table of --project (`one_query`), to run and
+        /// save once.
+        #[arg(long, requires = "project")]
+        one_query: bool,
         /// Explicit column names (repeatable; not with --project).
         #[arg(long = "column")]
         columns: Vec<String>,
@@ -1920,6 +1933,9 @@ impl ParityAnalysis {
                 after,
                 before_dataset,
                 after_dataset,
+                places,
+                after_project,
+                one_query,
                 columns,
                 label,
                 where_clause,
@@ -1946,10 +1962,17 @@ impl ParityAnalysis {
                     })?,
                     keys,
                     limit,
-                    scope: kumosql_cli::FingerprintScope {
-                        models,
-                        ignore_columns,
-                        model_where,
+                    scope: {
+                        let (before_location, after_location) = places.locations();
+                        kumosql_cli::FingerprintScope {
+                            models,
+                            ignore_columns,
+                            model_where,
+                            before_location,
+                            after_location,
+                            after_project,
+                            one_query,
+                        }
                     },
                     schema: common.schema,
                 },

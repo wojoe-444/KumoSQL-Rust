@@ -195,6 +195,7 @@ fn eval_command_evaluates_types_and_redacts_errors() {
                 tables: Some(JsonInput::Text(tables.to_string())),
                 time_zone: None,
                 now_micros: None,
+                files: Default::default(),
             }),
             false
         )

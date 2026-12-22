@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
-use kumosql_analysis::data_profile::lookup;
+use kumosql_analysis::data_profile::{lookup, KeyObservation};
 use kumosql_pipeline::malloy_check::{
     check, import_loader, read_files, Evidence, KeyMeasurement, CONFIRMED, CONTRADICTED, STATUSES,
     UNCONFIRMED,
@@ -173,22 +173,26 @@ fn tool_files(p: &Project, args: &Args) -> Result<ToolFiles, ToolError> {
     Ok((files, Some(loader), "the --malloy folders".into()))
 }
 
-fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
-    let (files, loader, label) = tool_files(p, args)?;
-    let observations = p.key_observations();
-    let ratio = crate::context::ratio_context(p);
-    let evidence = Evidence {
+/// What the project shows and states about the keys of its tables, for the checks of a Malloy
+/// model. `observations` are its saved measurements ([`Project::key_observations`]) and `ratio` is
+/// its [`crate::context::ratio_context`].
+pub fn project_evidence<'a>(
+    p: &'a Project,
+    observations: &'a [KeyObservation],
+    ratio: &'a dyn kumosql_types::ratio_check::RatioContext,
+) -> Evidence<'a> {
+    Evidence {
         pipeline: Some(&p.pipeline),
         project_label: None,
         // the server's snapshot keeps only the project's tables, so a warehouse table outside the
         // project has no column list here
         snapshot: p.snapshot(),
         assumed: Default::default(),
-        grain: Some(Box::new(|key: &str| grain_of(p, key))),
-        measured: Some(Box::new(|names: &[String], columns: &[String]| {
+        grain: Some(Box::new(move |key: &str| grain_of(p, key))),
+        measured: Some(Box::new(move |names: &[String], columns: &[String]| {
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
             let columns: Vec<&str> = columns.iter().map(String::as_str).collect();
-            let (kind, found) = lookup(&observations, &names, &columns);
+            let (kind, found) = lookup(observations, &names, &columns);
             let o = found?;
             Some(KeyMeasurement {
                 kind,
@@ -205,9 +209,16 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
             })
         })),
         measurements: observations.len(),
-        ratio_context: Some(&ratio),
+        ratio_context: Some(ratio),
         surface: "mcp".into(),
-    };
+    }
+}
+
+fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
+    let (files, loader, label) = tool_files(p, args)?;
+    let observations = p.key_observations();
+    let ratio = crate::context::ratio_context(p);
+    let evidence = project_evidence(p, &observations, &ratio);
     let report = check(&files, &evidence, loader.as_deref());
     let counts = report.counts();
     let wanted = args.str("status");

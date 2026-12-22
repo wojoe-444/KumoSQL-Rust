@@ -1002,12 +1002,7 @@ impl<'a> Evidence<'a> {
             }
             return join_call;
         }
-        let saved = if columns.len() == 1 || pairs.is_empty() {
-            format!("save a profile of {full} for columns {names}")
-        } else {
-            join_call
-        };
-        format!("Use analysis::key_check to check {full} on {names}. To provide evidence for the next Malloy check, {saved}.")
+        format!("`kumosql key-check-sql {full} --key {names}` prints the SQL that checks it. For the next Malloy check, pass a saved profile of {full} for columns {names} with --profiles, or state the key with --assume-grain (needs --project).")
     }
 }
 
@@ -2058,7 +2053,7 @@ impl Checker<'_, '_> {
                 let next = if self.ev.surface == "mcp" {
                     "Start the server with --schema-snapshot, or declare the table's columns with --source-schema."
                 } else {
-                    "Pass --schema-snapshot (INFORMATION_SCHEMA.COLUMNS exported once) or a --project that builds or declares the table with its columns."
+                    "Pass --schema (INFORMATION_SCHEMA.COLUMNS exported once) or a --project that builds or declares the table with its columns."
                 };
                 self.add(
                     "missing_column",

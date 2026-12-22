@@ -2394,6 +2394,10 @@ pub fn check_incremental(
             own.tables = Some(read);
         }
     }
+    if sources.is_empty() {
+        // no source can change, so the only batches are runs of the model
+        kinds = BTreeSet::from(["empty".to_string()]);
+    }
     let search = &own;
     if !model.unmodelled.is_empty() {
         return Verdict::new(

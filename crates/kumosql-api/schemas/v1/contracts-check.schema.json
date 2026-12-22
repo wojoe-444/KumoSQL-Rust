@@ -126,6 +126,10 @@
             "not_checked"
           ]
         },
+        "detail": {
+          "description": "What went wrong when its query did not run on the rows.",
+          "type": "string"
+        },
         "reason": {
           "description": "Why it was not checked.",
           "enum": [

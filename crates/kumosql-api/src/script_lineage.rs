@@ -530,10 +530,30 @@ fn file_columns(path: &Path) -> Result<BTreeMap<String, Vec<ColumnSchema>>, CliE
         .collect()
 }
 
+/// The line and column a parser's message names.
+fn place_in(message: &str) -> Option<(usize, usize)> {
+    let number = |after: &str| {
+        let start = message.rfind(after)? + after.len();
+        let digits = message[start..]
+            .split(|c: char| !c.is_ascii_digit())
+            .next()?;
+        digits.parse().ok()
+    };
+    Some((number("line ")?, number("column ")?))
+}
+
 fn problem(error: LineageError) -> ScriptLineageProblem {
     let message = match &error {
         // The parser's message can quote the SQL.
-        LineageError::Parse { what, .. } => format!("{what} does not parse"),
+        LineageError::Parse { what, message } if message.contains("is not a statement this") => {
+            format!("{what} is of a kind that is not read")
+        }
+        LineageError::Parse { what, message } => match place_in(message) {
+            Some((line, column)) => {
+                format!("{what} does not parse, at line {line}, column {column} of its text")
+            }
+            None => format!("{what} does not parse"),
+        },
         other => other.to_string(),
     };
     let (reason, record, statement, next) = match error {
