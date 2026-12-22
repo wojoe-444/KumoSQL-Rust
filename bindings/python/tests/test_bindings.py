@@ -34,6 +34,7 @@ HISTORY = GRAPH.with_name("history.json")
 BAD_JOBS = GRAPH.with_name("invalid-jobs.json")
 MALLOY = FIXTURES / "malloy"
 SCHEMA = FIXTURES / "schema.json"
+SUPPRESSIONS = FIXTURES / "suppressions.yaml"
 BAD_SCHEMA = FIXTURES / "bad_schema.json"
 PROFILES = FIXTURES / "profiles.json"
 RUNS = FIXTURES / "serve" / "runs.malloy"
@@ -154,7 +155,7 @@ Call = Callable[[], dict[str, Any]]
 
 MODEL = 'config { type: "view" }\nselect id from ${ref("items")} where 1 = 1 and id > 2'
 TIED = "SELECT id, ROW_NUMBER() OVER (ORDER BY score) AS rn FROM items"
-TIED_RECASED = "select id, row_number() over (order by score) as rn from items"
+TIED_ALIASED = "SELECT i.id, ROW_NUMBER() OVER (ORDER BY i.score) AS rn FROM items AS i"
 
 CASES: list[tuple[str, Call, list[Any]]] = [
     (
@@ -507,11 +508,13 @@ CASES: list[tuple[str, Call, list[Any]]] = [
             top=5,
             min_nodes=1,
             kinds=("exact_duplicate", "wrapper_model"),
+            suppressions=SUPPRESSIONS,
             today="2026-12-19",
         ),
         [
             "untangle", DATAFORM, "--group-by", "tag", "--group-by", "folder", "--top", "5",
-            "--min-nodes", "1", "--kinds", "exact_duplicate,wrapper_model", "--today", "2026-12-19",
+            "--min-nodes", "1", "--kinds", "exact_duplicate,wrapper_model",
+            "--suppressions", SUPPRESSIONS, "--today", "2026-12-19",
         ],
     ),
     (
@@ -1344,14 +1347,21 @@ def test_saved_facts_supply_proofs_and_assertions(tmp_path: Path) -> None:
     right = "SELECT id FROM `demo.mart.orders`"
     proof = kumosql.prove(left, right, contracts=path)
     assert proof["status"] == "proven"
-    assert proof["contract_assumptions"] and proof["excluded_contracts"]
+    assert proof["contract_assumptions"] and not proof["excluded_contracts"]
     # The facts declare no column type, so dropping DISTINCT over the key also rests on the
     # disclosed premise that the key compares by exact value (no case-insensitive collation).
     premise = (
         "compares by exact value: binary collation, no FLOAT64 (assumed; its type does not say)"
     )
     assert any(a.endswith(".id " + premise) for a in proof["assumptions"]), proof["assumptions"]
-    assert {c["fact"] for c in checks if c["disabled"]}.isdisjoint(proof["applied_facts"])
+    # the key of a disabled model is left out, and named when a query reads that model
+    disabled = {c["fact"] for c in checks if c["disabled"]}
+    assert disabled and disabled.isdisjoint(proof["applied_facts"])
+    unread = kumosql.prove(
+        left.replace("orders", "disabled"), right.replace("orders", "disabled"), contracts=path
+    )
+    assert unread["status"] != "proven" and not unread["contract_assumptions"]
+    assert any("(disabled)" in line for line in unread["excluded_contracts"])
     assert set(tmp_path.iterdir()) == {path}
 
 
@@ -1482,10 +1492,10 @@ def test_inline_queries_without_a_project() -> None:
 
 @pytest.mark.parametrize("compare", [kumosql.prove, kumosql.query_containment])
 def test_same_tie_breaking_is_explicit(compare: Callable[..., dict[str, Any]]) -> None:
-    # Byte-identical sources are proven by reflexivity under a stated premise, so compare TIED
-    # with the same query written in other letter case: only the tie-breaking premise can prove it.
-    assert compare(TIED, TIED_RECASED)["status"] == "unknown"
-    result = compare(TIED, TIED_RECASED, same_tie_breaking=True)
+    # The same query in another layout or letter case is proven without the option, so compare TIED
+    # with a query that names the table: only the tie-breaking premise can prove it.
+    assert compare(TIED, TIED_ALIASED)["status"] == "unknown"
+    result = compare(TIED, TIED_ALIASED, same_tie_breaking=True)
     assert result["status"] in ("proven", "contained")
     assert any("same way" in note and "window" in note for note in result["assumptions"])
 
@@ -1506,103 +1516,16 @@ def test_rewrite_reports_applied_and_skipped_rules() -> None:
     assert result["skipped_rules"] == []
 
 
+def test_commands_are_those_of_the_binary(kumosql_bin: Path) -> None:
+    run = run_cli(kumosql_bin, ["capabilities"])
+    assert run.returncode == 0, run.stderr
+    listed = [command["name"] for command in json.loads(run.stdout)["commands"]]
+    assert "actions" in listed and "capabilities" in listed
+    # and the document of a failed call, which no command prints on success
+    assert sorted(kumosql.COMMANDS) == sorted([*listed, "error"])
+
+
 def test_json_schema_returns_dicts() -> None:
-    assert kumosql.COMMANDS == (
-        "actions",
-        "malloy",
-        "malloy-resolve",
-        "check-malloy",
-        "transforms",
-        "untangle",
-        "serve",
-        "containment",
-        "to-sqlx",
-        "fix",
-        "format",
-        "rewrite",
-        "prove",
-        "check",
-        "lineage",
-        "query-containment",
-        "assets",
-        "change-report",
-        "mcp-tools",
-        "mcp-call",
-        "facts",
-        "checks",
-        "business-checks",
-        "cube-plan",
-        "semantic-parity",
-        "sql-complexity",
-        "sql-validate",
-        "sql-script",
-        "translate-duckdb",
-        "eval",
-        "facts-propagate",
-        "contracts-admit",
-        "simplify-fd",
-        "ties",
-        "pipeline-graph",
-        "impact",
-        "schema-change",
-        "project-checks",
-        "column-docs",
-        "coverage",
-        "warehouse-lineage",
-        "table-profile",
-        "duplicates",
-        "overlap",
-        "rollups",
-        "model-reuse",
-        "view-candidates",
-        "reconcile-sql",
-        "fingerprint-sql",
-        "key-check-sql",
-        "infer-schema",
-        "join-order",
-        "incremental",
-        "ci-check",
-        "consolidate",
-        "shared-models",
-        "minimize",
-        "reduce",
-        "advisor",
-        "metric-definition",
-        "metric-diff",
-        "metric-candidates",
-        "metric-proof",
-        "metric-consistency",
-        "metric-acknowledge",
-        "duplicate-drift",
-        "job-lineage-compare",
-        "baseline-write",
-        "baseline-update",
-        "verify",
-        "apply-plan",
-        "plan-refactor",
-        "suggest-tests",
-        "shared-core",
-        "config",
-        "assertions",
-        "usage",
-        "repeated-work",
-        "find-expression",
-        "definition-conflicts",
-        "policy-tags",
-        "boundary",
-        "shared-logic",
-        "filter-pushdown",
-        "report-map",
-        "equivalence-list",
-        "equivalence-add",
-        "equivalence-remove",
-        "equivalence-suggest",
-        "replay",
-        "cache-clear",
-        "catalog-import",
-        "capabilities",
-        "error",
-    )
     for command in kumosql.COMMANDS:
         schema = kumosql.json_schema(command)
         assert isinstance(schema, dict)
@@ -2234,7 +2157,7 @@ def test_a_spent_max_seconds_budget_gives_a_partial_plan_and_writes_nothing(
     before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
     keep = ["sales_by_store", "sales_by_customer", "big_orders"]
     # a budget gone before the first stage starts: one deadline for the whole run
-    planned = kumosql.plan_refactor(project, keep, schema=schema, max_seconds=0.001)
+    planned = kumosql.plan_refactor(project, keep, schema=schema, max_seconds=1e-9)
     assert planned["budget_exhausted"] is True
     assert planned["skipped_stages"] == ["cube_plan", "shared_models", "dead_upstream"]
     assert planned["plan"] is None
@@ -2246,7 +2169,7 @@ def test_a_spent_max_seconds_budget_gives_a_partial_plan_and_writes_nothing(
         "keep": keep,
         "steps": [{"op": "reduce", "rewrite": False, "factor": False}],
     }
-    applied = kumosql.apply_plan(project, plan, schema=schema, max_seconds=0.001, write=True)
+    applied = kumosql.apply_plan(project, plan, schema=schema, max_seconds=1e-9, write=True)
     assert applied["budget_exhausted"] is True
     assert applied["skipped_steps"] == [1]
     assert applied["steps"][0]["status"] == "skipped"
