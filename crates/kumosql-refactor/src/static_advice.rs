@@ -31,7 +31,7 @@ use kumosql_sql::ast::*;
 use regex::Regex;
 use serde_json::{json, Value};
 
-use crate::sqltools::run_dependent;
+use crate::sqltools::rows_vary;
 
 /// The evidence basis of every item of this module.
 pub const BASIS: &str = "static";
@@ -264,8 +264,8 @@ fn views_read_by_many(
         let Some(query) = queries.get(key) else {
             continue;
         };
-        // Storing a view that reads a clock or RAND() would change what its readers see.
-        if !run_dependent(query).is_empty() {
+        // Storing a view whose rows can differ between runs would change what its readers see.
+        if !rows_vary(query).is_empty() {
             continue;
         }
         let expense = expense_signals(query);
