@@ -494,11 +494,33 @@ fn verify_base(
     // base's text for the kept actions and the outputs that read a changed one are failed below.
     let tables: BTreeMap<&String, &String> = plan.tables.iter().map(|(k, v)| (k, v)).collect();
     let after_map: BTreeMap<&String, &String> = after.iter().map(|(k, v)| (k, v)).collect();
-    let stale: BTreeSet<&String> = plan
+    let mut stale: BTreeMap<&String, String> = plan
         .fixed
         .keys()
         .filter(|k| !same_sql_opt(after_map.get(k).copied(), tables.get(k).copied()))
+        .map(|k| {
+            let kept = plan.fixed_why.get(k).map_or("", String::as_str);
+            let why = format!("{k} is kept as written ({kept}) but the head changed or removed it");
+            (k, why)
+        })
         .collect();
+    // nor can one whose query reads the same but that a run now executes differently
+    for key in &plan.needed {
+        let pair = (
+            base_view.pipeline.models.get(key),
+            reloaded.pipeline.models.get(key),
+        );
+        if let (Some(a), Some(b)) = pair {
+            if !same_execution(a, b) {
+                stale.entry(key).or_insert_with(|| {
+                    format!(
+                        "the head changes how {key} runs (kind, disabled, pre or post operations, \
+                         or what an incremental run executes), which is not proved"
+                    )
+                });
+            }
+        }
+    }
     let candidate: Vec<(String, String)> = after
         .iter()
         .filter(|(k, _)| !plan.fixed.contains_key(k))
@@ -612,7 +634,7 @@ fn verify_base(
             ));
         }
     }
-    fail_readers_of(&mut out, &stale, &plan, project, reloaded);
+    fail_readers_of(&mut out, &stale, project, reloaded);
     let proof_notes: BTreeMap<String, Vec<String>> = out
         .outputs
         .iter()
@@ -623,42 +645,38 @@ fn verify_base(
     Ok(out)
 }
 
-/// Withdraw the verdict of every output that is, or reads, one of the `stale` actions: kept as
-/// written, and changed or removed by the head. One no output covers is listed on its own.
+/// Withdraw the verdict of every output that is, or reads, one of the `stale` actions (each with
+/// why nothing about it is proved). One no output covers is listed on its own.
 fn fail_readers_of(
     out: &mut Verification,
-    stale: &BTreeSet<&String>,
-    plan: &Plan,
+    stale: &BTreeMap<&String, String>,
     base: &Project,
     head: &Project,
 ) {
-    let why = |model: &str| {
-        let kept = plan.fixed_why.get(model).map_or("", String::as_str);
-        format!("{model} is kept as written ({kept}) but the head changed or removed it")
-    };
     for verdict in &mut out.outputs {
         if verdict.label == "missing" {
             continue;
         }
-        let reason = if stale.contains(&verdict.model) {
-            why(&verdict.model)
-        } else {
-            let mut reads = upstream(base, &verdict.model);
-            reads.extend(upstream(head, &verdict.model));
-            let Some(read) = reads.iter().find(|m| stale.contains(m)) else {
-                continue;
-            };
-            format!("it reads {read}: {}", why(read))
+        let reason = match stale.get(&verdict.model) {
+            Some(why) => why.clone(),
+            None => {
+                let mut reads = upstream(base, &verdict.model);
+                reads.extend(upstream(head, &verdict.model));
+                let Some((read, why)) = reads.iter().find_map(|m| Some((m, stale.get(m)?))) else {
+                    continue;
+                };
+                format!("it reads {read}: {why}")
+            }
         };
         *verdict = OutputVerdict::plain(&verdict.model, verdict.role, "unknown", &reason);
     }
-    for model in stale {
+    for (model, why) in stale {
         if !out.outputs.iter().any(|o| o.model == **model) {
             out.outputs.push(OutputVerdict::plain(
                 model,
                 "read_as_written",
                 "unknown",
-                &why(model),
+                why,
             ));
         }
     }
