@@ -34,7 +34,9 @@ use crate::ast_util::{
     has_aggregate, has_window, one_part, query_is_volatile, walk_refs_mut,
 };
 use crate::cleanup::{factor_name, simplify_select, strip_query_parens};
-use crate::query_optimizer::{cte_name_counts, rewrite_candidates, Catalog};
+use crate::query_optimizer::{
+    cte_name_counts, parse_body, plain_select, rewrite_candidates, Catalog,
+};
 use crate::sqlx::Input;
 
 /// Table (`"m.orders"`) -> its column names, in order.
@@ -71,22 +73,9 @@ const PSEUDO_KEYWORDS: &[&str] = &[
     "WINDOW",
 ];
 
-fn is_plain(name: &str) -> bool {
-    let mut chars = name.chars();
-    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 fn reserved(name: &str) -> bool {
     kumosql_sql::token::is_reserved_keyword(name)
         || PSEUDO_KEYWORDS.contains(&name.to_ascii_uppercase().as_str())
-}
-
-fn parse_query(sql: &str) -> Option<Query> {
-    match kumosql_sql::parse_statements(sql).ok()?.as_slice() {
-        [Statement::Query(q)] => Some((**q).clone()),
-        _ => None,
-    }
 }
 
 fn print(query: &Query) -> String {
@@ -147,7 +136,7 @@ fn split_quoted_paths(query: &mut Query) {
             .iter()
             .map(|p| Ident {
                 value: p.to_string(),
-                quoted: !is_plain(p) || reserved(p),
+                quoted: !kumosql_sql::is_plain_name(p) || reserved(p),
             })
             .collect();
     });
@@ -377,7 +366,7 @@ fn drop_self_aliases(query: &mut Query) {
 
 fn unquote(query: &mut Query) {
     fn ident(i: &mut Ident) {
-        if i.quoted && is_plain(&i.value) && !reserved(&i.value) {
+        if i.quoted && kumosql_sql::is_plain_name(&i.value) && !reserved(&i.value) {
             i.quoted = false;
         }
     }
@@ -438,7 +427,7 @@ fn tidy_tree(mut query: Query, unquote_names: bool) -> Query {
 fn tidy_text(query: &Query) -> Option<String> {
     for unquote_names in [true, false] {
         let text = print(&tidy_tree(query.clone(), unquote_names));
-        if let Some(again) = parse_query(&text) {
+        if let Some(again) = parse_body(&text) {
             if print(&again) == text {
                 return Some(text);
             }
@@ -453,9 +442,9 @@ fn tidy_text(query: &Query) -> Option<String> {
 pub fn tidy(sql: &str, _columns: Option<&Columns>) -> String {
     Input::new(sql)
         .and_then(|input| {
-            let tree = parse_query(input.masked())?;
+            let tree = parse_body(input.masked())?;
             let text = tidy_text(&tree)?;
-            if output_names(&parse_query(&text)?) != output_names(&tree) {
+            if output_names(&parse_body(&text)?) != output_names(&tree) {
                 return None;
             }
             input.restore(text)
@@ -507,20 +496,6 @@ fn remove_cte(query: &mut Query, name: &str) {
             }
         }
     });
-}
-
-fn plain_select(query: &Query) -> Option<&Select> {
-    if query.with.is_some()
-        || !query.order_by.is_empty()
-        || query.limit.is_some()
-        || !query.pipes.is_empty()
-    {
-        return None;
-    }
-    match &query.body {
-        SetExpr::Select(s) => Some(s),
-        _ => None,
-    }
 }
 
 /// The base table of `SELECT * FROM dataset.table [WHERE p]`, or `None`.
@@ -1320,7 +1295,7 @@ fn as_ctes(tree: &Query) -> Option<Query> {
     if lifted.lifted_subqueries == 0 || lifted.diagnostics.iter().any(|d| d.fatal) {
         return None;
     }
-    parse_query(&lifted.sql)
+    parse_body(&lifted.sql)
 }
 
 fn pass_forms(tree: &Query, volatile: bool) -> Vec<Query> {
@@ -1366,7 +1341,7 @@ fn rule_forms(tree: &Query, columns: Option<&Columns>, volatile: bool) -> Vec<Qu
     );
     rewrite_candidates(&print(tree), &catalog)
         .into_iter()
-        .filter_map(|c| parse_query(&c.sql))
+        .filter_map(|c| parse_body(&c.sql))
         .collect()
 }
 
@@ -1526,7 +1501,7 @@ pub fn simpler_forms_with_limit(sql: &str, columns: Option<&Columns>, limit: usi
         return Vec::new();
     };
     let sql = input.masked();
-    let Some(mut original) = parse_query(sql) else {
+    let Some(mut original) = parse_body(sql) else {
         return Vec::new();
     };
     split_quoted_paths(&mut original);
@@ -1587,7 +1562,7 @@ pub fn simpler_forms_with_limit(sql: &str, columns: Option<&Columns>, limit: usi
         if !texts.insert(text.clone()) {
             continue;
         }
-        let Some(parsed) = parse_query(&text) else {
+        let Some(parsed) = parse_body(&text) else {
             continue;
         };
         if output_names(&parsed).as_ref() != Some(&reference) {

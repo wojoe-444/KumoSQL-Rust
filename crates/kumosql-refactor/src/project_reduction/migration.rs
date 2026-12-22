@@ -194,12 +194,7 @@ impl Settlement {
     }
 }
 
-pub(crate) fn table_sql(key: &str) -> String {
-    key.split('.')
-        .map(quote_backtick_ident_escaped)
-        .collect::<Vec<_>>()
-        .join(".")
-}
+pub(crate) use kumosql_sql::quote_table_parts as table_sql;
 
 pub(crate) fn projection(columns: &BTreeSet<String>) -> String {
     if columns.is_empty() {

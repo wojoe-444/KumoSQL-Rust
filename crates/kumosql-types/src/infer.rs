@@ -3408,7 +3408,8 @@ fn required(e: &Expr, t: &ExprType) -> Option<bool> {
     }
 }
 
-fn expr_args(f: &Function) -> Vec<&Expr> {
+/// The plain expression arguments of a call.
+pub(crate) fn expr_args(f: &Function) -> Vec<&Expr> {
     f.args
         .iter()
         .filter_map(|a| match a {

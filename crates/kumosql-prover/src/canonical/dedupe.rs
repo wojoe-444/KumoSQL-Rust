@@ -19,10 +19,6 @@
 
 use super::*;
 
-fn is_one(e: &Expr) -> bool {
-    matches!(e.unnested(), Expr::Literal(Literal::Int(n)) if n == "1")
-}
-
 /// `rn = 1` or `1 = rn` over the derived table `alias`: the counter's column name.
 fn counter_filter(filter: &Expr, alias: &str) -> Option<String> {
     let Expr::BinaryOp {
@@ -33,9 +29,9 @@ fn counter_filter(filter: &Expr, alias: &str) -> Option<String> {
     else {
         return None;
     };
-    let target = if is_one(right) {
+    let target = if right.is_int_literal("1") {
         left
-    } else if is_one(left) {
+    } else if left.is_int_literal("1") {
         right
     } else {
         return None;
@@ -303,10 +299,6 @@ impl Canon<'_> {
     }
 }
 
-fn is_int(e: &Expr, n: &str) -> bool {
-    matches!(e.unnested(), Expr::Literal(Literal::Int(v)) if v == n)
-}
-
 /// `ROW_NUMBER() OVER w <= 1` (or `< 2`, or the mirrored forms) as `= 1`: a number from a
 /// positional or ranking window is at least 1, so the filters keep the same rows.
 fn first_only(e: &Expr) -> Option<Expr> {
@@ -314,10 +306,10 @@ fn first_only(e: &Expr) -> Option<Expr> {
         return None;
     };
     let (call, bound_ok) = match op {
-        BinaryOperator::LtEq if ranking_call(left) && is_int(right, "1") => (left, true),
-        BinaryOperator::Lt if ranking_call(left) && is_int(right, "2") => (left, true),
-        BinaryOperator::GtEq if ranking_call(right) && is_int(left, "1") => (right, true),
-        BinaryOperator::Gt if ranking_call(right) && is_int(left, "2") => (right, true),
+        BinaryOperator::LtEq if ranking_call(left) && right.is_int_literal("1") => (left, true),
+        BinaryOperator::Lt if ranking_call(left) && right.is_int_literal("2") => (left, true),
+        BinaryOperator::GtEq if ranking_call(right) && left.is_int_literal("1") => (right, true),
+        BinaryOperator::Gt if ranking_call(right) && left.is_int_literal("2") => (right, true),
         _ => return None,
     };
     bound_ok.then(|| Expr::BinaryOp {

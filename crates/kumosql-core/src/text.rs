@@ -51,6 +51,19 @@ pub fn group_thousands(value: u64) -> String {
     out
 }
 
+/// `text` as a lower-case name: each run of other characters is one `_`, none at the ends.
+pub fn slug(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.ends_with('_') {
+            out.push('_');
+        }
+    }
+    out.trim_matches('_').to_string()
+}
+
 /// `'text'` as Python's `repr` writes a string, which the reference reports quote names with.
 pub fn py_repr(text: &str) -> String {
     if text.contains('\'') && !text.contains('"') {
@@ -119,6 +132,12 @@ mod tests {
         assert_eq!(group_thousands(0), "0");
         assert_eq!(group_thousands(100), "100");
         assert_eq!(group_thousands(1234567), "1,234,567");
+    }
+
+    #[test]
+    fn slugs() {
+        assert_eq!(slug("  Net  Sales (USD)"), "net_sales_usd");
+        assert_eq!(slug("--"), "");
     }
 
     #[test]

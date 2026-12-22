@@ -34,8 +34,8 @@ use std::path::Path;
 
 use kumosql_pipeline::cycles::condensation;
 use kumosql_pipeline::transforms::transform_summary;
-use kumosql_pipeline::{Model, ModelKind, Pipeline};
-use kumosql_sql::ast::{BinaryOperator, Expr, Query, Select, SetExpr, TableFactor};
+use kumosql_pipeline::{Model, Pipeline};
+use kumosql_sql::ast::{BinaryOperator, Expr, Query, SetExpr};
 use kumosql_sql::parser::parse_query;
 use kumosql_sql::printer::expr_to_sql;
 use serde::{Deserialize, Serialize};
@@ -441,22 +441,28 @@ pub struct UsageMetrics {
 
 impl UsageMetrics {
     fn add_row(&mut self, row: &UsageRow) {
-        self.query_count = self.query_count.saturating_add(row.query_count);
-        self.report_views = self.report_views.saturating_add(row.report_views);
-        self.dashboard_views = self.dashboard_views.saturating_add(row.dashboard_views);
-        for (k, v) in &row.extra {
-            if v.is_finite() {
-                let entry = self.extra.entry(k.clone()).or_insert(0.0);
-                *entry = round_finite(*entry + *v, 4);
-            }
-        }
+        self.add(
+            row.query_count,
+            row.report_views,
+            row.dashboard_views,
+            &row.extra,
+        );
     }
 
     fn add_metrics(&mut self, other: &UsageMetrics) {
-        self.query_count = self.query_count.saturating_add(other.query_count);
-        self.report_views = self.report_views.saturating_add(other.report_views);
-        self.dashboard_views = self.dashboard_views.saturating_add(other.dashboard_views);
-        for (k, v) in &other.extra {
+        self.add(
+            other.query_count,
+            other.report_views,
+            other.dashboard_views,
+            &other.extra,
+        );
+    }
+
+    fn add(&mut self, queries: u64, reports: u64, dashboards: u64, extra: &BTreeMap<String, f64>) {
+        self.query_count = self.query_count.saturating_add(queries);
+        self.report_views = self.report_views.saturating_add(reports);
+        self.dashboard_views = self.dashboard_views.saturating_add(dashboards);
+        for (k, v) in extra {
             if v.is_finite() {
                 let entry = self.extra.entry(k.clone()).or_insert(0.0);
                 *entry = round_finite(*entry + *v, 4);
@@ -996,17 +1002,6 @@ pub struct UntangleDiff {
 
 // ------------------------------------------------------------------ classification helpers
 
-fn is_query_model(model: &Model) -> bool {
-    matches!(
-        model.kind,
-        ModelKind::Table
-            | ModelKind::View
-            | ModelKind::Incremental
-            | ModelKind::MaterializedView
-            | ModelKind::Sql
-    )
-}
-
 fn matches_model_set(set: &BTreeSet<String>, key: &str, model: &Model) -> bool {
     if set.is_empty() {
         return false;
@@ -1201,29 +1196,10 @@ fn is_trivial_comparison(text: &str) -> bool {
     }
 }
 
-fn sources_of_select(select: &Select) -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
-    let factors = select
-        .from
-        .iter()
-        .flat_map(|t| std::iter::once(&t.relation).chain(t.joins.iter().map(|j| &j.relation)));
-    for f in factors {
-        if let Some(a) = f.alias() {
-            names.insert(a.value.to_lowercase());
-        }
-        if let TableFactor::Table { name, .. } = f {
-            if let Some(last) = name.parts().last() {
-                names.insert(last.to_lowercase());
-            }
-        }
-    }
-    names
-}
-
 fn query_source_aliases(query: &Query) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for site in select_sites(query) {
-        out.extend(sources_of_select(site.select));
+        out.extend(crate::expression_search::sources_of(site.select));
     }
     out
 }
@@ -1350,7 +1326,7 @@ fn model_node_filters(
     let Some(model) = pipeline.models.get(node) else {
         return Some(BTreeSet::new());
     };
-    if !is_query_model(model) {
+    if !model.kind.builds_table() {
         return Some(BTreeSet::new());
     }
     let filters = pipeline.model_filters(node)?;
@@ -1600,7 +1576,7 @@ pub fn score_pipeline(
     let scored_keys: Vec<String> = pipeline
         .models
         .iter()
-        .filter(|(_, m)| is_query_model(m))
+        .filter(|(_, m)| m.kind.builds_table())
         .map(|(k, _)| k.clone())
         .collect();
     let scored_set: BTreeSet<String> = scored_keys.iter().cloned().collect();

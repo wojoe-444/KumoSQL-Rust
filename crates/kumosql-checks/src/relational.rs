@@ -42,8 +42,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::comment_text;
 use crate::error::{CheckError, Unsupported};
-use crate::generate::{distinct_columns, fresh, indent, Gen, Mode, INDENT};
+use crate::generate::{distinct_columns, indent, Gen, Mode, INDENT};
 use crate::options::CheckOptions;
+use crate::typed::fresh;
 
 // -------------------------------------------------------------------------------------------
 // inputs

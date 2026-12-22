@@ -95,7 +95,7 @@ use crate::analysis::known_schema;
 use crate::lineage::is_template_token;
 use crate::pipeline::Pipeline;
 use crate::schema_file::SchemaFile;
-use crate::types::{ColumnLineage, FilterKind, LineageStatus, Model, ModelKind, Target, Transform};
+use crate::types::{ColumnLineage, FilterKind, LineageStatus, Model, Target, Transform};
 
 const MAX_DEPTH: usize = 40;
 /// Aggregates that pick one of the values of a group rather than combine them.
@@ -307,7 +307,7 @@ pub fn transform_summary(pipeline: &Pipeline, table: Option<&str>) -> Transforms
     let keys: Vec<String> = match table {
         Some(name) => match pipeline.resolve(name) {
             Some(key) => match pipeline.models.get(&key) {
-                Some(model) if summarised(model) => vec![key],
+                Some(model) if model.kind.builds_table() => vec![key],
                 _ => {
                     report.unknown.push(UnknownTable {
                         table: name.to_string(),
@@ -332,7 +332,7 @@ pub fn transform_summary(pipeline: &Pipeline, table: Option<&str>) -> Transforms
         None => pipeline
             .models
             .iter()
-            .filter(|(_, m)| summarised(m))
+            .filter(|(_, m)| m.kind.builds_table())
             .map(|(k, _)| k.clone())
             .collect(),
     };
@@ -397,18 +397,6 @@ pub fn transform_summary_sql(
         other => other,
     };
     transform_summary(&pipeline, table_filter)
-}
-
-/// Whether a model is a query that builds a table.
-fn summarised(model: &Model) -> bool {
-    matches!(
-        model.kind,
-        ModelKind::Table
-            | ModelKind::View
-            | ModelKind::Incremental
-            | ModelKind::MaterializedView
-            | ModelKind::Sql
-    )
 }
 
 fn summarise(

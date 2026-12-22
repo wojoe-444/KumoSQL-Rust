@@ -57,21 +57,12 @@ fn node_of(t: &TypeNode) -> Node {
     }
 }
 
-/// One part of a DuckDB table name: letters, digits and `_`, not starting with a digit.
-fn plain(part: &str) -> bool {
-    let mut chars = part.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 /// `orders` or `main.orders` as GoogleSQL path text; a name that is not plain identifiers is
 /// refused (a table name never reaches DuckDB as anything but quoted identifiers).
 fn table_path(table: &str) -> Result<String, ProfileError> {
     let text = table.trim().trim_matches('`');
     let parts: Vec<&str> = text.split('.').collect();
-    if !(1..=3).contains(&parts.len()) || !parts.iter().all(|p| plain(p)) {
+    if !(1..=3).contains(&parts.len()) || !parts.iter().all(|p| kumosql_sql::is_plain_name(p)) {
         return Err(invalid(
             "a DuckDB table is named like `orders` or `main.orders`",
         ));

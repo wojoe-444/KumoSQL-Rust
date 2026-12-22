@@ -161,14 +161,6 @@ fn model_name(value: &Json, id: &str) -> Result<String, KnownDifferenceError> {
     }
 }
 
-fn is_identifier(text: &str) -> bool {
-    let mut chars = text.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 /// One entry from a mapping.
 pub fn parse_entry(item: &Json, index: usize) -> Result<KnownDifference, KnownDifferenceError> {
     let place = format!("entry {index}");
@@ -233,7 +225,7 @@ pub fn parse_entry(item: &Json, index: usize) -> Result<KnownDifference, KnownDi
             let mut out = Vec::new();
             for item in items {
                 match item {
-                    Json::String(s) if is_identifier(s.trim()) => {
+                    Json::String(s) if kumosql_sql::is_plain_name(s.trim()) => {
                         if seen.insert(s.trim().to_lowercase()) {
                             out.push(s.trim().to_string());
                         }

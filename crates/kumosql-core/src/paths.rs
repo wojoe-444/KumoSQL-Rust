@@ -6,6 +6,17 @@ const RESERVED_WINDOWS_NAMES: &[&str] = &[
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
+/// Whether `path` has one of the given extensions, ignoring ASCII case.
+pub fn has_extension(path: impl AsRef<Path>, extensions: &[&str]) -> bool {
+    let extension = path.as_ref().extension().and_then(|e| e.to_str());
+    extension.is_some_and(|e| extensions.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+/// Whether `path` is named as a JSON or YAML document.
+pub fn is_json_or_yaml(path: &Path) -> bool {
+    has_extension(path, &["json", "yaml", "yml"])
+}
+
 /// Validate that a project-relative path (from git or upload) is safe on both POSIX and Windows:
 /// no drive prefixes, no colons (ADS), no leading slashes, no `..`, no reserved Windows device
 /// names, and no trailing dots or spaces on path segments.
