@@ -89,7 +89,7 @@ fn check(original: &Pipeline, proposed: &Pipeline, model: &str, reason: &str) ->
             )
         }
     };
-    if reason.contains("nondeterministic") {
+    if reason.contains("nondeterministic") || reason.contains("breaks ties") {
         notes.push(
             "the query picks rows or values that can differ between runs: a count above 0 may be \
              noise, and 0 does not show it cannot differ",

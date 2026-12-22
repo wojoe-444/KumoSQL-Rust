@@ -52,6 +52,9 @@ pub struct StackArgs {
     pub repo: Option<PathBuf>,
     /// A compiled Dataform graph of the base (the original) project.
     pub compiled: Option<PathBuf>,
+    /// A compiled Dataform graph of the head (the edited) project; only `verify` reads it. With
+    /// it, each side that has a graph is compared as its graph compiles it.
+    pub head_compiled: Option<PathBuf>,
     /// A keep file, usage exports, protected patterns and `--keep-assertions strict`.
     pub keep_args: ReduceKeepArgs,
     /// A time limit for each proof, in seconds.
@@ -146,6 +149,7 @@ fn options(
         keep: _, // passed to the run beside these options
         repo: _,
         compiled,
+        head_compiled: _, // `verify` reads it
         keep_args,
         timeout_seconds: _, // `timeout` above
         stand_ins: _,       // the stack's contracts, not the reduction's
@@ -212,6 +216,7 @@ fn options(
         withheld_facts: withheld,
         fact_check_sql: check_sql,
         compiled_graph: compiled.as_deref().map(read_compiled_input).transpose()?,
+        head_compiled_graph: None,
         include_generated: false,
         generated_marker: crate::project_scan::configured_generated_marker(),
         generated_header_lines: crate::project_scan::configured_generated_header_lines(),
@@ -314,6 +319,11 @@ pub(crate) fn verify_with_schema(
         return Err(bad_args(crate::reduce_keep::NO_KEEP_ROOTS));
     }
     let mut options = options(args, schema, None)?;
+    options.head_compiled_graph = args
+        .head_compiled
+        .as_deref()
+        .map(read_compiled_input)
+        .transpose()?;
     options.stand_ins =
         load_stand_in_contracts_with_logical_tables(&args.stand_ins, &args.logical_tables)?;
     let anchors = Anchors::new(args.repo.as_deref(), &[base, head]);

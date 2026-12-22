@@ -37,7 +37,8 @@ use kumosql_sql::scripts::token_reads;
 
 use crate::pipeline_equivalence::{prover_schema, AdmissionPolicy, Authority};
 use crate::shared_model_advice::{
-    filtered_not_null, js_string, last_ident, ref_style_counts, MAX_REUSE_CANDIDATES,
+    filtered_not_null, js_string, last_ident, ref_style_counts, reusable_model,
+    MAX_REUSE_CANDIDATES,
 };
 use crate::shared_models::{check, PROVEN};
 use crate::sqltools::{
@@ -614,18 +615,7 @@ impl<'a> SqlxProject<'a> {
         }
         let mut candidates: Vec<Candidate<'_>> = Vec::new();
         for (key, model) in &self.pipeline.models {
-            let reusable = matches!(
-                model.kind,
-                ModelKind::Table | ModelKind::View | ModelKind::MaterializedView | ModelKind::Sql
-            );
-            if !reusable
-                || model.disabled
-                || !model.masked_expressions.is_empty()
-                || !model.pre_operations.is_empty()
-                || !model.post_operations.is_empty()
-                || model.path.is_none()
-                || is_own_model(model, draft.target)
-            {
+            if !reusable_model(model) || is_own_model(model, draft.target) {
                 continue;
             }
             let covers = match (&wanted_set, select_names(&model.sql)) {
