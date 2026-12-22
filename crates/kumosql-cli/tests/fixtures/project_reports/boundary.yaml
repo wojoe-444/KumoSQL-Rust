@@ -1,0 +1,7 @@
+producers:
+  - table: shop.raw.orders
+    by: {kind: scheduled_query, id: load-orders}
+    sql: external/load_orders.sql
+consumers:
+  - {name: weekly_dashboard, kind: dashboard, sql: external/weekly.sql}
+  - {name: sales_model, kind: semantic, path: "malloy/*.malloy"}

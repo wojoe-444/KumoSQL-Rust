@@ -505,6 +505,28 @@ pub fn find_upstream_filter_proposals(
             .or_default()
             .insert(downstream);
     }
+    // The graph has no edge for a read without a destination table (a SELECT job), but it is a
+    // reader all the same, and nothing is known about its filters.
+    for read in observed_reads {
+        if read
+            .destination
+            .as_deref()
+            .is_some_and(|d| !d.trim().is_empty())
+        {
+            continue;
+        }
+        for reference in &read.referenced_tables {
+            if let Some(upstream) = pipeline
+                .resolve_observed(reference)
+                .and_then(|key| key_of.get(&key.to_lowercase()))
+            {
+                consumers_of
+                    .entry(upstream.clone())
+                    .or_default()
+                    .insert(None);
+            }
+        }
+    }
     let diagnostics = pipeline.all_diagnostics();
     let unparsed: BTreeSet<String> = diagnostics
         .iter()

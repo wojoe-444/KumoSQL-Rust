@@ -20,7 +20,7 @@ pub struct InputFormat {
 }
 
 /// The input formats a command can read, by [`InputFormat::id`].
-pub const INPUT_FORMATS: [InputFormat; 28] = [
+pub const INPUT_FORMATS: [InputFormat; 29] = [
     InputFormat {
         id: "sql",
         description: "SQL or SQLX text, a local file, or - for stdin",
@@ -132,6 +132,10 @@ pub const INPUT_FORMATS: [InputFormat; 28] = [
     InputFormat {
         id: "stand-in-contracts",
         description: "kumosql/stand-in/v1 contracts (YAML or JSON, one per file) or header-less equivalence files (version: 1 and a contracts list), as files or folders: a stand-in table, its canonical table, keys and mapped columns (names or expressions), with optional scopes, grouping, pivot or a stand-in function",
+    },
+    InputFormat {
+        id: "boundary-file",
+        description: "A YAML or JSON file naming the producers and consumers outside the repository, with the local files that hold their SQL, Malloy or other text (paths relative to the file)",
     },
 ];
 
@@ -706,6 +710,78 @@ fn entry(command: Command) -> Option<Entry> {
                 "job-history",
                 "tableau-workbook",
                 "notebook",
+            ],
+        ),
+        Command::FindExpression => e(
+            "find-expression",
+            "find_expression",
+            "kumosql_analysis::expression_search",
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "sql",
+            ],
+        ),
+        Command::DefinitionConflicts => e(
+            "definition-conflicts",
+            "definition_conflicts",
+            "kumosql_pipeline::definition_conflicts",
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "malloy-dir",
+            ],
+        ),
+        Command::PolicyTags => e(
+            "policy-tags",
+            "policy_tags",
+            "kumosql_pipeline::policy_tags",
+            &["dataform-project", "compiled-graph-json", "table-schema"],
+        ),
+        Command::Boundary => e(
+            "boundary",
+            "boundary",
+            "kumosql_pipeline::boundary",
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "boundary-file",
+            ],
+        ),
+        Command::SharedLogic => e(
+            "shared-logic",
+            "shared_logic",
+            "kumosql_analysis::shared_logic",
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "job-history",
+            ],
+        ),
+        Command::FilterPushdown => e(
+            "filter-pushdown",
+            "filter_pushdown",
+            "kumosql_rewrite::filter_pushdown",
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "job-history",
+            ],
+        ),
+        Command::ReportMap => e(
+            "report-map",
+            "report_map",
+            "kumosql_analysis::report_map",
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "malloy-dir",
             ],
         ),
         Command::RepeatedWork => e(

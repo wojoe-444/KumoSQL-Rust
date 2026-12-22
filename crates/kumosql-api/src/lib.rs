@@ -174,6 +174,8 @@ pub use sqlx_project::SqlxProjectInput;
 mod cache_clear;
 mod infer_schema;
 pub use cache_clear::{cache_clear, CacheClearOutput};
+mod project_reports;
+pub use project_reports::*;
 mod repeated_work;
 mod usage_input;
 pub use infer_schema::{infer_schema, InferSchemaOutput};
@@ -363,6 +365,13 @@ define_commands! {
     Assertions => ("assertions", false),
     Usage => ("usage", false),
     RepeatedWork => ("repeated-work", false),
+    FindExpression => ("find-expression", true),
+    DefinitionConflicts => ("definition-conflicts", false),
+    PolicyTags => ("policy-tags", false),
+    Boundary => ("boundary", false),
+    SharedLogic => ("shared-logic", false),
+    FilterPushdown => ("filter-pushdown", false),
+    ReportMap => ("report-map", false),
     Replay => ("replay", false),
     CacheClear => ("cache-clear", false),
     CatalogImport => ("catalog-import", false),
@@ -1709,6 +1718,8 @@ pub enum Request {
     },
     /// Offline parity batch A requests.
     ParityCore(ParityCoreRequest),
+    /// One analysis over one project folder (see [`ProjectReport`]).
+    ProjectReport(ProjectReportRequest),
     /// `change-report`, `untangle` or `project-checks` printed as Markdown or SARIF
     /// (`--format`): the request runs as usual and its document is rendered.
     Rendered(Box<RenderedRequest>),
@@ -2274,6 +2285,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::TableProfile { schema, .. }
         | Request::Duplicates { schema, .. }
         | Request::RepeatedWork { schema, .. }
+        | Request::ProjectReport(ProjectReportRequest { schema, .. })
         | Request::InferSchema { schema, .. }
         | Request::Overlap { schema, .. }
         | Request::Rollups { schema, .. }
@@ -2767,6 +2779,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             pretty,
         ),
         Request::ParityCore(inner) => inner.run(schema, pretty),
+        Request::ProjectReport(inner) => inner.run(schema, pretty),
         Request::Rendered(_) => Output::error(&CliError::internal("unrendered request"), pretty),
         Request::TableProfile {
             project_dir,

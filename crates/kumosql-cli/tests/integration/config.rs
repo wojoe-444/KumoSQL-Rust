@@ -426,7 +426,7 @@ fn every_project_command_reads_the_compiled_graph_from_the_file() {
     );
     // `table-profile`, `view-candidates` and `incremental` take the folder as an alternative to a
     // query, so the file's `project_dir` does not fill it: they get it on the command line.
-    let commands: [(&str, bool, &[&str]); 11] = [
+    let commands: [(&str, bool, &[&str]); 16] = [
         ("shared-models", false, &[]),
         ("overlap", false, &["--model", "sales"]),
         ("rollups", false, &["--model", "sales"]),
@@ -442,6 +442,11 @@ fn every_project_command_reads_the_compiled_graph_from_the_file() {
             &["--left", "sales.revenue", "--right", "sales.customer_id"],
         ),
         ("incremental", true, &[]),
+        ("find-expression", false, &["-e", "amount * 2 + 1"]),
+        ("definition-conflicts", false, &[]),
+        ("policy-tags", false, &[]),
+        ("shared-logic", false, &[]),
+        ("filter-pushdown", false, &[]),
     ];
     for (command, folder_given, extra) in commands {
         let folder: &[&str] = if folder_given { &["proj"] } else { &[] };
