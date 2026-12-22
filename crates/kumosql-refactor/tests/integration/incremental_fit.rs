@@ -707,3 +707,15 @@ fn only_the_config_keys_dataform_reads_name_a_model() {
     let names: Vec<String> = plain(dir.path()).into_keys().collect();
     assert_eq!(names, ["daily"]);
 }
+
+#[test]
+fn installed_packages_and_nested_projects_are_not_part_of_the_project() {
+    let dir = project();
+    let sql = "SELECT day, amount FROM ${ref(\"events\")}";
+    table(dir.path(), "daily", sql, "");
+    table(dir.path(), "node_modules/pkg/vendored", sql, "");
+    table(dir.path(), "other/copied", sql, "");
+    std::fs::write(dir.path().join("definitions/other/dataform.json"), "{}").unwrap();
+    let names: Vec<String> = plain(dir.path()).into_keys().collect();
+    assert_eq!(names, ["daily"]);
+}

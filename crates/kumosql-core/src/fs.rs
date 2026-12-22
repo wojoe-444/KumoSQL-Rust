@@ -50,6 +50,7 @@ pub fn write_atomic_with(
     bytes: &[u8],
     options: AtomicWriteOptions,
 ) -> io::Result<()> {
+    let target = &crate::fs_paths::long_path(target);
     let parent = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
