@@ -31,18 +31,13 @@ pub(crate) fn placeholder(expression: &str, scope: &str) -> String {
 
 fn placeholder_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
-    // A printer can quote a placeholder standing alone; the quotes go with it.
-    RE.get_or_init(|| {
-        Regex::new(r"(?i)`(__sqlx_token_\d+__)`|(__sqlx_token_\d+__)").expect("valid regex")
-    })
+    RE.get_or_init(|| Regex::new(r"(?i)__sqlx_token_\d+__").expect("valid regex"))
 }
 
 fn placeholders_in(text: &str) -> impl Iterator<Item = String> + '_ {
-    placeholder_re().captures_iter(text).filter_map(|c| {
-        c.get(1)
-            .or_else(|| c.get(2))
-            .map(|m| m.as_str().to_ascii_lowercase())
-    })
+    placeholder_re()
+        .find_iter(text)
+        .map(|m| m.as_str().to_ascii_lowercase())
 }
 
 /// Every string and object key of `value`.
@@ -64,15 +59,9 @@ impl Pipeline {
     /// `text` with each placeholder of this project replaced by the expression it stands for,
     /// as written. Other text, including placeholder-like text of the project's own, is kept.
     pub fn restore_masked_text<'t>(&self, text: &'t str) -> Cow<'t, str> {
-        if self.masked_names.is_empty() || !text.to_ascii_lowercase().contains("__sqlx_token_") {
-            return Cow::Borrowed(text);
-        }
-        placeholder_re().replace_all(text, |caps: &regex::Captures<'_>| {
-            caps.get(1)
-                .or_else(|| caps.get(2))
-                .and_then(|m| self.masked_names.get(&m.as_str().to_ascii_lowercase()))
-                .cloned()
-                .unwrap_or_else(|| caps[0].to_string())
+        kumosql_sql::unmask_tokens(text, |token| {
+            let original = self.masked_names.get(&token.to_ascii_lowercase());
+            original.map(String::as_str)
         })
     }
 

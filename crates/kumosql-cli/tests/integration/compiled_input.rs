@@ -357,3 +357,18 @@ fn change_report_says_why_the_readers_may_be_incomplete() {
         ])
     );
 }
+
+#[test]
+fn a_masked_name_at_the_end_of_a_quoted_path_keeps_the_path_quoted() {
+    let dir = project("masked-path");
+    dir.write(
+        "definitions/weekly.sqlx",
+        "config { type: \"table\" }\nSELECT id FROM ${ref(\"orders\")}\nWHERE id IN (SELECT id FROM `acme.raw.${helpers.zone()}`)\n",
+    );
+    let doc = checked(&["lineage", "--project", &dir.path("")], "lineage");
+    let text = doc.to_string();
+    assert!(
+        text.contains("`acme.raw.${helpers.zone()}`)"),
+        "the closing backtick is kept: {text}"
+    );
+}
