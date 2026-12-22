@@ -123,6 +123,32 @@ fn comparing_two_snapshots_prints_expressions_instead_of_placeholders() {
 }
 
 #[test]
+fn project_reports_print_expressions_instead_of_placeholders() {
+    let dir = Dir::new("amount", "paid");
+    let out = clean(&["shared-logic", dir.path()]);
+    assert!(out.contains("${helpers.source("), "{out}");
+    assert!(out.contains("\"unresolved_expressions\""), "{out}");
+    let models = dir.0.join("malloy");
+    std::fs::create_dir(&models).unwrap();
+    std::fs::write(
+        models.join("orders.malloy"),
+        "source: orders is bigquery.table(\"p.d.stg_orders\") extend {\n  \
+         measure: total is total_amount.sum()\n}\n",
+    )
+    .unwrap();
+    let out = clean(&[
+        "report-map",
+        dir.path(),
+        "--report",
+        "stg_orders",
+        "--models",
+        models.to_str().unwrap(),
+    ]);
+    assert!(out.contains("${helpers.source("), "{out}");
+    clean(&["filter-pushdown", dir.path()]);
+}
+
+#[test]
 fn mcp_tools_print_expressions_instead_of_placeholders() {
     let dir = Dir::new("amount", "paid");
     let arguments = dir.0.join("arguments.json");
