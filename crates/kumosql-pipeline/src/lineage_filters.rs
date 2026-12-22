@@ -72,7 +72,7 @@ impl ModelFilters {
             out.extend(values.iter().cloned());
         }
         for filter in &mut out {
-            filter.touches = touches_with_tables(filter, sources, &tables);
+            filter.touches = touch_of(filter, sources, |table| tables.contains(&table));
         }
         out
     }
@@ -109,35 +109,15 @@ impl ModelFilters {
 
 /// What a filter reads relative to a column built from `sources`.
 pub fn touches(filter: &ColumnFilter, sources: &BTreeSet<ColumnRef>) -> FilterTouch {
-    if filter.columns.is_empty() {
-        return if filter.columns_complete {
-            FilterTouch::Constant
-        } else {
-            FilterTouch::OtherColumn
-        };
-    }
-    if filter
-        .columns
-        .iter()
-        .any(|c| sources.iter().any(|s| s.overlaps(c)))
-    {
-        return FilterTouch::TracedColumn;
-    }
-    if filter
-        .columns
-        .iter()
-        .all(|c| sources.iter().any(|s| s.table == c.table))
-    {
-        FilterTouch::OtherColumn
-    } else {
-        FilterTouch::JoinedColumn
-    }
+    touch_of(filter, sources, |table| {
+        sources.iter().any(|s| s.table == table)
+    })
 }
 
-fn touches_with_tables(
+fn touch_of(
     filter: &ColumnFilter,
     sources: &BTreeSet<ColumnRef>,
-    tables: &[&str],
+    is_source_table: impl Fn(&str) -> bool,
 ) -> FilterTouch {
     if filter.columns.is_empty() {
         return if filter.columns_complete {
@@ -153,11 +133,7 @@ fn touches_with_tables(
     {
         return FilterTouch::TracedColumn;
     }
-    if filter
-        .columns
-        .iter()
-        .all(|c| tables.contains(&c.table.as_str()))
-    {
+    if filter.columns.iter().all(|c| is_source_table(&c.table)) {
         FilterTouch::OtherColumn
     } else {
         FilterTouch::JoinedColumn

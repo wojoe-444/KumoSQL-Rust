@@ -55,11 +55,7 @@ fn union_source(factor: &TableFactor) -> Option<(String, Vec<&Select>)> {
     else {
         return None;
     };
-    if subquery.with.is_some()
-        || !subquery.order_by.is_empty()
-        || subquery.limit.is_some()
-        || !subquery.pipes.is_empty()
-    {
+    if !subquery.is_only_body() {
         return None;
     }
     let branches = union_all_branches(&subquery.body)?;

@@ -143,31 +143,11 @@ fn ident(name: &str) -> String {
 }
 
 fn keys_text(pairs: &[(String, String)]) -> String {
-    pairs
-        .iter()
-        .map(|(a, b)| {
-            if a == b {
-                a.clone()
-            } else {
-                format!("{a}={b}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
+    kumosql_pipeline::malloy_check::key_pairs_text(pairs, ", ")
 }
 
 fn keys_argument(pairs: &[(String, String)]) -> String {
-    pairs
-        .iter()
-        .map(|(a, b)| {
-            if a == b {
-                a.clone()
-            } else {
-                format!("{a}={b}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(",")
+    kumosql_pipeline::malloy_check::key_pairs_text(pairs, ",")
 }
 
 /// The one query, as its pieces (one common table expression each, then the final select).

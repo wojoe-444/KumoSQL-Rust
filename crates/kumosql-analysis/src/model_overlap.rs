@@ -33,8 +33,8 @@ use crate::duplicates::{
     Fingerprinted, ShingleInterner,
 };
 use crate::stand_in_discovery::{
-    core_tokens, detect_thin_wrappers, last_part, name_similarity, ordered, quote_column,
-    quote_path, singular, WrapperInfo,
+    core_tokens, detect_thin_wrappers, difference_sql, last_part, name_similarity, ordered,
+    singular, WrapperInfo,
 };
 
 const MODEL_CHUNK: usize = 64;
@@ -639,21 +639,6 @@ fn choose_keys(a: &ModelEntry, b: &ModelEntry, matched_cols: &[String]) -> Vec<S
     Vec::new()
 }
 
-fn overlap_check_sql(a_key: &str, b_key: &str, columns: &[String]) -> Option<String> {
-    let a = quote_path(a_key)?;
-    let b = quote_path(b_key)?;
-    if columns.is_empty() {
-        return None;
-    }
-    let cols: Option<Vec<String>> = columns.iter().map(|c| quote_column(c)).collect();
-    let cols = cols?.join(", ");
-    let sql = format!(
-        "SELECT COUNT(*) AS violations FROM ((SELECT {cols} FROM {a} EXCEPT DISTINCT SELECT {cols} FROM {b}) UNION ALL (SELECT {cols} FROM {b} EXCEPT DISTINCT SELECT {cols} FROM {a})) AS differences"
-    );
-    kumosql_sql::validate_generated_readonly_query(&sql).ok()?;
-    Some(sql)
-}
-
 fn overlap_id(a: &str, b: &str) -> String {
     let digest = Sha256::digest(format!("{a}\0{b}").as_bytes());
     format!("mo-{}", &hex::encode(digest)[..16])
@@ -983,7 +968,7 @@ pub fn discover_model_overlaps(
             } else {
                 &keys
             };
-            let Some(check_sql) = overlap_check_sql(&ma.key, &mb.key, check_cols) else {
+            let Some(check_sql) = difference_sql(&ma.key, &mb.key, check_cols) else {
                 return PairOutcome::Skipped("no_check");
             };
             let shared_set: BTreeSet<&str> = sp.shared_sources.iter().map(String::as_str).collect();

@@ -460,12 +460,7 @@ fn prepare_factor(f: &mut TableFactor, env: &Env) -> Option<()> {
 /// `SELECT cols FROM one_relation` with no filter, grouping, distinct, ordering or limit and
 /// only plain column or star output reads exactly the rows of that relation: use it directly.
 fn merge_passthrough(q: &Query, alias: Option<Ident>) -> Option<TableFactor> {
-    if q.with.is_some() || !q.order_by.is_empty() || q.limit.is_some() || !q.pipes.is_empty() {
-        return None;
-    }
-    let SetExpr::Select(s) = &q.body else {
-        return None;
-    };
+    let s = q.only_select()?;
     if s.distinct
         || s.select_as.is_some()
         || s.where_clause.is_some()
