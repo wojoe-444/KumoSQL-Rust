@@ -142,10 +142,6 @@ pub trait RatioContext {
 
 // ------------------------------------------------------------------ what a ratio is
 
-fn function_name(f: &Function) -> String {
-    f.upper_name()
-}
-
 fn expr_args(f: &Function) -> Vec<&Expr> {
     f.args
         .iter()
@@ -157,7 +153,7 @@ fn expr_args(f: &Function) -> Vec<&Expr> {
 }
 
 fn is_aggregate_call(f: &Function) -> bool {
-    f.over.is_none() && crate::signatures::is_aggregate(&function_name(f))
+    f.over.is_none() && crate::signatures::is_aggregate(&f.upper_name())
 }
 
 /// The same value on every row: no column, aggregate, star, query, window or `RAND()`.
@@ -174,7 +170,7 @@ fn constant(node: &Expr) -> bool {
             | Expr::ArraySubquery(_)
             | Expr::InSubquery { .. } => found = false,
             Expr::Function(f) => {
-                let name = function_name(f);
+                let name = f.upper_name();
                 if f.over.is_some()
                     || crate::signatures::is_aggregate(&name)
                     || volatility(&name) == Some(Volatility::PerRow)
@@ -211,7 +207,7 @@ fn shared(node: &Expr) -> bool {
     loop {
         match node {
             Expr::Nested(inner) | Expr::Cast { expr: inner, .. } => node = inner,
-            Expr::Function(f) if function_name(f) == "NULLIF" && first_arg(f).is_some() => {
+            Expr::Function(f) if f.upper_name() == "NULLIF" && first_arg(f).is_some() => {
                 node = first_arg(f).expect("checked");
             }
             _ => break,
@@ -228,7 +224,7 @@ fn peel(node: &Expr) -> (&Expr, Vec<String>) {
         match node {
             Expr::Nested(inner) | Expr::Cast { expr: inner, .. } => node = inner,
             Expr::Function(f) if f.over.is_none() => {
-                let name = function_name(f);
+                let name = f.upper_name();
                 let args = expr_args(f);
                 let rounds = matches!(name.as_str(), "ROUND" | "TRUNC") && !args.is_empty();
                 let defaults =
@@ -289,7 +285,7 @@ fn division(node: &Expr) -> Option<(String, &Expr, &Expr)> {
             right,
         } => ("/".to_string(), &**left, &**right),
         Expr::Function(f) if f.over.is_none() => {
-            let name = function_name(f);
+            let name = f.upper_name();
             let args = expr_args(f);
             if !matches!(name.as_str(), "SAFE_DIVIDE" | "IEEE_DIVIDE") || args.len() != 2 {
                 return None;
@@ -303,7 +299,7 @@ fn division(node: &Expr) -> Option<(String, &Expr, &Expr)> {
     }
     if op == "/" {
         if let Expr::Function(f) = unparen(denominator) {
-            if function_name(f) == "NULLIF" {
+            if f.upper_name() == "NULLIF" {
                 op = "SAFE_DIVIDE".into(); // x / NULLIF(y, 0) is the same guard
             }
         }
@@ -317,7 +313,7 @@ fn part(node: &Expr) -> &Expr {
     loop {
         match node {
             Expr::Nested(inner) | Expr::Cast { expr: inner, .. } => node = inner,
-            Expr::Function(f) if function_name(f) == "NULLIF" => {
+            Expr::Function(f) if f.upper_name() == "NULLIF" => {
                 let args = expr_args(f);
                 if args.len() == 2 && constant(args[1]) {
                     node = args[0];
@@ -353,7 +349,7 @@ fn has_aggregate(node: &Expr) -> bool {
 
 fn is_avg(node: &Expr) -> Option<&Expr> {
     match node {
-        Expr::Function(f) if f.over.is_none() && !f.distinct && function_name(f) == "AVG" => {
+        Expr::Function(f) if f.over.is_none() && !f.distinct && f.upper_name() == "AVG" => {
             first_arg(f)
         }
         _ => None,
@@ -1546,7 +1542,7 @@ fn judge_in(
             Judged::Unknown(Box::new(trace))
         };
     };
-    let name = function_name(aggregate);
+    let name = aggregate.upper_name();
     let name = name.as_str();
     let shown = clip(
         &expr_to_sql(&Expr::Function(Box::new(aggregate.clone()))),
@@ -1711,7 +1707,7 @@ pub fn aggregates(tree: &Query) -> Vec<(&Function, &Select)> {
         {
             e.walk_shallow(&mut |node| {
                 if let Expr::Function(f) = node {
-                    if f.over.is_none() && matches!(function_name(f).as_str(), "AVG" | "SUM") {
+                    if f.over.is_none() && matches!(f.upper_name().as_str(), "AVG" | "SUM") {
                         out.push((&**f, select));
                     }
                 }

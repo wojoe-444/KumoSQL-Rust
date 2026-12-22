@@ -15,7 +15,7 @@ use kumosql_facts::{Column, Predicate};
 use kumosql_pipeline::fact_propagation::{
     translate_predicate, PredicateDecline, PredicateTranslateOptions,
 };
-use kumosql_sql::ast::{Expr, Literal};
+use kumosql_sql::ast::Expr;
 
 use super::{Decline, UnminedCode};
 
@@ -54,33 +54,6 @@ pub(crate) fn unsupported(what: &str) -> Decline {
     )
 }
 
-/// The kind of an expression, for a refusal that quotes no source text.
-fn kind(e: &Expr) -> &'static str {
-    match e {
-        Expr::Function(_) => "a function call",
-        Expr::Case { .. } => "a CASE expression",
-        Expr::Cast { .. } => "a cast",
-        Expr::Like { .. } | Expr::LikeQuantified { .. } => "LIKE",
-        Expr::BinaryOp { .. } | Expr::UnaryOp { .. } => "arithmetic or an unsupported operator",
-        Expr::Subquery(_) | Expr::Exists(_) | Expr::InSubquery { .. } | Expr::ArraySubquery(_) => {
-            "a subquery"
-        }
-        Expr::InUnnest { .. } => "IN UNNEST",
-        Expr::Parameter(_) => "a query parameter",
-        Expr::FieldAccess { .. } | Expr::Subscript { .. } => "a nested field or array element",
-        Expr::Extract { .. } => "EXTRACT",
-        Expr::Struct { .. } | Expr::Tuple(_) | Expr::Array { .. } => "a struct or array value",
-        Expr::Literal(Literal::Float(_) | Literal::Numeric(_) | Literal::BigNumeric(_)) => {
-            "a floating point or numeric literal"
-        }
-        Expr::Literal(
-            Literal::Date(_) | Literal::Datetime(_) | Literal::Time(_) | Literal::Timestamp(_),
-        ) => "a date or time literal",
-        Expr::Literal(_) => "a literal of an unsupported type",
-        _ => "an unsupported expression",
-    }
-}
-
 /// A column of the scoped table, lower-cased (BigQuery matches column names case-insensitively).
 pub(crate) fn column_name(e: &Expr, cols: &Columns<'_>) -> Result<Column, Decline> {
     match e.unnested() {
@@ -102,7 +75,7 @@ pub(crate) fn column_name(e: &Expr, cols: &Columns<'_>) -> Result<Column, Declin
                 "a column qualified by another table or a nested field",
             )),
         },
-        other => Err(unsupported(kind(other))),
+        other => Err(unsupported(other.kind_label())),
     }
 }
 

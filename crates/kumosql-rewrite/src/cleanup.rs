@@ -262,23 +262,8 @@ pub(crate) fn self_delimited(expr: &Expr) -> bool {
 }
 
 fn binds_tighter_than_connectives(expr: &Expr) -> bool {
-    match expr {
-        Expr::BinaryOp { op, .. } => op.is_comparison(),
-        Expr::UnaryOp {
-            op: UnaryOperator::Not,
-            ..
-        }
-        | Expr::IsNull { .. }
-        | Expr::IsBool { .. }
-        | Expr::IsDistinctFrom { .. }
-        | Expr::InList { .. }
-        | Expr::InSubquery { .. }
-        | Expr::InUnnest { .. }
-        | Expr::Between { .. }
-        | Expr::Like { .. }
-        | Expr::LikeQuantified { .. } => true,
-        _ => false,
-    }
+    // comparisons, `IS`, `IN`, `BETWEEN`, `LIKE` and `NOT`
+    (NOT_PRECEDENCE..=COMPARISON_PRECEDENCE).contains(&expr.precedence())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
