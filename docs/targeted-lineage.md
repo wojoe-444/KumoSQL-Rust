@@ -14,7 +14,7 @@ kumosql lineage --compiled-graph graph.json --model fct_sales --column doubled -
 | `--column C` | One output column of the model. `a.b` is field `b` of the struct column `a`. Without it, every column of the model is followed. |
 | `--depth N` | Hops above and below the node. Without it, everything upstream and downstream. |
 
-`--model` needs `--compiled-graph` (`--jobs` and `--schema` work as before; edges that come from job SQL say so). The report is the usual `kumosql/lineage/v1` document, limited to the node, with three additions:
+`--model` needs `--project DIR` or `--compiled-graph FILE` (`--jobs` and `--schema` work as before; edges that come from job SQL say so). The report is the usual `kumosql/lineage/v1` document, limited to the node, with three additions:
 
 - `target`: the resolved `model`, the `upstream_models` and `downstream_models` within `--depth` (nearest first), `models_total` and `models_analyzed`.
 - `edges`: one entry per hop of column lineage, sorted by direction, distance and column. Each has `from` and `to` (`node`, `column`, and `field` for a struct field), the `transform` of the column it builds (`passthrough`, `rename`, `computed`, `aggregated`, `windowed`, `literal`, `union` or `unknown`), its `status`, `source` (`project` for the SQL of a model, `jobs` for loaded job SQL), `direction` (`upstream` or `downstream` of the node) and `distance` from the node.

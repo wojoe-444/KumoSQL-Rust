@@ -162,8 +162,8 @@ pub use containment_input::{
 mod sql;
 pub use column_impact::{ColumnImpactReport, ColumnImpactSummary, ConsumerCounts, ImpactView};
 pub use lineage::{
-    compiled_lineage, compiled_lineage_view, CompiledLineageOutput, JobWriter, LineageSummary,
-    LineageTargetInfo, LineageView, RecordFormat,
+    compiled_lineage, compiled_lineage_view, project_lineage, CompiledLineageOutput, JobWriter,
+    LineageSummary, LineageTargetInfo, LineageView, LineageWriters, RecordFormat,
 };
 pub use sql::*;
 mod format_files;
@@ -174,6 +174,10 @@ mod local;
 pub use local::*;
 mod local_data;
 pub use local_data::*;
+mod dataform_files;
+pub use dataform_files::*;
+mod script_lineage;
+pub use script_lineage::*;
 mod workbooks;
 pub use workbooks::*;
 mod saved_assets;
@@ -419,6 +423,10 @@ define_commands! {
     RenameAsset => ("rename-asset", false),
     Replay => ("replay", false),
     CacheClear => ("cache-clear", false),
+    SqlxConfigShow => ("sqlx-config-show", false),
+    SqlxConfigEdit => ("sqlx-config-edit", false),
+    Schedules => ("schedules", false),
+    ScriptLineage => ("script-lineage", false),
     CatalogImport => ("catalog-import", false),
     CatalogCheck => ("catalog-check", false),
     CatalogExport => ("catalog-export", false),
@@ -1587,6 +1595,14 @@ pub enum Request {
         /// All of the graph, or the neighborhood of one model, as counts or edge records.
         view: LineageView,
     },
+    /// The same report over a raw Dataform project folder.
+    ProjectLineage {
+        project_dir: PathBuf,
+        compiled_graph: Option<PathBuf>,
+        jobs: Option<PathBuf>,
+        schema: Option<PathBuf>,
+        view: LineageView,
+    },
     QueryContainment {
         narrow: String,
         broad: String,
@@ -1776,6 +1792,10 @@ pub enum Request {
     Equivalence(EquivalenceRequest),
     /// Profile, key-check or reconcile local rows, or read the results of `fingerprint-sql`.
     LocalData(LocalDataRequest),
+    /// Read or edit the config blocks of a Dataform project, or read its schedules.
+    DataformFiles(DataformFilesRequest),
+    /// The complete column lineage of BigQuery scripts.
+    ScriptLineage(ScriptLineageArgs),
     /// Read or change one Tableau workbook, or read one notebook.
     Workbook(WorkbookRequest),
     /// Build or question the saved asset index, or rename tables with it.
@@ -2346,6 +2366,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::ContainmentJson { schema, .. }
         | Request::ContainmentValues { schema, .. }
         | Request::CompiledLineage { schema, .. }
+        | Request::ProjectLineage { schema, .. }
         | Request::Facts { schema, .. }
         | Request::Assertions { schema, .. }
         | Request::ProveWithContracts { schema, .. }
@@ -2434,6 +2455,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::CacheClear { .. }
         | Request::Equivalence(_)
         | Request::LocalData(_)
+        | Request::DataformFiles(_)
+        | Request::ScriptLineage(_)
         | Request::Workbook(_)
         | Request::SavedAssets(_)
         | Request::CatalogCheck { .. }
@@ -2470,6 +2493,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::CacheClear { .. }
         | Request::Equivalence(_)
         | Request::LocalData(_)
+        | Request::DataformFiles(_)
+        | Request::ScriptLineage(_)
         | Request::Workbook(_)
         | Request::SavedAssets(_)
         | Request::CatalogCheck { .. }
@@ -2650,18 +2675,26 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         } => Output::document(prove(left, right, *same_tie_breaking), pretty),
         Request::Check { sql } => Output::document(check(sql), pretty),
         Request::Lineage { sql } => Output::document(lineage(sql), pretty),
-        Request::CompiledLineage {
-            compiled_graph,
-            jobs,
-            view,
-            ..
-        } => {
-            let result = lineage::compiled_lineage_with_schema(
-                compiled_graph,
-                jobs.as_deref(),
-                schema,
-                view,
-            );
+        Request::CompiledLineage { jobs, view, .. }
+        | Request::ProjectLineage { jobs, view, .. } => {
+            let jobs = jobs.as_deref();
+            let result = match request {
+                Request::ProjectLineage {
+                    project_dir,
+                    compiled_graph,
+                    ..
+                } => lineage::project_lineage_with_schema(
+                    project_dir,
+                    compiled_graph.as_deref(),
+                    jobs,
+                    schema,
+                    view,
+                ),
+                Request::CompiledLineage { compiled_graph, .. } => {
+                    lineage::compiled_lineage_with_schema(compiled_graph, jobs, schema, view)
+                }
+                _ => unreachable!("the arm takes these two requests"),
+            };
             match (result, view.format) {
                 (Ok(doc), RecordFormat::Ndjson) => Output {
                     stdout: lineage::lineage_records(&doc.report),
@@ -2875,6 +2908,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         Request::ProjectReport(inner) => inner.run(schema, pretty),
         Request::Equivalence(inner) => inner.run(pretty),
         Request::LocalData(inner) => inner.run(pretty),
+        Request::DataformFiles(inner) => inner.run(pretty),
+        Request::ScriptLineage(args) => args.run(pretty),
         Request::Workbook(inner) => inner.run(pretty),
         Request::SavedAssets(inner) => inner.run(pretty),
         Request::CatalogCheck {

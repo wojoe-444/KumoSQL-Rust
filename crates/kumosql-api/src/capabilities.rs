@@ -20,7 +20,7 @@ pub struct InputFormat {
 }
 
 /// The input formats a command can read, by [`InputFormat::id`].
-pub const INPUT_FORMATS: [InputFormat; 37] = [
+pub const INPUT_FORMATS: [InputFormat; 41] = [
     InputFormat {
         id: "sql",
         description: "SQL or SQLX text, a local file, or - for stdin",
@@ -166,6 +166,22 @@ pub const INPUT_FORMATS: [InputFormat; 37] = [
         description: "A semantic catalog (kumosql/catalog/v1, YAML or JSON): domains, glossaries, data products, metrics and annotations",
     },
     InputFormat {
+        id: "sqlx-config-plan",
+        description: "A plan saved with kumosql sqlx-config edit --output (JSON)",
+    },
+    InputFormat {
+        id: "dataform-schedules",
+        description: "Workflow or release configurations as the Dataform API lists them (workflowConfigs, releaseConfigs), or the same lists in YAML or JSON",
+    },
+    InputFormat {
+        id: "sql-definitions",
+        description: "CREATE VIEW, FUNCTION and PROCEDURE statements (.sql files or folders), or an INFORMATION_SCHEMA.VIEWS or ROUTINES export (JSON, JSON lines or CSV)",
+    },
+    InputFormat {
+        id: "file-columns",
+        description: "The columns of loaded files: a JSON object of file URIs, each with a list of columns",
+    },
+    InputFormat {
         id: "reconcile-rules",
         description: "Named known-difference rules (YAML or JSON): each a name, a predicate over the joined rows l and r, the date it was verified, and optionally how many rows it explained",
     },
@@ -300,7 +316,13 @@ fn entry(command: Command) -> Option<Entry> {
             "lineage",
             "lineage",
             "kumosql_pipeline::lineage",
-            &["sql", "compiled-graph-json", "job-history", "table-schema"],
+            &[
+                "sql",
+                "dataform-project",
+                "compiled-graph-json",
+                "job-history",
+                "table-schema",
+            ],
         ),
         Command::QueryContainment => e(
             "query-containment",
@@ -986,6 +1008,40 @@ fn entry(command: Command) -> Option<Entry> {
             "cache_clear",
             "kumosql_pipeline::analysis_cache",
             &[],
+        ),
+        Command::SqlxConfigShow => e(
+            "sqlx-config show",
+            "sqlx_config_show",
+            "kumosql_pipeline::sqlx_config",
+            &["dataform-project"],
+        ),
+        Command::SqlxConfigEdit => e(
+            "sqlx-config edit",
+            "sqlx_config_edit",
+            "kumosql_pipeline::sqlx_config",
+            &["dataform-project", "sqlx-config-plan"],
+        ),
+        Command::Schedules => e(
+            "schedules",
+            "schedules",
+            "kumosql_pipeline::workflow_configs",
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "dataform-schedules",
+            ],
+        ),
+        Command::ScriptLineage => e(
+            "script-lineage",
+            "script_lineage",
+            "kumosql_lineage",
+            &[
+                "sql",
+                "table-schema",
+                "sql-definitions",
+                "file-columns",
+                "job-history",
+            ],
         ),
         Command::CatalogImport => e(
             "catalog import",

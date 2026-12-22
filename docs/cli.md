@@ -41,7 +41,7 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql check [SQL]` | Static BigQuery `findings`, check `gaps`, and tie-dependent sites in `ties` |
 | `kumosql lineage [SQL]` | Input `tables`, output `columns` and their sources, and columns used in row `conditions` |
 | `kumosql query-containment NARROW BROAD [--set] [--schema FILE]` | Whether every row in the first result appears at least as often in the second. `--set` ignores duplicates. |
-| `kumosql lineage --compiled-graph FILE [--jobs PATH] [--model X [--column C] [--depth N]] [--summary] [--format ndjson]` | Trace output columns through compiled Dataform actions and optional scheduled jobs; one node's neighborhood, counts or one record per edge: [targeted lineage](targeted-lineage.md) |
+| `kumosql lineage --project DIR` or `--compiled-graph FILE [--jobs PATH] [--model X [--column C] [--depth N]] [--summary] [--format ndjson]` | Trace output columns through a Dataform project, or its compiled actions, and optional scheduled jobs; one node's neighborhood, counts or one record per edge: [targeted lineage](targeted-lineage.md) |
 | `kumosql assets tableau <path>` | Table reads from Tableau workbooks |
 | `kumosql assets notebook <path>` | Table reads and writes from notebook SQL cells |
 | `kumosql change-report <base> <head>` | Model changes between two Dataform project states, each a local folder or a git revision; `--format markdown\|sarif` for pull requests. `--fail-on behavior_change` is a [CI gate](baseline-gates.md) for protected outputs |
@@ -80,6 +80,9 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql catalog import <path>...` | A [`kumosql/catalog/v1` catalog](semantic-catalog.md#importing-openmetadata) imported from local OpenMetadata entity files or folders (JSON or YAML), with validation `findings`, `skipped` entities and the server-managed `ignored_fields` (`kumosql/catalog-import/v1`). Reads local files only |
 | `kumosql catalog check <path>... [--fail-on findings]` | Whether catalog files, taken together, are a valid [`kumosql/catalog/v1` catalog](semantic-catalog.md) |
 | `kumosql catalog export <path>...` | A valid catalog as [OpenMetadata entities](semantic-catalog.md#deterministic-openmetadata-export). Printed, never sent |
+| `kumosql sqlx-config show <project-dir> ['PATHS where CONDITION']` | Values of the `config {}` blocks of a project's `.sqlx` files; see [config blocks and schedules](#config-blocks-and-schedules) |
+| `kumosql sqlx-config edit <project-dir> 'EDIT where CONDITION'` | One change to many config blocks, such as a label on every table. Shows the diffs; writes only with `--apply` |
+| `kumosql schedules <project-dir> --workflows FILE [--releases FILE]` | Which models each production schedule runs, and which models none runs |
 | `kumosql workbook view\|find\|tables <workbook>` | The data sources, fields, formulas, custom SQL and sheets of a Tableau workbook, what uses a field, and the warehouse tables it reads; see [workbooks and notebooks](#workbooks-and-notebooks) |
 | `kumosql workbook patch <workbook> CHANGE` | Rename a field, move a data source to other tables, or set a color or number format. Shows the change; writes only with `--apply` or `--output FILE` |
 | `kumosql notebook timeline <notebook>` | The cells of a Jupyter notebook in order, with their outputs and errors, cut to a few lines each |
@@ -95,6 +98,7 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql eval [SQL]` | GoogleSQL or static SQLX evaluated in memory over JSON table rows (`--tables-json`) |
 | `kumosql sql-complexity [SQL]` | A structural complexity score and its breakdown for SQL or SQLX |
 | `kumosql sql-validate [SQL]` | Whether SQL is a single read-only `SELECT` statement |
+| `kumosql script-lineage <script.sql>...` | Where every column that BigQuery scripts write comes from, through loops, branches, `CALL` and `EXECUTE IMMEDIATE`; see [script lineage](#script-lineage) |
 | `kumosql sql-script [SQL]` | GoogleSQL script statements split and classified, without echoing the SQL text |
 | `kumosql translate-duckdb [SQL]` | GoogleSQL or static SQLX translated to DuckDB SQL offline (DuckDB is never run) |
 | `kumosql ties [SQL]` | Tie-dependent operations in a query |
@@ -217,7 +221,7 @@ The `prove` and `query-containment` responses include `proof_outcome` and `admis
 
 ## Offline guarantee
 
-kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files unless you ask: `prove --record FILE` writes one [proof record](proof-records.md), `reduce --proof-cache DIR` and `minimize --proof-cache DIR` keep a cache folder, `--cache` (or `--cache-dir DIR`, or `cache: true` in `kumosql.yaml`) keeps an [analysis cache](analysis-cache.md) folder that `kumosql cache clear` empties, `reduce --resume FILE` writes a search state file, `apply-plan --write` writes a proven final state into the project folder (`plan-refactor` never writes), `data-profile --save` writes profiles in the profile folder, `asset-index add` and `refresh` write the index file, `workbook patch` writes a workbook with `--apply` or `--output FILE`, and `rename-asset` writes its plan with `--output FILE` and edits the files that name a table with `--apply`. It reads local inputs, including scripts referenced by a job manifest. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
+kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files unless you ask: `prove --record FILE` writes one [proof record](proof-records.md), `reduce --proof-cache DIR` and `minimize --proof-cache DIR` keep a cache folder, `--cache` (or `--cache-dir DIR`, or `cache: true` in `kumosql.yaml`) keeps an [analysis cache](analysis-cache.md) folder that `kumosql cache clear` empties, `reduce --resume FILE` writes a search state file, `apply-plan --write` writes a proven final state into the project folder (`plan-refactor` never writes), `data-profile --save` writes profiles in the profile folder, `asset-index add` and `refresh` write the index file, `workbook patch` writes a workbook with `--apply` or `--output FILE`, `sqlx-config edit` writes its plan with `--output FILE` and edits `.sqlx` files with `--apply`, and `rename-asset` writes its plan with `--output FILE` and edits the files that name a table with `--apply`. It reads local inputs, including scripts referenced by a job manifest. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
 
 ## Common flags
 
@@ -597,6 +601,8 @@ kumosql malloy resolve models orders regions.region_label customer.zip --schema 
 
 ### `kumosql lineage --compiled-graph FILE [--jobs PATH]`
 
+`kumosql lineage --project DIR` gives the same report from a project folder, without a compiled graph. SQL built by JavaScript cannot be read that way and shows up in `gaps`; add `--compiled-graph FILE` to read the compiled SQL.
+
 Use `--compiled-graph` without positional SQL. This mode skips stdin and reads a local `dataform compile --json` result with at least one action list (`tables`, `assertions`, `operations` or `declarations`). KumoSQL does not run Dataform or execute the SQL. Supply `--schema` to expand stars over declared sources.
 
 Try the [synthetic fixtures](../crates/kumosql-cli/tests/fixtures/lineage) from the repository root.
@@ -615,6 +621,17 @@ In the first report, `proj.core.totals.revenue` depends on `proj.stage.paid.amou
 The `kumosql/lineage/v1` document lists `column_lineage` rows in node and column order. Each row gives its direct `sources`, `transform`, `status` (`traced`, `constant` or `unknown`) and whether its entire upstream trace is `complete`. An unknown row can include a `reason`. Expressions, filters and intermediate steps can contain SQL and literal values. Treat the report as sensitive.
 
 `--model MODEL [--column C] [--depth N]`, `--summary` and `--format ndjson` ask narrower questions of the same graph and write far less: see [targeted lineage and column impact](targeted-lineage.md). `kumosql schema lineage` also describes the NDJSON records.
+
+Three options say how the tables themselves are produced. Add `--summary` to leave out the rows.
+
+- `--root TABLE` names a table that lineage is meant to end at, such as `proj.raw.orders` or `'proj.raw.*'` (repeatable). A row is then `complete` only when each trace ends at a root, a declared source or a constant, and `roots_reached` lists the roots. Use it with the rows or with `--table-statuses`.
+- `--table-statuses` lists every table the project references with its `status`: `produced` by a model or job, `declared`, `root`, `no_writer_in_window` (read, but nothing loaded writes it), `writers_untraced`, `opaque_view` and others, with its `writers` and `readers`. With `--model` it lists the traced models and the tables that the model and its ancestors read.
+- `--writers TABLE` (with `--jobs`) lists every job statement that writes one table, each with its own column lineage, run count and run times, and the writers that could not be traced with the reason.
+
+```sh
+kumosql lineage --project . --root 'proj.raw.*'
+kumosql lineage --project . --jobs jobs.json --summary --table-statuses --writers mart.orders
+```
 
 Check the top-level `complete` flag for compilation errors or gaps that block lineage. `gaps` counts issues by code, including informational gaps. Partial results still exit with status 0. An unusable graph or job input returns an error document and status 2.
 
@@ -851,6 +868,55 @@ Reads OpenMetadata entity documents (`.json`, `.yaml`, `.yml` files; folders are
 ### `kumosql catalog check <path>...` and `kumosql catalog export <path>...`
 
 Both read [`kumosql/catalog/v1`](semantic-catalog.md) files (`.yaml`, `.yml`, `.json`) and folders of them, and merge all of them into one catalog first, so a table in one file may name a domain in another. `check` prints the `findings` (names used twice, references to entries that are not there) and how many entries of each kind there are; `--fail-on findings` exits with status 3. `export` prints the catalog as OpenMetadata entities and refuses an invalid one. Nothing is sent to a server.
+
+### Script lineage
+
+```sh
+kumosql script-lineage load.sql --schema schema.json
+kumosql script-lineage nightly/ --schema schema.json --definitions routines/ --definitions views.json --project shop
+kumosql script-lineage --jobs jobs.json --job-id script_job_123 --table mart.orders --column total
+```
+
+`script-lineage` interprets every statement of a script: `DECLARE`, `IF`, loops, exception handlers, `MERGE`, temporary tables, `CALL` and `EXECUTE IMMEDIATE`. For each column of each table the scripts write it lists:
+
+- `sources`: the columns, constants and functions the values are computed from, with the branches they come through.
+- `conditions`: what decides which values or rows it holds, such as filters, join keys and branch conditions.
+- `hops`: each write the values flow through.
+
+Several scripts run one after another, each in its own session. A folder runs its `.sql` files in path order. `--job-id` without a script reads the script from the job history.
+
+**The lineage is whole or absent.** When a record is missing, `complete` is false, `tables` is empty and `problem` names the record and the option that supplies it. `--fail-on incomplete` then exits with status 3.
+
+| Option | Supplies |
+| --- | --- |
+| `--schema FILE` | The columns of tables that exist before the scripts run, for `SELECT *`, for `INSERT` without a column list and for telling which table a column belongs to |
+| `--definitions PATH` | Views and routines that exist before the scripts run: `.sql` files or folders with their `CREATE` statements, or an `INFORMATION_SCHEMA.VIEWS` or `ROUTINES` export (JSON, JSON lines or CSV). Repeatable |
+| `--jobs FILE`, `--job-id ID` | What `EXECUTE IMMEDIATE` ran when its text depends on table data, from the child jobs of that job (`parent_job_id` and `query`). Failed jobs and dry runs are not used |
+| `--file-columns FILE` | The columns of files that `LOAD DATA` reads without a schema: `{"gs://bucket/x*.csv": ["a", {"name": "b", "type": "INT64"}]}` |
+| `--project NAME`, `--dataset NAME` | The project and dataset of names written without them |
+
+A table that no record describes is read as a table with its own columns. That includes a view that is not in `--definitions`: its lineage stops at the view. The report can include constants written in the SQL.
+
+### Config blocks and schedules
+
+```sh
+kumosql sqlx-config show shop 'labels.team, tags where type in (table, view)'
+kumosql sqlx-config edit shop 'labels.team = "finance" where type in (table, view)'
+kumosql sqlx-config edit shop 'tags += "daily" where file like "definitions/staging/**"' --output plan.json
+kumosql sqlx-config edit shop --plan plan.json --apply
+```
+
+**Edits** are `PATH = VALUE`, `PATH += VALUE`, `PATH -= VALUE` and `delete PATH`, joined by `;`. `labels.` is short for `bigquery.labels.`. A **condition** compares `type`, `name`, `file` or any path of the block with `in`, `not in`, `=`, `!=`, `~ "regex"`, `like "glob"` or `has`, joined by `and`, `or` and `not`. `--files GLOB` narrows the files by path first.
+
+`edit` prints a diff per file and writes nothing without `--apply`. Everything an edit does not touch stays the same, byte for byte: line ends, indentation, quotes and comments. Assertion files are `skipped` unless the condition names their type. A file whose edit would touch a value that only Dataform can compute, such as `bigquery: constants.OPTIONS`, is `refused`, and the exit status is then 3. A plan saved with `--output` can be applied later with `--plan FILE --apply`; a file that changed since is left alone and reported. In Windows PowerShell 5.1, use single quotes inside the command (`"labels.team = 'finance'"`).
+
+**Schedules.** `schedules` reads the workflow configurations of a Dataform repository from a file, as the Dataform API lists them (`workflowConfigs`), or the same list in YAML. For each production schedule it lists the models it runs, by tag, by name or all of them, with dependencies or dependents when the schedule includes them. `unscheduled` lists enabled tables, views and operations that no schedule runs.
+
+```sh
+kumosql schedules shop --workflows workflows.json --releases releases.json --fail-on unscheduled
+```
+
+A release can rename the tables it builds (`schemaSuffix`, `tablePrefix`, `defaultSchema`), so give the release configurations with `--releases` when it does. Without them a release is read as one without overrides, and `releases_assumed` is true. A table name that matches no model, or several, is reported and selects nothing. `--fail-on unresolved` exits with status 3 for such a schedule.
 
 ### Workbooks and notebooks
 
