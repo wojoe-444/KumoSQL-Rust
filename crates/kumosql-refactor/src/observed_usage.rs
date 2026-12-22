@@ -497,16 +497,12 @@ fn walk_columns(e: &Expr, in_agg: bool, f: &mut dyn FnMut(&[String], bool)) {
             let names: Vec<String> = parts.iter().map(|p| p.value.clone()).collect();
             f(&names, in_agg)
         }
-        Expr::Function(func) => {
-            let agg = in_agg || kumosql_prover::volatile::is_aggregate_name(&func.upper_name());
-            for child in kumosql_prover::util::children(e) {
-                walk_columns(child, agg, f);
-            }
-            let _ = func;
-        }
         other => {
-            for child in kumosql_prover::util::children(other) {
-                walk_columns(child, in_agg, f);
+            let agg = in_agg
+                || matches!(other, Expr::Function(func)
+                    if kumosql_prover::volatile::is_aggregate_name(&func.upper_name()));
+            for child in other.children() {
+                walk_columns(child, agg, f);
             }
         }
     }

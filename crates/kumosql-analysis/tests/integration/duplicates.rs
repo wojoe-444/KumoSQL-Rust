@@ -406,3 +406,16 @@ fn masked_expressions_split_otherwise_identical_copies() {
     assert_eq!(find_duplicates(&p, 12, &same).len(), 1);
     assert!(find_duplicates(&p, 12, &different).is_empty());
 }
+
+#[test]
+fn a_cte_read_only_inside_a_rollup_keeps_sites_apart() {
+    let sql = |tier: u32| {
+        format!("WITH floors AS (SELECT MAX(amount) AS m FROM proj.raw.limits WHERE tier > {tier}), x AS (SELECT o.id, o.customer_id, SUM(o.amount) AS total FROM proj.raw.orders AS o WHERE o.amount > 0 GROUP BY ROLLUP(o.id, o.customer_id, (SELECT m FROM floors))) SELECT id FROM x")
+    };
+    let groups = find_duplicates(
+        &parsed(&[("a", sql(1)), ("b", sql(2))]),
+        12,
+        &BTreeMap::new(),
+    );
+    assert!(groups.is_empty(), "{groups:#?}");
+}

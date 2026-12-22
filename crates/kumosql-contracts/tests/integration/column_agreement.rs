@@ -290,3 +290,39 @@ fn column_agreement_yaml_manifest_roundtrip() {
     let parsed = ContractSet::from_yaml_named("shortcuts", &yaml).unwrap();
     assert_eq!(parsed.to_json().unwrap(), set.to_json().unwrap());
 }
+
+#[test]
+fn shortcut_sees_columns_in_every_nested_expression() {
+    let ca = Fact::column_agreement("orders", ["customer_id"], ["sales_region"])
+        .with_reference("customers", ["customer_id"], ["region"])
+        .build()
+        .unwrap();
+    let uniq = Fact::unique("customers")
+        .columns(["customer_id"])
+        .build()
+        .unwrap();
+    let inc = Fact::inclusion("orders", ["customer_id"])
+        .references("customers", ["customer_id"])
+        .build()
+        .unwrap();
+    let nn = Fact::not_null("orders", "customer_id").build().unwrap();
+    let bridge = build_bridge([ca, uniq, inc, nn]);
+    let join = "FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id";
+    let right = "SELECT o.order_id FROM orders o";
+    let run = |select: &str| {
+        let left = format!("SELECT {select} {join}");
+        prove_equivalent_with_bridge(&left, right, &bridge, &ProveOptions::default())
+    };
+    // an array, struct or subscript used to recurse until the stack overflowed
+    for covered in ["[c.region]", "STRUCT(c.region)", "[c.region][OFFSET(0)]"] {
+        assert_eq!(run(covered).applied_shortcuts.len(), 1, "{covered}");
+    }
+    // an uncovered column in these positions used to be missed
+    for uncovered in [
+        "o.tag IN UNNEST(c.tags)",
+        "MAX(o.amount HAVING MAX c.rank)",
+        "INTERVAL c.days DAY",
+    ] {
+        assert!(run(uncovered).applied_shortcuts.is_empty(), "{uncovered}");
+    }
+}

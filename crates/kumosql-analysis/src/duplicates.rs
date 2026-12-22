@@ -296,143 +296,15 @@ fn scope_key(
 }
 
 fn collect_single_part_tables(q: &Query, out: &mut BTreeSet<String>) {
-    fn visit_query(q: &Query, scopes: &mut Vec<Vec<String>>, out: &mut BTreeSet<String>) {
-        if let Some(with) = &q.with {
-            let mut local = Vec::with_capacity(with.ctes.len());
-            for cte in &with.ctes {
-                if with.recursive {
-                    local.push(cte.name.value.to_lowercase());
-                }
-                scopes.push(local.clone());
-                visit_query(&cte.query, scopes, out);
-                scopes.pop();
-                if !with.recursive {
-                    local.push(cte.name.value.to_lowercase());
-                }
-            }
-            scopes.push(local);
-            visit_set_expr(&q.body, scopes, out);
-            for o in &q.order_by {
-                visit_expr(&o.expr, scopes, out);
-            }
-            scopes.pop();
-        } else {
-            visit_set_expr(&q.body, scopes, out);
-            for o in &q.order_by {
-                visit_expr(&o.expr, scopes, out);
+    let _ = kumosql_sql::visit_tables_cf::<()>(q, &mut |factor, is_cte| {
+        if let TableFactor::Table { name, .. } = factor {
+            let parts = name.parts();
+            if parts.len() == 1 && !is_cte {
+                out.insert(parts[0].to_lowercase());
             }
         }
-    }
-    fn visit_set_expr(b: &SetExpr, scopes: &mut Vec<Vec<String>>, out: &mut BTreeSet<String>) {
-        match b {
-            SetExpr::Select(s) => {
-                for item in &s.projection {
-                    match item {
-                        SelectItem::Expr { expr, .. } => visit_expr(expr, scopes, out),
-                        SelectItem::Wildcard(o)
-                        | SelectItem::QualifiedWildcard { options: o, .. } => {
-                            for r in &o.replace {
-                                visit_expr(&r.expr, scopes, out);
-                            }
-                        }
-                    }
-                }
-                for t in &s.from {
-                    visit_twj(t, scopes, out);
-                }
-                for e in s
-                    .where_clause
-                    .iter()
-                    .chain(s.having.iter())
-                    .chain(s.qualify.iter())
-                {
-                    visit_expr(e, scopes, out);
-                }
-                if let Some(GroupBy::Items(items)) = &s.group_by {
-                    for item in items {
-                        if let GroupByItem::Expr(e) = item {
-                            visit_expr(e, scopes, out);
-                        }
-                    }
-                }
-            }
-            SetExpr::Query(q) => visit_query(q, scopes, out),
-            SetExpr::SetOperation { left, right, .. } => {
-                visit_set_expr(left, scopes, out);
-                visit_set_expr(right, scopes, out);
-            }
-            SetExpr::From(from) => {
-                for t in from {
-                    visit_twj(t, scopes, out);
-                }
-            }
-        }
-    }
-    fn visit_twj(t: &TableWithJoins, scopes: &mut Vec<Vec<String>>, out: &mut BTreeSet<String>) {
-        visit_factor(&t.relation, scopes, out);
-        for j in &t.joins {
-            visit_factor(&j.relation, scopes, out);
-            if let JoinConstraint::On(e) = &j.constraint {
-                visit_expr(e, scopes, out);
-            }
-        }
-    }
-    fn is_bound(name: &str, scopes: &[Vec<String>]) -> bool {
-        scopes.iter().any(|s| s.iter().any(|c| c == name))
-    }
-    fn visit_factor(f: &TableFactor, scopes: &mut Vec<Vec<String>>, out: &mut BTreeSet<String>) {
-        match f {
-            TableFactor::Table { name, .. } => {
-                let parts = name.parts();
-                if parts.len() == 1 {
-                    let lower = parts[0].to_lowercase();
-                    if !is_bound(&lower, scopes) {
-                        out.insert(lower);
-                    }
-                }
-            }
-            TableFactor::Derived { subquery, .. } => visit_query(subquery, scopes, out),
-            TableFactor::NestedJoin { table, .. } => visit_twj(table, scopes, out),
-            TableFactor::Pivot { table, .. }
-            | TableFactor::Unpivot { table, .. }
-            | TableFactor::MatchRecognize { table, .. }
-            | TableFactor::Align { table, .. } => visit_factor(table, scopes, out),
-            TableFactor::Unnest { array, .. } => visit_expr(array, scopes, out),
-            TableFactor::TableFunction { function, .. } => {
-                for a in &function.args {
-                    if let FunctionArg::Expr(e) = a {
-                        visit_expr(e, scopes, out);
-                    }
-                }
-            }
-        }
-    }
-    fn visit_expr(e: &Expr, scopes: &mut Vec<Vec<String>>, out: &mut BTreeSet<String>) {
-        match e {
-            Expr::Subquery(q) | Expr::Exists(q) | Expr::ArraySubquery(q) => {
-                visit_query(q, scopes, out);
-            }
-            Expr::InSubquery { expr, subquery, .. } => {
-                visit_expr(expr, scopes, out);
-                visit_query(subquery, scopes, out);
-            }
-            Expr::LikeQuantified {
-                expr,
-                patterns: LikePatterns::Subquery(q),
-                ..
-            } => {
-                visit_expr(expr, scopes, out);
-                visit_query(q, scopes, out);
-            }
-            other => {
-                for child in sqlutil::children(other) {
-                    visit_expr(child, scopes, out);
-                }
-            }
-        }
-    }
-    let mut scopes = Vec::new();
-    visit_query(q, &mut scopes, out);
+        std::ops::ControlFlow::Continue(())
+    });
 }
 
 /// `(fingerprint, own text, scope key)` of a select site, reusing per-run caches.
@@ -1560,8 +1432,7 @@ fn expr_tree(e: &Expr) -> LNode {
             }
         }
         Expr::Function(f) => {
-            let mut children: Vec<LNode> =
-                sqlutil::children(e).into_iter().map(expr_tree).collect();
+            let mut children: Vec<LNode> = e.children().into_iter().map(expr_tree).collect();
             if f.distinct {
                 children.insert(0, leaf("Distinct"));
             }
@@ -1577,17 +1448,16 @@ fn expr_tree(e: &Expr) -> LNode {
         }
         Expr::BinaryOp { op, .. } => node(
             format!("{op:?}"),
-            sqlutil::children(e).into_iter().map(expr_tree).collect(),
+            e.children().into_iter().map(expr_tree).collect(),
         ),
         Expr::UnaryOp { op, .. } => node(
             format!("{op:?}"),
-            sqlutil::children(e).into_iter().map(expr_tree).collect(),
+            e.children().into_iter().map(expr_tree).collect(),
         ),
         Expr::Cast {
             data_type, safe, ..
         } => {
-            let mut children: Vec<LNode> =
-                sqlutil::children(e).into_iter().map(expr_tree).collect();
+            let mut children: Vec<LNode> = e.children().into_iter().map(expr_tree).collect();
             children.push(leaf(format!(
                 "type:{}",
                 kumosql_sql::printer::data_type_to_sql(data_type)
@@ -1596,10 +1466,7 @@ fn expr_tree(e: &Expr) -> LNode {
         }
         other => node(
             expr_variant_label(other),
-            sqlutil::children(other)
-                .into_iter()
-                .map(expr_tree)
-                .collect(),
+            other.children().into_iter().map(expr_tree).collect(),
         ),
     }
 }
@@ -2271,7 +2138,7 @@ fn collect_literals<'e>(e: &'e mut Expr, hint: &str, out: &mut Vec<(&'e mut Expr
             }
         }),
     };
-    for child in sqlutil::children_mut(e) {
+    for child in e.children_mut() {
         collect_literals(child, &child_hint, out);
     }
 }

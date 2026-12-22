@@ -68,7 +68,7 @@ impl Compiler<'_> {
 
     /// Whether every column `node` reads (outside subqueries) is a grouping key, or sits in an operand that is one.
     fn keys_cover(&self, node: &Expr, group: &GroupInfo) -> R<bool> {
-        for child in au::children(node) {
+        for child in node.children() {
             let child = child.unnested();
             if matches!(
                 child,

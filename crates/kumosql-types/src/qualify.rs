@@ -708,7 +708,7 @@ impl Qualifier<'_> {
                 }
             }
             other => {
-                for child in children_mut(other) {
+                for child in other.children_mut() {
                     self.visit(child, place, ctx, false);
                 }
             }
@@ -794,72 +794,4 @@ fn blocked_names(s: &Select) -> HashSet<String> {
         }
     }
     names
-}
-
-/// The direct sub-expressions of an expression, mutably (subqueries handled by the caller).
-fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
-    match e {
-        Expr::Identifier(_)
-        | Expr::CompoundIdentifier(_)
-        | Expr::Parameter(_)
-        | Expr::Default
-        | Expr::Lambda { .. }
-        | Expr::Subquery(_)
-        | Expr::Exists(_)
-        | Expr::ArraySubquery(_)
-        | Expr::ScalarWith { .. }
-        | Expr::Function(_)
-        | Expr::Extract { .. }
-        | Expr::InSubquery { .. }
-        | Expr::LikeQuantified { .. } => vec![],
-        Expr::Literal(Literal::Interval(i)) => vec![&mut i.value],
-        Expr::Literal(_) => vec![],
-        Expr::UnaryOp { expr, .. }
-        | Expr::IsNull { expr, .. }
-        | Expr::IsBool { expr, .. }
-        | Expr::Nested(expr)
-        | Expr::FieldAccess { expr, .. } => vec![expr],
-        Expr::NamedArg { value, .. } => vec![value],
-        Expr::BinaryOp { left, right, .. } | Expr::IsDistinctFrom { left, right, .. } => {
-            vec![left, right]
-        }
-        Expr::InList { expr, list, .. } => std::iter::once(&mut **expr)
-            .chain(list.iter_mut())
-            .collect(),
-        Expr::InUnnest { expr, array, .. } => vec![expr, array],
-        Expr::Between {
-            expr, low, high, ..
-        } => vec![expr, low, high],
-        Expr::Like { expr, pattern, .. } => vec![expr, pattern],
-        Expr::Case {
-            operand,
-            branches,
-            else_result,
-        } => {
-            let mut out: Vec<&mut Expr> = operand.iter_mut().map(|o| &mut **o).collect();
-            for b in branches {
-                out.push(&mut b.condition);
-                out.push(&mut b.result);
-            }
-            out.extend(else_result.iter_mut().map(|e| &mut **e));
-            out
-        }
-        Expr::Cast {
-            expr,
-            format,
-            time_zone,
-            ..
-        } => {
-            let mut out = vec![&mut **expr];
-            out.extend(format.iter_mut().map(|e| &mut **e));
-            out.extend(time_zone.iter_mut().map(|e| &mut **e));
-            out
-        }
-        Expr::Struct { fields, .. } => fields.iter_mut().map(|f| &mut f.expr).collect(),
-        Expr::Tuple(items)
-        | Expr::Array {
-            elements: items, ..
-        } => items.iter_mut().collect(),
-        Expr::Subscript { expr, index, .. } => vec![expr, index],
-    }
 }

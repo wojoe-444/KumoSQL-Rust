@@ -34,7 +34,7 @@ use kumosql_core::truncate_chars as clip;
 use kumosql_sql::ast::*;
 use kumosql_sql::printer::{expr_to_sql, query_to_sql};
 use kumosql_sql::token::{tokenize, TokenKind};
-use kumosql_sql::visit_query_exprs_cf;
+use kumosql_sql::{visit_queries_cf, visit_query_exprs_cf, visit_selects_cf};
 use serde::{Deserialize, Serialize};
 
 use crate::infer::TypeCatalog;
@@ -623,140 +623,23 @@ fn all_ctes(q: &Query) -> HashMap<String, (&Query, bool)> {
 }
 
 fn collect_ctes<'q>(q: &'q Query, out: &mut HashMap<String, (&'q Query, bool)>) {
-    for_each_query(q, &mut |query| {
+    for query in all_queries(q) {
         if let Some(with) = &query.with {
             for cte in &with.ctes {
                 out.insert(folded(&cte.name.value), (&*cte.query, with.recursive));
             }
         }
+    }
+}
+
+/// Every query of the tree (CTE bodies, derived tables and expression subqueries), outer first.
+fn all_queries(q: &Query) -> Vec<&Query> {
+    let mut out = Vec::new();
+    let _ = visit_queries_cf::<()>(q, &mut |query| {
+        out.push(query);
+        ControlFlow::Continue(())
     });
-}
-
-/// Call `f` on every query of the tree (CTE bodies, derived tables and expression subqueries).
-fn for_each_query<'q>(q: &'q Query, f: &mut dyn FnMut(&'q Query)) {
-    f(q);
-    if let Some(with) = &q.with {
-        for cte in &with.ctes {
-            for_each_query(&cte.query, f);
-        }
-    }
-    for_each_set_expr_query(&q.body, f);
-    for o in &q.order_by {
-        for_each_expr_query(&o.expr, f);
-    }
-    for pipe in &q.pipes {
-        match pipe {
-            PipeOperator::Join(j) => {
-                for_each_factor_query(&j.relation, f);
-                if let JoinConstraint::On(e) = &j.constraint {
-                    for_each_expr_query(e, f);
-                }
-            }
-            PipeOperator::SetOperation { queries, .. } => {
-                for sub in queries {
-                    for_each_query(sub, f);
-                }
-            }
-            PipeOperator::Where(e) => for_each_expr_query(e, f),
-            PipeOperator::Select { items, .. }
-            | PipeOperator::Extend(items)
-            | PipeOperator::Window(items) => {
-                for item in items {
-                    if let SelectItem::Expr { expr, .. } = item {
-                        for_each_expr_query(expr, f);
-                    }
-                }
-            }
-            PipeOperator::Aggregate {
-                items, group_by, ..
-            } => {
-                for item in items.iter().chain(group_by) {
-                    for_each_expr_query(&item.expr, f);
-                }
-            }
-            PipeOperator::Set(assignments) => {
-                for a in assignments {
-                    for_each_expr_query(&a.value, f);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn for_each_set_expr_query<'q>(body: &'q SetExpr, f: &mut dyn FnMut(&'q Query)) {
-    match body {
-        SetExpr::Select(s) => {
-            for e in select_exprs(s) {
-                for_each_expr_query(e, f);
-            }
-            for t in sources(&s.from) {
-                for_each_factor_query(t, f);
-            }
-        }
-        SetExpr::Query(q) => for_each_query(q, f),
-        SetExpr::SetOperation { left, right, .. } => {
-            for_each_set_expr_query(left, f);
-            for_each_set_expr_query(right, f);
-        }
-        SetExpr::From(items) => {
-            for t in sources(items) {
-                for_each_factor_query(t, f);
-            }
-            for twj in items {
-                for j in &twj.joins {
-                    if let JoinConstraint::On(e) = &j.constraint {
-                        for_each_expr_query(e, f);
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn for_each_factor_query<'q>(t: &'q TableFactor, f: &mut dyn FnMut(&'q Query)) {
-    match t {
-        TableFactor::Derived { subquery, .. } => for_each_query(subquery, f),
-        TableFactor::Unnest { array, .. } => for_each_expr_query(array, f),
-        TableFactor::NestedJoin { table, .. } => {
-            for s in sources(std::slice::from_ref(table)) {
-                for_each_factor_query(s, f);
-            }
-            for j in &table.joins {
-                if let JoinConstraint::On(e) = &j.constraint {
-                    for_each_expr_query(e, f);
-                }
-            }
-        }
-        TableFactor::Pivot { table, .. }
-        | TableFactor::Unpivot { table, .. }
-        | TableFactor::MatchRecognize { table, .. }
-        | TableFactor::Align { table, .. } => for_each_factor_query(table, f),
-        _ => {}
-    }
-}
-
-fn for_each_expr_query<'q>(e: &'q Expr, f: &mut dyn FnMut(&'q Query)) {
-    match e {
-        Expr::Subquery(q) | Expr::Exists(q) | Expr::ArraySubquery(q) => for_each_query(q, f),
-        Expr::InSubquery { expr, subquery, .. } => {
-            for_each_expr_query(expr, f);
-            for_each_query(subquery, f);
-        }
-        Expr::LikeQuantified {
-            expr,
-            patterns: LikePatterns::Subquery(q),
-            ..
-        } => {
-            for_each_expr_query(expr, f);
-            for_each_query(q, f);
-        }
-        other => {
-            for child in expr_children(other) {
-                for_each_expr_query(child, f);
-            }
-        }
-    }
+    out
 }
 
 /// The expressions a select holds directly (its clauses and join conditions; not its subqueries'
@@ -804,264 +687,20 @@ fn select_exprs(s: &Select) -> Vec<&Expr> {
 /// The direct sub-expressions of an expression, subqueries and lambda bodies excluded.
 fn expr_children(e: &Expr) -> Vec<&Expr> {
     match e {
-        Expr::Identifier(_)
-        | Expr::CompoundIdentifier(_)
-        | Expr::Parameter(_)
-        | Expr::Default
-        | Expr::Lambda { .. }
-        | Expr::Subquery(_)
-        | Expr::Exists(_)
-        | Expr::ArraySubquery(_) => vec![],
-        Expr::Literal(Literal::Interval(i)) => vec![&i.value],
-        Expr::Literal(_) => vec![],
-        Expr::UnaryOp { expr, .. }
-        | Expr::IsNull { expr, .. }
-        | Expr::IsBool { expr, .. }
-        | Expr::Nested(expr)
-        | Expr::FieldAccess { expr, .. } => vec![expr],
-        Expr::NamedArg { value, .. } => vec![value],
-        Expr::BinaryOp { left, right, .. } | Expr::IsDistinctFrom { left, right, .. } => {
-            vec![left, right]
-        }
-        Expr::InList { expr, list, .. } => std::iter::once(&**expr).chain(list).collect(),
-        Expr::InSubquery { expr, .. } => vec![expr],
-        Expr::InUnnest { expr, array, .. } => vec![expr, array],
-        Expr::Between {
-            expr, low, high, ..
-        } => vec![expr, low, high],
-        Expr::Like { expr, pattern, .. } => vec![expr, pattern],
-        Expr::LikeQuantified { expr, patterns, .. } => {
-            let mut out = vec![&**expr];
-            match patterns {
-                LikePatterns::List(list) => out.extend(list),
-                LikePatterns::Unnest(a) => out.push(a),
-                LikePatterns::Subquery(_) => {}
-            }
-            out
-        }
-        Expr::Case {
-            operand,
-            branches,
-            else_result,
-        } => {
-            let mut out: Vec<&Expr> = operand.iter().map(|o| &**o).collect();
-            for b in branches {
-                out.push(&b.condition);
-                out.push(&b.result);
-            }
-            out.extend(else_result.iter().map(|e| &**e));
-            out
-        }
-        Expr::Cast {
-            expr,
-            format,
-            time_zone,
-            ..
-        } => {
-            let mut out = vec![&**expr];
-            out.extend(format.iter().map(|e| &**e));
-            out.extend(time_zone.iter().map(|e| &**e));
-            out
-        }
-        Expr::Extract {
-            part,
-            expr,
-            time_zone,
-        } => {
-            let mut out = vec![&**part, &**expr];
-            out.extend(time_zone.iter().map(|e| &**e));
-            out
-        }
-        Expr::Struct { fields, .. } => fields.iter().map(|f| &f.expr).collect(),
-        Expr::Tuple(items)
-        | Expr::Array {
-            elements: items, ..
-        } => items.iter().collect(),
-        Expr::Subscript { expr, index, .. } => vec![expr, index],
-        Expr::Function(f) => {
-            let mut out: Vec<&Expr> = f
-                .args
-                .iter()
-                .filter_map(|a| match a {
-                    FunctionArg::Expr(e) => Some(e),
-                    _ => None,
-                })
-                .collect();
-            if let Some(h) = &f.having {
-                out.push(&h.expr);
-            }
-            out.extend(f.order_by.iter().map(|o| &o.expr));
-            if let Some(WindowType::Spec(spec)) = &f.over {
-                out.extend(spec.partition_by.iter());
-                out.extend(spec.order_by.iter().map(|o| &o.expr));
-            }
-            out
-        }
-        Expr::ScalarWith { bindings, body } => {
-            let mut out: Vec<&Expr> = bindings.iter().map(|(_, e)| e).collect();
-            out.push(body);
-            out
-        }
+        // a lambda's names are its parameters, not columns
+        Expr::Lambda { .. } => Vec::new(),
+        other => other.children(),
     }
 }
 
 /// Every expression of a tree, at any depth (subqueries and lambda bodies included).
 fn all_exprs(q: &Query) -> Vec<&Expr> {
     let mut out = Vec::new();
-    visit_exprs_ref(q, &mut |e| out.push(e));
+    let _ = visit_query_exprs_cf::<()>(q, &mut |e| {
+        out.push(e);
+        ControlFlow::Continue(())
+    });
     out
-}
-
-/// Visit every expression of a query with references that live as long as the query.
-fn visit_exprs_ref<'q>(q: &'q Query, f: &mut dyn FnMut(&'q Expr)) {
-    fn expr<'q>(e: &'q Expr, f: &mut dyn FnMut(&'q Expr)) {
-        f(e);
-        match e {
-            Expr::Subquery(q) | Expr::Exists(q) | Expr::ArraySubquery(q) => visit_exprs_ref(q, f),
-            Expr::InSubquery {
-                expr: x, subquery, ..
-            } => {
-                expr(x, f);
-                visit_exprs_ref(subquery, f);
-            }
-            Expr::LikeQuantified {
-                expr: x,
-                patterns: LikePatterns::Subquery(sub),
-                ..
-            } => {
-                expr(x, f);
-                visit_exprs_ref(sub, f);
-            }
-            Expr::Lambda { body, .. } => expr(body, f),
-            other => {
-                for child in expr_children(other) {
-                    expr(child, f);
-                }
-            }
-        }
-    }
-    fn factor<'q>(t: &'q TableFactor, f: &mut dyn FnMut(&'q Expr)) {
-        match t {
-            TableFactor::Table { system_time, .. } => {
-                if let Some(e) = system_time {
-                    expr(e, f);
-                }
-            }
-            TableFactor::Derived { subquery, .. } => visit_exprs_ref(subquery, f),
-            TableFactor::Unnest { array, .. } => expr(array, f),
-            TableFactor::TableFunction { function, .. } => {
-                for a in &function.args {
-                    if let FunctionArg::Expr(e) = a {
-                        expr(e, f);
-                    }
-                }
-            }
-            TableFactor::NestedJoin { table, .. } => twj(table, f),
-            TableFactor::Pivot {
-                table,
-                aggregates,
-                value_column,
-                values,
-                ..
-            } => {
-                factor(table, f);
-                for a in aggregates.iter().chain(values) {
-                    expr(&a.expr, f);
-                }
-                expr(value_column, f);
-            }
-            TableFactor::Unpivot { table, .. }
-            | TableFactor::MatchRecognize { table, .. }
-            | TableFactor::Align { table, .. } => factor(table, f),
-        }
-    }
-    fn twj<'q>(t: &'q TableWithJoins, f: &mut dyn FnMut(&'q Expr)) {
-        factor(&t.relation, f);
-        for j in &t.joins {
-            factor(&j.relation, f);
-            if let JoinConstraint::On(e) = &j.constraint {
-                expr(e, f);
-            }
-        }
-    }
-    if let Some(with) = &q.with {
-        for cte in &with.ctes {
-            visit_exprs_ref(&cte.query, f);
-        }
-    }
-    fn body<'q>(b: &'q SetExpr, f: &mut dyn FnMut(&'q Expr)) {
-        match b {
-            SetExpr::Select(s) => {
-                for e in select_exprs(s) {
-                    expr(e, f);
-                }
-                for t in &s.from {
-                    factor(&t.relation, f);
-                    for j in &t.joins {
-                        factor(&j.relation, f);
-                    }
-                }
-            }
-            SetExpr::Query(q) => visit_exprs_ref(q, f),
-            SetExpr::SetOperation { left, right, .. } => {
-                body(left, f);
-                body(right, f);
-            }
-            SetExpr::From(items) => {
-                for t in items {
-                    twj(t, f);
-                }
-            }
-        }
-    }
-    body(&q.body, f);
-    for o in &q.order_by {
-        expr(&o.expr, f);
-    }
-    for pipe in &q.pipes {
-        match pipe {
-            PipeOperator::Where(e) => expr(e, f),
-            PipeOperator::Select { items, .. }
-            | PipeOperator::Extend(items)
-            | PipeOperator::Window(items) => {
-                for item in items {
-                    if let SelectItem::Expr { expr: e, .. } = item {
-                        expr(e, f);
-                    }
-                }
-            }
-            PipeOperator::Set(assignments) => {
-                for a in assignments {
-                    expr(&a.value, f);
-                }
-            }
-            PipeOperator::Aggregate {
-                items, group_by, ..
-            } => {
-                for item in items.iter().chain(group_by) {
-                    expr(&item.expr, f);
-                }
-            }
-            PipeOperator::Join(j) => {
-                factor(&j.relation, f);
-                if let JoinConstraint::On(e) = &j.constraint {
-                    expr(e, f);
-                }
-            }
-            PipeOperator::OrderBy(items) => {
-                for o in items {
-                    expr(&o.expr, f);
-                }
-            }
-            PipeOperator::SetOperation { queries, .. } => {
-                for sub in queries {
-                    visit_exprs_ref(sub, f);
-                }
-            }
-            PipeOperator::Assert { condition, .. } => expr(condition, f),
-            _ => {}
-        }
-    }
 }
 
 /// Every table factor of a tree, at any depth.
@@ -1099,9 +738,7 @@ fn for_each_factor<'q>(q: &'q Query, f: &mut dyn FnMut(&'q TableFactor)) {
             SetExpr::Query(_) => {} // visited as its own query
         }
     }
-    let mut queries: Vec<&'q Query> = Vec::new();
-    for_each_query(q, &mut |query| queries.push(query));
-    for query in queries {
+    for query in all_queries(q) {
         let mut items: Vec<&'q TableWithJoins> = Vec::new();
         body(&query.body, &mut items);
         // derived tables are visited as their own queries: shallow does not descend into them
@@ -1678,7 +1315,7 @@ fn subquery_column_nullable(state: &Ctx<'_, '_>, s: &Select, column: &Expr) -> O
 
 fn limit_reread(q: &Query, state: &mut Ctx<'_, '_>) {
     let mut defined: Vec<(String, &Query, bool, String)> = Vec::new();
-    for_each_query(q, &mut |query| {
+    for query in all_queries(q) {
         if let Some(with) = &query.with {
             for cte in &with.ctes {
                 defined.push((
@@ -1689,7 +1326,7 @@ fn limit_reread(q: &Query, state: &mut Ctx<'_, '_>) {
                 ));
             }
         }
-    });
+    }
     let mut counts: HashMap<&str, usize> = HashMap::new();
     for (name, ..) in &defined {
         *counts.entry(name.as_str()).or_default() += 1;
@@ -2884,22 +2521,11 @@ fn cte_shadow(q: &Query, state: &mut Ctx<'_, '_>) {
 }
 
 fn collect_selects(q: &Query) -> Vec<&Select> {
-    let mut queries: Vec<&Query> = Vec::new();
-    for_each_query(q, &mut |query| queries.push(query));
     let mut out = Vec::new();
-    for query in queries {
-        fn body<'q>(b: &'q SetExpr, out: &mut Vec<&'q Select>) {
-            match b {
-                SetExpr::Select(s) => out.push(s),
-                SetExpr::SetOperation { left, right, .. } => {
-                    body(left, out);
-                    body(right, out);
-                }
-                _ => {}
-            }
-        }
-        body(&query.body, &mut out);
-    }
+    let _ = visit_selects_cf::<()>(q, &mut |select| {
+        out.push(select);
+        ControlFlow::Continue(())
+    });
     out
 }
 

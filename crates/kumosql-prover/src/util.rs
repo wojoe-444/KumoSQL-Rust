@@ -205,7 +205,7 @@ pub fn visit_shallow(e: &Expr, f: &mut dyn FnMut(&Expr)) {
                 }
             }
             other => {
-                for child in children(other) {
+                for child in other.children() {
                     go(child, f);
                 }
             }
