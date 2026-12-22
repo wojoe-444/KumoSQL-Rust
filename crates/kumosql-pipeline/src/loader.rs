@@ -32,7 +32,7 @@ use serde_json::Value;
 use crate::assertion_scope::{
     disabled_state, generated_claim, scope_from_compiled, scope_from_config, ConfigPlace,
 };
-use crate::column_docs::{columns_from_js, compiled_columns, ColumnBook};
+use crate::column_docs::{columns_from_js, compiled_columns, read_include_refs, ColumnBook};
 use crate::error::{PipelineError, Result};
 use crate::js_project::{read_js, JsAction};
 use crate::lineage::LineageLimits;
@@ -555,12 +555,23 @@ impl Project {
                 self.diag(path, "sqlx_parse_error", message);
                 None
             }
-            Ok((config, sections, problem)) => {
+            Ok((mut config, sections, problem)) => {
                 if let Some(problem) = problem {
                     self.diag(path, "config_unreadable", format!("the config block could not be read as an object ({problem}); its literal keys were read"));
                 }
+                self.read_column_refs(&mut config, || js_blocks(text));
                 self.first_step(path, fallback, config, sections, text, "")
             }
+        }
+    }
+
+    /// Read the `includes/` references of a config's `columns` block; `source` gives the
+    /// JavaScript that can see the block.
+    fn read_column_refs<S: AsRef<str>>(&self, config: &mut SqlxConfig, source: impl FnOnce() -> S) {
+        if let (Some(includes), Some(columns)) =
+            (self.includes.as_ref(), config.raw.get_mut("columns"))
+        {
+            read_include_refs(columns, includes, source().as_ref());
         }
     }
 
@@ -1278,6 +1289,17 @@ pub(crate) fn read_sqlx(
     Ok((config, out, problem))
 }
 
+/// The `js { }` blocks of a `.sqlx` file: the code whose names its config can see.
+fn js_blocks(text: &str) -> String {
+    split_sqlx_sections(text)
+        .unwrap_or_default()
+        .iter()
+        .filter(|s| matches!(s.kind, SqlxSectionKind::Js))
+        .map(|s| s.body())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn config_from_js(map: &IndexMap<String, JsValue>) -> SqlxConfig {
     let text = format!(
         "{{{}}}",
@@ -1593,7 +1615,7 @@ fn build(
                 Err(message) => {
                     project.diag(path, "sqlx_parse_error", message);
                 }
-                Ok((config, sections, problem)) => {
+                Ok((mut config, sections, problem)) => {
                     if let Some(problem) = problem {
                         project.diag(
                             path,
@@ -1601,6 +1623,7 @@ fn build(
                             format!("the config block could not be read as an object ({problem}); its literal keys were read"),
                         );
                     }
+                    project.read_column_refs(&mut config, || js_blocks(text));
                     if let Some(asset) = project.first_step(
                         path,
                         Target::new("", "", stem),
@@ -1616,7 +1639,10 @@ fn build(
         }
     }
     for (path, action) in &js_assets {
-        let config = js_asset_config(action);
+        let mut config = js_asset_config(action);
+        project.read_column_refs(&mut config, || {
+            files.get(path).map_or("", |text| text.as_str())
+        });
         let sections = SectionTexts {
             body: action.query.clone(),
             pre: action.pre_ops.clone(),

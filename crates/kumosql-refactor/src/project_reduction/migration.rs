@@ -33,6 +33,7 @@ use std::time::Duration;
 
 use kumosql_pipeline::sqlx_config::{find_config, js_string};
 use kumosql_pipeline::Model;
+use kumosql_sql::{quote_backtick_ident_escaped, quote_string_literal};
 use regex::Regex;
 use serde_json::{json, Value};
 
@@ -193,13 +194,9 @@ impl Settlement {
     }
 }
 
-fn quote_ident(name: &str) -> String {
-    format!("`{}`", name.replace('`', ""))
-}
-
 pub(crate) fn table_sql(key: &str) -> String {
     key.split('.')
-        .map(quote_ident)
+        .map(quote_backtick_ident_escaped)
         .collect::<Vec<_>>()
         .join(".")
 }
@@ -211,7 +208,7 @@ pub(crate) fn projection(columns: &BTreeSet<String>) -> String {
     } else {
         columns
             .iter()
-            .map(|c| quote_ident(c))
+            .map(|c| quote_backtick_ident_escaped(c))
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -488,10 +485,6 @@ pub(super) fn expand(
     Err("too many tables to inline".into())
 }
 
-fn sql_string(text: &str) -> String {
-    format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
-}
-
 /// The standalone assertion queries (table keys, not yet `ref()`s) for `checks` over `expanded`:
 /// one per unique key and one for the NOT NULL columns and row conditions together, as Dataform
 /// generates them for a table's inline assertions.
@@ -510,7 +503,7 @@ pub(crate) fn standalone_queries(
             Check::UniqueKey(columns) => {
                 let list = columns
                     .iter()
-                    .map(|c| quote_ident(c))
+                    .map(|c| quote_backtick_ident_escaped(c))
                     .collect::<Vec<_>>()
                     .join(", ");
                 out.push((
@@ -523,7 +516,7 @@ pub(crate) fn standalone_queries(
             }
             Check::NonNull(column) => conditions.push((
                 format!("{column} IS NOT NULL"),
-                format!("{} IS NOT NULL", quote_ident(column)),
+                format!("{} IS NOT NULL", quote_backtick_ident_escaped(column)),
             )),
             Check::RowCondition(condition) => {
                 conditions.push((condition.clone(), condition.clone()))
@@ -536,7 +529,7 @@ pub(crate) fn standalone_queries(
             .map(|(label, predicate)| {
                 format!(
                     "SELECT {} AS failing_row_condition, * FROM {ROWS} WHERE NOT ({predicate})",
-                    sql_string(label)
+                    quote_string_literal(label)
                 )
             })
             .collect();

@@ -17,6 +17,7 @@ use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::cycles::{condensation, Component};
 use crate::error::{PipelineError, Result};
 use crate::pipeline::{reference_decorator, split_reference, Pipeline};
 use crate::types::ExtraGap;
@@ -817,23 +818,14 @@ pub fn build_query_graph(
 /// Compute maps, cycles, order, depth and dataset groups for nodes and edges.
 fn finish(mut nodes: Vec<GraphNode>, edges: Vec<GraphEdge>) -> GraphResult {
     let ids: Vec<String> = nodes.iter().map(|n| n.id.clone()).collect();
-    let index: BTreeMap<&str, usize> = ids
-        .iter()
-        .enumerate()
-        .map(|(i, id)| (id.as_str(), i))
-        .collect();
+    let index: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
     let mut upstream: BTreeMap<String, BTreeSet<String>> =
         ids.iter().map(|i| (i.clone(), BTreeSet::new())).collect();
     let mut downstream = upstream.clone();
-    let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); ids.len()];
-    let mut self_loops = BTreeSet::new();
     for edge in &edges {
-        let (Some(&u), Some(&d)) = (
-            index.get(edge.upstream.as_str()),
-            index.get(edge.downstream.as_str()),
-        ) else {
+        if !index.contains(edge.upstream.as_str()) || !index.contains(edge.downstream.as_str()) {
             continue;
-        };
+        }
         upstream
             .entry(edge.downstream.clone())
             .or_default()
@@ -842,71 +834,23 @@ fn finish(mut nodes: Vec<GraphNode>, edges: Vec<GraphEdge>) -> GraphResult {
             .entry(edge.upstream.clone())
             .or_default()
             .insert(edge.downstream.clone());
-        if u == d {
-            self_loops.insert(u);
-        }
-        adjacency[u].push(d);
     }
-    let components = tarjan(&adjacency);
-    let mut component_of = vec![0usize; ids.len()];
-    for (c, members) in components.iter().enumerate() {
-        for &m in members {
-            component_of[m] = c;
-        }
-    }
-    let mut cycles: Vec<Vec<String>> = Vec::new();
-    for members in &components {
-        if members.len() > 1 || members.iter().any(|m| self_loops.contains(m)) {
-            let mut names: Vec<String> = members.iter().map(|&m| ids[m].clone()).collect();
-            names.sort();
-            for &m in members {
-                nodes[m].cyclic = true;
-            }
-            cycles.push(names);
-        }
-    }
-    cycles.sort();
-    // condensation: Kahn's order, longest-path depth
-    let count = components.len();
-    let mut indegree = vec![0usize; count];
-    let mut next: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); count];
-    for (u, targets) in adjacency.iter().enumerate() {
-        for &d in targets {
-            let (cu, cd) = (component_of[u], component_of[d]);
-            if cu != cd && next[cu].insert(cd) {
-                indegree[cd] += 1;
-            }
-        }
-    }
-    let name_of = |c: usize| -> String {
-        components[c]
-            .iter()
-            .map(|&m| ids[m].clone())
-            .min()
-            .unwrap_or_default()
-    };
-    let mut ready: BTreeSet<(String, usize)> = (0..count)
-        .filter(|&c| indegree[c] == 0)
-        .map(|c| (name_of(c), c))
+    let components = condensation(&upstream);
+    let order: Vec<String> = components.iter().flat_map(|c| c.members.clone()).collect();
+    let mut cycles: Vec<Vec<String>> = components
+        .iter()
+        .filter(|c| c.cyclic)
+        .map(|c| c.members.clone())
         .collect();
-    let mut depth = vec![0usize; count];
-    let mut order = Vec::new();
-    while let Some(first) = ready.iter().next().cloned() {
-        ready.remove(&first);
-        let c = first.1;
-        let mut members: Vec<String> = components[c].iter().map(|&m| ids[m].clone()).collect();
-        members.sort();
-        order.extend(members);
-        for &d in &next[c] {
-            depth[d] = depth[d].max(depth[c] + 1);
-            indegree[d] -= 1;
-            if indegree[d] == 0 {
-                ready.insert((name_of(d), d));
-            }
-        }
-    }
-    for (i, node) in nodes.iter_mut().enumerate() {
-        node.depth = depth[component_of[i]];
+    cycles.sort();
+    let placed: BTreeMap<&str, &Component> = components
+        .iter()
+        .flat_map(|c| c.members.iter().map(move |m| (m.as_str(), c)))
+        .collect();
+    for node in &mut nodes {
+        let component = placed[node.id.as_str()];
+        node.depth = component.depth;
+        node.cyclic = component.cyclic;
     }
     let mut datasets: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for node in &nodes {

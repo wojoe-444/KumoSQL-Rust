@@ -20,6 +20,7 @@ mod format_files;
 mod git_refs;
 mod malloy_text;
 mod parity_core;
+mod project_reports;
 mod proof_decisions;
 mod refactor_admission;
 mod repo_root;
@@ -29,6 +30,8 @@ mod semantic_e2e;
 mod semantic_parity;
 mod shared_api;
 mod untangle;
+mod untangle_expressions;
+mod verify_reason;
 
 mod analysis_cache;
 mod baseline_gates;

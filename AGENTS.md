@@ -20,10 +20,30 @@ KumoSQL is a library-first Rust workspace. Expose reusable operations through Ru
 - Keep external connections deliberate. Callers may configure and explicitly use their own BigQuery project or select a Git remote. Document where data goes and keep the default `kumosql` feature set free of the built-in HTTPS transport.
 - Keep credentials and sensitive SQL or data out of diagnostics. Preserve existing read-only, billing, and file-write safeguards around the operations they protect.
 
+## End-to-End Wiring
+
+No feature, option or fix is complete until it is wired through `kumosql-api` and `kumosql-cli` (and `kumosql-mcp` where applicable) for **every** command that shares the underlying engine. A change that only a library caller can reach is unfinished. [docs/command-map.md](docs/command-map.md) lists each command with its API function and library module; use it to find the siblings.
+
+- Verify with a `kumosql-cli` integration test (`crates/kumosql-cli/tests/integration/`) that invokes the actual CLI command or commands. A `--lib` unit test that calls a Rust struct directly is not enough.
+- Build engine option structs field by field at the API boundary, without `..Default::default()`, so a new field is a compile error until it is wired.
+
+## Local testing
+
+Pull request CI runs library unit tests and the `kumosql-cli` and `kumosql-api` integration tests, not the other crates' integration tests, so test locally before pushing. For each crate you touched, run its unit tests (`--lib`) **and** its integration tests (`--tests`), then the `kumosql-cli` integration test for the commands you changed:
+
+```sh
+cargo test --locked -p kumosql-api --lib --tests
+cargo test --locked -p kumosql-cli --test integration command_map
+```
+
+The first line tests one touched crate; repeat it for the others. The second runs one module of the CLI integration tests; replace `command_map` with the module that covers your command, or drop the name to run them all.
+
+`--lib --tests` runs no doctests. On Windows, do not run `kumosql-refactor` doctests (so no plain `cargo test -p kumosql-refactor`): with the `lld` linker setup in [docs/dev-speed.md](docs/dev-speed.md) they fail to link (`unknown argument: -flavor`). Nightly CI covers them.
+
 ## Keeping worktrees small
 
 The root `Cargo.toml` sets `[profile.dev] debug = 0` (matching CI). In short-lived agent worktrees,
-prefer `CARGO_INCREMENTAL=0` and run targeted crate commands (for example `cargo test -p <crate>`)
+prefer `CARGO_INCREMENTAL=0` and run targeted crate commands (see [Local testing](#local-testing))
 instead of `--workspace --all-features`; let CI run the full workspace matrix. For host-level
 build acceleration (`sccache`, `cargo-nextest`, fast linkers, and local `PYO3_PYTHON`), see
 [docs/dev-speed.md](docs/dev-speed.md) (keep machine-specific settings in `~/.cargo/config.toml`,

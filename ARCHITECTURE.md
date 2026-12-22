@@ -36,6 +36,7 @@ The `bigquery` feature enables the built-in HTTPS transport. Core SQL and local 
 ## Engineering invariants
 
 - Prefer an explicit unknown to an unsupported proof, type, grain, or safety claim.
+- An unproven or unknown result is not a dead end. Emit any partial edit that can be computed, marked unproven, name the exact blocker, and give the check query or flag that settles it. Never stop at "unknown" or "unsupported".
 - Keep analysis local and telemetry-free. Network and subprocess integrations run through operations the caller chooses.
 - Keep project edit planning and application separate. Preserve existing write guards and change checks.
 - Preserve deterministic results and confine test files and state to temporary directories.
