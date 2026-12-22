@@ -15,7 +15,7 @@ use kumosql_pipeline::actions::{read_gaps, ActionUnknown};
 use kumosql_pipeline::boundary::{build_boundary, read_boundary_file};
 use kumosql_pipeline::definition_conflicts::{self, read_malloy_folders, PipelineProfiles};
 use kumosql_pipeline::impact::ChangeKind;
-use kumosql_pipeline::{InputResolution, ObservedRead, Pipeline, SchemaFile};
+use kumosql_pipeline::{InputResolution, Pipeline, SchemaFile};
 use kumosql_refactor::report_mapping::{
     report_mapping, ReportMapping, ReportMappingError, ReportMappingOptions, DEFAULT_PROOF_TIMEOUT,
 };
@@ -23,10 +23,10 @@ use kumosql_rewrite::filter_pushdown::find_upstream_filter_proposals;
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use crate::job_history::job_reads;
 use crate::parity_analysis::{bad_args, bad_input};
 use crate::{
-    display_name, load_project_with, require_dir, require_file, CliError, Command, Envelope,
-    FloatArg, Output,
+    load_project_with, require_dir, require_file, CliError, Command, Envelope, FloatArg, Output,
 };
 
 /// The project a report reads.
@@ -80,25 +80,6 @@ pub(crate) fn known_table(pipeline: &Pipeline, name: &str) -> Result<String, Cli
         .resolve(name)
         .filter(|k| pipeline.models.contains_key(k) || pipeline.sources.contains_key(k))
         .ok_or_else(|| bad_args(format!("`{name}` is not a table of the project")))
-}
-
-/// The table reads of job history exports: they count as readers outside the project's own SQL.
-pub(crate) fn job_reads(paths: &[PathBuf]) -> Result<Vec<ObservedRead>, CliError> {
-    let mut reads = Vec::new();
-    for path in paths {
-        require_file(path, "jobs file")?;
-        // The row that failed may hold SQL or a principal, so its text stays out of the message.
-        let invalid = || {
-            bad_input(format!(
-                "the jobs file {} could not be read as job history records",
-                display_name(path)
-            ))
-        };
-        for row in kumosql_refactor::costs::read_job_records(path).map_err(|_| invalid())? {
-            reads.push(ObservedRead::from_json(&row).map_err(|_| invalid())?);
-        }
-    }
-    Ok(reads)
 }
 
 // ------------------------------------------------------------------------ find-expression

@@ -49,6 +49,16 @@ The sales team reviews the same dashboard and supplies a second declaration.
 
 Dropping `order_date` is `PossiblyAffected` for the dashboard with only the export. After adding the review, the result is `Affected`, and `matched_columns` identifies the filter. Dropping `currency` yields no impact from that read after adding the review because the complete list omits it. If both documents are supplied, a matching column in any declaration counts as positive evidence. If none matches, a complete declaration resolves the uncertainty from table-only or partial declarations for the same asset and table.
 
+## Use on the command line
+
+`kumosql impact` takes these files with `--reports`, which is repeatable:
+
+```sh
+kumosql impact . --target analytics.sales.orders.order_date --reports dashboard-export.json --reports sales-team-review.json
+```
+
+The `reports` array of the answer has one entry per asset and table that the change affects. `kumosql report-dependencies` writes such a file from saved OpenMetadata responses.
+
 ## Use in Rust
 
 Pass parsed declarations to the change-impact API alongside the pipeline. If you already use a pipeline `Boundary`, attach them with `Boundary::with_report_dependencies` and call `Boundary::assess_change` with the same change parameters.

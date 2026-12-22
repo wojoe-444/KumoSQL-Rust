@@ -20,7 +20,17 @@ use crate::lineage::RecordFormat;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImpactView {
     /// Job history (an export, a manifest or a job folder) whose SQL joins the project's lineage.
+    /// The tables that the rows of an export record as read are readers too.
     pub jobs: Option<PathBuf>,
+    /// Report dependency files (version 1 JSON): what dashboards and other reports read.
+    pub reports: Vec<PathBuf>,
+    /// The models to list, by glob; the other readers are counted. Every model when this, `tags`
+    /// and `folders` are empty.
+    pub select: Vec<String>,
+    /// List the models with one of these tags.
+    pub tags: Vec<String>,
+    /// List the models whose file is in one of these project-relative folders.
+    pub folders: Vec<String>,
     /// Hops of column lineage to follow; unlimited when `None`.
     pub depth: Option<usize>,
     /// Counts only, for the column report.

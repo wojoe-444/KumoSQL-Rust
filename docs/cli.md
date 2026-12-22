@@ -38,7 +38,7 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql rewrite [SQL] [--rule NAME]... [--schema FILE] [--facts FILE] [--contracts FILE] [--admit CATEGORIES]` | Verified `sql`, `changed`, verification `status`, the ordered `rules`, the `applied_rules` that were kept and the `skipped_rules` that were not, each with its typed reason ([rewrite with declared inputs](rewrite-rules.md#rewrite-with-declared-inputs-and-per-rule-verification)) |
 | `kumosql prove LEFT RIGHT [--contracts FILE] [--schema FILE] [--record FILE] [--as-of TIMESTAMP]` | Query equivalence as `proven`, `not_equivalent`, or `unknown`, with a `record` of what produced it; an `unknown` carries an `unknown_reason` (typed code, location, resolution), see [Why a pair is unknown](equivalence-contract.md#why-a-pair-is-unknown), and identical text is always `proven` |
 | `kumosql replay RECORD [--contracts FILE] [--schema FILE]` | Whether a [proof record](proof-records.md) still holds: `still_holds` or `invalidated` |
-| `kumosql check [SQL] [--schema FILE] [--fail-on GATE]...` | Static BigQuery `findings`, check `gaps`, and tie-dependent sites in `ties`; see [checking a query against a schema](#checking-a-query-against-a-schema) |
+| `kumosql check [SQL] [--schema FILE] [--facts FILE] [--fail-on GATE]...` | Static BigQuery `findings`, check `gaps`, and tie-dependent sites in `ties`; see [checking a query against a schema](#checking-a-query-against-a-schema) |
 | `kumosql types [SQL] [--schema FILE] [--functions FILE]... [--qualify]` | The output columns of a query with their types, and its type errors |
 | `kumosql snapshot-check FILE [--max-age-days N]` | What an `INFORMATION_SCHEMA.COLUMNS` export holds, and how old it is |
 | `kumosql lineage [SQL]` | Input `tables`, output `columns` and their sources, and columns used in row `conditions` |
@@ -101,7 +101,7 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql workbook patch <workbook> CHANGE` | Rename a field, move a data source to other tables, or set a color or number format. Shows the change; writes only with `--apply` or `--output FILE` |
 | `kumosql notebook timeline <notebook>` | The cells of a Jupyter notebook in order, with their outputs and errors, cut to a few lines each |
 | `kumosql asset-index add\|refresh\|show\|ask` | A saved index of who reads, writes, owns and names each table, across code, scheduled SQL, job history, workbooks, notebooks and docs; see [the asset index](#the-asset-index-and-renames) |
-| `kumosql report-dependencies FILE --captured-on DATE [--tables FILE] [--output FILE]` | Saved OpenMetadata responses as a [report dependency file](report-dependencies.md#import-saved-openmetadata-responses) for `asset-index add --reports` |
+| `kumosql report-dependencies FILE --captured-on DATE [--tables FILE] [--output FILE]` | Saved OpenMetadata responses as a [report dependency file](report-dependencies.md#import-saved-openmetadata-responses) for `asset-index add --reports` and `impact --reports` |
 | `kumosql rename-asset OLD NEW` | A plan that renames a table everywhere it is named. Writes only with `--apply`; `--check` finds the names that are left |
 
 ### Analysis, verification and refactor commands
@@ -125,8 +125,8 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql stand-ins <project-dir> [--contracts PATH]...` | The readers of stand-in tables, and whether they could read the canonical table |
 | `kumosql semantic-coverage <project-dir>` | How much of the project its Malloy models, output specs and catalog cover |
 | `kumosql facts-propagate <project-dir>` | Admitted contract facts propagated through a Dataform pipeline |
-| `kumosql pipeline-graph <project-dir>` | The project DAG: nodes, edges, topological layers, roots, leaves and cycles |
-| `kumosql impact <project-dir> --table TABLE [--column C] [--usage FILE] [--jobs PATH]` (or `--target TABLE.COLUMN`) | The downstream blast radius of a table or column change, with the [readers outside the project](external-consumers.md) a usage export names. For a column, every [downstream column and reader](targeted-lineage.md) with the transform of each hop |
+| `kumosql pipeline-graph <project-dir> [--jobs FILE]...` | The project DAG: nodes, edges, topological layers, roots, leaves and cycles. `--jobs` adds the edges that a [job history](#readers-from-job-history-and-reports) records |
+| `kumosql impact <project-dir> --table TABLE [--column C] [--usage FILE] [--jobs PATH] [--reports FILE] [--select GLOB] [--tag TAG] [--folder DIR]` (or `--target TABLE.COLUMN`) | The downstream blast radius of a table or column change, with the [readers outside the project](external-consumers.md) a usage export names. For a column, every [downstream column and reader](targeted-lineage.md) with the transform of each hop |
 | `kumosql schema-change <project-dir> --before FILE --after FILE` | Before and after schema snapshots compared against a project |
 | `kumosql project-checks <project-dir>` | Static repository checks for a Dataform project, including `join_key_type_mismatch`; `--format markdown\|sarif` for pull requests |
 | `kumosql column-docs <project-dir>` | Column documentation and its coverage |
@@ -1010,6 +1010,23 @@ kumosql contracts-withdraw manifest.json --contract orders_key --schema schema.s
 
 `fd-contracts`, `stand-ins` and `semantic-coverage` take their files from the `semantic` section of [`kumosql.yaml`](config.md) when you give none. A document of another kind in the same folder is skipped and counted.
 
+### Readers from job history and reports
+
+```sh
+kumosql impact . --table reporting.fct_sales --jobs exports/jobs.json --reports dashboards.json
+kumosql impact . --target reporting.fct_sales.amount --folder definitions/finance
+kumosql pipeline-graph . --jobs exports/jobs.json
+```
+
+A job history export says which tables a job read (`referenced_tables`) and wrote (`destination_table`). Query text is not needed.
+
+- `impact --jobs` lists the tables that jobs built from the target in `observed`, when the project's own SQL does not show them. `queried` counts the jobs that read the target or an affected model and wrote no table.
+- `pipeline-graph --jobs` adds these reads as edges with `observed: true`, `first_seen`, `last_seen` and `observed_count`. `observations` counts the reads that add no edge and the tables that are not in the project.
+- `impact --reports` takes [report dependency files](report-dependencies.md), for example from `kumosql report-dependencies`. `reports` lists each dashboard or report that the change affects, with the columns it uses.
+- `impact --select`, `--tag` and `--folder` choose the models to list. The other readers are counted in `out_of_scope`. `external_consumers` and `queried` still cover every affected model.
+
+A BigQuery script records one job per statement, and the statements pass data through temporary tables. Every `--jobs` option for recorded reads (`impact`, `pipeline-graph`, `shared-logic`, `filter-pushdown` and `coverage`) follows these tables, so the reader is the table that the script built. An export is a record of the jobs that ran, not of every reader.
+
 ### Checking a query against a schema
 
 ```sh
@@ -1027,6 +1044,8 @@ With `--schema` or `--functions`, `check` adds the same result as `types` and kn
 - how a table is partitioned, for filters that BigQuery cannot use to skip partitions. Partitioning is read from `PARTITION BY` in DDL, from `is_partitioning_column` in a column export, or from `tables.get` answers.
 
 A table that the schema lacks is a gap. With `--complete-schema` it is an `unknown_table` error. `--functions` takes `CREATE FUNCTION` statements, so calls to your own functions have a type.
+
+`--facts FILE` or `--facts-json JSON` declares keys, `NOT NULL` columns and functional dependencies, in the format of `ties --facts`. A window or `LIMIT` that orders by a declared key does not depend on ties. KumoSQL trusts these facts and does not check them. A `PRIMARY KEY` in the DDL of `--schema` is not used, because BigQuery does not enforce it.
 
 `check` and `types` exit with status 0 when they find something. `--fail-on findings` makes that status 3, and `check --fail-on ties` does the same for results that depend on ties.
 

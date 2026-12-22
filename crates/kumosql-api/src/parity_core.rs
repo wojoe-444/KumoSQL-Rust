@@ -21,10 +21,13 @@ use kumosql_facts::{
     Timestamp,
 };
 use kumosql_pipeline::actions::{read_gaps, ActionUnknown};
+use kumosql_pipeline::boundary::reports::ReportDependencies;
 use kumosql_pipeline::coverage::{Coverage, Thresholds};
 use kumosql_pipeline::fact_propagation::propagate_pipeline;
 use kumosql_pipeline::graph::{build_query_graph, GraphEdge, GraphNode, GraphOptions};
-use kumosql_pipeline::impact::{assess_change, ChangeImpact, ChangeKind};
+use kumosql_pipeline::impact::{
+    assess_change_with_reports, ChangeImpact, ChangeKind, ImpactOptions,
+};
 use kumosql_pipeline::lineage_table::{
     build_lineage_table, ChainOutput, HistoryWindow, LineageTable, LineageTableInputs,
     LineageTableOptions, RowView, TableFilter, DEFAULT_DETAIL_JOB_IDS,
@@ -34,7 +37,7 @@ use kumosql_pipeline::schema_change::{
     assess_schema_change, diff_pipelines, PipelineDiff, SchemaChange, SchemaChangeReport,
 };
 use kumosql_pipeline::{
-    job_sql, InputResolution, ReportOptions, RootSet, SchemaFile, WarehouseSchema,
+    job_sql, InputResolution, PipelineError, ReportOptions, RootSet, SchemaFile, WarehouseSchema,
 };
 use kumosql_prover::fd_rewrite::{
     simplify_sql, AppliedRewrite, Declined, Representative, RewriteKind, SimplifyOptions,
@@ -1973,11 +1976,12 @@ pub fn ties(
     ties_with_schema(sql, facts_input, load_schema(schema)?.as_ref())
 }
 
-pub(crate) fn ties_with_schema(
-    sql: &str,
+/// The column types of `schema` and the keys, `NOT NULL` columns and dependencies of a table facts
+/// input, for the tie analysis.
+pub(crate) fn tie_facts(
     facts_input: Option<&JsonInput>,
     schema: Option<&SchemaFile>,
-) -> Result<Envelope<TiesOutput>, CliError> {
+) -> Result<TieFacts, CliError> {
     let parsed_facts = parse_table_facts(facts_input)?;
     let mut facts = TieFacts::default();
     if let Some(catalog) = schema {
@@ -2010,6 +2014,15 @@ pub(crate) fn ties_with_schema(
                 .insert(table, spec.functional_dependencies);
         }
     }
+    Ok(facts)
+}
+
+pub(crate) fn ties_with_schema(
+    sql: &str,
+    facts_input: Option<&JsonInput>,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<TiesOutput>, CliError> {
+    let facts = tie_facts(facts_input, schema)?;
     let report = check_tie_determinism_with(sql, &facts);
     let unsupported = report.unsupported.as_deref().map(|msg| {
         if msg.starts_with("parse error:") {
@@ -2046,10 +2059,28 @@ pub struct PipelineGraphOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cycle_details: Option<kumosql_pipeline::cycles::CycleReport>,
     pub datasets: BTreeMap<String, Vec<String>>,
+    /// What the job history of `--jobs` added; absent without it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub observations: Option<GraphObservations>,
     pub unread: Vec<ActionUnknown>,
     /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
     /// files.
     pub resolution: InputResolution,
+}
+
+/// How the job history of `pipeline-graph --jobs` was read into the graph.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GraphObservations {
+    /// Reads in the history, with a script's jobs reduced to the tables they read and wrote.
+    pub reads: usize,
+    /// Reads that add no edge: the job wrote no table, or its row names no table it read.
+    pub unattributed: usize,
+    /// References and destinations that are not in the project, with the first of them. They are
+    /// nodes of the graph with `resolved: false` when an edge names them.
+    pub unresolved: usize,
+    pub unresolved_samples: Vec<JsonValue>,
+    /// Rows whose creation time could not be read, so they say nothing about when.
+    pub invalid_timestamps: usize,
 }
 
 /// Dataform project DAG nodes, edges, topological layers, roots, leaves, and cycles.
@@ -2057,16 +2088,29 @@ pub fn pipeline_graph(
     project_dir: &Path,
     schema: Option<&Path>,
 ) -> Result<Envelope<PipelineGraphOutput>, CliError> {
-    pipeline_graph_with_schema(project_dir, None, load_schema(schema)?.as_ref())
+    pipeline_graph_with_schema(project_dir, None, &[], load_schema(schema)?.as_ref())
 }
 
 pub(crate) fn pipeline_graph_with_schema(
     project_dir: &Path,
     compiled: Option<&Path>,
+    jobs: &[PathBuf],
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<PipelineGraphOutput>, CliError> {
+    let mut reads = crate::job_history::job_reads(jobs)?;
+    crate::job_history::forget_result_tables(&mut reads);
     let pipeline = load_project_with(project_dir, schema, compiled)?;
-    let graph = build_query_graph(&pipeline, &[], &GraphOptions::default());
+    let options = GraphOptions {
+        observation_scope: None,
+    };
+    let graph = build_query_graph(&pipeline, &reads, &options);
+    let observations = (!jobs.is_empty()).then(|| GraphObservations {
+        reads: reads.len(),
+        unattributed: graph.unattributed_observation_count,
+        unresolved: graph.unresolved_observation_count,
+        unresolved_samples: graph.unresolved_observation_samples.clone(),
+        invalid_timestamps: graph.invalid_timestamp_count,
+    });
     let mut layer_map: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
     let mut incoming: BTreeSet<&str> = BTreeSet::new();
     let mut outgoing: BTreeSet<&str> = BTreeSet::new();
@@ -2104,6 +2148,7 @@ pub(crate) fn pipeline_graph_with_schema(
             cycles: graph.cycles,
             cycle_details: Some(pipeline.cycle_report()).filter(|r| !r.is_empty()),
             datasets: graph.datasets,
+            observations,
             unread: read_gaps(&pipeline),
             resolution: pipeline.input_resolution(),
         },
@@ -2116,6 +2161,10 @@ pub(crate) fn pipeline_graph_with_schema(
 pub struct ImpactOutput {
     #[serde(flatten)]
     pub impact: ChangeImpact,
+    /// Jobs of the history (`--jobs`) that read the target or an affected model and wrote no table,
+    /// by table. `observed` lists the tables that jobs built.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub queried: Vec<crate::job_history::QueriedTable>,
     pub unread: Vec<ActionUnknown>,
     /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
     /// files.
@@ -2128,6 +2177,24 @@ pub struct ImpactOutput {
     /// where it came from, and every reader outside the project of those columns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column_impact: Option<crate::column_impact::ColumnImpactReport>,
+}
+
+/// The reads that report dependency files declare, together.
+fn read_report_dependencies(files: &[PathBuf]) -> Result<ReportDependencies, CliError> {
+    let mut all = ReportDependencies::default();
+    for file in files {
+        require_file(file, "report dependency file")?;
+        all.extend(ReportDependencies::read_json(file).map_err(|_| {
+            CliError::new(
+                ErrorKind::BadInput,
+                format!(
+                    "{} is not a report dependency file (version 1 JSON)",
+                    display_name(file)
+                ),
+            )
+        })?);
+    }
+    Ok(all)
 }
 
 /// Downstream blast radius for changing a table or column in a Dataform project.
@@ -2186,15 +2253,52 @@ pub(crate) fn impact_with_schema(
         ));
     }
     let mut pipeline = load_project_with(project_dir, schema, compiled)?;
+    let mut reads = Vec::new();
     if let Some(jobs) = &view.jobs {
-        pipeline = crate::lineage::attach_jobs(&pipeline, jobs)?;
+        (pipeline, reads) = crate::lineage::attach_recorded_jobs(&pipeline, jobs)?;
+        crate::job_history::forget_result_tables(&mut reads);
     }
-    let result = assess_change(&pipeline, change_kind, table, column, &[]).map_err(|_| {
-        CliError::new(
-            ErrorKind::BadArguments,
-            "impact could not be assessed for the requested target and change kind",
+    let reports = read_report_dependencies(&view.reports)?;
+    let assess = |scope: Option<BTreeSet<String>>| {
+        let options = ImpactOptions { scope, owned: None };
+        assess_change_with_reports(
+            &pipeline,
+            change_kind,
+            table,
+            column,
+            &reads,
+            &options,
+            &reports,
         )
-    })?;
+        .map_err(|error| {
+            CliError::new(
+                ErrorKind::BadArguments,
+                match error {
+                    PipelineError::AmbiguousReportTable { .. } => {
+                        "several tables of the project and of --reports match the target: name it \
+                         as project.dataset.table"
+                    }
+                    _ => "impact could not be assessed for the requested target and change kind",
+                },
+            )
+        })
+    };
+    let scope =
+        crate::parity_analysis::selected_models(&pipeline, &view.select, &view.tags, &view.folders);
+    let result = assess(scope.clone())?;
+    // Readers outside the project are reached through every affected model, listed or not.
+    let affected = |impact: &ChangeImpact| -> Vec<String> {
+        impact.affected.iter().map(|m| m.model.clone()).collect()
+    };
+    let reached = match scope {
+        Some(_) => affected(&assess(None)?),
+        None => affected(&result),
+    };
+    let queried = {
+        let target = pipeline.resolve(table).unwrap_or_else(|| table.to_string());
+        let tables = reached.iter().cloned().chain([target]).collect();
+        crate::job_history::queried_tables(&pipeline, &reads, &tables)
+    };
     let usage = crate::load_usage_opt(usage)?;
     let column_impact = column.and_then(|column| {
         // a target the project does not know has no columns to follow; the report says so already
@@ -2224,11 +2328,8 @@ pub(crate) fn impact_with_schema(
                 usage.affected(table, changed.as_ref()),
                 change_kind.as_str(),
             );
-            for model in &result.affected {
-                all.extend(tag(
-                    usage.affected(&model.model, None),
-                    "downstream_of_target",
-                ));
+            for model in &reached {
+                all.extend(tag(usage.affected(model, None), "downstream_of_target"));
             }
             all
         }
@@ -2237,6 +2338,7 @@ pub(crate) fn impact_with_schema(
         Command::Impact,
         ImpactOutput {
             impact: result,
+            queried,
             unread: read_gaps(&pipeline),
             resolution: pipeline.input_resolution(),
             external_consumers,
@@ -2682,7 +2784,7 @@ pub(crate) fn coverage_with_schema(
             ));
         }
     }
-    let observed_reads = crate::project_reports::job_reads(&evidence.jobs)?;
+    let observed_reads = crate::job_history::job_reads(&evidence.jobs)?;
     let pipeline = load_project_with(project_dir, schema, compiled)?;
     let report = pipeline.report(&ReportOptions {
         observed_reads,
@@ -3019,6 +3121,8 @@ pub enum ParityCoreRequest {
         project_dir: PathBuf,
         /// Compiled Dataform graph (`dataform compile --json`) of the project.
         compiled: Option<PathBuf>,
+        /// Job history exports whose recorded reads are edges too.
+        jobs: Vec<PathBuf>,
         schema: Option<PathBuf>,
     },
     Impact {
@@ -3031,7 +3135,7 @@ pub enum ParityCoreRequest {
         schema: Option<PathBuf>,
         /// Usage exports of readers outside the project.
         usage: Vec<PathBuf>,
-        /// Job history, depth, counts-only and record format for the column report.
+        /// Job history, report dependencies, the models to list, and the shape of the column report.
         view: crate::column_impact::ImpactView,
     },
     SchemaChange {
@@ -3199,9 +3303,10 @@ impl ParityCoreRequest {
             ParityCoreRequest::PipelineGraph {
                 project_dir,
                 compiled,
+                jobs,
                 ..
             } => Output::document(
-                pipeline_graph_with_schema(project_dir, compiled.as_deref(), schema),
+                pipeline_graph_with_schema(project_dir, compiled.as_deref(), jobs, schema),
                 pretty,
             ),
             ParityCoreRequest::Impact {

@@ -104,7 +104,21 @@
         }
       }
     },
+    "queried": {
+      "description": "Jobs of the history (--jobs) that read the target or an affected model and wrote no table, by table; absent when there is none. Tables that jobs built are in observed.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["table", "jobs"],
+        "additionalProperties": false,
+        "properties": {
+          "table": {"type": "string"},
+          "jobs": {"type": "integer", "minimum": 1}
+        }
+      }
+    },
     "observed": {
+      "description": "Tables that jobs of the history (--jobs) built from the target or an affected model, and that the project's own SQL does not show.",
       "type": "array",
       "items": {
         "type": "object",

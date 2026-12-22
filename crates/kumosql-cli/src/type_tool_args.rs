@@ -8,6 +8,8 @@ use kumosql_cli::{
     CheckArgs, CliError, Request, SnapshotCheckArgs, TypeSources, TypeTool, TypesArgs,
 };
 
+use crate::parity_core_args::{check_single_stdin, is_stdin, resolve_json_input};
+
 /// What the caller says about the tables and functions.
 #[derive(Debug, Args)]
 pub struct Sources {
@@ -86,6 +88,13 @@ pub enum TypeTools {
         sql: String,
         #[command(flatten)]
         sources: Sources,
+        /// JSON file (or - for stdin) mapping table names to {unique_keys, not_null,
+        /// functional_dependencies}, the format of `ties --facts`. The tie analysis trusts them.
+        #[arg(long, value_name = "FILE", conflicts_with = "facts_json")]
+        facts: Option<PathBuf>,
+        /// The same as inline JSON.
+        #[arg(long, value_name = "JSON", allow_hyphen_values = true)]
+        facts_json: Option<String>,
         /// Exit with status 3 on this; repeatable.
         #[arg(long = "fail-on", value_enum, value_name = "GATE")]
         fail_on: Vec<CheckFailOn>,
@@ -127,17 +136,23 @@ impl TypeTools {
             TypeTools::Check {
                 sql,
                 sources,
+                facts,
+                facts_json,
                 fail_on,
                 printing,
-            } => (
-                TypeTool::Check(CheckArgs {
-                    sql: crate::read_sql(sql)?,
-                    sources: sources.into_sources(),
-                    fail_on_findings: fail_on.contains(&CheckFailOn::Findings),
-                    fail_on_ties: fail_on.contains(&CheckFailOn::Ties),
-                }),
-                printing,
-            ),
+            } => {
+                check_single_stdin(usize::from(sql == "-") + usize::from(is_stdin(&facts)))?;
+                (
+                    TypeTool::Check(CheckArgs {
+                        sql: crate::read_sql(sql)?,
+                        sources: sources.into_sources(),
+                        facts: resolve_json_input(facts, facts_json, "table facts JSON")?,
+                        fail_on_findings: fail_on.contains(&CheckFailOn::Findings),
+                        fail_on_ties: fail_on.contains(&CheckFailOn::Ties),
+                    }),
+                    printing,
+                )
+            }
             TypeTools::SnapshotCheck {
                 file,
                 max_age_days,
