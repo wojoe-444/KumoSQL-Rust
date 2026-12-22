@@ -319,25 +319,7 @@ fn fingerprint_with_caches(
     } else {
         let c = canonical_text(&q);
         let mut owned_q = q;
-        kumosql_sql::ast::walk_query_exprs_mut(&mut owned_q, &mut |x| match x {
-            Expr::Identifier(i) if !i.quoted => i.value = i.value.to_lowercase(),
-            Expr::CompoundIdentifier(parts) => {
-                for p in parts.iter_mut().filter(|p| !p.quoted) {
-                    p.value = p.value.to_lowercase();
-                }
-            }
-            Expr::FieldAccess { field, .. } if !field.quoted => {
-                field.value = field.value.to_lowercase();
-            }
-            Expr::Function(f) => {
-                for part in &mut f.name.0 {
-                    if !part.quoted {
-                        part.value = part.value.to_ascii_uppercase();
-                    }
-                }
-            }
-            _ => {}
-        });
+        kumosql_sql::walk_query_exprs_mut(&mut owned_q, &mut sqlutil::normalize_identifiers);
         let t = kumosql_sql::printer::query_to_sql_compact(&owned_q);
         let entry = text_cache.entry(compact).or_insert((t, c));
         (entry.0.as_str(), entry.1.as_deref())

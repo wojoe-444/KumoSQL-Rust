@@ -39,8 +39,8 @@ use kumosql_sql::ast::*;
 use serde::Serialize;
 
 use crate::ast_util::{
-    and_all, body_selects_mut, collect_refs, conjuncts, expr_is_volatile, for_each_query_mut,
-    has_aggregate, has_window, one_part, query_is_volatile, walk_refs_mut,
+    and_all, body_selects_mut, collect_refs, column_parts, conjuncts, expr_is_volatile,
+    for_each_query_mut, has_aggregate, has_window, one_part, query_is_volatile, walk_refs_mut,
 };
 use crate::cleanup::factor_name;
 use crate::sqlx::Input;
@@ -386,14 +386,6 @@ fn passthrough_source(query: &Query) -> Option<TableFactor> {
 fn with_alias(mut factor: TableFactor, alias: Ident) -> TableFactor {
     factor.set_alias(Some(alias));
     factor
-}
-
-fn column_parts(expr: &Expr) -> Option<Vec<String>> {
-    match expr {
-        Expr::Identifier(i) => Some(vec![i.value.clone()]),
-        Expr::CompoundIdentifier(p) => Some(p.iter().map(|i| i.value.clone()).collect()),
-        _ => None,
-    }
 }
 
 /// Every column reference of a select's own scope and of the queries nested in it.

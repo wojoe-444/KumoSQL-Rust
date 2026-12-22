@@ -37,6 +37,7 @@ use kumosql_types::{
 };
 
 use crate::answer::{clip, Answer, Listing, ToolError};
+use crate::facts::column_parts;
 use crate::json::J;
 use crate::project::Project;
 use crate::reasons::{bare, explain};
@@ -758,16 +759,6 @@ fn tie_findings(p: &Project, draft: &Draft) -> (Vec<J>, Vec<(String, String)>, V
 }
 
 // ------------------------------------------------------------------ fan-out
-
-fn column_parts(expr: &Expr) -> Option<Vec<String>> {
-    match expr.unnested() {
-        Expr::Identifier(i) => Some(vec![i.value.to_lowercase()]),
-        Expr::CompoundIdentifier(parts) => {
-            Some(parts.iter().map(|p| p.value.to_lowercase()).collect())
-        }
-        _ => None,
-    }
-}
 
 /// The columns of the joined table (`alias`) the join condition pins: equal to a column or a constant.
 fn joined_columns(join: &Join, alias: &str) -> BTreeSet<String> {

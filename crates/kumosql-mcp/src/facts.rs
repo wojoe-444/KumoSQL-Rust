@@ -213,7 +213,8 @@ fn text(expr: &Expr) -> String {
     kumosql_sql::expr_to_sql(expr.unnested()).to_lowercase()
 }
 
-fn column_parts(expr: &Expr) -> Option<Vec<String>> {
+/// The lower-cased name parts of a column reference (`a`, `t.a`), parentheses ignored.
+pub(crate) fn column_parts(expr: &Expr) -> Option<Vec<String>> {
     expr.unnested()
         .column_parts()
         .map(|parts| parts.into_iter().map(str::to_lowercase).collect())

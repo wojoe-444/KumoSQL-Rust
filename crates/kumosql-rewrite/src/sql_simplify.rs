@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use kumosql_sql::ast::*;
 
 use crate::ast_util::{
-    and_all, body_selects_mut, collect_refs, for_each_column_mut, for_each_query_mut,
+    and_all, body_selects_mut, collect_refs, column_parts, for_each_column_mut, for_each_query_mut,
     has_aggregate, has_window, one_part, query_is_volatile, walk_refs_mut,
 };
 use crate::cleanup::{factor_name, simplify_select, strip_query_parens};
@@ -91,14 +91,6 @@ fn parse_query(sql: &str) -> Option<Query> {
 
 fn print(query: &Query) -> String {
     kumosql_sql::printer::query_to_sql_compact(query)
-}
-
-fn column_parts(expr: &Expr) -> Option<Vec<String>> {
-    match expr {
-        Expr::Identifier(i) => Some(vec![i.value.clone()]),
-        Expr::CompoundIdentifier(p) => Some(p.iter().map(|i| i.value.clone()).collect()),
-        _ => None,
-    }
 }
 
 /// Output names of the leftmost root `SELECT`: `None` for an unnamed item, `*...` per star.
