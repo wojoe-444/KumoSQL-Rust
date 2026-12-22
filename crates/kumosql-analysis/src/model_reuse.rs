@@ -1119,25 +1119,10 @@ fn permutations<'a>(items: &[&'a str], k: usize) -> Vec<Vec<&'a str>> {
 
 fn combine(parts: Vec<Expr>) -> Option<Expr> {
     let many = parts.len() > 1;
-    sqlutil::and_all(
+    Expr::and_all(
         parts
             .into_iter()
-            .map(|p| {
-                if many
-                    && matches!(
-                        p,
-                        Expr::BinaryOp {
-                            op: BinaryOperator::Or,
-                            ..
-                        }
-                    )
-                {
-                    Expr::Nested(Box::new(p))
-                } else {
-                    p
-                }
-            })
-            .collect(),
+            .map(|p| if many { p.parenthesized_if_or() } else { p }),
     )
 }
 

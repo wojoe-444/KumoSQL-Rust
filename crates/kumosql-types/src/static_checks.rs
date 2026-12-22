@@ -1994,21 +1994,6 @@ enum Cond {
     },
 }
 
-fn flatten_logic(e: &Expr, wanted: BinaryOperator) -> Vec<&Expr> {
-    let mut out = Vec::new();
-    let mut stack = vec![e];
-    while let Some(item) = stack.pop() {
-        match item.unnested() {
-            Expr::BinaryOp { left, op, right } if *op == wanted => {
-                stack.push(right);
-                stack.push(left);
-            }
-            other => out.push(other),
-        }
-    }
-    out
-}
-
 fn classify(e: &Expr) -> Option<Cond> {
     let node = e.unnested();
     match node {
@@ -2152,10 +2137,8 @@ fn classify(e: &Expr) -> Option<Cond> {
             op: BinaryOperator::Or,
             ..
         } => {
-            let parts: Option<Vec<Cond>> = flatten_logic(node, BinaryOperator::Or)
-                .into_iter()
-                .map(classify)
-                .collect();
+            let parts: Option<Vec<Cond>> =
+                node.split_disjuncts().into_iter().map(classify).collect();
             let parts = parts?;
             if parts
                 .iter()
@@ -2206,7 +2189,7 @@ fn classify(e: &Expr) -> Option<Cond> {
             op: BinaryOperator::And,
             ..
         } => {
-            let pieces = flatten_logic(node, BinaryOperator::And);
+            let pieces = node.split_conjuncts();
             let parts: Vec<Option<Cond>> = pieces.iter().map(|p| classify(p)).collect();
             let known: Vec<&Cond> = parts.iter().flatten().collect();
             if known

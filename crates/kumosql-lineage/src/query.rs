@@ -2445,7 +2445,7 @@ fn reads_name(q: &Query, name: &str) -> bool {
 
 /// Narrow what a row's columns can be from a condition it passed (`a = 1`, `a IS NOT NULL`).
 fn refine(row: &mut ARow, schema: &Schema, cond: &Expr) {
-    for c in crate::query::conjuncts(cond) {
+    for c in cond.split_conjuncts() {
         match c {
             Expr::BinaryOp {
                 left,
@@ -2499,22 +2499,6 @@ fn refine(row: &mut ARow, schema: &Schema, cond: &Expr) {
             }
             _ => {}
         }
-    }
-}
-
-pub(crate) fn conjuncts(e: &Expr) -> Vec<&Expr> {
-    match e {
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::And,
-            right,
-        } => {
-            let mut v = conjuncts(left);
-            v.extend(conjuncts(right));
-            v
-        }
-        Expr::Nested(inner) => conjuncts(inner),
-        other => vec![other],
     }
 }
 
