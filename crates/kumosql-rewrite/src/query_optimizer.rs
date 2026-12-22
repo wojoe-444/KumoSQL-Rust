@@ -308,7 +308,7 @@ fn cte_bodies(query: &Query) -> BTreeMap<String, Query> {
 }
 
 /// The select of a query that is nothing but one `SELECT`.
-fn plain_select(query: &Query) -> Option<&Select> {
+pub(crate) fn plain_select(query: &Query) -> Option<&Select> {
     if query.with.is_some()
         || !query.order_by.is_empty()
         || query.limit.is_some()
@@ -1573,7 +1573,8 @@ fn parse_single_query(sql: &str) -> Option<Query> {
     parse_body(input.masked())
 }
 
-fn parse_body(sql: &str) -> Option<Query> {
+/// The query `sql` is, when it is one query statement.
+pub(crate) fn parse_body(sql: &str) -> Option<Query> {
     match kumosql_sql::parse_statements(sql).ok()?.as_slice() {
         [Statement::Query(q)] => Some((**q).clone()),
         _ => None,

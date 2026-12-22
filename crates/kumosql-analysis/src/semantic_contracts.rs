@@ -31,7 +31,7 @@ use kumosql_pipeline::Pipeline;
 use kumosql_prover::schema::{ProverSchema, TableFactsSpec, TableSchema};
 use kumosql_prover::tie_determinism::{check_query_ties_with, TieFacts, TieKind};
 use kumosql_sql::ast::{Query, SelectItem, SetExpr, Statement, TableFactor};
-use kumosql_sql::quote_backtick_ident_escaped;
+use kumosql_sql::{quote_backtick_ident_escaped, quote_table_parts};
 use serde::{Deserialize, Serialize};
 
 /// Serializable view of a single tie-determinism finding for a `pick` FD contract.
@@ -202,10 +202,10 @@ pub fn build_pick_dedup_query(contract: &FdContract) -> Result<String, FdContrac
         .join(", ");
     let (table, filter) = match &contract.source_table {
         Some(source) => (
-            quote_table_ident(source),
+            quote_table_parts(source),
             contract.rule.as_ref().and_then(|r| r.scope_filter.as_ref()),
         ),
-        None => (quote_table_ident(&contract.table), contract.filter.as_ref()),
+        None => (quote_table_parts(&contract.table), contract.filter.as_ref()),
     };
     let conds: Vec<String> = filter
         .into_iter()
@@ -221,14 +221,6 @@ pub fn build_pick_dedup_query(contract: &FdContract) -> Result<String, FdContrac
         "SELECT {}\nFROM {table}{where_clause}\nQUALIFY ROW_NUMBER() OVER (PARTITION BY {partition} ORDER BY {order}) = 1",
         proj_cols.join(", ")
     ))
-}
-
-fn quote_table_ident(table: &str) -> String {
-    table
-        .split('.')
-        .map(quote_backtick_ident_escaped)
-        .collect::<Vec<_>>()
-        .join(".")
 }
 
 fn tie_kind_str(kind: TieKind) -> &'static str {

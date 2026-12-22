@@ -137,7 +137,40 @@ fn lower_columns(e: &mut Expr) {
     });
 }
 
-fn qualifier_of(e: &Expr) -> Option<(String, String)> {
+/// A column as `(qualifier, name)`.
+pub(crate) type JoinColumn = (String, String);
+
+/// The columns that `pairs` set equal, directly or through others: one sorted list per class.
+pub(crate) fn equal_columns(
+    pairs: impl IntoIterator<Item = (JoinColumn, JoinColumn)>,
+) -> Vec<Vec<JoinColumn>> {
+    fn root(parent: &mut BTreeMap<JoinColumn, JoinColumn>, x: JoinColumn) -> JoinColumn {
+        parent.entry(x.clone()).or_insert_with(|| x.clone());
+        let mut current = x;
+        loop {
+            let up = parent[&current].clone();
+            if up == current {
+                return current;
+            }
+            current = up;
+        }
+    }
+    let mut parent = BTreeMap::new();
+    for (left, right) in pairs {
+        let (a, b) = (root(&mut parent, left), root(&mut parent, right));
+        parent.insert(a, b);
+    }
+    let columns: Vec<JoinColumn> = parent.keys().cloned().collect();
+    let mut classes: BTreeMap<JoinColumn, Vec<JoinColumn>> = BTreeMap::new();
+    for column in columns {
+        let class = root(&mut parent, column.clone());
+        classes.entry(class).or_default().push(column);
+    }
+    classes.into_values().collect()
+}
+
+/// `(t, a)` of `t.a`.
+pub(crate) fn qualifier_of(e: &Expr) -> Option<(String, String)> {
     match e.unnested() {
         Expr::CompoundIdentifier(p) if p.len() == 2 => {
             Some((p[0].value.clone(), p[1].value.clone()))

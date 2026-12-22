@@ -1854,7 +1854,7 @@ fn sources_of(project: &Project, extra: &Map<String, Value>) -> Map<String, Valu
 }
 
 /// The key of `specs` that names the same table as `key` once case is ignored.
-fn same_table(specs: &Map<String, Value>, key: &str) -> Option<String> {
+pub(crate) fn same_table(specs: &Map<String, Value>, key: &str) -> Option<String> {
     kumosql_core::names::find(specs.keys().map(String::as_str), key).map(str::to_string)
 }
 

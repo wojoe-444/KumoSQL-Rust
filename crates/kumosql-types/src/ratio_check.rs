@@ -134,16 +134,6 @@ pub trait RatioContext {
 
 // ------------------------------------------------------------------ what a ratio is
 
-fn expr_args(f: &Function) -> Vec<&Expr> {
-    f.args
-        .iter()
-        .filter_map(|a| match a {
-            FunctionArg::Expr(e) => Some(e),
-            _ => None,
-        })
-        .collect()
-}
-
 fn is_aggregate_call(f: &Function) -> bool {
     f.over.is_none() && crate::signatures::is_aggregate(&f.upper_name())
 }
@@ -217,7 +207,7 @@ fn peel(node: &Expr) -> (&Expr, Vec<String>) {
             Expr::Nested(inner) | Expr::Cast { expr: inner, .. } => node = inner,
             Expr::Function(f) if f.over.is_none() => {
                 let name = f.upper_name();
-                let args = expr_args(f);
+                let args = crate::infer::expr_args(f);
                 let rounds = matches!(name.as_str(), "ROUND" | "TRUNC") && !args.is_empty();
                 let defaults =
                     name == "COALESCE" && !args.is_empty() && args[1..].iter().all(|e| constant(e));
@@ -278,7 +268,7 @@ fn division(node: &Expr) -> Option<(String, &Expr, &Expr)> {
         } => ("/".to_string(), &**left, &**right),
         Expr::Function(f) if f.over.is_none() => {
             let name = f.upper_name();
-            let args = expr_args(f);
+            let args = crate::infer::expr_args(f);
             if !matches!(name.as_str(), "SAFE_DIVIDE" | "IEEE_DIVIDE") || args.len() != 2 {
                 return None;
             }
@@ -306,7 +296,7 @@ fn part(node: &Expr) -> &Expr {
         match node {
             Expr::Nested(inner) | Expr::Cast { expr: inner, .. } => node = inner,
             Expr::Function(f) if f.upper_name() == "NULLIF" => {
-                let args = expr_args(f);
+                let args = crate::infer::expr_args(f);
                 if args.len() == 2 && constant(args[1]) {
                     node = args[0];
                 } else {
@@ -1521,7 +1511,7 @@ fn judge_in(
     ctes: &Ctes<'_>,
     model: &str,
 ) -> Judged {
-    let args = expr_args(aggregate);
+    let args = crate::infer::expr_args(aggregate);
     if args.len() != 1 {
         return Judged::None;
     }

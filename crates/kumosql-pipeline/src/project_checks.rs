@@ -147,10 +147,7 @@ pub struct Finding {
 }
 
 /// The last two parts of a key.
-pub fn short(key: &str) -> String {
-    let parts: Vec<&str> = key.split('.').collect();
-    parts[parts.len().saturating_sub(2)..].join(".")
-}
+pub use kumosql_types::ratio_check::short;
 
 /// Replace internal SQLX placeholder tokens and lifted subquery CTE names with readable labels.
 fn humanize_tokens(text: &str) -> String {

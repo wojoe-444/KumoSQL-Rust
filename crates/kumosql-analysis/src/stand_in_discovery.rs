@@ -2380,24 +2380,12 @@ pub fn discover_stand_ins(pipeline: &Pipeline, options: &DiscoveryOptions<'_>) -
 
 // ---------------------------------------------------------------------------------- drafts
 
-fn sanitize(text: &str) -> String {
-    let mut out = String::new();
-    for c in text.chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
-        } else if !out.ends_with('_') {
-            out.push('_');
-        }
-    }
-    out.trim_matches('_').to_string()
-}
-
 /// The id of a draft contract: `suggested-<stand_in>-to-<canonical>`, at most 128 characters.
 pub fn draft_id(stand_in: &str, canonical: &str) -> String {
     let id = format!(
         "suggested-{}-to-{}",
-        sanitize(stand_in),
-        sanitize(canonical)
+        kumosql_core::text::slug(stand_in),
+        kumosql_core::text::slug(canonical)
     );
     if id.len() <= 128 {
         return id;

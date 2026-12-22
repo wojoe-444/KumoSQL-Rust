@@ -161,15 +161,10 @@ pub fn known_columns(pipeline: &Pipeline, all_compiled: bool) -> BTreeMap<String
     out
 }
 
-/// The key of `specs` that names the same table as `key` once case is ignored.
-fn same_table(specs: &Map<String, Value>, key: &str) -> Option<String> {
-    kumosql_core::names::find(specs.keys().map(String::as_str), key).map(str::to_string)
-}
-
 /// The spec of `sources` for `table`: the one spelled the same ignoring case, else the one key
 /// that is a trailing part of the other (`raw.orders` and `p.raw.orders`).
 fn spec_for(sources: &Map<String, Value>, table: &str) -> Option<String> {
-    if let Some(key) = same_table(sources, table) {
+    if let Some(key) = crate::project_reduction::same_table(sources, table) {
         return Some(key);
     }
     let lower = table.to_lowercase();

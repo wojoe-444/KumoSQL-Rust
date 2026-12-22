@@ -470,41 +470,12 @@ impl<'s> FactorEstimator<'s> {
 
     /// The sets of columns that the sub-join's edges set equal, one set per equivalence class.
     fn classes(query: &JoinQuery, subset: &BTreeSet<String>) -> Vec<Vec<(String, String)>> {
-        let mut parent: BTreeMap<(String, String), (String, String)> = BTreeMap::new();
-        fn find(
-            parent: &mut BTreeMap<(String, String), (String, String)>,
-            x: (String, String),
-        ) -> (String, String) {
-            parent.entry(x.clone()).or_insert_with(|| x.clone());
-            let mut cur = x;
-            loop {
-                let p = parent[&cur].clone();
-                if p == cur {
-                    return cur;
-                }
-                cur = p;
-            }
-        }
-        for e in query.edges_within(subset) {
-            let a = find(&mut parent, (e.left.clone(), e.left_col.clone()));
-            let b = find(&mut parent, (e.right.clone(), e.right_col.clone()));
-            if a != b {
-                parent.insert(a, b);
-            }
-        }
-        let members: Vec<(String, String)> = parent.keys().cloned().collect();
-        let mut classes: BTreeMap<(String, String), Vec<(String, String)>> = BTreeMap::new();
-        for m in members {
-            let root = find(&mut parent, m.clone());
-            classes.entry(root).or_default().push(m);
-        }
-        classes
-            .into_values()
-            .map(|mut m| {
-                m.sort();
-                m
-            })
-            .collect()
+        super::equal_columns(query.edges_within(subset).into_iter().map(|e| {
+            (
+                (e.left.clone(), e.left_col.clone()),
+                (e.right.clone(), e.right_col.clone()),
+            )
+        }))
     }
 
     /// Fold every lookup of the sub-join into the relation it describes: the relations left,

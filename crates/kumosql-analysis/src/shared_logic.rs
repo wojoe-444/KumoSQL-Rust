@@ -220,12 +220,6 @@ fn parse_model_query(sql: &str) -> Option<Query> {
     }
 }
 
-fn parse_shared(sql: &str) -> Option<Query> {
-    let q = kumosql_sql::parse_query(sql).ok()?;
-    sqlutil::single_select(&q)?;
-    Some(q)
-}
-
 fn item_names(select: &Select) -> Vec<String> {
     select
         .projection
@@ -257,7 +251,7 @@ pub fn refactor_sql(
         return None;
     }
     let mut tree = parse_model_query(model_sql)?;
-    let shared = parse_shared(&proposal.shared_sql)?;
+    let shared = crate::incremental::parse_select(&proposal.shared_sql)?;
     let shared_select = sqlutil::single_select(&shared)?;
     let (index, names) = {
         let sites = select_sites(&tree);
@@ -399,7 +393,7 @@ fn identical_copies(
 ) -> bool {
     let (Some(tree), Some(shared)) = (
         parse_model_query(model_sql),
-        parse_shared(&proposal.shared_sql),
+        crate::incremental::parse_select(&proposal.shared_sql),
     ) else {
         return false;
     };
@@ -447,7 +441,7 @@ fn merges_back(
 ) -> bool {
     let (Some(tree), Some(shared)) = (
         parse_model_query(model_sql),
-        parse_shared(&proposal.shared_sql),
+        crate::incremental::parse_select(&proposal.shared_sql),
     ) else {
         return false;
     };

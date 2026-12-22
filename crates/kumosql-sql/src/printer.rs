@@ -53,15 +53,12 @@ pub fn table_factor_to_sql(factor: &TableFactor) -> String {
     Printer { pretty: false }.table_factor(factor, 0)
 }
 
-fn is_plain_word(value: &str) -> bool {
-    let mut chars = value.chars();
-    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 /// An identifier as GoogleSQL needs it written: quoted when it was, or when it must be.
 pub fn ident_to_sql(ident: &Ident) -> String {
-    if ident.quoted || !is_plain_word(&ident.value) || is_reserved_keyword(&ident.value) {
+    if ident.quoted
+        || !crate::quote::is_plain_name(&ident.value)
+        || is_reserved_keyword(&ident.value)
+    {
         format!("`{}`", escape_identifier(&ident.value))
     } else {
         ident.value.clone()
@@ -1666,7 +1663,7 @@ impl Printer {
                 .join("."),
             Expr::Literal(lit) => self.literal(lit, i),
             Expr::Parameter(p) => match p {
-                Parameter::Named(name) if is_plain_word(name) => format!("@{name}"),
+                Parameter::Named(name) if crate::quote::is_plain_name(name) => format!("@{name}"),
                 Parameter::Named(name) => format!("@`{}`", escape_identifier(name)),
                 Parameter::Positional => "?".to_string(),
                 Parameter::System(name) => format!("@@{name}"),
@@ -2106,7 +2103,7 @@ impl Printer {
             DataType::Array(inner) => format!("ARRAY<{}>", self.data_type(inner)),
             DataType::Struct(fields) => format!("STRUCT<{}>", self.struct_fields(fields)),
             DataType::Range(inner) => format!("RANGE<{}>", self.data_type(inner)),
-            DataType::Other(name) if is_plain_word(name) => name.clone(),
+            DataType::Other(name) if crate::quote::is_plain_name(name) => name.clone(),
             DataType::Other(name) => format!("`{}`", escape_identifier(name)),
         }
     }

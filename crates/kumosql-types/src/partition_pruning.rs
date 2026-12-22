@@ -870,21 +870,9 @@ fn conditions(select: &Select) -> (Vec<&Expr>, Vec<&Expr>) {
     (counted, outer)
 }
 
-fn is_compare(op: BinaryOperator) -> bool {
-    matches!(
-        op,
-        BinaryOperator::Eq
-            | BinaryOperator::NotEq
-            | BinaryOperator::Lt
-            | BinaryOperator::LtEq
-            | BinaryOperator::Gt
-            | BinaryOperator::GtEq
-    )
-}
-
 fn is_predicate_shape(node: &Expr) -> bool {
     match node {
-        Expr::BinaryOp { op, .. } => is_compare(*op),
+        Expr::BinaryOp { op, .. } => op.is_comparison(),
         Expr::InList { .. }
         | Expr::InSubquery { .. }
         | Expr::InUnnest { .. }
@@ -1097,7 +1085,7 @@ fn atom<'q>(node: &'q Expr, scan: &Scan<'_, '_>) -> Verdict<'q> {
         result(Kind::No, Some(rule), detail, Some(side))
     };
     let (column_side, others): (&'q Expr, Vec<&'q Expr>) = match node {
-        Expr::BinaryOp { left, op, right } if is_compare(*op) => {
+        Expr::BinaryOp { left, op, right } if op.is_comparison() => {
             let (in_left, in_right) = (touches(Some(left), scan), touches(Some(right), scan));
             if in_left && in_right {
                 return result(Kind::Unknown, None, String::new(), None);
@@ -1668,7 +1656,7 @@ fn contains(root: &Expr, target: &Expr) -> bool {
 fn parts<'q>(node: &'q Expr, side: &Side<'_>) -> Option<(Op, Vec<&'q Expr>)> {
     let column = side.column?.node;
     match node {
-        Expr::BinaryOp { left, op, right } if is_compare(*op) => {
+        Expr::BinaryOp { left, op, right } if op.is_comparison() => {
             if contains(left, column) {
                 Some((Op::Cmp(*op), vec![&**right]))
             } else {

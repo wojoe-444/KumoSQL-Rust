@@ -1561,7 +1561,8 @@ impl Verdict {
     }
 }
 
-fn parse_select(sql: &str) -> Option<Query> {
+/// `sql` when it is one `SELECT`.
+pub(crate) fn parse_select(sql: &str) -> Option<Query> {
     let q = kumosql_sql::parse_query(sql).ok()?;
     sqlutil::single_select(&q)?;
     Some(q)

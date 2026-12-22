@@ -44,7 +44,8 @@ pub use parser::{
 };
 pub use printer::{expr_to_sql, query_to_sql, to_sql, to_sql_compact};
 pub use quote::{
-    quote_backtick_ident_escaped, quote_backtick_ident_strict, quote_string_literal, unmask_tokens,
+    is_plain_name, quote_backtick_ident_escaped, quote_backtick_ident_strict, quote_string_literal,
+    quote_table_parts, unmask_tokens,
 };
 pub use scripts::{analyse_script, split_script, ScriptAnalysis, ScriptStatement};
 pub use source_map::{
