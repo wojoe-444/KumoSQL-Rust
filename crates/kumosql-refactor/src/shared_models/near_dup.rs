@@ -14,13 +14,15 @@
 //!   (`residual filters`) read. When two variants define one column name differently,
 //!   [`plans_for_report`] keeps each definition under its own generated name and each caller
 //!   selects its one back under the original name;
+//! - with [`plans_for_report`], variants may be DISTINCT: the shared model keeps every row and
+//!   each DISTINCT caller removes the duplicates itself, after its own filters;
 //! - when every variant has a residual filter, the shared model keeps their disjunction (written as
 //!   `col IN (v1, v2)` when each is `col = <literal>`), so a `literal_parameters` cluster shares one
 //!   narrowed model;
 //! - each caller is `SELECT <its columns> FROM <shared> WHERE <its residual filters>`.
 //!
-//! The plan refuses shapes where filtering after the fact changes the rows: DISTINCT, windows,
-//! QUALIFY, ORDER BY / LIMIT, and grouped variants whose filters differ.
+//! The plan refuses shapes where filtering after the fact changes the rows: windows, QUALIFY,
+//! HAVING, ORDER BY / LIMIT, grouped variants whose filters differ, and (for [`plans`]) DISTINCT.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
@@ -40,7 +42,8 @@ pub enum PlanRefusal {
     HasWith,
     /// A variant has ORDER BY or LIMIT.
     Ordered,
-    /// A variant is DISTINCT, has a window, QUALIFY or HAVING, or a named WINDOW.
+    /// A variant has a window, QUALIFY, HAVING, a named WINDOW or SELECT AS, or is DISTINCT
+    /// where the callers may not keep it.
     NotFilterable,
     /// The variants do not read the same FROM clause (and GROUP BY).
     DifferentSources,
@@ -83,7 +86,7 @@ impl PlanRefusal {
             PlanRefusal::HasWith => "a variant has its own WITH clause",
             PlanRefusal::Ordered => "a variant has ORDER BY or LIMIT",
             PlanRefusal::NotFilterable => {
-                "a variant is DISTINCT or has a window, QUALIFY or HAVING, so filtering its superset afterwards changes rows"
+                "a variant has a window function, QUALIFY, HAVING or SELECT AS, so filtering a shared superset afterwards could change rows"
             }
             PlanRefusal::DifferentSources => "the variants do not read the same FROM and GROUP BY",
             PlanRefusal::GroupedFilters => {
@@ -167,6 +170,8 @@ fn text(e: &Expr) -> String {
 struct Shapes {
     /// Keep two definitions of one column name under distinct generated names.
     rename_conflicts: bool,
+    /// Share the rows before DISTINCT, and keep it in the callers that have it.
+    distinct: bool,
 }
 
 fn aggregates(s: &Select) -> bool {
@@ -421,7 +426,7 @@ impl<'a> PlanContext<'a> {
             .map(plain_select)
             .collect::<Result<_, _>>()?;
         for s in &selects {
-            if s.distinct
+            if (s.distinct && !shapes.distinct)
                 || s.select_as.is_some()
                 || s.having.is_some()
                 || s.qualify.is_some()
@@ -612,7 +617,9 @@ impl<'a> PlanContext<'a> {
                 }
             }
         }
-        if residuals.iter().all(Vec::is_empty) && outputs.iter().collect::<BTreeSet<_>>().len() == 1
+        if residuals.iter().all(Vec::is_empty)
+            && outputs.iter().collect::<BTreeSet<_>>().len() == 1
+            && selects.iter().all(|s| s.distinct == selects[0].distinct)
         {
             return Err(PlanRefusal::Identical);
         }
@@ -636,6 +643,7 @@ impl<'a> PlanContext<'a> {
                 })
                 .collect();
             let mut select = Select::new(projection);
+            select.distinct = selects[index].distinct;
             select.from = vec![TableWithJoins {
                 relation: TableFactor::table(target.clone(), None),
                 joins: Vec::new(),
@@ -660,8 +668,10 @@ impl<'a> PlanContext<'a> {
             select.where_clause = Expr::and_all(rewritten);
             callers.push(Query::from_select(select));
         }
+        let mut first = resolved[0].clone();
+        first.distinct = false;
         Ok(PlanContext {
-            first: resolved[0].clone(),
+            first,
             shared_filters,
             residuals,
             items,
@@ -696,7 +706,8 @@ pub fn plans(variants: &[Query], target: &ObjectName) -> Result<Vec<SupersetPlan
     all_plans(&PlanContext::new(variants, target, Shapes::default())?)
 }
 
-/// [`plans`] that also shares a column name with two definitions (see the module documentation).
+/// [`plans`] that also shares a column name with two definitions, and DISTINCT variants (see the
+/// module documentation).
 /// Every caller still has to be proved.
 pub(crate) fn plans_for_report(
     variants: &[Query],
@@ -704,6 +715,7 @@ pub(crate) fn plans_for_report(
 ) -> Result<Vec<SupersetPlan>, PlanRefusal> {
     let shapes = Shapes {
         rename_conflicts: true,
+        distinct: true,
     };
     all_plans(&PlanContext::new(variants, target, shapes)?)
 }

@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command as Process;
 
 use kumosql_cli::Command;
-use kumosql_eval::{evaluate, Database, EvalOptions, EvalType, Table, Value as Cell};
+use kumosql_eval::{
+    evaluate, results_bag_equal, Database, EvalOptions, EvalResult, EvalType, Table, Value as Cell,
+};
 use serde_json::Value;
 
 const BIN: &str = env!("CARGO_BIN_EXE_kumosql");
@@ -239,6 +241,120 @@ fn a_nondeterministic_definition_gets_no_sql() {
     assert_eq!(group["reason_code"], "volatile", "{group:#}");
     assert!(group["shared_sql"].is_null());
     assert!(group.get("candidate_shared_sql").is_none());
+}
+
+fn rows(sql: &str) -> EvalResult {
+    let sql = sql.replace("${ref(\"shop\", \"orders\")}", "`p.shop.orders`");
+    evaluate(&sql, &orders(), &EvalOptions::default()).unwrap_or_else(|e| panic!("{e:?}\n{sql}"))
+}
+
+/// Every caller of a proven group, with the shared model inlined, returns its model's rows.
+fn assert_same_rows(group: &Value, models: &[(&str, String)]) {
+    let shared = group["shared_sql"].as_str().unwrap();
+    let name = group["name"].as_str().unwrap();
+    for caller in group["callers"].as_array().unwrap() {
+        let occurrence = strings(&caller["occurrences"])[0].to_string();
+        let (_, original) = models
+            .iter()
+            .find(|(model, _)| occurrence.starts_with(&format!("p.d.{model} ")))
+            .unwrap_or_else(|| panic!("{occurrence}"));
+        let sql = caller["sql"].as_str().unwrap().replace(
+            &format!("FROM {name}"),
+            &format!("FROM (\n{shared}\n) AS {name}"),
+        );
+        let (expected, got) = (rows(original), rows(&sql));
+        assert!(
+            results_bag_equal(&expected, &got),
+            "{sql}\n{expected:?}\n{got:?}"
+        );
+    }
+}
+
+/// `SELECT [DISTINCT] <columns>` over the orders that `filter` keeps.
+fn selected(distinct: bool, columns: &str, filter: &str) -> String {
+    let distinct = if distinct { "DISTINCT " } else { "" };
+    format!("SELECT {distinct}{columns} {ORDERS} WHERE {filter}")
+}
+
+const KEYS: &str = "o.customer_id, o.status, o.region, o.channel";
+
+#[test]
+fn variants_that_differ_in_distinct_share_the_rows_before_it() {
+    let models = [
+        ("unique_keys", selected(true, KEYS, "o.amount > 0")),
+        ("all_keys", selected(false, KEYS, "o.amount > 0")),
+    ];
+    let group = group("distinct", &models);
+    assert_eq!(group["kind"], "distinct_rows", "{group:#}");
+    assert_eq!(group["status"], "proven", "{group:#}");
+    assert!(!group["shared_sql"].as_str().unwrap().contains("DISTINCT"));
+    let distinct: Vec<bool> = group["callers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["sql"].as_str().unwrap().contains("SELECT DISTINCT"))
+        .collect();
+    assert_eq!(distinct.iter().filter(|d| **d).count(), 1, "{group:#}");
+    assert_same_rows(&group, &models);
+}
+
+#[test]
+fn distinct_variants_with_other_columns_and_filters_stay_distinct_in_the_callers() {
+    let models = [
+        (
+            "north_keys",
+            selected(true, KEYS, "o.amount > 0 AND o.label_1 < 4"),
+        ),
+        (
+            "wide_keys",
+            selected(true, &format!("{KEYS}, o.amount"), "o.amount > 0"),
+        ),
+    ];
+    let group = group("distinct-both", &models);
+    assert_eq!(group["kind"], "distinct_rows", "{group:#}");
+    assert_eq!(group["status"], "proven", "{group:#}");
+    assert!(!group["shared_sql"].as_str().unwrap().contains("DISTINCT"));
+    for caller in group["callers"].as_array().unwrap() {
+        assert!(caller["sql"].as_str().unwrap().contains("SELECT DISTINCT"));
+    }
+    assert_same_rows(&group, &models);
+}
+
+#[test]
+fn distinct_over_a_window_or_another_join_is_not_shared() {
+    let ranked = |distinct| {
+        selected(
+            distinct,
+            &format!("{KEYS}, RANK() OVER (ORDER BY o.amount) AS place"),
+            "o.amount > 0",
+        )
+    };
+    let windowed = group(
+        "distinct-window",
+        &[("unique_ranks", ranked(true)), ("all_ranks", ranked(false))],
+    );
+    assert_eq!(windowed["status"], "unsupported", "{windowed:#}");
+    assert_eq!(windowed["reason_code"], "not_filterable");
+    assert!(windowed["shared_sql"].is_null());
+    assert!(windowed.get("candidate_shared_sql").is_none());
+
+    let joined = |distinct: &str, join: &str| {
+        format!(
+            "SELECT {distinct}{KEYS}, c.amount {ORDERS} {join} ${{ref(\"shop\", \"orders\")}} AS c ON o.customer_id = c.id WHERE o.amount > 0"
+        )
+    };
+    let mixed = group(
+        "distinct-join",
+        &[
+            ("unique_joined", joined("DISTINCT ", "JOIN")),
+            ("all_joined", joined("", "LEFT JOIN")),
+        ],
+    );
+    assert_eq!(mixed["kind"], "mixed", "{mixed:#}");
+    assert_eq!(
+        mixed["reason"],
+        "the variants differ in DISTINCT and joins, which one shared model cannot absorb"
+    );
 }
 
 #[test]
