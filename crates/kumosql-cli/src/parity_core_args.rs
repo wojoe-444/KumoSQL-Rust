@@ -320,17 +320,13 @@ fn is_stdin(path: &Option<PathBuf>) -> bool {
     path.as_deref() == Some(Path::new("-"))
 }
 
-fn read_stdin_utf8() -> Result<String, CliError> {
+/// `value`, or all of stdin when it is `-`.
+pub(crate) fn read_sql(value: String) -> Result<String, CliError> {
+    if value != "-" {
+        return Ok(value);
+    }
     std::io::read_to_string(std::io::stdin().lock())
         .map_err(|_| CliError::new(ErrorKind::NotReadable, "cannot read stdin as UTF-8"))
-}
-
-pub(crate) fn read_sql(value: String) -> Result<String, CliError> {
-    if value == "-" {
-        read_stdin_utf8()
-    } else {
-        Ok(value)
-    }
 }
 
 fn check_single_stdin(count: usize) -> Result<(), CliError> {

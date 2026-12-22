@@ -91,6 +91,7 @@ pub use kumosql_sql::{validate_generated_readonly_query, validate_readonly_query
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
+use crate::input::read_text_file;
 use crate::{
     display_name, load_project, load_project_with, load_schema, require_file, CliError, Command,
     Envelope, ErrorKind,
@@ -125,34 +126,6 @@ pub(crate) fn bad_input(message: impl Into<String>) -> CliError {
     CliError::new(ErrorKind::BadInput, message)
 }
 
-fn read_utf8_file(path: &Path, role: &str) -> Result<String, CliError> {
-    require_file(path, role)?;
-    let meta = kumosql_pipeline::fs_paths::metadata(path).map_err(|_| {
-        CliError::new(
-            ErrorKind::NotReadable,
-            format!("the {role} {} could not be read", display_name(path)),
-        )
-    })?;
-    if meta.len() > MAX_PARITY_INPUT_BYTES as u64 {
-        return Err(bad_input(format!(
-            "the {role} {} exceeds the {MAX_PARITY_INPUT_BYTES}-byte limit",
-            display_name(path)
-        )));
-    }
-    let bytes = kumosql_pipeline::fs_paths::read(path).map_err(|_| {
-        CliError::new(
-            ErrorKind::NotReadable,
-            format!("the {role} {} could not be read", display_name(path)),
-        )
-    })?;
-    String::from_utf8(bytes).map_err(|_| {
-        bad_input(format!(
-            "the {role} {} is not UTF-8 text",
-            display_name(path)
-        ))
-    })
-}
-
 fn check_bounded_text(text: &str, role: &str) -> Result<(), CliError> {
     if text.len() > MAX_PARITY_INPUT_BYTES {
         return Err(bad_input(format!(
@@ -162,16 +135,20 @@ fn check_bounded_text(text: &str, role: &str) -> Result<(), CliError> {
     Ok(())
 }
 
+fn read_parity_file(path: &Path, role: &str) -> Result<String, CliError> {
+    let limit = MAX_PARITY_INPUT_BYTES as u64;
+    read_text_file(path, role, limit, ErrorKind::BadInput)
+}
+
 /// Read bounded UTF-8 JSON/SQL text from a reader (used by CLI stdin).
 pub fn read_parity_text(reader: impl std::io::Read, role: &str) -> Result<String, CliError> {
-    use std::io::Read;
-    let mut text = String::new();
-    reader
-        .take(MAX_PARITY_INPUT_BYTES as u64 + 1)
-        .read_to_string(&mut text)
-        .map_err(|_| bad_input(format!("expected UTF-8 text for {role}")))?;
-    check_bounded_text(&text, role)?;
-    Ok(text)
+    crate::input::read_bounded_utf8(
+        reader,
+        MAX_PARITY_INPUT_BYTES as u64,
+        ErrorKind::BadInput,
+        || format!("expected UTF-8 text for {role}"),
+        || format!("{role} exceeds the {MAX_PARITY_INPUT_BYTES}-byte limit"),
+    )
 }
 
 pub(crate) fn parse_timeout(
@@ -1202,7 +1179,7 @@ pub(crate) fn view_candidates_with_schema(
         }
         // a workload has no project, so no compiled graph
         (None, Some(path), None) => {
-            let text = read_utf8_file(path, "workload file")?;
+            let text = read_parity_file(path, "workload file")?;
             (parse_workload_json(&text)?, Vec::new(), None)
         }
         (None, None, Some(text)) => (parse_workload_json(text)?, Vec::new(), None),
@@ -2911,7 +2888,7 @@ pub(crate) fn minimize_with_schema(
     }
     let max_sql_bytes = check_max_sql_bytes(max_sql_bytes)?;
     let map = match (tables, tables_json) {
-        (Some(path), None) => parse_tables_map(&read_utf8_file(path, "tables file")?)?,
+        (Some(path), None) => parse_tables_map(&read_parity_file(path, "tables file")?)?,
         (None, Some(text)) => parse_tables_map(text)?,
         _ => return Err(bad_args("give exactly one of tables file and JSON text")),
     };
@@ -4281,7 +4258,7 @@ fn validate_fail_on(params: &MetricConsistencyParams) -> Result<bool, CliError> 
 }
 
 fn read_baseline(path: &Path) -> Result<std::collections::BTreeSet<DivergenceKey>, CliError> {
-    let text = read_utf8_file(path, "baseline file")?;
+    let text = read_parity_file(path, "baseline file")?;
     let document: Value = serde_json::from_str(&text)
         .map_err(|_| bad_input("the baseline file is not a JSON document"))?;
     baseline_keys(&document).map_err(bad_input)

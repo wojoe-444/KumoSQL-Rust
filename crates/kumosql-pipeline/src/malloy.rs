@@ -21,6 +21,7 @@
 //! is listed in [`MalloySources::unknown`], never skipped silently, and the reader never panics.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::path::Path;
 
 use regex::Regex;
@@ -273,11 +274,24 @@ const CONTINUES_BEFORE: [&str; 24] = [
 /// Tokenize Malloy source text char-by-char, preserving strings (unescaped), backticked names,
 /// numbers (with decimals and exponents), `@` time literals, and two-character punctuation.
 pub fn lex_malloy(text: &str) -> Result<Vec<MalloyToken>, String> {
+    lex_malloy_spans(text).map(|(tokens, _)| tokens)
+}
+
+/// [`lex_malloy`], with the bytes of `text` each token was read from, for a reader that keeps
+/// part of the text as written.
+pub fn lex_malloy_spans(text: &str) -> Result<(Vec<MalloyToken>, Vec<Range<usize>>), String> {
     let chars: Vec<char> = text.chars().collect();
+    let bytes: Vec<usize> = text
+        .char_indices()
+        .map(|(at, _)| at)
+        .chain([text.len()])
+        .collect();
     let mut out = Vec::new();
+    let mut spans = Vec::new();
     let mut i = 0;
     let mut line = 1;
     while i < chars.len() {
+        let mut from = i;
         let c = chars[i];
         let next = chars.get(i + 1).copied();
         if c == '\n' {
@@ -368,7 +382,9 @@ pub fn lex_malloy(text: &str) -> Result<Vec<MalloyToken>, String> {
                 text: c.to_string(),
                 line: start,
             });
+            spans.push(bytes[i]..bytes[i + 1]);
             i += 1;
+            from = i;
             let quote = chars[i];
             let triple = chars.get(i + 1) == Some(&quote) && chars.get(i + 2) == Some(&quote);
             let mut value = String::new();
@@ -481,8 +497,11 @@ pub fn lex_malloy(text: &str) -> Result<Vec<MalloyToken>, String> {
                 i += 1;
             }
         }
+        if out.len() > spans.len() {
+            spans.push(bytes[from]..bytes[i]);
+        }
     }
-    Ok(out)
+    Ok((out, spans))
 }
 
 fn bracket_depths<T>(tokens: &[T], punct: impl Fn(&T) -> Option<&str>) -> Option<Vec<i32>> {
@@ -1716,7 +1735,8 @@ fn resolve_primary_key_columns(primary_key: Option<&str>, fields: &[MalloyField]
     vec![pk.to_string()]
 }
 
-fn strip_outer_parens(mut tokens: &[MalloyToken]) -> &[MalloyToken] {
+/// `tokens` without the parentheses that wrap all of it.
+pub fn strip_outer_parens(mut tokens: &[MalloyToken]) -> &[MalloyToken] {
     while tokens.len() >= 2
         && tokens[0].is("(")
         && find_closing(tokens, 0) == Some(tokens.len() - 1)

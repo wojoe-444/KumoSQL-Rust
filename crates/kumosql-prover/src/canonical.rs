@@ -45,6 +45,7 @@ mod join_rules;
 mod reshape;
 mod union_rules;
 mod unnest;
+mod unread_outputs;
 
 use join_rules::JoinNeed;
 
@@ -2123,6 +2124,10 @@ impl<'a> Canon<'a> {
             }
             None => None,
         };
+
+        if !unnest::has_expansion(&s) {
+            self.prune_grouped_outputs(&mut s, order_by);
+        }
 
         self.left_to_inner_by_rejection(&mut s);
         self.flatten_inner_joins(&mut s)?;

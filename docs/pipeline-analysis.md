@@ -54,6 +54,13 @@ Strings with escaped quotes (`"say \"hi\""`, `'it\'s'`), comments and regular ex
 
 Nothing runs the code. The module is tokenised and parsed into a small tree that is interpreted with a step limit and a call-depth limit; there is no JavaScript engine. Anything else (a global such as `Date`, `Math` or `dataform`, `require`, loops, assignment, `new`, spread, regular expressions) is outside the subset. The expression then stays masked as before, and the loader adds an `include_helper_unevaluated` diagnostic naming the file, the function and a typed reason (`unsupported_syntax`, `unknown_identifier`, `unsupported_call`, `non_literal_argument`, `non_scalar_result`, `limit_exceeded`, `not_exported` or `throws`). `kumosql actions` lists it under `unknown`.
 
+### What is not evaluated is not known
+
+A masked expression can stand for any SQL, a `ref()` included. So an action that holds one has unknown SQL and unknown reads, and so does everything that reads it. The same holds for any other `${...}` the loader leaves in place (a `js` block value, `dataform.projectConfig.vars`), for a `js` block that calls or passes `ref` or `ctx`, for a computed config value other than documentation, tags and labels, and for definitions in JavaScript that cannot be read without running them. A compiled graph supplies both and clears this.
+
+- `verify`, `change-report` and `ci-check` report such an output as `unknown` (`unproven` in the change report), naming the expression. Only when the two states are byte for byte the same files is it `unchanged`; files a helper `require`s from outside the project files (a package, a JSON file) are not compared, so identical project files are not enough then.
+- `reduce` and `plan-refactor` remove and rewrite nothing, because the expression may read any table.
+
 A JavaScript `declare({...})` may carry properties no Dataform action type knows, such as `primaryKey` or a team's own metadata: Dataform 3 ignores them, and so does the loader (they stay in the action's raw config). A key that belongs to another action type (`uniqueKey`, `partitionBy`) or a non-empty `assertions` block is still reported as `invalid_config`, and a SQLX `config { type: "declaration" }` block is still checked strictly.
 
 Sources declared in a loop (`["orders", "customers"].forEach(name => declare({ schema: "raw", name }))`, or `for (const name of [...])`) over a literal array, a local constant or an `includes/` constant are read as declarations. A loop over anything computed leaves the reading incomplete, as before.

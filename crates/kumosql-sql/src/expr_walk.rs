@@ -50,8 +50,6 @@ pub(crate) enum PartMut<'a> {
     Select(&'a mut Select),
     Factor(&'a mut TableFactor),
     Expr(&'a mut Expr),
-    // the mutable table walk does not read it yet
-    #[allow(dead_code)]
     TableArg(&'a mut ObjectName),
     Label(&'a mut Expr),
 }
@@ -395,6 +393,8 @@ macro_rules! part_walkers {
                 q.pipes.$iter().try_for_each(|p| pipe(p, f))
             }
 
+            // the hints keep a level of nesting cheap on the stack: the parser does not limit depth
+            #[inline]
             pub(crate) fn expr<'a, B>(
                 e: &'a $($m)? Expr,
                 f: &mut impl FnMut($part<'a>) -> ControlFlow<B>,
@@ -498,66 +498,53 @@ macro_rules! part_walkers {
                 ControlFlow::Continue(())
             }
 
-            /// Written targets (`INSERT INTO t`, `MERGE t`) are names, not parts.
+            /// Written targets (`INSERT INTO t`, `MERGE t`) are names, not parts. `data_only` keeps
+            /// to the queries and values a data statement runs: no DDL clause, `EXPORT` option,
+            /// `SET` target or script body.
             pub(crate) fn statement<'a, B>(
                 s: &'a $($m)? Statement,
+                data_only: bool,
                 f: &mut impl FnMut($part<'a>) -> ControlFlow<B>,
             ) -> ControlFlow<B> {
                 match s {
                     Statement::Query(q) => f($part::Query(q)),
                     Statement::CreateTable(c) => {
-                        for column in & $($m)? c.columns {
-                            column_def(column, f)?;
-                        }
-                        if let Some(copy) = & $($m)? c.copy {
-                            if let Some(e) = & $($m)? copy.system_time {
-                                f($part::Expr(e))?;
+                        if !data_only {
+                            for column in & $($m)? c.columns {
+                                column_def(column, f)?;
                             }
+                            if let Some(copy) = & $($m)? c.copy {
+                                if let Some(e) = & $($m)? copy.system_time {
+                                    f($part::Expr(e))?;
+                                }
+                            }
+                            c.default_collate
+                                .$iter()
+                                .chain(c.partition_by.$iter())
+                                .chain(c.cluster_by.$iter())
+                                .try_for_each(|e| f($part::Expr(e)))?;
+                            options(& $($m)? c.options, f)?;
                         }
-                        c.default_collate
-                            .$iter()
-                            .chain(c.partition_by.$iter())
-                            .chain(c.cluster_by.$iter())
-                            .try_for_each(|e| f($part::Expr(e)))?;
-                        options(& $($m)? c.options, f)?;
                         c.query.$iter().try_for_each(|q| f($part::Query(q)))
                     }
                     Statement::CreateView(c) => {
-                        c.partition_by
-                            .$iter()
-                            .chain(c.cluster_by.$iter())
-                            .try_for_each(|e| f($part::Expr(e)))?;
-                        for column in & $($m)? c.columns {
-                            options(& $($m)? column.options, f)?;
+                        if !data_only {
+                            c.partition_by
+                                .$iter()
+                                .chain(c.cluster_by.$iter())
+                                .try_for_each(|e| f($part::Expr(e)))?;
+                            for column in & $($m)? c.columns {
+                                options(& $($m)? column.options, f)?;
+                            }
+                            options(& $($m)? c.options, f)?;
                         }
-                        options(& $($m)? c.options, f)?;
                         f($part::Query(& $($m)? c.query))
-                    }
-                    Statement::CreateFunction(c) => {
-                        options(& $($m)? c.options, f)?;
-                        match & $($m)? c.body {
-                            FunctionBody::Expr(e) => f($part::Expr(e)),
-                            FunctionBody::Code(_)
-                            | FunctionBody::Remote(_)
-                            | FunctionBody::None => ControlFlow::Continue(()),
-                        }
                     }
                     Statement::CreateTableFunction(c) => {
-                        options(& $($m)? c.options, f)?;
+                        if !data_only {
+                            options(& $($m)? c.options, f)?;
+                        }
                         f($part::Query(& $($m)? c.query))
-                    }
-                    Statement::CreateProcedure(p) => {
-                        options(& $($m)? p.options, f)?;
-                        p.body
-                            .$iter()
-                            .chain(p.exception.$iter().flatten())
-                            .try_for_each(|s| f($part::Statement(s)))
-                    }
-                    Statement::CreateSchema(c) => {
-                        c.default_collate
-                            .$iter()
-                            .try_for_each(|e| f($part::Expr(e)))?;
-                        options(& $($m)? c.options, f)
                     }
                     Statement::Insert(i) => match & $($m)? i.source {
                         InsertSource::Query(q) => f($part::Query(q)),
@@ -601,6 +588,53 @@ macro_rules! part_walkers {
                         }
                         ControlFlow::Continue(())
                     }
+                    Statement::Declare { default, .. } => {
+                        default.$iter().try_for_each(|e| f($part::Expr(e)))
+                    }
+                    Statement::Set { targets, value } => {
+                        if !data_only {
+                            for e in targets {
+                                f($part::Expr(e))?;
+                            }
+                        }
+                        f($part::Expr(value))
+                    }
+                    Statement::ForIn { query, body, .. } => {
+                        f($part::Query(query))?;
+                        if data_only {
+                            return ControlFlow::Continue(());
+                        }
+                        body.$iter().try_for_each(|s| f($part::Statement(s)))
+                    }
+                    Statement::ExportData(e) => {
+                        if !data_only {
+                            options(& $($m)? e.options, f)?;
+                        }
+                        f($part::Query(& $($m)? e.query))
+                    }
+                    _ if data_only => ControlFlow::Continue(()),
+                    Statement::CreateFunction(c) => {
+                        options(& $($m)? c.options, f)?;
+                        match & $($m)? c.body {
+                            FunctionBody::Expr(e) => f($part::Expr(e)),
+                            FunctionBody::Code(_)
+                            | FunctionBody::Remote(_)
+                            | FunctionBody::None => ControlFlow::Continue(()),
+                        }
+                    }
+                    Statement::CreateProcedure(p) => {
+                        options(& $($m)? p.options, f)?;
+                        p.body
+                            .$iter()
+                            .chain(p.exception.$iter().flatten())
+                            .try_for_each(|s| f($part::Statement(s)))
+                    }
+                    Statement::CreateSchema(c) => {
+                        c.default_collate
+                            .$iter()
+                            .try_for_each(|e| f($part::Expr(e)))?;
+                        options(& $($m)? c.options, f)
+                    }
                     Statement::AlterTable(a) => {
                         for action in & $($m)? a.actions {
                             match action {
@@ -621,15 +655,6 @@ macro_rules! part_walkers {
                         }
                         ControlFlow::Continue(())
                     }
-                    Statement::Declare { default, .. } => {
-                        default.$iter().try_for_each(|e| f($part::Expr(e)))
-                    }
-                    Statement::Set { targets, value } => {
-                        for e in targets {
-                            f($part::Expr(e))?;
-                        }
-                        f($part::Expr(value))
-                    }
                     Statement::BeginEnd { body, exception, .. } => body
                         .$iter()
                         .chain(exception.$iter().flatten())
@@ -648,10 +673,6 @@ macro_rules! part_walkers {
                     }
                     Statement::While { condition, body, .. } => {
                         f($part::Expr(condition))?;
-                        body.$iter().try_for_each(|s| f($part::Statement(s)))
-                    }
-                    Statement::ForIn { query, body, .. } => {
-                        f($part::Query(query))?;
                         body.$iter().try_for_each(|s| f($part::Statement(s)))
                     }
                     Statement::Repeat { body, until, .. } => {
@@ -676,10 +697,6 @@ macro_rules! part_walkers {
                         f($part::Expr(condition))?;
                         description.$iter().try_for_each(|e| f($part::Expr(e)))
                     }
-                    Statement::ExportData(e) => {
-                        options(& $($m)? e.options, f)?;
-                        f($part::Query(& $($m)? e.query))
-                    }
                     Statement::Truncate { .. }
                     | Statement::Drop(_)
                     | Statement::Control { .. }
@@ -693,12 +710,13 @@ macro_rules! part_walkers {
 
         impl<'a> $part<'a> {
             /// Visit every direct child of this node.
+            #[inline]
             pub(crate) fn visit_parts<B>(
                 self,
                 f: &mut impl FnMut($part<'a>) -> ControlFlow<B>,
             ) -> ControlFlow<B> {
                 match self {
-                    $part::Statement(s) => $module::statement(s, f),
+                    $part::Statement(s) => $module::statement(s, false, f),
                     $part::Query(q) => $module::query(q, f),
                     $part::With(w) => w
                         .ctes

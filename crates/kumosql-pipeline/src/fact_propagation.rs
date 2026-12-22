@@ -1326,32 +1326,6 @@ const PROPAGATION_PREDICATE_OPTIONS: PredicateTranslateOptions = PredicateTransl
     allow_arith: false,
 };
 
-fn expr_kind_label(e: &Expr) -> &'static str {
-    match e {
-        Expr::Function(_) => "a function call",
-        Expr::Case { .. } => "a CASE expression",
-        Expr::Cast { .. } => "a cast",
-        Expr::Like { .. } | Expr::LikeQuantified { .. } => "LIKE",
-        Expr::BinaryOp { .. } | Expr::UnaryOp { .. } => "arithmetic or an unsupported operator",
-        Expr::Subquery(_) | Expr::Exists(_) | Expr::InSubquery { .. } | Expr::ArraySubquery(_) => {
-            "a subquery"
-        }
-        Expr::InUnnest { .. } => "IN UNNEST",
-        Expr::Parameter(_) => "a query parameter",
-        Expr::FieldAccess { .. } | Expr::Subscript { .. } => "a nested field or array element",
-        Expr::Extract { .. } => "EXTRACT",
-        Expr::Struct { .. } | Expr::Tuple(_) | Expr::Array { .. } => "a struct or array value",
-        Expr::Literal(Literal::Float(_) | Literal::Numeric(_) | Literal::BigNumeric(_)) => {
-            "a floating point or numeric literal"
-        }
-        Expr::Literal(
-            Literal::Date(_) | Literal::Datetime(_) | Literal::Time(_) | Literal::Timestamp(_),
-        ) => "a date or time literal",
-        Expr::Literal(_) => "a literal of an unsupported type",
-        _ => "an unsupported expression",
-    }
-}
-
 fn parse_int_literal(text: &str, negative: bool, allow_hex: bool) -> Option<i64> {
     let digits = text.trim();
     let magnitude: i128 = if let Some(hex) = digits
@@ -1449,7 +1423,7 @@ fn translate_subject<E, F: FnMut(&Expr) -> Result<Column, E>>(
     if !options.allow_bare_bool
         && !matches!(inner, Expr::Identifier(_) | Expr::CompoundIdentifier(_))
     {
-        return Err(PredicateDecline::Unsupported(expr_kind_label(inner)));
+        return Err(PredicateDecline::Unsupported(inner.kind_label()));
     }
     translate_term(inner, options, resolve_column)
 }
@@ -1599,7 +1573,7 @@ fn translate_predicate_inner<E, F: FnMut(&Expr) -> Result<Column, E>>(
                 lit(true),
             ))
         }
-        other => Err(PredicateDecline::Unsupported(expr_kind_label(other))),
+        other => Err(PredicateDecline::Unsupported(other.kind_label())),
     }
 }
 

@@ -28,7 +28,9 @@ use regex::Regex;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::malloy::{read_malloy, MalloySource};
+use crate::malloy::{
+    find_closing, lex_malloy_spans, read_malloy, MalloySource, MalloyToken, MalloyTokenKind,
+};
 use crate::pipeline::Pipeline;
 use crate::table_profile::{profile_pipeline, profile_query, DeclaredGrains, TableProfile};
 use crate::types::ModelKind;
@@ -466,45 +468,34 @@ fn model_definitions_matching(
 
 // ------------------------------------------------------------------------------ Malloy
 
-fn malloy_token_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r#"(?s)(?P<ws>\s+)|(?P<string>'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")|(?P<quoted>`[^`]*`)|(?P<word>[A-Za-z_][A-Za-z0-9_]*)|(?P<number>\d+(?:\.\d+)?)|(?P<op>::|->|!=|>=|<=|!~|.)"#).expect("valid")
-    })
-}
-
-fn malloy_tokens(text: &str) -> Vec<(&'static str, String)> {
-    let mut out = Vec::new();
-    for caps in malloy_token_re().captures_iter(text) {
-        let kind = ["ws", "string", "quoted", "word", "number", "op"]
-            .into_iter()
-            .find(|k| caps.name(k).is_some())
-            .unwrap_or("op");
-        if kind != "ws" {
-            out.push((kind, caps[0].to_string()));
-        }
-    }
-    out
-}
-
-/// `amount.sum() { where: status = 'paid' }` as `("amount.sum()", Some("status = 'paid'"))`.
+/// `amount.sum() { where: status = 'paid' }` as `("amount.sum()", Some("status = 'paid'"))`: the
+/// block that ends `text`, when `where:` is the first thing in it.
 pub fn split_filter(text: &str) -> (String, Option<String>) {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| {
-        Regex::new(r"(?s)^(?P<base>.*?)\{\s*where\s*:\s*(?P<cond>.*)\}\s*$").expect("valid")
+    let unsplit = || (text.to_string(), None);
+    let Ok((tokens, spans)) = lex_malloy_spans(text) else {
+        return unsplit();
+    };
+    let Some(last) = tokens.len().checked_sub(1) else {
+        return unsplit();
+    };
+    let open = (0..last).find(|&i| {
+        tokens[i].is("{") && tokens[last].is("}") && find_closing(&tokens, i) == Some(last)
     });
-    match re.captures(text) {
-        None => (text.to_string(), None),
-        Some(c) => (
-            c["base"].trim().to_string(),
-            Some(
-                c["cond"]
-                    .trim()
-                    .trim_end_matches([',', ';'])
-                    .trim()
-                    .to_string(),
-            ),
-        ),
+    match open {
+        Some(open)
+            if tokens[open + 1].word_is("where")
+                && tokens.get(open + 2).is_some_and(|t| t.is(":")) =>
+        {
+            let condition = text[spans[open + 2].end..spans[last].start]
+                .trim()
+                .trim_end_matches([',', ';'])
+                .trim();
+            (
+                text[..spans[open].start].trim().to_string(),
+                Some(condition.to_string()),
+            )
+        }
+        _ => unsplit(),
     }
 }
 
@@ -528,42 +519,25 @@ fn malloy_aggregate(name: &str) -> Option<&'static str> {
 /// A field of a Malloy source by name: `(kind, expression)`.
 type Fields = BTreeMap<String, (String, String)>;
 
-fn closing(tokens: &[(&str, String)], start: usize) -> Result<usize, String> {
-    let mut depth = 0i32;
-    for (j, t) in tokens.iter().enumerate().skip(start) {
-        if t.0 == "op" && t.1 == "(" {
-            depth += 1;
-        } else if t.0 == "op" && t.1 == ")" {
-            depth -= 1;
-            if depth == 0 {
-                return Ok(j);
-            }
-        }
-    }
-    Err("a bracket that never closes".into())
-}
-
-fn join_tokens(tokens: &[(&str, String)]) -> String {
-    tokens
-        .iter()
-        .map(|t| t.1.clone())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 /// A Malloy dimension, measure or filter as BigQuery SQL over the source's table, or why that is
 /// beyond this reader.
 pub fn malloy_sql(text: &str, fields: &Fields, trail: &[String]) -> Result<String, String> {
     if trail.len() > 6 {
         return Err("fields refer to each other too deeply".into());
     }
-    let tokens = malloy_tokens(text);
+    let (tokens, spans) = lex_malloy_spans(text)?;
     if tokens.is_empty() {
         return Err("an empty expression".into());
     }
-    if tokens[0] == ("word", "pick".to_string()) {
+    let is_word = |t: &MalloyToken| t.kind == MalloyTokenKind::Word;
+    if is_word(&tokens[0]) && tokens[0].text == "pick" {
         return pick(text, fields, trail);
     }
+    let punct = |i: usize, p: &str| {
+        tokens
+            .get(i)
+            .is_some_and(|t| t.kind == MalloyTokenKind::Punct && t.text == p)
+    };
     let mut out: Vec<String> = Vec::new();
     let mut i = 0;
     let with = |name: &str| {
@@ -571,40 +545,40 @@ pub fn malloy_sql(text: &str, fields: &Fields, trail: &[String]) -> Result<Strin
         t.push(name.to_string());
         t
     };
+    let untranslated = |what: &str| format!("uses {what}, which this reader does not translate");
     while i < tokens.len() {
-        let (kind, value) = (tokens[i].0, tokens[i].1.clone());
-        let next = tokens.get(i + 1).cloned().unwrap_or(("", String::new()));
-        if kind == "op" && MALLOY_REJECT.contains(&value.as_str()) {
-            return Err(format!(
-                "uses {value}, which this reader does not translate"
-            ));
+        let token = &tokens[i];
+        let value = token.text.as_str();
+        let word = is_word(token);
+        if token.kind == MalloyTokenKind::At {
+            return Err(untranslated("@"));
         }
-        if kind == "word" && MALLOY_REJECT_WORDS.contains(&value.to_lowercase().as_str()) {
-            return Err(format!(
-                "uses {value}, which this reader does not translate"
-            ));
+        if (token.kind == MalloyTokenKind::Punct && MALLOY_REJECT.contains(&value))
+            || (word && MALLOY_REJECT_WORDS.contains(&value.to_lowercase().as_str()))
+        {
+            return Err(untranslated(value));
         }
-        if kind == "word" && value.eq_ignore_ascii_case("pick") {
+        if word && value.eq_ignore_ascii_case("pick") {
             return Err("a pick inside a larger expression".into());
         }
-        if kind == "word" && next == ("op", ".".to_string()) {
-            let method = tokens.get(i + 2).cloned().unwrap_or(("", String::new()));
-            let closes = tokens.get(i + 3).is_some_and(|t| t.0 == "op" && t.1 == "(")
-                && tokens.get(i + 4).is_some_and(|t| t.0 == "op" && t.1 == ")");
-            if let (true, Some(agg), true) =
-                (method.0 == "word", malloy_aggregate(&method.1), closes)
-            {
-                let mut argument = kumosql_sql::quote_backtick_ident_escaped(&value);
-                if let Some((other_kind, expression)) = fields.get(&value) {
+        if word && punct(i + 1, ".") {
+            let method = tokens.get(i + 2);
+            let closes = punct(i + 3, "(") && punct(i + 4, ")");
+            let aggregate = method
+                .filter(|m| is_word(m))
+                .and_then(|m| malloy_aggregate(&m.text));
+            if let (Some(agg), true) = (aggregate, closes) {
+                let mut argument = kumosql_sql::quote_backtick_ident_escaped(value);
+                if let Some((other_kind, expression)) = fields.get(value) {
                     if other_kind != "dimension"
-                        || trail.contains(&value)
+                        || trail.iter().any(|t| t == value)
                         || split_filter(expression).1.is_some()
                     {
                         return Err(format!(
                             "aggregates {value}, which this reader does not inline"
                         ));
                     }
-                    argument = format!("({})", malloy_sql(expression, fields, &with(&value))?);
+                    argument = format!("({})", malloy_sql(expression, fields, &with(value))?);
                 }
                 out.push(format!("{agg}({argument})"));
                 i += 5;
@@ -612,49 +586,48 @@ pub fn malloy_sql(text: &str, fields: &Fields, trail: &[String]) -> Result<Strin
             }
             return Err(format!(
                 "reads {value}.{}, a joined field or method this reader does not translate",
-                method.1
+                method.map_or("", |m| m.text.as_str())
             ));
         }
-        if kind == "word" && next == ("op", "(".to_string()) {
+        if word && punct(i + 1, "(") {
             if value.eq_ignore_ascii_case("count") {
-                let close = closing(&tokens, i + 1)?;
-                let inner = &tokens[i + 2..close];
-                if inner.is_empty() {
+                let close = find_closing(&tokens, i + 1).ok_or("a bracket that never closes")?;
+                if close == i + 2 {
                     out.push("COUNT(*)".into());
                 } else {
+                    let inner = &text[spans[i + 2].start..spans[close - 1].end];
                     out.push(format!(
                         "COUNT(DISTINCT {})",
-                        malloy_sql(&join_tokens(inner), fields, trail)?
+                        malloy_sql(inner, fields, trail)?
                     ));
                 }
                 i = close + 1;
                 continue;
             }
             out.push(
-                malloy_aggregate(&value)
+                malloy_aggregate(value)
                     .map(str::to_string)
                     .unwrap_or_else(|| value.to_uppercase()),
             );
             i += 1;
             continue;
         }
-        if kind == "word" && fields.contains_key(&value) && !trail.contains(&value) {
-            let (base, cond) = split_filter(&fields[&value].1);
+        if word && fields.contains_key(value) && !trail.iter().any(|t| t == value) {
+            let (base, cond) = split_filter(&fields[value].1);
             if cond.is_some() {
                 return Err(format!("refers to {value}, a field with its own filter"));
             }
-            out.push(format!("({})", malloy_sql(&base, fields, &with(&value))?));
+            out.push(format!("({})", malloy_sql(&base, fields, &with(value))?));
             i += 1;
             continue;
         }
-        if kind == "word" && !MALLOY_KEYWORDS.contains(&value.to_lowercase().as_str()) {
-            out.push(kumosql_sql::quote_backtick_ident_escaped(&value));
-        } else if kind == "quoted" {
-            out.push(kumosql_sql::quote_backtick_ident_escaped(
-                value.trim_matches('`'),
-            ));
+        if token.kind == MalloyTokenKind::Quoted
+            || (word && !MALLOY_KEYWORDS.contains(&value.to_lowercase().as_str()))
+        {
+            out.push(kumosql_sql::quote_backtick_ident_escaped(value));
         } else {
-            out.push(value);
+            // as written: a string keeps its quotes and escapes
+            out.push(text[spans[i].clone()].to_string());
         }
         i += 1;
     }
@@ -666,40 +639,46 @@ pub fn malloy_sql(text: &str, fields: &Fields, trail: &[String]) -> Result<Strin
 
 /// `pick 'a' when c1 pick 'b' when c2 else 'z'` as a CASE.
 fn pick(text: &str, fields: &Fields, trail: &[String]) -> Result<String, String> {
-    let tokens = malloy_tokens(text);
+    let (tokens, spans) = lex_malloy_spans(text)?;
     let mut depth = 0i32;
-    let mut parts: Vec<(String, Vec<(&str, String)>)> = Vec::new();
-    for t in tokens {
-        if t.0 == "op" && t.1 == "(" {
+    let mut marks: Vec<(String, usize)> = Vec::new();
+    for (i, t) in tokens.iter().enumerate() {
+        if t.kind == MalloyTokenKind::Punct && t.text == "(" {
             depth += 1;
-        } else if t.0 == "op" && t.1 == ")" {
+        } else if t.kind == MalloyTokenKind::Punct && t.text == ")" {
             depth -= 1;
         }
+        let word = t.text.to_lowercase();
         if depth == 0
-            && t.0 == "word"
-            && ["pick", "when", "else"].contains(&t.1.to_lowercase().as_str())
+            && t.kind == MalloyTokenKind::Word
+            && ["pick", "when", "else"].contains(&word.as_str())
         {
-            parts.push((t.1.to_lowercase(), Vec::new()));
-        } else if let Some(last) = parts.last_mut() {
-            last.1.push(t);
+            marks.push((word, i));
         }
     }
+    // the text between mark `n` and the next one
+    let body = |n: usize| {
+        let start = marks[n].1 + 1;
+        let end = marks.get(n + 1).map_or(tokens.len(), |m| m.1);
+        if start < end {
+            &text[spans[start].start..spans[end - 1].end]
+        } else {
+            ""
+        }
+    };
     let mut branches: Vec<(String, String)> = Vec::new();
     let mut default = "NULL".to_string();
-    for (n, (word, body)) in parts.iter().enumerate() {
+    for (n, (word, _)) in marks.iter().enumerate() {
         if word == "pick" {
-            let Some((next_word, next_body)) = parts.get(n + 1) else {
-                return Err("a pick this reader does not translate".into());
-            };
-            if next_word != "when" || body.is_empty() {
+            if marks.get(n + 1).is_none_or(|m| m.0 != "when") || body(n).is_empty() {
                 return Err("a pick this reader does not translate".into());
             }
             branches.push((
-                malloy_sql(&join_tokens(body), fields, trail)?,
-                malloy_sql(&join_tokens(next_body), fields, trail)?,
+                malloy_sql(body(n), fields, trail)?,
+                malloy_sql(body(n + 1), fields, trail)?,
             ));
         } else if word == "else" {
-            default = malloy_sql(&join_tokens(body), fields, trail)?;
+            default = malloy_sql(body(n), fields, trail)?;
         }
     }
     if branches.is_empty() {
@@ -2359,6 +2338,26 @@ mod tests {
                 .1
                 .as_deref(),
             Some("status = 'paid'")
+        );
+    }
+
+    #[test]
+    fn malloy_text_is_split_by_the_malloy_lexer() {
+        let none = Fields::new();
+        assert_eq!(
+            malloy_sql("amount * 1e3", &none, &[]).unwrap(),
+            "`amount` * 1e3"
+        );
+        assert_eq!(
+            malloy_sql("status <> 'paid'", &none, &[]).unwrap(),
+            "`status` != 'paid'"
+        );
+        assert_eq!(
+            split_filter("concat('{ where: ', note) { where: paid }"),
+            (
+                "concat('{ where: ', note)".to_string(),
+                Some("paid".to_string())
+            )
         );
     }
 

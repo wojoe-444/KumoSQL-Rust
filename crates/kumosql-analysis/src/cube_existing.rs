@@ -963,7 +963,7 @@ fn contains_aggregate(expr: &Expr) -> bool {
     let mut found = false;
     expr.walk_shallow(&mut |e| {
         if let Expr::Function(f) = e {
-            if is_aggregate_name(f) {
+            if kumosql_sql::catalog::is_aggregate_name(&f.upper_name()) {
                 found = true;
             }
         }
