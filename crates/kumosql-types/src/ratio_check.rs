@@ -35,6 +35,7 @@ use kumosql_sql::ast::{
     BinaryOperator, Expr, Function, FunctionArg, GroupBy, GroupByItem, Literal, ObjectName, Query,
     Select, SelectItem, SetExpr, TableFactor, TableName,
 };
+use kumosql_sql::token::quoted_end;
 use kumosql_sql::{expr_to_sql, parse_expr};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -1139,27 +1140,6 @@ fn placeholder_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\b__kumo_m(\d+)\b").expect("valid"))
 }
 
-fn skip_quoted(text: &[u8], start: usize) -> usize {
-    let quote = text[start];
-    let mut index = start + 1;
-    while index < text.len() {
-        if text[index] == b'\\' {
-            // skip the backslash and the whole escaped character (UTF-8 continuation bytes too),
-            // so the index stays on a character boundary
-            index += 2;
-            while index < text.len() && (text[index] & 0b1100_0000) == 0b1000_0000 {
-                index += 1;
-            }
-            continue;
-        }
-        if text[index] == quote {
-            return index + 1;
-        }
-        index += 1;
-    }
-    text.len()
-}
-
 /// The index after the parenthesis that closes the one at `start`.
 fn close(text: &str, start: usize) -> Option<usize> {
     let bytes = text.as_bytes();
@@ -1168,7 +1148,7 @@ fn close(text: &str, start: usize) -> Option<usize> {
     while index < bytes.len() {
         let c = bytes[index];
         if matches!(c, b'\'' | b'"' | b'`') {
-            index = skip_quoted(bytes, index);
+            index = quoted_end(bytes, index);
             continue;
         }
         if c == b'(' {
@@ -1211,7 +1191,7 @@ pub fn meaning_tree(text: &str) -> Option<(Expr, Vec<String>)> {
     while index < text.len() {
         let c = bytes[index];
         if matches!(c, b'\'' | b'"' | b'`') {
-            let end = skip_quoted(bytes, index);
+            let end = quoted_end(bytes, index);
             out.push_str(&text[index..end]);
             index = end;
             continue;

@@ -45,7 +45,7 @@ use indexmap::IndexMap;
 use kumosql_analysis::incremental::{self, IncrementalModel, CONTRACTS};
 use kumosql_analysis::sqlutil;
 use kumosql_sql::ast::*;
-use kumosql_sql::sqlx::{split_sqlx_sections, SqlxSectionKind};
+use kumosql_sql::sqlx::{parse_sqlx_config, split_sqlx_sections, SqlxSectionKind};
 use regex::Regex;
 use serde_json::{json, Value as Json};
 
@@ -334,34 +334,6 @@ impl Action {
     }
 }
 
-fn string_re() -> &'static str {
-    r#""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`"#
-}
-
-fn js_string(token: &str) -> String {
-    let t = token.trim();
-    let b = t.as_bytes();
-    if b.len() >= 2 && matches!(b[0], b'\'' | b'"' | b'`') && b[b.len() - 1] == b[0] {
-        return t[1..t.len() - 1].to_string();
-    }
-    t.to_string()
-}
-
-fn config_list(config: &str, key: &str) -> Vec<String> {
-    let Ok(re) = Regex::new(&format!(r"\b{key}\s*:\s*\[([^\]]*)\]")) else {
-        return Vec::new();
-    };
-    re.captures(config)
-        .map(|c| {
-            c[1].split(',')
-                .map(js_string)
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 fn sqlx_files(base: &Path, out: &mut Vec<std::path::PathBuf>) {
     let Ok(entries) = kumosql_core::fs_paths::read_dir(base) else {
         return;
@@ -382,16 +354,6 @@ fn sqlx_files(base: &Path, out: &mut Vec<std::path::PathBuf>) {
 /// The project's actions by lower-case name, in file order, with `${ref()}` resolved to the bare
 /// table name.
 pub fn read_project(root: &Path) -> IndexMap<String, Action> {
-    static TYPE: OnceLock<Regex> = OnceLock::new();
-    static NAME: OnceLock<Regex> = OnceLock::new();
-    static PARTITION: OnceLock<Regex> = OnceLock::new();
-    let type_re =
-        TYPE.get_or_init(|| Regex::new(r#"\btype\s*:\s*["'`](\w+)["'`]"#).expect("regex"));
-    let name_re =
-        NAME.get_or_init(|| Regex::new(r#"\bname\s*:\s*["']([^"']+)["']"#).expect("regex"));
-    let partition_re = PARTITION.get_or_init(|| {
-        Regex::new(&format!(r"\bpartitionBy\s*:\s*({})", string_re())).expect("regex")
-    });
     let base = if root.join("definitions").is_dir() {
         root.join("definitions")
     } else {
@@ -409,17 +371,20 @@ pub fn read_project(root: &Path) -> IndexMap<String, Action> {
         let Ok(sections) = split_sqlx_sections(&text) else {
             continue;
         };
-        let config = sections
+        let Some(config) = sections
             .iter()
             .find(|s| s.kind == SqlxSectionKind::Config)
-            .map(|s| s.text.clone())
-            .unwrap_or_default();
-        let Some(kind) = type_re.captures(&config).map(|c| c[1].to_lowercase()) else {
+            .and_then(|s| parse_sqlx_config(&s.text).ok())
+        else {
             continue;
         };
-        let name = name_re
-            .captures(&config)
-            .map(|c| c[1].to_string())
+        let Some(kind) = config.action_type.as_deref().map(str::to_lowercase) else {
+            continue;
+        };
+        let name = config
+            .name
+            .clone()
+            .filter(|n| !n.is_empty())
             .unwrap_or_else(|| {
                 path.file_stem()
                     .map(|s| s.to_string_lossy().into_owned())
@@ -434,10 +399,13 @@ pub fn read_project(root: &Path) -> IndexMap<String, Action> {
             name: name.clone(),
             kind: kind.clone(),
             path: relative,
-            partition_by: partition_re
-                .captures(&config)
-                .map(|c| js_string(&c[1]).trim().to_string()),
-            unique_key: config_list(&config, "uniqueKey"),
+            partition_by: config.bigquery.partition_by.map(|p| p.trim().to_string()),
+            // the merge key, else the key the model asserts
+            unique_key: if config.unique_key.is_empty() {
+                config.assertions.unique_key
+            } else {
+                config.unique_key
+            },
             ..Action::default()
         };
         if matches!(kind.as_str(), "table" | "view" | "incremental") {
