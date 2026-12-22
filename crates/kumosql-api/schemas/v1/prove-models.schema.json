@@ -1,0 +1,528 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/prove-models.schema.json",
+  "title": "kumosql prove-models",
+  "description": "Whether two models of one project return the same rows, proved through the models upstream of them. Nothing is run or written.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "left",
+    "right",
+    "status",
+    "reason",
+    "lemmas",
+    "equivalences",
+    "assumptions",
+    "admission",
+    "proof_outcome",
+    "fact_admission",
+    "proofs",
+    "unread",
+    "resolution"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/prove-models/v1"
+    },
+    "kumosql_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "project": {
+      "$ref": "#/$defs/projectLocation"
+    },
+    "projects": {
+      "description": "Several project folders were read (a comparison): one entry per folder, in load order.",
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "$ref": "#/$defs/projectLocation"
+      }
+    },
+    "left": {
+      "description": "The key LEFT resolved to.",
+      "type": "string",
+      "minLength": 1
+    },
+    "right": {
+      "description": "The key RIGHT resolved to.",
+      "type": "string",
+      "minLength": 1
+    },
+    "status": {
+      "description": "What was found. equivalent: proved to return the same rows, under assumptions; see admission before one replaces the other. conditional (--conditions): equal under conditions, which nothing establishes. not_equivalent: counterexample holds source rows on which they differ. unknown: neither.",
+      "enum": [
+        "equivalent",
+        "conditional",
+        "not_equivalent",
+        "unknown"
+      ]
+    },
+    "reason": {
+      "type": "string"
+    },
+    "method": {
+      "description": "How it was proved: same (one model given twice), layers (through upstream models proved equal), inlined (with the upstream models pasted in) or congruence (--congruence). Left out when nothing was.",
+      "enum": [
+        "same",
+        "layers",
+        "inlined",
+        "congruence"
+      ]
+    },
+    "lemmas": {
+      "description": "The upstream models found equal, member ≡ representative, and with --congruence the changed subtrees.",
+      "$ref": "#/$defs/strings"
+    },
+    "equivalences": {
+      "description": "--equivalences: the saved equivalences the proof assumes, right ≡ left. Each is also an assumption, and only --admit data admits it.",
+      "$ref": "#/$defs/strings"
+    },
+    "skipped_equivalences": {
+      "description": "--equivalences: the saved equal entries a proof cannot assume (part of a table, or renamed columns), and why. Left out when none.",
+      "$ref": "#/$defs/strings"
+    },
+    "assumptions": {
+      "$ref": "#/$defs/strings"
+    },
+    "admission": {
+      "description": "Whether one model may replace the other under --admit, --data and the assumed assertions. Always refused unless status is equivalent.",
+      "$ref": "#/$defs/admission"
+    },
+    "proof_outcome": {
+      "description": "unconditional, scoped (holds where both models run without a runtime error), conditional (rests on a declared fact, an assertion assumed to pass, a saved equivalence or an execution assumption) or unresolved. It does not say whether the proof is admitted.",
+      "enum": [
+        "unconditional",
+        "scoped",
+        "conditional",
+        "unresolved"
+      ]
+    },
+    "fact_dependencies": {
+      "description": "The facts assumed on an enabled assertion that the proof relied on. Left out when none.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/assumed_dependency"
+      }
+    },
+    "fact_admission": {
+      "$ref": "#/$defs/fact_admission"
+    },
+    "conditions": {
+      "description": "--conditions: the facts under which the two models are equal, each with a query that counts the rows breaking it when one can be written. Left out when none.",
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "counterexample": {
+      "description": "With status not_equivalent: generated rows of the source tables (tables), and what each model returns on them (left_rows, right_rows). Left out otherwise.",
+      "type": "object",
+      "required": [
+        "tables",
+        "left_rows",
+        "right_rows"
+      ],
+      "properties": {
+        "tables": {
+          "type": "object"
+        },
+        "columns": {
+          "type": "object"
+        },
+        "left_rows": {
+          "type": "array"
+        },
+        "right_rows": {
+          "type": "array"
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "excluded_contracts": {
+      "description": "Contract facts (--contracts) and facts of the project configs that did not take part, each with the reason. Left out when none.",
+      "$ref": "#/$defs/strings"
+    },
+    "proofs": {
+      "description": "Each prover call behind the verdict: what it established, the premises it consumed and whether automatic use may rest on it. When nothing was proved, the attempts that decided it.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/proof"
+      }
+    },
+    "timed_out": {
+      "description": "A proof attempt reached --timeout-seconds and counted as not proved.",
+      "const": true
+    },
+    "unread": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/unread"
+      }
+    },
+    "resolution": {
+      "description": "How many actions were resolved from a compiled graph (--compiled) and how many from raw files.",
+      "type": "object",
+      "required": [
+        "from_compiled_graph",
+        "from_sqlx",
+        "assertions"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "from_compiled_graph": {
+          "description": "Actions whose SQL, target, dependencies or declaration came from the compiled Dataform graph (--compiled).",
+          "type": "integer",
+          "minimum": 0
+        },
+        "from_sqlx": {
+          "description": "Actions read from the raw SQLX, SQL or JavaScript files.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "assertions": {
+          "description": "The assertions among those actions: the part of both counts above that is assertions, so the models and declarations are the difference.",
+          "type": "object",
+          "required": [
+            "from_compiled_graph",
+            "from_sqlx"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "from_compiled_graph": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "from_sqlx": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "projectLocation": {
+      "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
+      "type": "object",
+      "required": [
+        "folder",
+        "ignored"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "folder": {
+          "description": "The project folder relative to the given folder, forward slashes; '.' is the given folder itself.",
+          "type": "string",
+          "minLength": 1
+        },
+        "ignored": {
+          "type": "object",
+          "required": [
+            "count",
+            "folders"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "folders": {
+              "description": "Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "path",
+                  "reason"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "strings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "unread": {
+      "type": "object",
+      "required": [
+        "file",
+        "code",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "admission_reason": {
+      "type": "object",
+      "required": [
+        "code",
+        "detail"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        }
+      }
+    },
+    "admission": {
+      "type": "object",
+      "required": [
+        "permitted",
+        "reasons"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "permitted": {
+          "type": "boolean"
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/admission_reason"
+          }
+        }
+      }
+    },
+    "fact_admission": {
+      "description": "What the run let proofs rest on. By default the enabled, retained assertions of the project are assumed to pass (assume_assertions): a declared key or NOT NULL column one of them states is admitted, the proof is conditional, and each fact relied on is listed. Nothing admitted this way is reported as verified.",
+      "type": "object",
+      "required": [
+        "assume_assertions",
+        "authorized_facts",
+        "accept_error_scope",
+        "assumed",
+        "withheld",
+        "check_sql"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "assume_assertions": {
+          "type": "boolean"
+        },
+        "authorized_facts": {
+          "description": "Whether declared facts were admitted: assumed on an enabled assertion, or authorized with --data authorize.",
+          "type": "boolean"
+        },
+        "accept_error_scope": {
+          "type": "boolean"
+        },
+        "assumed": {
+          "description": "The facts admitted because an enabled assertion states them (`table: fact`).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "withheld": {
+          "description": "Facts no proof may rest on, and why: failed_observation, no_running_assertion, declaration_only, assertion_not_in_head, weaker_check or not_assertion_backed.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "fact",
+              "reason"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "fact": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "check_sql": {
+          "description": "Whether read-only check SQL is given for the declared facts (--data require_check_sql).",
+          "type": "boolean"
+        },
+        "checks": {
+          "description": "consolidate and model-reuse: the read-only check of each declared fact, when check_sql is set.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "fact",
+              "check_sql"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "fact": {
+                "type": "string"
+              },
+              "check_sql": {
+                "$ref": "#/$defs/fact_check_sql"
+              }
+            }
+          }
+        },
+        "fact_dependencies": {
+          "description": "model-reuse: the assumed facts the proof relied on.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/assumed_dependency"
+          }
+        }
+      }
+    },
+    "fact_check_sql": {
+      "type": "object",
+      "required": [
+        "sql",
+        "expect"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "sql": {
+          "type": "string"
+        },
+        "expect": {
+          "enum": [
+            "no_rows",
+            "zero_violations"
+          ]
+        }
+      }
+    },
+    "assumed_dependency": {
+      "type": "object",
+      "required": [
+        "fact",
+        "premise",
+        "assertions",
+        "admitted_as"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "fact": {
+          "type": "string"
+        },
+        "premise": {
+          "type": "string"
+        },
+        "assertions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "admitted_as": {
+          "const": "assumed_passing_assertion"
+        }
+      }
+    },
+    "proof": {
+      "type": "object",
+      "required": [
+        "step",
+        "outcome",
+        "premises",
+        "admission"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "step": {
+          "description": "layers, inlined, congruence, or lemma member ≡ representative.",
+          "type": "string"
+        },
+        "outcome": {
+          "type": [
+            "string",
+            "object"
+          ]
+        },
+        "premises": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "kind",
+              "text"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "unresolved": {
+          "type": [
+            "string",
+            "object"
+          ]
+        },
+        "admission": {
+          "$ref": "#/$defs/admission"
+        }
+      }
+    }
+  }
+}

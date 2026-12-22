@@ -693,6 +693,18 @@ fn entry(command: Command) -> Option<Entry> {
                 "contracts",
             ],
         ),
+        Command::ProveModels => e(
+            "prove-models",
+            "prove_models",
+            "kumosql_refactor::pipeline_equivalence",
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "contracts",
+                "crosswalk",
+            ],
+        ),
         Command::SharedModels => e(
             "shared-models",
             "shared_models",

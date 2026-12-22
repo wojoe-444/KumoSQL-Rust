@@ -909,6 +909,11 @@ pub fn prover_schema_checked(
 ) -> (ProverSchema, ConfigFacts) {
     let mut config = ConfigFacts::default();
     let mut schema = ProverSchema::new();
+    let listed: BTreeSet<String> = pipeline
+        .source_schema
+        .keys()
+        .map(|k| k.to_lowercase())
+        .collect();
     for (key, columns) in &pipeline.source_schema {
         let table = TableSchema::new(columns.keys().map(|c| c.to_lowercase())).with_types(
             columns
@@ -916,7 +921,7 @@ pub fn prover_schema_checked(
                 .filter(|(_, t)| !t.is_empty())
                 .map(|(c, t)| (c.to_lowercase(), t.to_uppercase())),
         );
-        schema.add_table(key, table);
+        schema.add_table(&source_table_key(pipeline, key, &listed), table);
     }
     for (key, keys) in &pipeline.source_unique_keys {
         let mut table = TableSchema::default();
@@ -941,6 +946,26 @@ pub fn prover_schema_checked(
         }
     }
     (schema, config)
+}
+
+/// The key the project reads the schema table `name` by. A schema may leave out the project (or
+/// dataset) of a source that the project's SQL, once its `ref()`s are resolved, spells in full;
+/// the prover matches a shorter name against a longer one, never the other way round. A name the
+/// schema also `listed` in full, and the name of a model the project builds, stay as written.
+fn source_table_key(pipeline: &Pipeline, name: &str, listed: &BTreeSet<String>) -> String {
+    let suffix = format!(".{}", name.to_lowercase());
+    pipeline
+        .resolve(name)
+        .filter(|key| {
+            let lower = key.to_lowercase();
+            lower.ends_with(&suffix)
+                && !listed.contains(&lower)
+                && pipeline
+                    .models
+                    .get(key)
+                    .is_none_or(|m| m.kind == ModelKind::Declaration)
+        })
+        .unwrap_or_else(|| name.to_string())
 }
 
 /// [`prover_schema`] plus the facts of `contracts` that the bridge's policy admitted and a schema

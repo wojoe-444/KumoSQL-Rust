@@ -337,8 +337,8 @@ pub(crate) struct RefactorAdmissionArgs {
     #[arg(long, value_name = "RULE")]
     pub(crate) data: Option<String>,
     /// A local contract manifest (kumosql/contracts/v1) or saved `kumosql facts` report: a fact
-    /// it records a failed check of is never used. For model-reuse its enabled assertion
-    /// contracts are also the assertions assumed to pass.
+    /// it records a failed check of is never used. For model-reuse and prove-models its enabled
+    /// assertion contracts are also assertions assumed to pass.
     #[arg(long, value_name = "FILE")]
     pub(crate) contracts: Option<PathBuf>,
     /// Assume nothing: accept only unconditional proofs (also `refactor_admission: strict` in
@@ -356,8 +356,8 @@ pub(crate) struct RefactorAdmissionArgs {
 }
 
 impl RefactorAdmissionArgs {
-    /// The policy; `admit` is the `--admit` of consolidate (universal, data, execution) and
-    /// model-reuse (universal, data); reduce, verify and apply-plan pass theirs through their
+    /// The policy; `admit` is the `--admit` of consolidate and prove-models (universal, data,
+    /// execution) and model-reuse (universal, data); reduce, verify and apply-plan pass theirs through their
     /// keep arguments.
     pub(crate) fn admission(self, admit: Option<String>) -> RefactorAdmission {
         let Self {
