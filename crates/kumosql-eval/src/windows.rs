@@ -381,8 +381,7 @@ fn constant(c: &Compiler, e: &Expr, what: &str) -> R<(CExpr, Value)> {
         if au::path_parts(e).is_some() {
             return Err(anal(format!("{what} must be constant")));
         }
-        if au::is_volatile(e) || matches!(e, Expr::Function(f) if au::function_name(f).0 == "RAND")
-        {
+        if au::is_volatile(e) {
             return Err(unsup(format!("{what} that is not deterministic")));
         }
         for k in e.children() {

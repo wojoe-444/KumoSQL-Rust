@@ -1953,3 +1953,13 @@ fn an_asserted_unique_key_is_not_read_as_the_incremental_merge_key() {
     assert_eq!(run(", assertions: { uniqueKey: [\"order_id\"] }"), appended);
     assert_ne!(run(", uniqueKey: [\"order_id\"]"), appended);
 }
+
+#[test]
+fn table_profile_does_not_compare_rows_filtered_by_a_volatile_call() {
+    for call in ["CURRENT_USER()", "GENERATE_UUID()"] {
+        let sql = format!("SELECT id FROM orders WHERE owner = {call}");
+        let (out, err, code) = cli(&["table-profile", "--sql", &sql]);
+        assert_eq!(code, Some(0), "{err}\n{out}");
+        assert!(out.contains("non_deterministic_filter"), "{call}: {out}");
+    }
+}

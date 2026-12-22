@@ -21,6 +21,7 @@ use std::sync::OnceLock;
 
 use crate::{ColumnRef, LineageStatus, Model, ModelKind, Pipeline, SchemaFile, Target, Transform};
 use kumosql_sql::ast::*;
+use kumosql_sql::catalog::{volatility, Volatility};
 use kumosql_sql::printer::expr_to_sql;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -2933,20 +2934,11 @@ fn by_qualified_name<'a>(parts: &[String], ctx: &Ctx<'a>) -> Option<(Src<'a>, us
 }
 
 fn is_nondeterministic(f: &Function, allow_clock: bool) -> bool {
-    let name = sqlutil::base_function_name(f);
-    if allow_clock && name.starts_with("CURRENT_") {
-        return false;
+    match volatility(&f.upper_name()) {
+        Some(Volatility::PerRow | Volatility::User) => true,
+        Some(Volatility::Clock) => !allow_clock,
+        _ => false,
     }
-    matches!(
-        name.as_str(),
-        "GENERATE_UUID"
-            | "RAND"
-            | "SESSION_USER"
-            | "CURRENT_DATE"
-            | "CURRENT_TIMESTAMP"
-            | "CURRENT_DATETIME"
-            | "CURRENT_TIME"
-    )
 }
 
 fn is_set_returning(e: &Expr) -> bool {

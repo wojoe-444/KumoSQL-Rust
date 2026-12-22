@@ -3,7 +3,7 @@
 //! Keeping these sorted tables in `kumosql-sql` prevents silent drift between `kumosql-pipeline`,
 //! `kumosql-types`, `kumosql-eval`, and `kumosql-analysis`. Note that `kumosql-prover` maintains
 //! a Lean-verified proof-kernel subset (`volatile.rs` / `gate_kernel.rs`) that is intentionally
-//! pinned separately by `experiments/proof-coverage`.
+//! pinned separately by `experiments/proof-coverage`; its tests hold it equal to this one.
 
 /// BigQuery aggregate function names recognized across pipeline, lineage, and analysis crates.
 /// Sorted ascending (ASCII uppercase) for binary search.
@@ -101,6 +101,85 @@ pub const DATE_PARTS: &[&str] = &[
     "WEEK(WEDNESDAY)",
     "YEAR",
 ];
+
+/// Why a built-in function can give another value when the same query runs again: the classes of
+/// the prover's proof-pinned catalog (`kumosql_prover::volatile`, whose tests hold the two equal).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Volatility {
+    /// A new value for every row: random values, keys, ciphertexts, model output.
+    PerRow,
+    /// One value per query run, from the clock.
+    Clock,
+    /// One value per query run, from who runs it.
+    User,
+    /// An aggregate whose value depends on row order or ties.
+    OrderDependent,
+    Approximate,
+}
+
+pub const PER_ROW_FUNCTIONS: &[&str] = &[
+    "RAND",
+    "GENERATE_UUID",
+    "NEWID",
+    "UUID",
+    "KEYS.NEW_KEYSET",
+    "KEYS.NEW_WRAPPED_KEYSET",
+    "KEYS.ROTATE_KEYSET",
+    "KEYS.ROTATE_WRAPPED_KEYSET",
+    "AEAD.ENCRYPT",
+    "KEYS.REWRAP_KEYSET",
+    "AI.GENERATE",
+    "AI.GENERATE_BOOL",
+    "AI.GENERATE_DOUBLE",
+    "AI.GENERATE_INT",
+    "AI.IF",
+    "AI.SCORE",
+    "AI.CLASSIFY",
+    "AI.EMBED",
+    "AI.SIMILARITY",
+];
+pub const CLOCK_FUNCTIONS: &[&str] = &[
+    "CURRENT_DATE",
+    "CURRENT_DATETIME",
+    "CURRENT_TIME",
+    "CURRENT_TIMESTAMP",
+];
+pub const USER_FUNCTIONS: &[&str] = &["SESSION_USER", "CURRENT_USER"];
+pub const ORDER_DEPENDENT_AGGREGATES: &[&str] = &[
+    "ANY_VALUE",
+    "ARRAY_AGG",
+    "STRING_AGG",
+    "ARRAY_CONCAT_AGG",
+    "MAX_BY",
+    "MIN_BY",
+];
+
+/// The class of a function whose value can change (case-insensitive; ignores `SAFE.`).
+pub fn volatility(name: &str) -> Option<Volatility> {
+    let key = canonical_upper(name);
+    let key = key.as_str();
+    if PER_ROW_FUNCTIONS.contains(&key) {
+        Some(Volatility::PerRow)
+    } else if CLOCK_FUNCTIONS.contains(&key) {
+        Some(Volatility::Clock)
+    } else if USER_FUNCTIONS.contains(&key) {
+        Some(Volatility::User)
+    } else if ORDER_DEPENDENT_AGGREGATES.contains(&key) {
+        Some(Volatility::OrderDependent)
+    } else if key.starts_with("APPROX_") || key.starts_with("HLL_COUNT.") {
+        Some(Volatility::Approximate)
+    } else {
+        None
+    }
+}
+
+/// Whether the same arguments can give another value: per row, by the clock or by the user.
+pub fn is_volatile_function(name: &str) -> bool {
+    matches!(
+        volatility(name),
+        Some(Volatility::PerRow | Volatility::Clock | Volatility::User)
+    )
+}
 
 /// Strip an optional leading `SAFE.` prefix (case-insensitive) and uppercase a dotted SQL name.
 fn canonical_upper(name: &str) -> String {

@@ -20,6 +20,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use kumosql_sql::ast::*;
+use kumosql_sql::catalog::is_volatile_function;
 use kumosql_sql::printer::expr_to_sql;
 
 use crate::catalog::LineageError;
@@ -877,7 +878,7 @@ impl Interp {
             self.note_may_raise();
         }
         let mut out = Val::combine(args.iter());
-        if args.is_empty() || is_value_function(&name) {
+        if args.is_empty() || is_volatile_function(&name) {
             out.d
                 .insert(Node::Origin(Origin::Function { name: name.clone() }));
         }
@@ -1383,21 +1384,9 @@ pub(crate) const BUILTIN_NAMESPACES: &[&str] = &[
     "RANGE",
 ];
 
-fn is_value_function(name: &str) -> bool {
-    matches!(
-        name,
-        "CURRENT_DATE"
-            | "CURRENT_TIMESTAMP"
-            | "CURRENT_DATETIME"
-            | "CURRENT_TIME"
-            | "RAND"
-            | "GENERATE_UUID"
-            | "SESSION_USER"
-    )
-}
-
+/// Calls whose value domain is not folded: volatile ones, `NET.*` and `ERROR`.
 fn is_nondeterministic(name: &str) -> bool {
-    is_value_function(name) || name.starts_with("NET.") || name == "ERROR"
+    is_volatile_function(name) || name.starts_with("NET.") || name == "ERROR"
 }
 
 fn raises(op: &BinaryOperator) -> bool {

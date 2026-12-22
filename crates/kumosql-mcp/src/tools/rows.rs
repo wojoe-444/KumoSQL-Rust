@@ -22,6 +22,7 @@ use kumosql_pipeline::{
 };
 use kumosql_prover::logic::{disjoint, implies, Decision, PredicateFacts};
 use kumosql_sql::ast::{Expr, Ident, Query, Select, SetExpr, TableFactor, UnaryOperator};
+use kumosql_sql::catalog::is_volatile_function;
 
 use crate::answer::{clip, group_unknown, plural, Answer, Listing, ToolError};
 use crate::json::J;
@@ -33,16 +34,6 @@ use crate::tools::{PAGE, TABLE_ARG};
 const MAX_TRACES: usize = 300;
 const MAX_PROOFS: usize = 40;
 const CLAUSE_CLIP: usize = 120;
-const NONDETERMINISTIC: &[&str] = &[
-    "CURRENT_DATE",
-    "CURRENT_TIMESTAMP",
-    "CURRENT_DATETIME",
-    "CURRENT_TIME",
-    "RAND",
-    "GENERATE_UUID",
-    "SESSION_USER",
-    "NOW",
-];
 
 pub fn tool() -> Tool {
     Tool {
@@ -106,11 +97,10 @@ impl Entry {
 
 fn nondeterministic(expr: &Expr) -> bool {
     kumosql_sql::expr_any(expr, true, |e| {
-        matches!(
-            e,
-            Expr::Function(f)
-                if NONDETERMINISTIC.contains(&f.name.base_name().to_uppercase().as_str())
-        )
+        let Expr::Function(f) = e else { return false };
+        // a routine that takes a built-in's name is not trusted; NOW is other dialects' clock
+        let base = f.name.base_name().to_uppercase();
+        base == "NOW" || is_volatile_function(&base) || is_volatile_function(&f.upper_name())
     })
 }
 
