@@ -1487,9 +1487,10 @@ pub fn search_divergence(
     let deadline = search.time_limit.map(|d| Instant::now() + d);
     for s in 0..search.seeds {
         if deadline.is_some_and(|d| Instant::now() > d) {
-            return Err(unsupported(
-                "timeout: counterexample search ran out of time",
-            ));
+            return Err(unsupported(format!(
+                "timeout: counterexample search ran out of time after {s} of {} random sequences",
+                search.seeds
+            )));
         }
         let (initial, plan) = random_sequence(
             sources,

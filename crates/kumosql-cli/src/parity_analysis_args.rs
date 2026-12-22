@@ -655,6 +655,10 @@ pub enum ParityAnalysis {
         /// or comma-separated).
         #[arg(long = "ignore-column", value_name = "COLUMN")]
         ignore_columns: Vec<String>,
+        /// Stop the search for a counterexample after this many seconds, for each model and kind of
+        /// change (above 0, at most 3600; default 30). A search cut short is `timeout`.
+        #[arg(long, visible_alias = "timeout", value_name = "SECONDS")]
+        timeout_seconds: Option<f64>,
         #[command(flatten)]
         compiled: CompiledArg,
         #[command(flatten)]
@@ -2089,6 +2093,7 @@ impl ParityAnalysis {
                 assume_grain,
                 event_times,
                 ignore_columns,
+                timeout_seconds,
                 compiled,
                 common,
             } => {
@@ -2111,6 +2116,7 @@ impl ParityAnalysis {
                             event_times,
                             ignore_columns,
                         },
+                        timeout_seconds: parse_float(timeout_seconds)?,
                         schema: common.schema,
                     },
                     common.pretty,

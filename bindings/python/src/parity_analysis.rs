@@ -401,6 +401,7 @@ fn incremental(
         py,
         Request::Incremental {
             changing_tables: Vec::new(),
+            timeout_seconds: None,
             facts: Default::default(),
             project_dir,
             compiled,

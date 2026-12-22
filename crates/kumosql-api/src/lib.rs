@@ -2146,6 +2146,9 @@ pub enum Request {
         /// The source tables that change (empty: every one).
         changing_tables: Vec<String>,
         facts: IncrementalFacts,
+        /// Seconds the search for a counterexample may take for one model under one kind of
+        /// change (default 30).
+        timeout_seconds: Option<FloatArg>,
         schema: Option<PathBuf>,
     },
     CiCheck {
@@ -3571,6 +3574,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             change_kinds,
             changing_tables,
             facts,
+            timeout_seconds,
             ..
         } => Output::document(
             parity_analysis::incremental_with_schema(
@@ -3583,6 +3587,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 change_kinds,
                 changing_tables,
                 facts,
+                *timeout_seconds,
                 schema,
             ),
             pretty,
