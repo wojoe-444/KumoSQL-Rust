@@ -41,6 +41,7 @@ mod shared_api;
 mod tie_breaking;
 mod untangle;
 mod untangle_expressions;
+mod using_types;
 mod verify_cycles;
 mod verify_reason;
 

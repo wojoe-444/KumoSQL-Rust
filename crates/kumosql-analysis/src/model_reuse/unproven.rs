@@ -52,6 +52,7 @@ pub(super) fn missing_premises(
         decide(AdmissionPolicy {
             accept_error_scope: policy.accept_error_scope || error_scope,
             authorized_facts: policy.authorized_facts || facts,
+            authorized_column_types: policy.authorized_column_types || facts,
         })
     };
     let (universal, data, both) = (with(true, false), with(false, true), with(true, true));

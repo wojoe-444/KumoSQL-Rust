@@ -95,10 +95,12 @@ fn codes(admission: &Value) -> Vec<String> {
 const SCOPE: AdmissionPolicy = AdmissionPolicy {
     authorized_facts: false,
     accept_error_scope: true,
+    authorized_column_types: false,
 };
 const FACTS: AdmissionPolicy = AdmissionPolicy {
     authorized_facts: true,
     accept_error_scope: false,
+    authorized_column_types: false,
 };
 
 // ------------------------------------------------------------------ pipeline verdicts
@@ -270,6 +272,7 @@ fn an_unmet_constraint_keeps_its_conditions_and_is_refused() {
         admission: AdmissionPolicy {
             authorized_facts: true,
             accept_error_scope: true,
+            authorized_column_types: false,
         },
         ..ProveModelsOptions::default()
     };
@@ -615,6 +618,7 @@ fn a_caller_supplied_prover_is_reported_but_never_admitted() {
         admission: AdmissionPolicy {
             authorized_facts: true,
             accept_error_scope: true,
+            authorized_column_types: false,
         },
         ..Default::default()
     };

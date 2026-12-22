@@ -139,6 +139,7 @@ fn accepting_facts() -> AdmissionPolicy {
     AdmissionPolicy {
         authorized_facts: true,
         accept_error_scope: false,
+        authorized_column_types: false,
     }
 }
 

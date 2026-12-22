@@ -134,13 +134,16 @@ fn a_tie_dependent_window_comes_with_a_tie_check() {
 }
 
 #[test]
-fn a_premise_no_category_grants_says_so() {
+fn the_using_type_premise_is_granted_by_data_only() {
     let sql = "WITH o AS (SELECT * FROM `demo.raw.orders`), \
                s AS (SELECT store_id, store_name FROM `demo.raw.stores`) \
                SELECT order_id, store_name FROM o JOIN s USING (store_id)";
-    let doc = run(sql, &["--admit", "universal,execution,data"]);
+    let doc = run(sql, &["--admit", "universal,execution"]);
     assert_unadmitted(&doc);
-    assert_eq!(missing(&doc), [("using_column_types".into(), Value::Null)]);
+    assert_eq!(
+        missing(&doc),
+        [("using_column_types".into(), "data".into())]
+    );
 }
 
 #[test]

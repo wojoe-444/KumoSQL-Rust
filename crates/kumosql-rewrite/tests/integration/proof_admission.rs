@@ -177,6 +177,7 @@ fn a_positional_proof_is_scoped_and_never_admitted() {
     let policy = AdmissionPolicy {
         authorized_facts: true,
         accept_error_scope: true,
+        authorized_column_types: false,
     };
     let admission = result.admission(left, right, &opts, &policy);
     assert!(!admission.permitted);
@@ -314,6 +315,7 @@ fn an_unrecognized_premise_fails_closed() {
     let policy = AdmissionPolicy {
         authorized_facts: true,
         accept_error_scope: true,
+        authorized_column_types: false,
     };
     assert!(!decide(&assessment, &policy).permitted);
 }

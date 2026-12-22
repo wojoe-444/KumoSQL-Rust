@@ -40,6 +40,7 @@ fn sources() -> serde_json::Map<String, Value> {
 const SCOPE: AdmissionPolicy = AdmissionPolicy {
     authorized_facts: false,
     accept_error_scope: true,
+    authorized_column_types: false,
 };
 
 fn options(admit_execution: bool) -> MinimizeOptions {

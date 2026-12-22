@@ -87,6 +87,7 @@ fn aggregate_query_at_the_models_grain_reads_its_columns() {
         admission: kumosql_prover::admission::AdmissionPolicy {
             authorized_facts: false,
             accept_error_scope: true,
+            authorized_column_types: false,
         },
         ..options()
     };

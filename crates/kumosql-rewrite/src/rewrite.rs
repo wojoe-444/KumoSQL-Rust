@@ -38,7 +38,10 @@ use kumosql_prover::admission::{
     ProofAssessment,
 };
 use kumosql_prover::assumptions::{category_of, Assumption, AssumptionCategory};
-use kumosql_prover::{prove_equivalent, EquivalenceStatus, ProveOptions, VerdictReason};
+use kumosql_prover::canonical::is_using_premise;
+use kumosql_prover::{
+    prove_equivalent, using_type_check, EquivalenceStatus, ProveOptions, VerdictReason,
+};
 use kumosql_sql::ast::*;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -752,11 +755,23 @@ fn blocked_premises(
             (Discharge::Scope, _) => Some(AssumptionCategory::Universal),
             (Discharge::External, PremiseKind::DeclaredFact) if policy.authorized_facts => continue,
             (Discharge::External, PremiseKind::DeclaredFact) => Some(AssumptionCategory::Data),
+            (Discharge::External, PremiseKind::NameResolution)
+                if is_using_premise(&premise.text) =>
+            {
+                if policy.authorized_column_types {
+                    continue;
+                }
+                Some(AssumptionCategory::Data)
+            }
             (Discharge::External, kind) => Some(category_of(kind))
                 .filter(|category| *category == AssumptionCategory::Execution),
         };
         let code = Assumption::of_premise(premise).code;
-        out.push(entry(&code, &premise.text, admit));
+        let mut found = entry(&code, &premise.text, admit);
+        if let Some(sql) = using_type_check(&premise.text) {
+            found["check_sql"] = json!(sql);
+        }
+        out.push(found);
     }
     for condition in &assessment.missing {
         out.push(entry("unmet_condition", &condition.text, None));

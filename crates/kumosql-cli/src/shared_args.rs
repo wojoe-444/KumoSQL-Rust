@@ -125,7 +125,8 @@ impl CongruenceArgs {
 pub(crate) struct EditAdmitArgs {
     /// Assumption categories a kept step may rest on, comma-separated: universal (runtime
     /// errors are not modeled), data (declared keys, NOT NULL and foreign keys of --schema,
-    /// and stand-in contracts where the command takes them) and execution (deterministic
+    /// stand-in contracts where the command takes them, and that the two sides of a USING join
+    /// have one type where --schema does not declare both) and execution (deterministic
     /// routines, float aggregation order, same tie-breaking, exact arithmetic, and
     /// stable_query). With execution, tables whose only nondeterminism is stable-per-query
     /// calls (CURRENT_DATE, CURRENT_DATETIME, CURRENT_TIME, CURRENT_TIMESTAMP, SESSION_USER,
@@ -149,7 +150,8 @@ impl EditAdmitArgs {
 pub(crate) struct RewriteAdmitArgs {
     /// Assumption categories a kept step may rest on, comma-separated, as for `minimize`:
     /// universal (runtime errors are not modeled), data (declared keys, NOT NULL and foreign
-    /// keys of --schema) and execution (deterministic routines, float aggregation order, same
+    /// keys of --schema, and that the two sides of a USING join have one type where --schema
+    /// does not declare both) and execution (deterministic routines, float aggregation order, same
     /// tie-breaking, exact arithmetic, stable_query). user is refused. Default: none. A
     /// rewrite that is found but not admitted is reported under `unadmitted`, never as `sql`.
     #[arg(long, value_name = "CATEGORIES")]
@@ -168,7 +170,8 @@ impl RewriteAdmitArgs {
 pub(crate) struct AdmissionArgs {
     /// Assumption categories to admit, comma-separated: universal (runtime errors are not
     /// modeled), execution (deterministic functions, same tie-breaking, exact arithmetic),
-    /// data (declared columns, keys, NOT NULL, foreign keys) and user (anything unclassified).
+    /// data (declared columns, keys, NOT NULL, foreign keys, the types of USING join columns) and
+    /// user (anything unclassified).
     /// Default: none.
     #[arg(long, value_name = "CATEGORIES")]
     admit: Option<String>,

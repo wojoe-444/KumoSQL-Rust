@@ -66,6 +66,7 @@ fn trusting(options: ReuseOptions) -> ReuseOptions {
         admission: AdmissionPolicy {
             authorized_facts: true,
             accept_error_scope: true,
+            authorized_column_types: false,
         },
         ..options
     }

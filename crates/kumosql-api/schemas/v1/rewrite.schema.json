@@ -57,7 +57,8 @@
               "rule": {"type": "string"},
               "code": {"type": "string"},
               "premise": {"type": "string"},
-              "admit": {"enum": ["universal", "execution", "data", null]}
+              "admit": {"enum": ["universal", "execution", "data", null]},
+              "check_sql": {"type": "string", "description": "Returns no rows when the premise holds. Never run by KumoSQL."}
             }
           }
         },

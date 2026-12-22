@@ -169,6 +169,18 @@ pub fn assumption_checks(
     out
 }
 
+/// The column type check of a `USING` premise: no rows when the named columns exist with one
+/// type. `None` for any other text, and for a side that is not a column of a `dataset.table`.
+pub fn using_type_check(premise: &str) -> Option<String> {
+    if !crate::canonical::is_using_premise(premise) {
+        return None;
+    }
+    let assumption = crate::assumptions::classify_text(premise);
+    assumption_checks(&[assumption], None, None, &[])
+        .into_iter()
+        .find_map(|check| check.sql)
+}
+
 /// What a generator returns for one assumption.
 enum Outcome {
     /// A statement over base tables (pinnable) or over `INFORMATION_SCHEMA` (not pinnable).
@@ -318,7 +330,8 @@ fn generate(
              declare each FLOAT64 column as not NaN to get a COUNT(*) check per column"
                 .to_string(),
         ),
-        "using_column_types" | "qualified_name_resolution" => Outcome::Explain(
+        "using_column_types" => using_column_types(a),
+        "qualified_name_resolution" => Outcome::Explain(
             "an assumption about name and type resolution that BigQuery applies when it runs the \
              queries; check the column types with the declared_type checks of the joined columns"
                 .to_string(),
@@ -517,6 +530,55 @@ fn declared_columns(a: &Assumption, schema: Option<&ProverSchema>) -> Outcome {
     }
 }
 
+// "<premise>: k (dataset.left.k, dataset.right.k)": returns a row when the columns do not all
+// exist with one type.
+fn using_column_types(a: &Assumption) -> Outcome {
+    let unread = || {
+        Outcome::Explain(
+            "a side of the USING join is not a column of a named table, so there is no \
+             INFORMATION_SCHEMA view to read; compare the two sides' types by hand"
+                .to_string(),
+        )
+    };
+    let Some(sides) = a
+        .subject
+        .as_deref()
+        .and_then(|s| s.split_once(" ("))
+        .and_then(|(_, sides)| sides.strip_suffix(')'))
+    else {
+        return unread();
+    };
+    let mut reads = Vec::new();
+    for side in sides.split(", ") {
+        let Some((table, column)) = side.rsplit_once('.').filter(|_| !side.starts_with('[')) else {
+            return unread();
+        };
+        if !safe_table(table) || !safe_ident(column) {
+            return refuse_name();
+        }
+        let (view, name) = match columns_view(table) {
+            Ok(v) => v,
+            Err(why) => return why,
+        };
+        reads.push(format!(
+            "SELECT data_type FROM {view} WHERE table_name = '{name}' \
+             AND LOWER(column_name) = '{column}'"
+        ));
+    }
+    let sql = format!(
+        "WITH joined AS ({}) SELECT * FROM (SELECT COUNT(*) AS found, \
+         COUNT(DISTINCT data_type) AS types, STRING_AGG(DISTINCT data_type, ', ') AS declared \
+         FROM joined) AS counted WHERE found < {} OR types > 1",
+        reads.join(" UNION ALL "),
+        reads.len()
+    );
+    Outcome::Sql {
+        sql,
+        expect: CheckExpectation::NoRows,
+        information_schema: true,
+    }
+}
+
 // "T.c holds INT64 values (declared type)" and the exact-numeric text: the type is read from the
 // text, or for the exact-numeric text from the declared schema.
 fn declared_type(a: &Assumption, schema: Option<&ProverSchema>, exact: bool) -> Outcome {
@@ -527,6 +589,8 @@ fn declared_type(a: &Assumption, schema: Option<&ProverSchema>, exact: bool) -> 
         false => a
             .text
             .strip_suffix(" values (declared type)")
+            .or_else(|| a.text.strip_suffix(crate::schema::USING_TYPE_SUFFIX))
+            .map(|t| t.trim_end_matches(" values"))
             .and_then(|t| t.split_once(" holds "))
             .map(|(_, ty)| base_type(ty)),
         true => schema

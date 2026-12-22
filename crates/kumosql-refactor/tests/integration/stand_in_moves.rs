@@ -80,6 +80,7 @@ fn admit_data() -> AdmissionPolicy {
     AdmissionPolicy {
         authorized_facts: true,
         accept_error_scope: true,
+        authorized_column_types: false,
     }
 }
 
@@ -94,6 +95,7 @@ fn options(stand_ins: Vec<StandInContract>, data: bool) -> ReduceOptions {
             AdmissionPolicy {
                 authorized_facts: false,
                 accept_error_scope: true,
+                authorized_column_types: false,
             }
         },
         ..ReduceOptions::default()

@@ -28,6 +28,7 @@ fn options() -> ReduceOptions {
         admission: AdmissionPolicy {
             authorized_facts: false,
             accept_error_scope: true,
+            authorized_column_types: false,
         },
         ..ReduceOptions::default()
     }
@@ -137,6 +138,7 @@ fn sources() -> Value {
 const STRICT: AdmissionPolicy = AdmissionPolicy {
     authorized_facts: false,
     accept_error_scope: false,
+    authorized_column_types: false,
 };
 
 fn pipeline() -> [(&'static str, &'static str); 3] {
@@ -263,6 +265,7 @@ fn a_local_proof_that_rests_on_a_declared_key_is_not_admitted_unless_facts_are()
         AdmissionPolicy {
             authorized_facts: true,
             accept_error_scope: false,
+            authorized_column_types: false,
         },
     );
     assert_eq!(admitted.status, "proved", "{}", admitted.reason);

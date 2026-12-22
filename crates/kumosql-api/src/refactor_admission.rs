@@ -169,6 +169,7 @@ impl RefactorAdmission {
             policy: AdmissionPolicy {
                 authorized_facts: authorize,
                 accept_error_scope: policy.admit.universal,
+                authorized_column_types: authorize,
             },
             execution: policy.admit.execution,
             check_sql,

@@ -242,11 +242,21 @@ pub fn decide_proof(
     let mut admission = kumosql_prover::admission::decide(&judged, &authority.policy);
     if admission.permitted {
         admission.reasons.extend(notes);
-    } else if stable_refused {
-        admission.reasons.push(AdmissionReason::new(
-            AdmissionCode::ExternalPremise,
-            STABLE_QUERY_REFUSAL,
-        ));
+    } else {
+        if stable_refused {
+            admission.reasons.push(AdmissionReason::new(
+                AdmissionCode::ExternalPremise,
+                STABLE_QUERY_REFUSAL,
+            ));
+        }
+        if !authority.policy.authorized_column_types {
+            admission.reasons.extend(
+                judged
+                    .premises
+                    .iter()
+                    .filter_map(|p| column_type_refusal(&p.text)),
+            );
+        }
     }
     ProofDecision {
         step: step.into(),
@@ -256,6 +266,21 @@ pub fn decide_proof(
         unresolved: assessment.unresolved,
         admission,
     }
+}
+
+/// The refusal reason added when a proof rests on the type of two `USING` columns: what would
+/// establish it, and the query that checks it.
+fn column_type_refusal(premise: &str) -> Option<AdmissionReason> {
+    if !kumosql_prover::canonical::is_using_premise(premise) {
+        return None;
+    }
+    let mut text = "the column types of a USING join are not declared: declare both in --schema, \
+                    or accept the premise with data admission (--admit data)"
+        .to_string();
+    if let Some(sql) = kumosql_prover::using_type_check(premise) {
+        text.push_str(&format!("; this returns no rows when they match: {sql}"));
+    }
+    Some(AdmissionReason::new(AdmissionCode::ExternalPremise, text))
 }
 
 /// The refusal reason added when a proof rests on stable-per-query calls and execution

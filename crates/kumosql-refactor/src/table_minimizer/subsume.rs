@@ -85,6 +85,7 @@ fn build_reuse_request(
         admission: AdmissionPolicy {
             authorized_facts: true,
             accept_error_scope: true,
+            authorized_column_types: false,
         },
         ..ReuseOptions::default()
     };
