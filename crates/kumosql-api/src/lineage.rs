@@ -204,8 +204,10 @@ fn read_graph(path: &Path, schema: Option<&SchemaFile>) -> Result<Pipeline, CliE
     let invalid = || crate::not_a_graph("--compiled-graph", path);
     let graph: Value = serde_json::from_str(&decode_text(&bytes)).map_err(|_| invalid())?;
     let graph = crate::with_actions(graph, "--compiled-graph", path)?;
-    load_compiled_graph_value(&graph, schema.map(SchemaFile::to_source_schema))
-        .map_err(|_| invalid())
+    let mut pipeline = load_compiled_graph_value(&graph, schema.map(SchemaFile::to_source_schema))
+        .map_err(|_| invalid())?;
+    crate::project_scan::add_functions(&mut pipeline)?;
+    Ok(pipeline)
 }
 
 /// Read a local Dataform compilation, optionally attaching a job export, manifest or job folder.
@@ -388,6 +390,7 @@ fn report(
     if let Some(path) = jobs {
         pipeline = attach_jobs(&pipeline, path, &view.procedures)?;
     }
+    crate::project_scan::add_views(&mut pipeline)?;
     let records = view.format == RecordFormat::Ndjson;
     let json_edges = |edges: &[LineageEdge]| edges.iter().map(LineageEdge::to_json).collect();
 

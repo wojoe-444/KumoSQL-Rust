@@ -278,7 +278,7 @@ fn the_command_table_equals_the_registry() {
 }
 
 /// Options that name a file, with the input format id their commands list in `capabilities`.
-const FILE_OPTIONS: [(&str, &str); 14] = [
+const FILE_OPTIONS: [(&str, &str); 15] = [
     ("--column-attributes", "column-docs"),
     ("--compiled", "compiled-graph-json"),
     ("--contracts", "contracts"),
@@ -292,6 +292,7 @@ const FILE_OPTIONS: [(&str, &str); 14] = [
     ("--schema", "table-schema"),
     ("--sizes", "table-sizes"),
     ("--usage", "usage-export"),
+    ("--views", "sql-definitions"),
     ("--workflows", "dataform-schedules"),
 ];
 

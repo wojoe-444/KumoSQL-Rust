@@ -168,7 +168,8 @@ pub struct ChangeImpact {
 pub struct ImpactOptions {
     /// Only these models are listed; the rest are counted in `out_of_scope`.
     pub scope: Option<BTreeSet<String>>,
-    /// Models the chosen catalogs own; others are flagged `owned: false`.
+    /// Models the chosen catalogs own (`None`: every model); others are flagged `owned: false`, as
+    /// is a view defined outside the project ([`crate::view_definitions`]).
     pub owned: Option<BTreeSet<String>>,
 }
 
@@ -802,7 +803,11 @@ pub fn assess_change_with_reports(
     }
 
     let in_scope = |m: &str| options.scope.as_ref().is_none_or(|s| s.contains(m));
-    let is_owned = |m: &str| options.owned.as_ref().is_none_or(|s| s.contains(m));
+    let is_owned = |m: &str| {
+        let outside = |m: &crate::Model| !m.fetched_from.is_empty();
+        options.owned.as_ref().is_none_or(|s| s.contains(m))
+            && !pipeline.models.get(m).is_some_and(outside)
+    };
     let all: BTreeSet<String> = walk
         .affected
         .keys()

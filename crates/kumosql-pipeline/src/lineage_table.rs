@@ -73,6 +73,7 @@ use crate::procedures::ProcedureSet;
 use crate::types::{
     ColumnFilter, ColumnLineage, ColumnRef, LineageStatus, TableLifecycle, TraceHop, Transform,
 };
+use crate::view_definitions::{with_saved_views, SavedViews};
 use crate::warehouse_schema::{ExpansionKind, SchemaExpansion, WarehouseSchema};
 use crate::writers::{TableWriter, TableWriterReport};
 
@@ -376,6 +377,8 @@ pub struct LineageTableInputs {
     pub warehouse_schema: Option<WarehouseSchema>,
     /// Stored procedures defined outside the loaded scripts.
     pub procedures: ProcedureSet,
+    /// View definitions that neither the project nor the jobs hold.
+    pub views: SavedViews,
     /// Roots, window, targets and row view.
     pub options: LineageTableOptions,
 }
@@ -407,6 +410,12 @@ impl LineageTableInputs {
     /// Inline `CALL`s of these procedures as well.
     pub fn with_procedures(mut self, procedures: ProcedureSet) -> Self {
         self.procedures = procedures;
+        self
+    }
+
+    /// Trace through these views as well.
+    pub fn with_views(mut self, views: SavedViews) -> Self {
+        self.views = views;
         self
     }
 
@@ -477,13 +486,19 @@ impl LineageTableInputs {
     }
 
     /// The pipeline the table is built from: the project (or an empty pipeline) with the
-    /// snapshot attached and the jobs loaded ([`job_sql::with_jobs_and_procedures`]).
+    /// snapshot attached, the jobs loaded ([`job_sql::with_jobs_and_procedures`]) and the views
+    /// added ([`with_saved_views`]).
     pub fn pipeline(&self) -> Pipeline {
         let mut base = self.project.clone().unwrap_or_default();
         if let Some(schema) = &self.warehouse_schema {
             base.set_warehouse_schema(Some(schema.clone()));
         }
-        job_sql::with_jobs_and_procedures(&base, &self.job_history, &self.procedures)
+        let loaded = job_sql::with_jobs_and_procedures(&base, &self.job_history, &self.procedures);
+        if self.views.is_empty() {
+            loaded
+        } else {
+            with_saved_views(&loaded, &self.views)
+        }
     }
 
     /// Load everything and build the lineage table.

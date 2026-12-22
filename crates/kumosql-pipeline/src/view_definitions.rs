@@ -18,13 +18,18 @@
 //! levels deep). A view BigQuery will not describe is a gap, `view_definition_unreadable`, never a
 //! guess. `INFORMATION_SCHEMA.VIEWS` (a billed query) is asked only with `billed`, only for views
 //! the free call could not define, one query per dataset, through the source's own guarded runner.
+//!
+//! **Definitions the caller has** ([`with_saved_views`]) need no BigQuery: [`SavedViews`] holds the
+//! text of `CREATE VIEW` statements or of an `INFORMATION_SCHEMA.VIEWS` export.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use kumosql_bq::catalog::TableMetadata;
 
-use crate::pipeline::Pipeline;
+use kumosql_sql::ast::Statement;
+
+use crate::pipeline::{split_reference, Pipeline};
 use crate::types::{Model, ModelKind, PipelineDiagnostic, Target};
 
 pub const VIEW_TYPES: [&str; 2] = ["VIEW", "MATERIALIZED_VIEW"];
@@ -36,6 +41,8 @@ pub const MAX_DEPTH: usize = 4;
 pub const MAX_SECONDS: u64 = 60;
 pub const FREE_SOURCE: &str = "tables.get";
 pub const BILLED_SOURCE: &str = "INFORMATION_SCHEMA.VIEWS";
+/// [`Model::fetched_from`] of a view that [`with_saved_views`] added.
+pub const SAVED_SOURCE: &str = "saved definition";
 
 /// Where view definitions come from.
 pub trait ViewSource {
@@ -463,6 +470,194 @@ pub fn attach(pipeline: &Pipeline, source: &dyn ViewSource, options: AttachOptio
     out
 }
 
+// ------------------------------------------------------------------ definitions the caller has
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SavedView {
+    /// The project (empty when not written), the dataset and the view.
+    name: (String, String, String),
+    materialized: bool,
+    /// The query, or the whole `CREATE VIEW` when it names the columns. `None`: legacy SQL.
+    sql: Option<String>,
+}
+
+/// View definitions that are not in the project, for [`with_saved_views`]. The first definition
+/// of a view is kept.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SavedViews {
+    views: BTreeMap<String, SavedView>,
+}
+
+impl SavedViews {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn len(&self) -> usize {
+        self.views.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.views.is_empty()
+    }
+
+    fn insert(&mut self, name: &str, materialized: bool, sql: Option<String>) -> bool {
+        let parts = split_reference(name);
+        let (project, dataset, view) = match parts.as_slice() {
+            [dataset, view] => (String::new(), dataset, view),
+            [project, dataset, view] => (project.clone(), dataset, view),
+            _ => return false,
+        };
+        let name = (project, dataset.clone(), view.clone());
+        let key = parts.join(".").to_lowercase();
+        self.views.entry(key).or_insert(SavedView {
+            name,
+            materialized,
+            sql,
+        });
+        true
+    }
+
+    /// The view `name` (`project.dataset.view` or `dataset.view`) and its query. `false`: the name
+    /// has no dataset, so it names no BigQuery view.
+    pub fn add(&mut self, name: &str, query: &str) -> bool {
+        self.insert(name, false, Some(query.to_string()))
+    }
+
+    /// A view in legacy SQL, which is not read: a trace that reaches it stops.
+    pub fn add_legacy(&mut self, name: &str) -> bool {
+        self.insert(name, false, None)
+    }
+
+    /// The `CREATE VIEW` and `CREATE MATERIALIZED VIEW` statements of `sql`; other statements are
+    /// passed over. Returns how many it added.
+    pub fn add_sql(&mut self, sql: &str) -> kumosql_sql::Result<usize> {
+        let script = kumosql_sql::parse_script(sql)?;
+        let mut added = 0;
+        for (statement, span) in script.statements.iter().zip(&script.spans) {
+            let Statement::CreateView(view) = statement else {
+                continue;
+            };
+            let text = if view.columns.is_empty() {
+                kumosql_sql::to_sql(&Statement::Query(view.query.clone()))
+            } else {
+                // only the statement gives the names of these columns
+                sql.get(span.start..span.end).unwrap_or(sql).to_string()
+            };
+            added += usize::from(self.insert(&view.name.dotted(), view.materialized, Some(text)));
+        }
+        Ok(added)
+    }
+
+    /// Every definition of `other` that is not in `self`.
+    pub fn with_fallback(mut self, other: SavedViews) -> SavedViews {
+        for (key, view) in other.views {
+            self.views.entry(key).or_insert(view);
+        }
+        self
+    }
+}
+
+/// `pipeline` with the views of `saved` that belong to it, each as a model of kind `view` whose
+/// `fetched_from` is [`SAVED_SOURCE`]. A view belongs to it when it reads a table that the
+/// pipeline builds or reads, directly or through another view, or when the pipeline reads it,
+/// directly or through another view. The others are left out.
+///
+/// A table that the pipeline builds keeps its model. A view in legacy SQL that the pipeline reads
+/// is a `view_definition_unreadable` gap. Add job SQL first ([`crate::job_sql::with_jobs`]), so that
+/// the views the jobs read or create are known.
+pub fn with_saved_views(pipeline: &Pipeline, saved: &SavedViews) -> Pipeline {
+    let mut out = pipeline.clone();
+    let full = |name: &str| full_name(pipeline, name).to_lowercase();
+    let built: BTreeSet<String> = pipeline.models.keys().map(|key| full(key)).collect();
+    // each view not built here, with the tables it reads
+    let mut open: BTreeMap<String, (&SavedView, BTreeSet<String>)> = BTreeMap::new();
+    for (key, view) in &saved.views {
+        let name = full(key);
+        if built.contains(&name) {
+            continue;
+        }
+        let project = name.split('.').next().unwrap_or_default().to_string();
+        let mut reads = BTreeSet::new();
+        for table in view
+            .sql
+            .iter()
+            .flat_map(|sql| kumosql_sql::scripts::token_reads(sql).0)
+            .filter(|table| table.dataset.is_some())
+        {
+            let parts = split_reference(&table.dotted());
+            // a view's partial names mean the view's own project
+            reads.insert(match parts.len() {
+                2 if name.matches('.').count() == 2 => {
+                    format!("{project}.{}", parts.join(".")).to_lowercase()
+                }
+                _ => parts.join(".").to_lowercase(),
+            });
+        }
+        reads.remove(&name);
+        open.entry(name).or_insert((view, reads));
+    }
+    let read: BTreeSet<String> = read_tables(pipeline, pipeline.models.values(), &pipeline.models)
+        .iter()
+        .map(|(key, spelled)| {
+            let known = pipeline.sources.contains_key(key);
+            full(if known { key } else { spelled })
+        })
+        .collect();
+
+    // the views below the pipeline's tables, then those above the pipeline and these views
+    let mut known: BTreeSet<String> = built.union(&read).cloned().collect();
+    let mut wanted: BTreeSet<String> = BTreeSet::new();
+    loop {
+        let below: Vec<String> = open
+            .iter()
+            .filter(|(name, (_, reads))| !wanted.contains(*name) && !reads.is_disjoint(&known))
+            .map(|(name, _)| name.clone())
+            .collect();
+        if below.is_empty() {
+            break;
+        }
+        known.extend(below.iter().cloned());
+        wanted.extend(below);
+    }
+    let mut next: Vec<String> = read.into_iter().chain(wanted.iter().cloned()).collect();
+    while let Some(name) = next.pop() {
+        if let Some((_, reads)) = open.get(&name) {
+            wanted.insert(name);
+            next.extend(reads.iter().filter(|r| !wanted.contains(*r)).cloned());
+        }
+    }
+
+    for name in &wanted {
+        let (view, _) = &open[name];
+        let mut parts = view.name.clone();
+        if parts.0.is_empty() {
+            parts.0 = pipeline.default_project.clone();
+        }
+        let written = Target::new(parts.0.clone(), parts.1.clone(), parts.2.clone()).key();
+        let key = pipeline
+            .resolve_observed(&written)
+            .unwrap_or_else(|| written.clone());
+        let kind = VIEW_TYPES[usize::from(view.materialized)];
+        out.table_types.insert(key.clone(), kind.to_string());
+        match &view.sql {
+            Some(sql) => {
+                let model = view_model(pipeline, &key, &parts, sql, SAVED_SOURCE, "");
+                out.models.insert(model.key(), model);
+            }
+            None => out.diagnostics.push(PipelineDiagnostic::new(
+                key,
+                "view_definition_unreadable",
+                format!(
+                    "view {written}: definition not readable (it is legacy SQL, which is not read)"
+                ),
+            )),
+        }
+    }
+    out.invalidate();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -577,5 +772,64 @@ mod tests {
                 .any(|c| c.table == "p.raw.orders" && c.column == "amount"),
             "{trace:?}"
         );
+    }
+
+    #[test]
+    fn saved_definitions_add_the_views_that_belong_to_the_project() {
+        let mut saved = SavedViews::new();
+        let added = saved.add_sql(
+            "CREATE VIEW raw.v_orders (id, total) AS SELECT o.id, o.amount FROM raw.v_base AS o;
+             CREATE TABLE raw.t (x INT64);
+             CREATE OR REPLACE VIEW `p.raw.v_base` AS SELECT id, amount FROM raw.orders;
+             CREATE MATERIALIZED VIEW `q.bi.summary` AS SELECT SUM(total) AS s FROM `p.mart.report`;
+             CREATE VIEW q.bi.page AS SELECT s FROM bi.summary;
+             CREATE VIEW q.bi.other AS SELECT 1 AS x FROM bi.elsewhere;
+             CREATE VIEW p.mart.report AS SELECT 'not used' AS id",
+        );
+        assert_eq!(added.unwrap(), 6);
+        // the first definition of a view is kept, and a name needs a dataset
+        assert!(saved.add("raw.V_ORDERS", "SELECT 1"));
+        assert!(!saved.add("v", "SELECT 1"));
+        assert_eq!(saved.len(), 6);
+
+        let out = with_saved_views(&pipeline(), &saved);
+        let keys: Vec<&str> = out.models.keys().map(String::as_str).collect();
+        // q.bi.other reads nothing of the project, and the project builds p.mart.report itself
+        assert_eq!(
+            keys,
+            [
+                "p.mart.report",
+                "p.raw.v_base",
+                "p.raw.v_orders",
+                "q.bi.page",
+                "q.bi.summary"
+            ]
+        );
+        assert_eq!(out.models["p.raw.v_orders"].fetched_from, SAVED_SOURCE);
+        assert_eq!(out.table_types["q.bi.summary"], "MATERIALIZED_VIEW");
+        assert!(out.models["p.mart.report"].sql.contains("v_orders"));
+        let source = |table: &str, column: &str| -> Vec<String> {
+            let trace = out.trace_column(&crate::ColumnRef::new(table, column));
+            trace.sources.iter().map(|c| c.to_string()).collect()
+        };
+        assert_eq!(source("p.mart.report", "total"), ["p.raw.orders.amount"]);
+        assert_eq!(source("q.bi.page", "s"), ["p.raw.orders.amount"]);
+        assert!(out.diagnostics.is_empty(), "{:?}", out.diagnostics);
+    }
+
+    #[test]
+    fn a_saved_view_in_legacy_sql_is_a_gap_only_when_it_is_read() {
+        let mut saved = SavedViews::new();
+        assert!(saved.add_legacy("p.raw.v_orders"));
+        assert!(saved.add_legacy("p.raw.v_unread"));
+        let out = with_saved_views(&pipeline(), &saved);
+        assert_eq!(out.models.len(), 1);
+        assert!(is_opaque_view(&out, "p.raw.v_orders"));
+        let codes: Vec<(&str, &str)> = out
+            .diagnostics
+            .iter()
+            .map(|d| (d.model.as_str(), d.code.as_str()))
+            .collect();
+        assert_eq!(codes, [("p.raw.v_orders", "view_definition_unreadable")]);
     }
 }

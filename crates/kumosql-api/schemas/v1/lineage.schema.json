@@ -129,7 +129,7 @@
             "to": { "$ref": "#/$defs/columnNode" },
             "transform": { "$ref": "#/$defs/transform" },
             "status": { "enum": ["traced", "constant", "unknown"] },
-            "source": { "enum": ["project", "jobs"] },
+            "source": { "enum": ["project", "jobs", "views"] },
             "direction": { "enum": ["upstream", "downstream"] },
             "distance": { "type": "integer", "minimum": 1 }
           }
@@ -290,7 +290,7 @@
         "to": { "$ref": "#/$defs/columnNode" },
         "transform": { "$ref": "#/$defs/transform", "description": "What the column in to does to its sources." },
         "status": { "enum": ["traced", "constant", "unknown"] },
-        "source": { "enum": ["project", "jobs"], "description": "project: the SQL of a model. jobs: the SQL of a scheduled job loaded with --jobs." },
+        "source": { "enum": ["project", "jobs", "views"], "description": "project: the SQL of a model. jobs: the SQL of a scheduled job loaded with --jobs. views: the definition of a view given with --views." },
         "direction": { "enum": ["upstream", "downstream"], "description": "Which side of the target the edge is on." },
         "distance": { "type": "integer", "minimum": 1, "description": "Hops from the target." }
       }

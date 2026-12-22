@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 
 use kumosql_assets::asset_index::AssetIndex;
 use kumosql_pipeline::project_discovery::IgnoreRules;
+use kumosql_pipeline::view_definitions::SavedViews;
 use kumosql_pipeline::{LoadOptions, Pipeline, SchemaFile, SourceSchema};
 
 use crate::cache::{self, FileState, SavedIndex};
@@ -107,6 +108,9 @@ pub struct Options {
     /// `CREATE FUNCTION` texts of scalar SQL functions defined outside the project
     /// ([`Pipeline::add_function_definitions`]).
     pub functions: Vec<String>,
+    /// Definitions of views that the project does not define
+    /// ([`kumosql_pipeline::view_definitions::with_saved_views`]).
+    pub views: SavedViews,
     /// `--cache-dir` (never inside the project; see [`cache::choose_dir`]).
     pub cache_dir: Option<PathBuf>,
     pub no_cache: bool,
@@ -125,6 +129,7 @@ impl Default for Options {
             generated_marker: None,
             generated_header_lines: None,
             functions: Vec::new(),
+            views: SavedViews::new(),
             cache_dir: None,
             no_cache: false,
             refresh_interval: Duration::ZERO,
@@ -389,6 +394,7 @@ impl Session {
         parts.push(format!("{:?}", self.options.generated_marker));
         parts.push(format!("{:?}", self.options.generated_header_lines));
         parts.push(format!("{:?}", self.options.functions));
+        parts.push(format!("{:?}", self.options.views));
         cache::sha(parts.join("\n").as_bytes())
     }
 
@@ -717,6 +723,13 @@ pub fn load_with(
     load_parts(options, docs, Some((inputs, warehouse)))
 }
 
+fn with_views(pipeline: Pipeline, views: &SavedViews) -> Pipeline {
+    if views.is_empty() {
+        return pipeline;
+    }
+    kumosql_pipeline::view_definitions::with_saved_views(&pipeline, views)
+}
+
 /// The view types (and, with the opt-in, the definitions) of the views `pipeline` reads.
 fn attach_views(pipeline: Pipeline, inputs: &Inputs, warehouse: Option<&Warehouse>) -> Pipeline {
     use kumosql_pipeline::view_definitions::{attach, remember_catalog_types, AttachOptions};
@@ -801,7 +814,10 @@ fn load_parts(
             pipeline = kumosql_pipeline::job_sql::load_into(&pipeline, &inputs.job_sql)
                 .map_err(|e| format!("--job-sql: {e}"))?;
         }
+        pipeline = with_views(pipeline, &options.views);
         pipeline = attach_views(pipeline, inputs, warehouse);
+    } else {
+        pipeline = with_views(pipeline, &options.views);
     }
     if let Some(path) = &options.column_attributes {
         let declared =

@@ -58,6 +58,7 @@ use kumosql_sql::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as JsonValue};
 
+use crate::project_scan::load_project_and_views;
 use crate::{
     display_name, load_project_with, load_schema, require_dir, require_file, CliError, Command,
     Envelope, ErrorKind,
@@ -2363,6 +2364,7 @@ pub(crate) fn impact_with_schema(
             crate::lineage::attach_recorded_jobs(&pipeline, jobs, &view.procedures)?;
         crate::job_history::forget_result_tables(&mut reads);
     }
+    crate::project_scan::add_views(&mut pipeline)?;
     let reports = read_report_dependencies(&view.reports)?;
     let assess = |scope: Option<BTreeSet<String>>| {
         let options = ImpactOptions { scope, owned: None };
@@ -2548,8 +2550,8 @@ pub(crate) fn schema_change_compiled(
     let after = load_schema(Some(after_schema))?.ok_or_else(|| {
         CliError::new(ErrorKind::BadArguments, "an after schema file is required")
     })?;
-    let before_pipeline = load_project_with(project_dir, Some(&before), compiled)?;
-    let after_pipeline = load_project_with(project_dir, Some(&after), compiled)?;
+    let before_pipeline = load_project_and_views(project_dir, Some(&before), compiled)?;
+    let after_pipeline = load_project_and_views(project_dir, Some(&after), compiled)?;
     let diff = diff_pipelines(&before_pipeline, &after_pipeline);
     let mut effects = Vec::new();
     let mut skipped = Vec::new();
@@ -3106,7 +3108,8 @@ pub(crate) fn warehouse_lineage_with_schema(
         ));
     }
     let mut inputs = LineageTableInputs::new()
-        .with_procedures(crate::script_lineage::load_procedures(procedures)?);
+        .with_procedures(crate::script_lineage::load_procedures(procedures)?)
+        .with_views(crate::project_scan::load_views()?);
     for path in jobs {
         if path.is_dir() {
             require_dir(path, "jobs folder")?;

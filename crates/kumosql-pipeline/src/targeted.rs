@@ -131,6 +131,8 @@ pub enum EdgeSource {
     Project,
     /// The SQL of a scheduled job loaded from job history.
     Jobs,
+    /// The definition of a view outside the project ([`crate::view_definitions`]).
+    Views,
 }
 
 impl EdgeSource {
@@ -138,6 +140,7 @@ impl EdgeSource {
         match self {
             EdgeSource::Project => "project",
             EdgeSource::Jobs => "jobs",
+            EdgeSource::Views => "views",
         }
     }
 }
@@ -331,13 +334,11 @@ impl Pipeline {
 }
 
 fn edge_source(pipeline: &Pipeline, table: &str) -> EdgeSource {
-    if pipeline.job_writers.contains_key(table)
-        || pipeline
-            .models
-            .get(table)
-            .is_some_and(|m| m.job_id.is_some())
-    {
+    let model = pipeline.models.get(table);
+    if pipeline.job_writers.contains_key(table) || model.is_some_and(|m| m.job_id.is_some()) {
         EdgeSource::Jobs
+    } else if model.is_some_and(|m| !m.fetched_from.is_empty()) {
+        EdgeSource::Views
     } else {
         EdgeSource::Project
     }

@@ -77,6 +77,9 @@ pub struct McpServeOptions {
     /// Scalar SQL functions defined outside the project (see [`crate::RunOptions::functions`]),
     /// read once at the start.
     pub functions: Vec<PathBuf>,
+    /// Definitions of views that the project does not define (see [`crate::RunOptions::views`]),
+    /// read once at the start.
+    pub views: Vec<PathBuf>,
     /// The semantic-layer defaults of the semantic tools (`semantic:` of `kumosql.yaml`).
     pub semantic: SemanticPaths,
 }
@@ -153,6 +156,7 @@ impl McpCallInputs {
             generated_marker: crate::project_scan::configured_generated_marker(),
             generated_header_lines: crate::project_scan::configured_generated_header_lines(),
             functions: crate::project_scan::configured_functions(),
+            views: crate::project_scan::configured_views(),
             semantic: semantic.clone(),
         }
     }
@@ -316,6 +320,7 @@ pub(crate) fn session_parts(
         generated_marker: options.generated_marker.clone(),
         generated_header_lines: options.generated_header_lines,
         functions: crate::script_lineage::load_functions(&options.functions)?,
+        views: crate::script_lineage::load_views(&options.views)?,
         cache_dir: options.cache_dir.clone(),
         no_cache: options.cache_dir.is_none(),
         refresh_interval: Duration::ZERO,

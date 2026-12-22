@@ -96,6 +96,7 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 
 use crate::input::read_text_file;
+use crate::project_scan::load_project_and_views;
 use crate::{
     display_name, load_project_with, load_schema, require_dir, require_file, CliError, Command,
     Envelope, ErrorKind,
@@ -2396,8 +2397,10 @@ pub(crate) fn ci_check_with_schema(
 ) -> Result<Envelope<CiCheckOutput>, CliError> {
     let cost_context = details.cost.context()?;
     let anchors = crate::git_input::Anchors::new(repo, &[base, head]);
-    let base_side = crate::git_input::load_side(base, &anchors, schema, base_compiled)?;
-    let head_side = crate::git_input::load_side(head, &anchors, schema, head_compiled)?;
+    let mut base_side = crate::git_input::load_side(base, &anchors, schema, base_compiled)?;
+    let mut head_side = crate::git_input::load_side(head, &anchors, schema, head_compiled)?;
+    crate::project_scan::add_views(&mut base_side.pipeline)?;
+    crate::project_scan::add_views(&mut head_side.pipeline)?;
     let options = ReportOptions {
         base_root: base_side.root.as_deref(),
         head_root: head_side.root.as_deref(),
@@ -4207,7 +4210,7 @@ pub(crate) fn metric_definition_with_schema(
     if branches && column.is_none() {
         return Err(bad_args("--branches needs --model and --column"));
     }
-    let pipeline = load_project_with(project_dir, schema, compiled)?;
+    let pipeline = load_project_and_views(project_dir, schema, compiled)?;
     let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
     let options = MetricDefinitionOptions {
         declared_grains: declared,
@@ -4369,7 +4372,7 @@ pub(crate) fn metric_diff_with_schema(
     facts: &MetricColumnFacts,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<MetricDiffOutput>, CliError> {
-    let pipeline = load_project_with(project_dir, schema, compiled)?;
+    let pipeline = load_project_and_views(project_dir, schema, compiled)?;
     let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
     let options = MetricDefinitionOptions {
         declared_grains: declared,
@@ -4626,7 +4629,7 @@ fn candidate_setup(
     // Unless somebody sets it, the split threshold follows a raised pair threshold.
     let explicit_split = params.split_threshold.or(file.split_threshold);
     let split_threshold = explicit_split.unwrap_or(DEFAULT_SPLIT_THRESHOLD.max(pair_threshold));
-    let mut pipeline = load_project_with(project_dir, schema, compiled)?;
+    let mut pipeline = load_project_and_views(project_dir, schema, compiled)?;
     let (_, declared) = collect_project_grains(project_dir, &pipeline, &params.assume_grain)?;
     let defaults = MetricCandidateOptions::default();
     let options = MetricCandidateOptions {

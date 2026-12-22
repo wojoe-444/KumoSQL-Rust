@@ -2049,7 +2049,9 @@ impl Pipeline {
                 }
                 if !model.fetched_from.is_empty() {
                     row.insert("fetched_from".into(), json!(model.fetched_from));
-                    row.insert("fetched_at".into(), json!(model.fetched_at));
+                    if !model.fetched_at.is_empty() {
+                        row.insert("fetched_at".into(), json!(model.fetched_at));
+                    }
                 }
                 (!row.is_empty()).then(|| (key.clone(), Value::Object(row)))
             })

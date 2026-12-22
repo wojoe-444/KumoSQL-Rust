@@ -214,7 +214,7 @@
               "to": { "$ref": "#/$defs/columnNode" },
               "transform": { "enum": ["passthrough", "rename", "computed", "aggregated", "windowed", "literal", "union", "unknown"] },
               "status": { "enum": ["traced", "constant", "unknown"] },
-              "source": { "enum": ["project", "jobs"] },
+              "source": { "enum": ["project", "jobs", "views"] },
               "direction": { "const": "downstream" },
               "distance": { "type": "integer", "minimum": 1 }
             }

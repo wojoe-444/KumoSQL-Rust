@@ -78,6 +78,13 @@ impl Folder {
         document
     }
 
+    /// The document of a call that ends well.
+    pub fn output(&self, args: &[&str]) -> Value {
+        let out = self.spawn(args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
     fn lineage(&self, more: &[&str]) -> Value {
         let args = ["--project", ".", "--jobs", "jobs.json"];
         self.report(Command::Lineage, &args, more)
