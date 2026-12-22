@@ -920,6 +920,7 @@ fn metric_consistency(
                 min_score,
                 prove,
                 max_proofs,
+                search: kumosql_api::SearchBounds::default(),
                 max_age_days,
                 as_of,
                 baseline,

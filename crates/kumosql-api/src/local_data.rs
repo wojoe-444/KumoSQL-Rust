@@ -22,12 +22,12 @@ use kumosql_analysis::reconcile::{
     self as reconciling, InputSpec, ReconcileExecutor, ReconcileOptions,
 };
 use kumosql_analysis::reconcile_rules::{self, KnownDiffRule};
-use kumosql_analysis::{audit_columns as audit, key_check as keys_of};
+use kumosql_analysis::{audit_columns as audit, join_sql, key_check as keys_of};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::gates::gated;
-use crate::parity_analysis::{bad_args, bad_input, known_reconcile_error};
+use crate::parity_analysis::{bad_args, bad_input, known_reconcile_error, parse_split};
 use crate::{display_name, require_file, CliError, Command, Envelope, ErrorKind, FloatArg, Output};
 
 /// The largest data file read into memory. DuckDB reads larger tables.
@@ -494,9 +494,12 @@ pub struct KeyCheckArgs {
     pub join: Option<String>,
     /// `key_column=other_column` for keys named differently in the joined table.
     pub on: Vec<String>,
+    /// `left:COL` or `right:COL`: count the rows without a partner by the values of this column
+    /// of the table (`left`) or of the joined table. Needs `join`.
+    pub split: Option<String>,
     /// Show the key values of the largest repeating groups.
     pub include_samples: bool,
-    /// How many repeating groups are listed.
+    /// How many repeating groups, and values of `split`, are listed.
     pub top: usize,
     pub from: LocalTables,
     /// Trip a gate when the key repeats, has a NULL or fans out.
@@ -514,9 +517,56 @@ pub struct LocalCheckOutput {
     pub gates: Vec<GateResult>,
 }
 
+/// The rows without a partner in the join, by the values of one column.
+fn unmatched_by(
+    executor: &mut dyn ReconcileExecutor,
+    plan: &keys_of::KeyCheckPlan,
+    split: &join_sql::Split,
+) -> Result<Value, CliError> {
+    let Some(other) = &plan.other else {
+        return Ok(Value::Null);
+    };
+    let (side, column) = split;
+    let source = if side == "left" {
+        &plan.table.source
+    } else {
+        &other.source
+    };
+    let columns = executor.columns(source).map_err(failure)?;
+    let Some(column) = columns.iter().find(|c| c.name.eq_ignore_ascii_case(column)) else {
+        return Err(bad_input("--split names a column that its table lacks"));
+    };
+    let split = (side.clone(), column.name.clone());
+    let read = |source: &str| format!("{source} AS kumo_src");
+    let (left, right) = (read(&plan.table.source), read(&other.source));
+    let sql = join_sql::build_sql(
+        &left,
+        &right,
+        &plan.on,
+        &plan.dialect,
+        Some(&split),
+        plan.top,
+    )
+    .map_err(failure)?;
+    kumosql_sql::validate_readonly_query(&sql).map_err(failure)?;
+    let rows = executor.run(&sql).map_err(failure)?;
+    let profile = join_sql::read_rows(
+        &rows,
+        &plan.table.spec,
+        &other.spec,
+        &plan.on,
+        &plan.dialect,
+        Some(&split),
+        plan.top,
+    )
+    .map_err(failure)?;
+    Ok(json!({"side": split.0, "column": split.1, "unmatched": profile.unmatched_by}))
+}
+
 /// Whether the key columns identify a row: repeated keys, NULLs and, with a join, how far it
 /// fans out.
 pub fn key_check(args: &KeyCheckArgs) -> Result<Envelope<LocalCheckOutput>, CliError> {
+    let split = parse_split(args.split.as_deref(), args.join.is_some())?;
     let mut data = Data::open(&args.from)?;
     let table = data.side(&args.table, "TABLE")?;
     let join = args
@@ -532,6 +582,12 @@ pub fn key_check(args: &KeyCheckArgs) -> Result<Envelope<LocalCheckOutput>, CliE
     };
     let result =
         keys_of::key_check(&table, &args.keys, data.executor(), &options).map_err(failure)?;
+    let mut document = result.to_json();
+    if let Some(split) = &split {
+        let plan = keys_of::plan_key_check(&table, &args.keys, data.executor(), &options)
+            .map_err(failure)?;
+        document["join"]["split"] = unmatched_by(data.executor(), &plan, split)?;
+    }
     let problems = result.problems();
     let gate = args.fail_on_problems.then(|| {
         let message = if problems.is_empty() {
@@ -544,7 +600,7 @@ pub fn key_check(args: &KeyCheckArgs) -> Result<Envelope<LocalCheckOutput>, CliE
     Ok(Envelope::new(
         Command::KeyCheck,
         LocalCheckOutput {
-            result: result.to_json(),
+            result: document,
             files: data.files,
             gates: gate.into_iter().collect(),
         },

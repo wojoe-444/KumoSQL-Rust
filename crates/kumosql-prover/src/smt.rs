@@ -538,7 +538,7 @@ fn prove_with_parser(
     parse: fn(&str) -> kumosql_sql::Result<Query>,
 ) -> SmtEquivalenceResult {
     // the limit covers everything from here, `prove_queries` included
-    let _limit = crate::deadline::scope(opts.timeout);
+    let _limit = crate::deadline::attempt(opts.timeout);
     let parse_side = |sql: &str, side| {
         if crate::deadline::expired() {
             return Err(String::new());
@@ -574,7 +574,7 @@ fn prove_with_parser(
 pub(crate) fn dynamic_identity(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquivalenceResult {
     // Parsed equivalence and containment can call this without the parser's
     // outer scope. Enforce the per-attempt limit and any caller deadline here.
-    let _limit = crate::deadline::scope(opts.timeout);
+    let _limit = crate::deadline::attempt(opts.timeout);
     let result = if crate::deadline::expired() {
         SmtEquivalenceResult::unknown("")
     } else {
@@ -742,7 +742,7 @@ pub(crate) fn prove_queries_with_keys(
     opts: &SmtOptions,
     keys: &[crate::tie_determinism::SqlxKey],
 ) -> (SmtEquivalenceResult, bool) {
-    let _limit = crate::deadline::scope(opts.timeout);
+    let _limit = crate::deadline::attempt(opts.timeout);
     if crate::deadline::expired() {
         return (
             settle_deadline(SmtEquivalenceResult::unknown(""), opts),
@@ -798,7 +798,7 @@ pub(crate) fn settle_deadline(
         result.conditions.clear();
         return result;
     }
-    let limit = match opts.timeout {
+    let limit = match opts.timeout.or_else(crate::deadline::attempt_limit) {
         Some(t) => format!("the {} ms time limit", t.as_millis()),
         None => "the time limit".to_string(),
     };

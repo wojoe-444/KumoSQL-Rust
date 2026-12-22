@@ -238,7 +238,12 @@ pub enum QueryTools {
         #[command(flatten)]
         tables: Tables,
         /// Stop after this many seconds and answer unknown.
-        #[arg(long, value_name = "SECONDS", default_value_t = 30)]
+        #[arg(
+            long,
+            visible_alias = "timeout-seconds",
+            value_name = "SECONDS",
+            default_value_t = 30
+        )]
         timeout: u64,
         /// algebraic: compare sums and products as if arithmetic never rounded or overflowed.
         #[arg(long)]

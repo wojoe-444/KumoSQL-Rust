@@ -156,6 +156,26 @@ pub fn read_parity_text(reader: impl std::io::Read, role: &str) -> Result<String
     )
 }
 
+/// `--split left:COL` or `right:COL`: the side and the column.
+pub(crate) fn parse_split(
+    split: Option<&str>,
+    joined: bool,
+) -> Result<Option<join_sql::Split>, CliError> {
+    let Some(text) = split else {
+        return Ok(None);
+    };
+    if !joined {
+        return Err(bad_args("--split requires --join"));
+    }
+    let wrong = || bad_args("--split expects left:COL or right:COL");
+    let (side, column) = text.split_once(':').ok_or_else(wrong)?;
+    let (side, column) = (side.trim().to_ascii_lowercase(), column.trim());
+    if !matches!(side.as_str(), "left" | "right") || column.is_empty() {
+        return Err(wrong());
+    }
+    Ok(Some((side, column.to_string())))
+}
+
 pub(crate) fn parse_timeout(
     seconds: Option<FloatArg>,
     flag: &str,
@@ -2060,23 +2080,7 @@ pub(crate) fn key_check_sql_with_schema(
         Some(j) => Some(classify_input_spec(j)?),
         None => None,
     };
-    let parsed_split = match split {
-        Some(raw) => {
-            if join_spec.is_none() {
-                return Err(bad_args("--split requires --join"));
-            }
-            let (side, col) = raw
-                .split_once(':')
-                .ok_or_else(|| bad_args("--split expects left:COL or right:COL"))?;
-            let side = side.trim().to_ascii_lowercase();
-            let col = col.trim();
-            if !matches!(side.as_str(), "left" | "right") || col.is_empty() {
-                return Err(bad_args("--split expects left:COL or right:COL"));
-            }
-            Some((side, col.to_string()))
-        }
-        None => None,
-    };
+    let parsed_split = parse_split(split, join_spec.is_some())?;
     let mut executor = SchemaExecutor::new(schema);
     let options = KeyCheckOptions {
         join: join_spec,
@@ -5169,6 +5173,8 @@ pub struct MetricConsistencyParams {
     /// Maximum number of pairs to prove when `prove` is true (`None` = default 25, `Some(0)` =
     /// unlimited).
     pub max_proofs: Option<usize>,
+    /// How hard a proof looks for a counterexample. Needs `prove`.
+    pub search: crate::SearchBounds,
     /// An acknowledgement older than this many days is stale (beats the config file).
     pub max_age_days: Option<u32>,
     /// The date acknowledgements are aged at (`YYYY-MM-DD`; default today).
@@ -5372,6 +5378,9 @@ fn restore_consistency(pipeline: &Pipeline, report: &mut MetricConsistencyReport
     }
 }
 
+/// The time limit of one proof of `metrics consistency --prove` without `--timeout-seconds`.
+const DEFAULT_METRIC_PROOF_TIMEOUT: Duration = Duration::from_secs(30);
+
 pub(crate) fn metric_consistency_with_schema(
     project_dir: &Path,
     compiled: Option<&Path>,
@@ -5379,6 +5388,11 @@ pub(crate) fn metric_consistency_with_schema(
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<MetricConsistencyOutput>, CliError> {
     let enforced = validate_fail_on(params)?;
+    if !params.prove && !params.search.is_default() {
+        return Err(bad_args(
+            "--search-trials, --search-rows and --search-seed need --prove",
+        ));
+    }
     let file = params.candidates.config.clone().unwrap_or_default();
     let min_score = params.min_score.unwrap_or(0.0);
     let max_age_days = params.max_age_days.or(file.acknowledgement_max_age_days);
@@ -5404,9 +5418,11 @@ pub(crate) fn metric_consistency_with_schema(
     let defaults = kumosql_refactor::metric_proof::MetricProofOptions::default();
     let proof_options = kumosql_refactor::metric_proof::MetricProofOptions {
         definition: candidate_options.definitions.clone(),
-        timeout: Some(Duration::from_secs(30)),
+        timeout: Some(
+            kumosql_prover::deadline::attempt_limit().unwrap_or(DEFAULT_METRIC_PROOF_TIMEOUT),
+        ),
         gap: defaults.gap,
-        search: defaults.search,
+        search: params.search.config()?,
     };
     let prover = |a: &MetricId, b: &MetricId| prove_pair(&pipeline, &proof_options, a, b);
     let max_proofs = if params.prove {

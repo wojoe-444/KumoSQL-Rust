@@ -32,9 +32,9 @@ pub struct ScriptLineage {
     #[arg(long, value_name = "FILE")]
     file_columns: Option<PathBuf>,
     /// A job history (JSON, JSON lines or CSV) with query text and parent_job_id. Its child jobs
-    /// say what EXECUTE IMMEDIATE ran when the SQL depends on table data.
+    /// say what EXECUTE IMMEDIATE ran when the SQL depends on table data. Repeatable.
     #[arg(long, value_name = "FILE")]
-    jobs: Option<PathBuf>,
+    jobs: Vec<PathBuf>,
     /// The job that ran the script.
     #[arg(long, value_name = "ID", requires = "jobs")]
     job_id: Option<String>,

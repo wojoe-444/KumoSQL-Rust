@@ -44,6 +44,7 @@ mod parity_analysis_args;
 mod parity_core_args;
 mod project_definitions;
 mod project_report_args;
+mod proof_limit;
 mod query_tool_args;
 mod script_lineage_args;
 mod type_tool_args;
@@ -2171,16 +2172,19 @@ fn cli_main() -> ExitCode {
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let (explicit, no_config) = config_args::scan_flags(&args);
     let loaded = config_args::load(explicit.as_deref(), no_config);
-    let mut parser = project_definitions::add(Cli::command());
+    let mut parser = proof_limit::add(project_definitions::add(Cli::command()));
     if let Ok(Some(config)) = &loaded {
         parser = config_args::apply(parser, config);
     }
     let parsed = parser.try_get_matches_from(&args).and_then(|matches| {
-        let definitions = Definitions::given(&matches);
-        Cli::from_arg_matches(&matches)
-            .map(|cli| (cli, cube_plan_project_flags(&matches), definitions))
+        let given = (
+            cube_plan_project_flags(&matches),
+            Definitions::given(&matches),
+            proof_limit::given(&matches),
+        );
+        Cli::from_arg_matches(&matches).map(|cli| (cli, given))
     });
-    let (mut cli, cube_plan_flags, definitions) = match parsed {
+    let (mut cli, (cube_plan_flags, definitions, proof_limit)) = match parsed {
         Ok(parsed) => parsed,
         Err(e) => {
             if matches!(
@@ -2265,6 +2269,10 @@ fn cli_main() -> ExitCode {
         config.as_ref(),
     );
     let definitions = definitions.or_configured(config.as_ref());
+    let proof_timeout_seconds = match proof_limit.transpose() {
+        Ok(limit) => limit,
+        Err(error) => return emit(&Output::error(&error, pretty_flag)),
+    };
     match request(cli.command, config.as_ref(), cli.cache_dir, cube_plan_flags) {
         Ok((request, pretty)) => {
             let options = RunOptions {
@@ -2290,6 +2298,7 @@ fn cli_main() -> ExitCode {
                     .as_ref()
                     .map(|c| c.settings.metrics.clone())
                     .unwrap_or_default(),
+                proof_timeout_seconds,
             };
             let output = run_with_options(&request, pretty, schema.as_deref(), &options);
             if let Some(cache) = &cache {

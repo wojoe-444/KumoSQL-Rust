@@ -354,6 +354,56 @@
               "type": "integer"
             }
           }
+        },
+        "split": {
+          "description": "With --split: the rows that find no partner, by the values of one column, the largest first.",
+          "type": "object",
+          "required": [
+            "side",
+            "column",
+            "unmatched"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "side": {
+              "enum": [
+                "left",
+                "right"
+              ]
+            },
+            "column": {
+              "type": "string"
+            },
+            "unmatched": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "value",
+                  "rows",
+                  "unmatched"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "value": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "rows": {
+                    "description": "The rows of the side with this value.",
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "unmatched": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
         }
       }
     },

@@ -192,6 +192,31 @@ fn a_key_check_counts_duplicates_nulls_and_fan_out() {
     assert_eq!(fans["join"]["fan_out"]["added_rows"], 1);
     assert_eq!(fans["gates"][0]["passed"], false);
 
+    let split = |by: &str| {
+        let join = ["--key", "id", "--join", "lines.csv", "--on", "id=order_id"];
+        let args = [&["key-check", "old.csv"], &join[..], &["--split", by]].concat();
+        folder.ok(Command::KeyCheck, &args)["join"]["split"].take()
+    };
+    // 3 (US) and 4 (no region) have no line, and line 9 has no order
+    let left = split("left:region");
+    assert_eq!(left["side"], "left");
+    assert_eq!(left["column"], "region");
+    let mut regions: Vec<&Value> = left["unmatched"].as_array().unwrap().iter().collect();
+    regions.sort_by_key(|row| row["value"].to_string());
+    assert_eq!(regions[0]["value"], "US", "{left:#}");
+    assert_eq!(regions[0]["rows"], 2);
+    assert_eq!(regions[0]["unmatched"], 1);
+    assert_eq!(regions[1]["value"], Value::Null);
+    let right = json!([{"value": "c", "rows": 1, "unmatched": 1}]);
+    assert_eq!(split("right:sku")["unmatched"], right);
+    let join = ["key-check", "old.csv", "--key", "id", "--join", "lines.csv"];
+    for by in ["left:secret", "middle:region", "region"] {
+        let on = ["--on", "id=order_id", "--split", by];
+        let message = folder.refused(&[&join[..], &on].concat());
+        assert!(message.contains("--split"), "{message}");
+        assert!(!message.contains("secret"), "{message}");
+    }
+
     let region = folder.ok(
         Command::KeyCheck,
         &["key-check", "old.csv", "--key", "region"],

@@ -73,6 +73,10 @@ impl Folder {
         fs::write(path, text).unwrap();
     }
 
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.0.join(name)).unwrap()
+    }
+
     fn spawn(&self, args: &[&str], stdin: &str) -> Output {
         let mut child = Process::new(BIN)
             .current_dir(&self.0)
@@ -269,6 +273,23 @@ fn child_jobs_say_what_dynamic_sql_ran() {
         &["--jobs", "jobs.json", "--job-id", "parent"][..],
     ] {
         let document = folder.report(args, 0);
+        assert_eq!(document["complete"], true, "{document:#}");
+        let paid = &table(&document, "shop.mart.dynamic")["columns"][0];
+        assert_eq!(sources(paid), ["shop.raw.orders.amount"]);
+    }
+    // the script and its child can be in the exports of two regions or days
+    let jobs: Vec<Value> = serde_json::from_str(&folder.read("jobs.json")).unwrap();
+    for (file, job) in ["parent.json", "child.json"].iter().zip(&jobs) {
+        folder.write(file, &serde_json::json!([job]).to_string());
+    }
+    let alone = ["--jobs", "parent.json", "--job-id", "parent"];
+    let alone = folder.report(&alone, 0);
+    assert_eq!(alone["problem"]["reason"], "missing_child_jobs");
+    // a job that two files hold is one job
+    for more in [&["child.json"][..], &["child.json", "jobs.json"]] {
+        let mut args = vec!["--job-id", "parent", "--jobs", "parent.json"];
+        args.extend(more.iter().flat_map(|file| ["--jobs", *file]));
+        let document = folder.report(&args, 0);
         assert_eq!(document["complete"], true, "{document:#}");
         let paid = &table(&document, "shop.mart.dynamic")["columns"][0];
         assert_eq!(sources(paid), ["shop.raw.orders.amount"]);

@@ -175,6 +175,7 @@ fn fd_contracts_resolves_tables_checks_ties_and_lists_readers() {
         .unwrap()
         .contains("clean_orders"));
     by(&entity["consumers"], "model", "proj.core.by_status");
+    assertion_file(&entity["assertion"]);
 
     let pick = by(contracts, "id", "latest_status");
     assert_eq!(pick["ties"]["status"], "non_deterministic", "{pick:#}");
@@ -234,6 +235,14 @@ fn fd_contracts_uses_the_keys_of_the_project_and_of_facts() {
     );
 }
 
+/// A Dataform assertion that a project can take as it is.
+fn assertion_file(assertion: &Value) {
+    let name = assertion["name"].as_str().unwrap();
+    assert_eq!(assertion["file_name"], format!("{name}.sqlx"));
+    let source = assertion["source"].as_str().unwrap();
+    assert!(source.contains("type: \"assertion\""), "{source}");
+}
+
 #[test]
 fn stand_ins_judges_every_reader() {
     let folder = Folder::new("stand-ins");
@@ -251,6 +260,12 @@ fn stand_ins_judges_every_reader() {
         document["excluded_consumers"][0]["model"],
         "proj.core.clean_orders"
     );
+    let check = &document["checks"][0];
+    assert_eq!(check["contract_id"], "raw_orders", "{document:#}");
+    assert_eq!(check["canonical"], "proj.core.clean_orders");
+    let sql = check["check_sql"].as_str().unwrap();
+    assert!(sql.contains("clean_orders") && sql.contains("order_id"));
+    assertion_file(&check["assertion"]);
     let document = folder.report(
         Command::StandIns,
         3,

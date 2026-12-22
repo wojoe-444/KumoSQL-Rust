@@ -195,7 +195,9 @@ These commands need no files, project, or schema (`rewrite` takes an optional on
 
 For `prove` and `query-containment`, inspect `status`, `reason`, `method`, and `assumptions`. A successful invocation can return `unknown`. Add `--same-tie-breaking` only when both queries break ordering ties identically. This is off by default and appears in `assumptions` whenever requested. Both take `--schema FILE` (column names and types) for the proof. The saved-profile `containment` command remains separate.
 
-`prove`, `prove-backend`, `query-containment`, `metric-proof` and `contracts-withdraw` look for a small database on which the two sides differ. By default they try 300 databases with at most 3 rows per table. When the answer is `unknown`, a difference may need more rows than that: raise `--search-rows` (at most 50) or `--search-trials` (at most 100000). `--search-seed` tries other databases, and the same seed tries the same ones. A larger search can find a counterexample. It never turns `unknown` into a proof. Add `--counterexample` to `prove` or `query-containment` to print the rows that show the difference. They can hold literals of both queries, so they are left out by default.
+`prove`, `prove-backend`, `query-containment`, `metric-proof` and `contracts-withdraw` look for a small database on which the two sides differ. By default they try 300 databases with at most 3 rows per table. When the answer is `unknown`, a difference may need more rows than that: raise `--search-rows` (at most 50) or `--search-trials` (at most 100000). `--search-seed` tries other databases, and the same seed tries the same ones. A larger search can find a counterexample. It never turns `unknown` into a proof. Add `--counterexample` to `prove` or `query-containment` to print the rows that show the difference. They can hold literals of both queries, so they are left out by default. `metrics consistency --prove` takes the search bounds too.
+
+`--timeout-seconds N` (or `--timeout N`) stops each proof attempt after that many seconds, more than 0 and at most 3600. These commands take it: `prove`, `prove-backend`, `query-containment`, `difference`, `rewrite`, `optimize`, `fix`, `semantic-parity`, `model-reuse`, `shared-models`, `change-report`, `ci-check`, `contracts-withdraw`, `report-map`, `replay`, and `metrics consistency --prove`. The limit is for one proof, so a report over many models can take longer in total. A proof that is cut short is `unknown`, never a verdict, and says that it timed out. Because it depends on the machine, a run with a limit can answer `unknown` where another run finds a proof. `metric-proof`, `duplicate-drift` and the refactor commands (`reduce`, `verify` and others) have an option of the same name.
 
 ```sh
 kumosql prove 'SELECT COUNT(*) > 5 AS big FROM t' 'SELECT FALSE AS big'                    # unknown
@@ -828,6 +830,7 @@ kumosql serve models/runs.malloy --target proj.core.summary --schema schema.json
 ```sh
 kumosql data-profile orders.csv customers.json
 kumosql key-check orders.csv --key order_id --join lines.csv
+kumosql key-check orders.csv --key order_id --join lines.csv --split left:region
 kumosql reconcile --left old.csv --right new.csv --key order_id --ignore loaded_at
 kumosql reconcile --table o=orders.csv --left "SELECT id, SUM(qty) AS qty FROM o GROUP BY id" --right totals.csv --key id
 kumosql reconcile --duckdb warehouse.duckdb --left main.orders_v1 --right main.orders_v2 --key order_id
@@ -837,7 +840,9 @@ kumosql reconcile --duckdb warehouse.duckdb --left main.orders_v1 --right main.o
 - **A side** of `key-check`, `reconcile` and `rules-check` is a data file, a table, a `.sql` file or a `SELECT` over the tables of `--table`.
 - **`--duckdb FILE`** reads tables of a local DuckDB database instead. It runs the `duckdb` program you installed (`--duckdb-cli`, `KUMOSQL_DUCKDB_CLI`, else `duckdb` on `PATH`) with the database opened read-only and external access off.
 
-**What is printed.** A profile holds values of your data. `--no-values` leaves out the minimum and maximum of text columns and the most common values. The other checks print counts and column names; `--include-samples` adds key values. An error message never quotes a value.
+**What is printed.** A profile holds values of your data. `--no-values` leaves out the minimum and maximum of text columns and the most common values. The other checks print counts and column names; `--include-samples` adds key values, and `key-check --split` lists the values of the column you name. An error message never quotes a value.
+
+**Which rows find no partner.** `key-check --join` counts the rows without a match on each side. `--split left:COLUMN` groups the unmatched rows of the first table by one of its columns, and `right:COLUMN` those of the joined table. `join.split.unmatched` lists the values with the most unmatched rows, `--top` of them (5 by default), each with the number of its rows and how many of those have no match.
 
 **Profiles.** The document can be given to `kumosql containment` as it is: `kumosql data-profile orders.csv customers.csv > profiles.json`, then `kumosql containment profiles.json orders.customer_id customers.id`. `--save` writes each profile as `TABLE.json` in `data-profiles` of the KumoSQL data folder, or in `--profiles DIR`, where [`kumosql mcp serve`](mcp-server.md) finds it.
 
@@ -1033,7 +1038,7 @@ Several scripts run one after another, each in its own session. A folder runs it
 | --- | --- |
 | `--schema FILE` | The columns of tables that exist before the scripts run, for `SELECT *`, for `INSERT` without a column list and for telling which table a column belongs to |
 | `--definitions PATH` | Views and routines that exist before the scripts run: `.sql` files or folders with their `CREATE` statements, or an `INFORMATION_SCHEMA.VIEWS` or `ROUTINES` export (JSON, JSON lines or CSV). Repeatable |
-| `--jobs FILE`, `--job-id ID` | What `EXECUTE IMMEDIATE` ran when its text depends on table data, from the child jobs of that job (`parent_job_id` and `query`). Failed jobs and dry runs are not used |
+| `--jobs FILE`, `--job-id ID` | What `EXECUTE IMMEDIATE` ran when its text depends on table data, from the child jobs of that job (`parent_job_id` and `query`). Failed jobs and dry runs are not used. `--jobs` repeats, and a job that two files hold counts once |
 | `--file-columns FILE` | The columns of files that `LOAD DATA` reads without a schema: `{"gs://bucket/x*.csv": ["a", {"name": "b", "type": "INT64"}]}` |
 | `--project NAME`, `--dataset NAME` | The project and dataset of names written without them |
 
@@ -1131,8 +1136,8 @@ kumosql contracts-admit manifest.json --policy contractual --nonempty shop.order
 kumosql contracts-withdraw manifest.json --contract orders_key --schema schema.sql --pairs pairs.json
 ```
 
-- `fd-contracts` finds the tables of each contract in the project and lists the models that read a column it covers. For a `pick` contract, `ties` says whether the tie-breaker always picks the same row, from the unique keys of the project and `--facts`. `check_sql` returns the rows that break the contract. KumoSQL prints the query and does not run it.
-- `stand-ins` lists every model that reads a stand-in table. A reader is `compliant` when the contract covers each column it reads, and `reduce --stand-ins` can then rewrite it.
+- `fd-contracts` finds the tables of each contract in the project and lists the models that read a column it covers. For a `pick` contract, `ties` says whether the tie-breaker always picks the same row, from the unique keys of the project and `--facts`. `check_sql` returns the rows that break the contract. KumoSQL prints the query and does not run it. `assertion` is the same check as a Dataform assertion: a `file_name` and the `source` to save in `definitions/`.
+- `stand-ins` lists every model that reads a stand-in table. A reader is `compliant` when the contract covers each column it reads, and `reduce --stand-ins` can then rewrite it. `checks` has, for each contract, the query that returns the rows that break it (`check_sql`) and the same check as a Dataform `assertion`. A contract is only as good as this check: run it before you rely on `compliant`.
 - `semantic-coverage` gives a covered share per layer, such as `sqlx_to_malloy`. `--min-coverage LAYER=RATIO` sets the least share of a layer, and `--fail-on catalog` fails when the catalog names a table or metric that does not exist.
 - `contracts-admit --nonempty TABLE` says that a table has rows. Contracts that no row can satisfy together are then `conflicts`. Without it they are `only_when_empty`, because an empty table satisfies them. The search covers common contradictions only, so an empty list does not prove that the contracts agree.
 - `--trust-checks CONTRACT` and `--trust-enforcement CONTRACT` of `contracts-admit`, `contracts-withdraw` and `facts-propagate` say that a claim in the file is true: that its recorded checks passed, or that BigQuery enforces it. Name a contract by label or fact id, or give `all`. A file cannot vouch for itself, so the `strict` and `snapshot` policies admit nothing without these flags. KumoSQL does not repeat the check. See [claims and authorization](contracts.md#claims-and-authorization).

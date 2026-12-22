@@ -2550,8 +2550,14 @@ pub fn run_with_options(
     text: Option<&str>,
     options: &RunOptions,
 ) -> Output {
+    let limit = options.proof_timeout_seconds;
+    let limit = match parity_analysis::parse_timeout(limit, "--timeout-seconds") {
+        Ok(limit) => limit,
+        Err(error) => return Output::error(&error, pretty),
+    };
     let guarded = || {
         catch_unwind(AssertUnwindSafe(|| {
+            let _limit = kumosql_prover::deadline::each_attempt(limit);
             project_scan::begin(options);
             let output = run_inner(request, pretty, text);
             project_scan::attach(output, &project_scan::finish(), pretty)

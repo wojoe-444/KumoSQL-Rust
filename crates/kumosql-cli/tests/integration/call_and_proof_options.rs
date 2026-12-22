@@ -359,6 +359,85 @@ fn a_change_report_says_which_table_already_computes_a_new_model() {
 }
 
 #[test]
+fn a_proof_stops_at_the_time_limit_of_its_command() {
+    let folder = Folder::new("limit");
+    let pair = [
+        "SELECT a, SUM(b) AS s FROM t GROUP BY a",
+        "SELECT a, SUM(c) AS s FROM t GROUP BY a",
+    ];
+    let args = [&["prove"], &pair[..], &["--timeout-seconds", "0.000001"]].concat();
+    let cut = folder.ok(Command::Prove, &args);
+    assert_eq!(cut["status"], "unknown", "{cut:#}");
+    assert_eq!(cut["timed_out"], true, "{cut:#}");
+    // `--timeout` is the name that `prove-backend` had for the same limit
+    for name in ["--timeout-seconds", "--timeout"] {
+        let args = [&["query-containment"], &pair[..], &[name, "0.000001"]].concat();
+        let cut = folder.ok(Command::QueryContainment, &args);
+        assert_eq!(cut["status"], "unknown", "{cut:#}");
+        let args = [&["prove"], &pair[..], &[name, "60"]].concat();
+        let enough = folder.ok(Command::Prove, &args);
+        assert_eq!(enough["status"], "not_equivalent", "{enough:#}");
+        let args = [&["prove-backend"], &pair[..], &[name, "60"]].concat();
+        folder.ok(Command::ProveBackend, &args);
+    }
+    for bad in ["0", "-1", "3601", "NaN"] {
+        for command in [
+            "prove",
+            "query-containment",
+            "difference",
+            "semantic-parity",
+        ] {
+            folder.refused(
+                &[
+                    &[command],
+                    &pair[..],
+                    &[&format!("--timeout-seconds={bad}")],
+                ]
+                .concat(),
+            );
+        }
+        let project = ["change-report", "project", "project"];
+        folder.refused(&[&project[..], &[&format!("--timeout-seconds={bad}")]].concat());
+    }
+}
+
+#[test]
+fn the_search_bounds_of_the_metric_proofs_need_the_proofs() {
+    let folder = Folder::new("metric-search");
+    let command = ["metrics", "consistency", "project"];
+    let bounds = ["--search-rows", "2", "--search-trials", "5"];
+    let message = folder.refused(&[&command[..], &bounds].concat());
+    assert!(message.contains("--prove"), "{message}");
+    let proven = [&command[..], &bounds, &["--prove"]].concat();
+    folder.ok(Command::MetricConsistency, &proven);
+    let limited = [&command[..], &["--prove", "--timeout-seconds", "5"]].concat();
+    folder.ok(Command::MetricConsistency, &limited);
+}
+
+#[test]
+fn a_change_report_names_the_rows_that_differ() {
+    let folder = Folder::new("except-when");
+    for (project, join) in [("project", "JOIN"), ("head", "LEFT JOIN")] {
+        folder.project(project);
+        folder.write(
+            &format!("{project}/definitions/named.sqlx"),
+            &format!(
+                "config {{ type: \"table\" }}\nSELECT o.id, c.name FROM shop.raw.orders AS o {join} shop.raw.customers AS c ON o.customer_id = c.id\n"
+            ),
+        );
+    }
+    let report = folder.ok(Command::ChangeReport, &["change-report", "project", "head"]);
+    let found = &report["changes"][0]["except_when"];
+    assert_eq!(found["tables"], json!(["shop.raw.orders"]), "{report:#}");
+    assert_eq!(found["exact"], false);
+    let sql = found["sql"].as_str().unwrap();
+    assert!(sql.starts_with("NOT EXISTS") && sql.contains("shop.raw.customers"));
+    // the check of a pull request keeps text of the queries out of its log
+    let check = folder.call(&["ci-check", "project", "head"]).1;
+    assert!(!check.to_string().contains("except_when"), "{check:#}");
+}
+
+#[test]
 fn coverage_counts_job_history_and_scores_a_reviewed_sample() {
     let folder = Folder::new("coverage");
     folder.write(

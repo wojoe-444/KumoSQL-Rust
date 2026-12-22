@@ -175,6 +175,9 @@
             "description": "A read-only query that returns the rows that break the contract. Not run.",
             "type": "string"
           },
+          "assertion": {
+            "$ref": "#/$defs/assertion"
+          },
           "related_owner_checks": {
             "type": "array",
             "items": {
@@ -493,8 +496,32 @@
         "threshold": {
           "type": "number"
         },
-        "offenders": {"type": "array", "maxItems": 0},
+        "offenders": {
+          "type": "array",
+          "maxItems": 0
+        },
         "message": {
+          "type": "string"
+        }
+      }
+    },
+    "assertion": {
+      "description": "The check as a Dataform assertion, to save in the project. Not written.",
+      "type": "object",
+      "required": [
+        "name",
+        "file_name",
+        "source"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "file_name": {
+          "type": "string"
+        },
+        "source": {
           "type": "string"
         }
       }

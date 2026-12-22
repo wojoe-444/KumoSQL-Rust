@@ -13,6 +13,7 @@
     "unknown_consumers",
     "findings",
     "tables",
+    "checks",
     "errors",
     "skipped_documents",
     "unread",
@@ -247,6 +248,41 @@
         }
       }
     },
+    "checks": {
+      "description": "How to check each contract on the data. Not run.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "contract_id",
+          "stand_in",
+          "canonical"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "contract_id": {
+            "type": "string"
+          },
+          "stand_in": {
+            "type": "string"
+          },
+          "canonical": {
+            "type": "string"
+          },
+          "check_sql": {
+            "description": "A read-only query that returns the rows that break the contract, each with its key and a violation_reason.",
+            "type": "string"
+          },
+          "assertion": {
+            "$ref": "#/$defs/assertion"
+          },
+          "error": {
+            "description": "Why there is no check.",
+            "type": "string"
+          }
+        }
+      }
+    },
     "errors": {
       "description": "Documents that are not valid contracts.",
       "type": "array",
@@ -459,8 +495,32 @@
         "threshold": {
           "type": "number"
         },
-        "offenders": {"type": "array", "maxItems": 0},
+        "offenders": {
+          "type": "array",
+          "maxItems": 0
+        },
         "message": {
+          "type": "string"
+        }
+      }
+    },
+    "assertion": {
+      "description": "The check as a Dataform assertion, to save in the project. Not written.",
+      "type": "object",
+      "required": [
+        "name",
+        "file_name",
+        "source"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "file_name": {
+          "type": "string"
+        },
+        "source": {
           "type": "string"
         }
       }

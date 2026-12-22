@@ -2492,6 +2492,7 @@ fn rewrite_with(
         })
         .unwrap_or_default();
     let mut tried = 0;
+    let mut timed_out = 0;
     let mut refused: Option<ModelReuse> = None;
     for candidate in &candidates {
         let Ok(replacement) = parse_one(&candidate.sql) else {
@@ -2514,6 +2515,7 @@ fn rewrite_with(
         };
         let replacement_sql = inline_parsed(&replacement, &model_name, model_parsed);
         let proof = prove(&plain_query_sql, &replacement_sql, options);
+        timed_out += usize::from(proof.result.timed_out);
         if proof.result.status == EquivalenceStatus::Proven {
             let found = ModelReuse {
                 candidates_tried: tried,
@@ -2544,6 +2546,10 @@ fn rewrite_with(
         candidates_tried: tried,
         ..ModelReuse::status(status, reason)
     };
+    let cut_short = match timed_out {
+        0 => String::new(),
+        n => format!(" ({n} reached the time limit)"),
+    };
     if let Some(reject) = &opaque {
         return ModelReuse {
             model_columns: names.clone(),
@@ -2567,7 +2573,7 @@ fn rewrite_with(
             ..ModelReuse::status(
                 "no_rewrite",
                 format!(
-                    "{tried} candidate replacement(s) were not proven equivalent; the query as a whole was not read: {reject}"
+                    "{tried} candidate replacement(s) were not proven equivalent{cut_short}; the query as a whole was not read: {reject}"
                 ),
             )
         };
@@ -2584,7 +2590,7 @@ fn rewrite_with(
     }
     base(
         "no_rewrite",
-        format!("{tried} candidate replacement(s) were not proven equivalent"),
+        format!("{tried} candidate replacement(s) were not proven equivalent{cut_short}"),
     )
 }
 
