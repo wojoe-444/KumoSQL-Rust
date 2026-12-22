@@ -12,7 +12,7 @@
 //!
 //! A misread is reported, never repaired: the fix is to add parentheses.
 
-use kumosql_sql::ast::{BinaryOperator, Expr, Query};
+use kumosql_sql::ast::{Expr, Query};
 use kumosql_sql::error::line_column;
 use kumosql_sql::parser::parse_query_plain;
 use kumosql_sql::sqlx::mask_sqlx_with_spans;
@@ -22,15 +22,7 @@ use crate::answer::clip;
 
 fn is_comparison(expr: &Expr) -> bool {
     match expr {
-        Expr::BinaryOp { op, .. } => matches!(
-            op,
-            BinaryOperator::Eq
-                | BinaryOperator::NotEq
-                | BinaryOperator::Lt
-                | BinaryOperator::LtEq
-                | BinaryOperator::Gt
-                | BinaryOperator::GtEq
-        ),
+        Expr::BinaryOp { op, .. } => op.is_comparison(),
         Expr::IsNull { .. }
         | Expr::IsBool { .. }
         | Expr::IsDistinctFrom { .. }

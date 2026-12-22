@@ -31,18 +31,6 @@ use crate::engine::{RewriteRule, StatementRewrite};
 
 // ------------------------------------------------------------------ trivial predicates
 
-fn is_comparison(op: BinaryOperator) -> bool {
-    matches!(
-        op,
-        BinaryOperator::Eq
-            | BinaryOperator::NotEq
-            | BinaryOperator::Lt
-            | BinaryOperator::LtEq
-            | BinaryOperator::Gt
-            | BinaryOperator::GtEq
-    )
-}
-
 const INT64_MAX: u128 = i64::MAX as u128;
 
 /// Compare two numeric literals the way BigQuery would, when certain: two INT64 literals
@@ -90,7 +78,7 @@ pub(crate) fn truth(expr: &Expr) -> Option<bool> {
             op: UnaryOperator::Not,
             expr,
         } => truth(expr).map(|t| !t),
-        Expr::BinaryOp { left, op, right } if is_comparison(*op) => {
+        Expr::BinaryOp { left, op, right } if op.is_comparison() => {
             let (l, r) = (left.unnested(), right.unnested());
             if let Some(found) = literal_compare(*op, l, r) {
                 return Some(found);
@@ -275,7 +263,7 @@ pub(crate) fn self_delimited(expr: &Expr) -> bool {
 
 fn binds_tighter_than_connectives(expr: &Expr) -> bool {
     match expr {
-        Expr::BinaryOp { op, .. } => is_comparison(*op),
+        Expr::BinaryOp { op, .. } => op.is_comparison(),
         Expr::UnaryOp {
             op: UnaryOperator::Not,
             ..

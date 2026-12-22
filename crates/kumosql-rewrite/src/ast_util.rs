@@ -212,7 +212,9 @@ fn refs_set_expr(body: &mut SetExpr, ctx: &RefCtx, f: &mut dyn FnMut(&mut TableF
             }
             if let Some(GroupBy::Items(items)) = &mut s.group_by {
                 for item in items {
-                    refs_group_item(item, ctx, f);
+                    for e in item.exprs_mut() {
+                        refs_expr(e, ctx, f);
+                    }
                 }
             }
             for w in &mut s.window {
@@ -238,27 +240,6 @@ fn refs_set_expr(body: &mut SetExpr, ctx: &RefCtx, f: &mut dyn FnMut(&mut TableF
                 refs_twj(t, &piped, f);
             }
         }
-    }
-}
-
-fn refs_group_item(
-    item: &mut GroupByItem,
-    ctx: &RefCtx,
-    f: &mut dyn FnMut(&mut TableFactor, &RefCtx),
-) {
-    match item {
-        GroupByItem::Expr(e) => refs_expr(e, ctx, f),
-        GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-            for e in es {
-                refs_expr(e, ctx, f);
-            }
-        }
-        GroupByItem::GroupingSets(items) => {
-            for i in items {
-                refs_group_item(i, ctx, f);
-            }
-        }
-        GroupByItem::Empty => {}
     }
 }
 

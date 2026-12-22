@@ -959,27 +959,12 @@ fn lowercase_select_item_idents(item: &mut SelectItem) {
     }
 }
 
-fn lowercase_group_by_item_idents(item: &mut GroupByItem) {
-    match item {
-        GroupByItem::Expr(e) => lowercase_expr_idents(e),
-        GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-            for e in es {
-                lowercase_expr_idents(e);
-            }
-        }
-        GroupByItem::GroupingSets(sets) => {
-            for s in sets {
-                lowercase_group_by_item_idents(s);
-            }
-        }
-        GroupByItem::Empty => {}
-    }
-}
-
 fn lowercase_group_by_idents(g: &mut GroupBy) {
     if let GroupBy::Items(items) = g {
         for item in items {
-            lowercase_group_by_item_idents(item);
+            for e in item.exprs_mut() {
+                lowercase_expr_idents(e);
+            }
         }
     }
 }

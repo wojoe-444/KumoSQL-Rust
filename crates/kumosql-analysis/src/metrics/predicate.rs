@@ -197,11 +197,7 @@ fn canon(e: Expr) -> Expr {
             right,
         } => Expr::BinaryOp {
             left: right,
-            op: if op == BinaryOperator::Lt {
-                BinaryOperator::Gt
-            } else {
-                BinaryOperator::GtEq
-            },
+            op: op.flipped(),
             right: left,
         },
         other => other,
@@ -213,16 +209,7 @@ fn canon(e: Expr) -> Expr {
 fn negate(e: &Expr) -> Expr {
     match e {
         Expr::BinaryOp { left, op, right } => {
-            let flipped = match op {
-                BinaryOperator::Eq => Some(BinaryOperator::NotEq),
-                BinaryOperator::NotEq => Some(BinaryOperator::Eq),
-                BinaryOperator::Gt => Some(BinaryOperator::LtEq),
-                BinaryOperator::GtEq => Some(BinaryOperator::Lt),
-                BinaryOperator::Lt => Some(BinaryOperator::GtEq),
-                BinaryOperator::LtEq => Some(BinaryOperator::Gt),
-                _ => None,
-            };
-            if let Some(op) = flipped {
+            if let Some(op) = op.negated() {
                 return canon(Expr::BinaryOp {
                     left: left.clone(),
                     op,

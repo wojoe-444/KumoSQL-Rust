@@ -750,23 +750,7 @@ fn scan_select(
                 .filter(|e| !kumosql_analysis::sqlutil::has_aggregate(e)),
         ),
         Some(GroupBy::Items(items)) => {
-            fn flatten<'a>(item: &'a GroupByItem, out: &mut Vec<&'a Expr>) {
-                match item {
-                    GroupByItem::Expr(e) => out.push(e),
-                    GroupByItem::Rollup(es) | GroupByItem::Cube(es) => out.extend(es.iter()),
-                    GroupByItem::GroupingSets(items) => {
-                        for i in items {
-                            flatten(i, out);
-                        }
-                    }
-                    GroupByItem::Empty => {}
-                }
-            }
-            let mut raw = Vec::new();
-            for item in items {
-                flatten(item, &mut raw);
-            }
-            for e in raw {
+            for e in items.iter().flat_map(GroupByItem::exprs) {
                 match e {
                     Expr::Literal(Literal::Int(n)) => {
                         if let Some(Some(target)) = n

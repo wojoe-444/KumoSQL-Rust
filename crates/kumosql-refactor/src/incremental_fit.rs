@@ -622,40 +622,17 @@ struct Builder<'q> {
 }
 
 fn select_exprs(s: &Select) -> Vec<&Expr> {
-    let mut out: Vec<&Expr> = Vec::new();
+    let mut out = s.clause_exprs();
     for item in &s.projection {
-        match item {
-            SelectItem::Expr { expr, .. } => out.push(expr),
-            SelectItem::QualifiedWildcard { qualifier, .. } => out.push(qualifier),
-            SelectItem::Wildcard(_) => {}
+        if let SelectItem::QualifiedWildcard { qualifier, .. } = item {
+            out.push(qualifier);
         }
     }
-    out.extend(s.where_clause.iter());
-    if let Some(GroupBy::Items(items)) = &s.group_by {
-        for item in items {
-            group_item_exprs(item, &mut out);
-        }
-    }
-    out.extend(s.having.iter());
-    out.extend(s.qualify.iter());
     for w in &s.window {
         out.extend(w.spec.partition_by.iter());
         out.extend(w.spec.order_by.iter().map(|o| &o.expr));
     }
     out
-}
-
-fn group_item_exprs<'a>(item: &'a GroupByItem, out: &mut Vec<&'a Expr>) {
-    match item {
-        GroupByItem::Expr(e) => out.push(e),
-        GroupByItem::Rollup(v) | GroupByItem::Cube(v) => out.extend(v.iter()),
-        GroupByItem::GroupingSets(items) => {
-            for i in items {
-                group_item_exprs(i, out);
-            }
-        }
-        GroupByItem::Empty => {}
-    }
 }
 
 fn subqueries<'q>(e: &'q Expr, out: &mut Vec<&'q Query>) {
