@@ -289,6 +289,7 @@ fn each_blocker_is_named() {
         ("select a.order_id from ${ref(\"orders\")} a join ${ref(\"orders\")} b on a.order_id = b.parent_id", "read_twice", "read 2 times"),
         ("select id, v from ${ref(\"events\")} where v > (select avg(amount) from ${ref(\"orders\")})", "subquery_expression", "subquery expression"),
         ("select id, created_at, rand() as r from ${ref(\"events\")}", "nondeterministic", "not deterministic"),
+        ("select id, created_at, session_user() as who from ${ref(\"events\")}", "nondeterministic", "not deterministic"),
         ("select id, created_at from ${ref(\"events\")} where created_at < current_timestamp()", "nondeterministic", "when it runs"),
         ("select order_id from ${ref(\"orders\")} union all select id from ${ref(\"events\")}", "set_operation", "set operation"),
     ];

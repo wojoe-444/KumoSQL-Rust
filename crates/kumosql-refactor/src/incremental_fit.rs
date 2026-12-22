@@ -45,6 +45,7 @@ use indexmap::IndexMap;
 use kumosql_analysis::incremental::{self, IncrementalModel, CONTRACTS};
 use kumosql_analysis::sqlutil;
 use kumosql_sql::ast::*;
+use kumosql_sql::catalog::{volatility, Volatility};
 use kumosql_sql::sqlx::{parse_sqlx_config, split_sqlx_sections, SqlxSectionKind};
 use regex::Regex;
 use serde_json::{json, Value as Json};
@@ -2155,18 +2156,16 @@ fn patterns(
     (base.clone(), blockers)
 }
 
+/// A value no rerun repeats: per row, or by who runs it.
 fn is_random(f: &Function) -> bool {
     matches!(
-        sqlutil::base_function_name(f).as_str(),
-        "RAND" | "GENERATE_UUID"
+        volatility(&f.upper_name()),
+        Some(Volatility::PerRow | Volatility::User)
     )
 }
 
 fn is_clock(f: &Function) -> bool {
-    matches!(
-        sqlutil::base_function_name(f).as_str(),
-        "CURRENT_TIMESTAMP" | "CURRENT_DATE" | "CURRENT_DATETIME" | "CURRENT_TIME"
-    )
+    volatility(&f.upper_name()) == Some(Volatility::Clock)
 }
 
 fn query_blockers(q: &Query) -> (Vec<Blocker>, Vec<String>) {

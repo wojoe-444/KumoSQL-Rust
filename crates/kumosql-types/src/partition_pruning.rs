@@ -40,6 +40,7 @@ use kumosql_sql::ast::{
     BinaryOperator, DataType, Expr, FunctionArg, JoinConstraint, JoinKind, Literal, ObjectName,
     Query, Select, SelectItem, SetExpr, TableFactor, TableName, UnaryOperator, WindowType,
 };
+use kumosql_sql::catalog::{volatility, Volatility};
 use kumosql_sql::{expr_to_sql, parse_expr, parse_query};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -1519,7 +1520,9 @@ fn const_of(node: &Expr, variables: &HashSet<String>, constants: &HashSet<String
             }
             if let Expr::Function(f) = node {
                 let name = f.upper_name();
-                if name == "RAND" || !crate::signatures::is_builtin(&name) {
+                if volatility(&name) == Some(Volatility::PerRow)
+                    || !crate::signatures::is_builtin(&name)
+                {
                     return Const::Unknown; // a function not known here
                 }
             }
