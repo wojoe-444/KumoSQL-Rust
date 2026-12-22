@@ -96,7 +96,7 @@ fn folder(data_dir: Option<&Path>) -> PathBuf {
 
 /// The folder to read, after checking that both files can be read as a whole: an unreadable file
 /// would otherwise look like an empty crosswalk.
-fn readable(data_dir: Option<&Path>) -> Result<PathBuf, CliError> {
+pub(crate) fn readable(data_dir: Option<&Path>) -> Result<PathBuf, CliError> {
     let dir = folder(data_dir);
     if data_dir.is_some_and(|d| d.exists() && !d.is_dir()) {
         return Err(bad_args("the crosswalk folder is not a folder"));

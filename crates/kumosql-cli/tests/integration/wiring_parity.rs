@@ -21,8 +21,8 @@ use serde_json::{json, Value};
 
 use crate::{
     analysis_options, architectural_plans, assumption_policy, call_and_proof_options, commands,
-    compiled_input, parity_analysis, refactor_admission, reuse_side_lookups, rewrite_admit,
-    rewrite_inputs, shared_flags, stand_in_moves, tie_breaking,
+    compiled_input, parity_analysis, prove_models, refactor_admission, reuse_side_lookups,
+    rewrite_admit, rewrite_inputs, shared_flags, stand_in_moves, tie_breaking,
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_kumosql");
@@ -375,6 +375,17 @@ const PROVING: &[Row] = &[
                 "opaque_query",
                 "null",
             ),
+        ],
+    },
+    Row {
+        command: "prove-models",
+        cells: [
+            Tested(prove_models::admit_execution_accepts_one_date_for_both_models),
+            Tested(prove_models::ties_and_limits_are_assumed_alike_only_when_the_caller_says_so),
+            Tested(prove_models::congruence_proves_an_edit_beside_a_tie_only_with_the_shared_choice),
+            Tested(prove_models::congruence_proves_an_edit_beside_a_tie_only_with_the_shared_choice),
+            Tested(prove_models::a_schema_that_leaves_out_the_project_still_lists_the_source_columns),
+            Tested(prove_models::a_compiled_graph_supplies_the_sql_a_helper_hides),
         ],
     },
     Row {

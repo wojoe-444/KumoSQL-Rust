@@ -78,11 +78,12 @@ const SCHEMA_COMMANDS: [&str; 15] = [
 ];
 
 /// Subcommands whose `--strict-admission` the file's `refactor_admission: strict` turns on.
-const REFACTOR_COMMANDS: [&str; 5] = [
+const REFACTOR_COMMANDS: [&str; 6] = [
     "reduce",
     "verify",
     "apply-plan",
     "consolidate",
+    "prove-models",
     "model-reuse",
 ];
 
@@ -117,6 +118,7 @@ fn compiled_arg(command: &str) -> Option<&'static str> {
         | "overlap"
         | "rollups"
         | "consolidate"
+        | "prove-models"
         | "view-candidates"
         | "repeated-work"
         | "advisor"

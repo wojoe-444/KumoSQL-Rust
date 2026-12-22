@@ -79,6 +79,7 @@ schema` name is the first column.
 | `incremental` | `kumosql incremental` | `kumosql_api::incremental` | `kumosql_analysis::incremental` | `kumosql/incremental/v1` |
 | `ci-check` | `kumosql ci-check` | `kumosql_api::ci_check_report` | `kumosql_refactor::ci_check` | `kumosql/ci-check/v1` |
 | `consolidate` | `kumosql consolidate` | `kumosql_api::consolidate` | `kumosql_refactor::consolidate` | `kumosql/consolidate/v1` |
+| `prove-models` | `kumosql prove-models` | `kumosql_api::prove_models` | `kumosql_refactor::pipeline_equivalence` | `kumosql/prove-models/v1` |
 | `shared-models` | `kumosql shared-models` | `kumosql_api::shared_models` | `kumosql_refactor::shared_models` | `kumosql/shared-models/v1` |
 | `minimize` | `kumosql minimize` | `kumosql_api::minimize` | `kumosql_refactor::table_minimizer` | `kumosql/minimize/v1` |
 | `reduce` | `kumosql reduce` | `kumosql_api::reduce` | `kumosql_refactor::project_reduction` | `kumosql/reduce/v1` |
@@ -335,7 +336,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::workflow_configs` | `schedules` | |
 | `kumosql_pipeline::writers` | `lineage` | |
 | `kumosql_refactor::advisor` | `advisor` | |
-| `kumosql_refactor::assumed_facts` | `reduce`, `verify`, `apply-plan`, `consolidate`, `model-reuse` | |
+| `kumosql_refactor::assumed_facts` | `reduce`, `verify`, `apply-plan`, `consolidate`, `model-reuse`, `prove-models` | |
 | `kumosql_refactor::backtest` | `measured-savings` | |
 | `kumosql_refactor::catalogs` | | Application state: saved catalogs. |
 | `kumosql_refactor::change_report` | `change-report` | |
@@ -355,7 +356,7 @@ means adding a command or writing down why not.
 | `kumosql_refactor::minimizer_identity` | `minimize` | |
 | `kumosql_refactor::observed_usage` | `table-usage` | |
 | `kumosql_refactor::opportunities` | | Ranking over recommendation records an application keeps. |
-| `kumosql_refactor::pipeline_equivalence` | `consolidate`, `reduce` | |
+| `kumosql_refactor::pipeline_equivalence` | `prove-models`, `consolidate`, `reduce` | |
 | `kumosql_refactor::project_reduction` | `reduce`, `verify`, `apply-plan`, `plan-refactor`, `consolidate` | |
 | `kumosql_refactor::proof_tiers` | `consolidate`, `shared-models`, `suggest-tests` | |
 | `kumosql_refactor::proposal_readiness` | | Readiness gate for proposals in an application review flow. |

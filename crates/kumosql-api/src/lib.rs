@@ -229,6 +229,8 @@ pub use usage_input::{
 };
 mod parity_models;
 pub use parity_models::ModelSelection;
+mod prove_models;
+pub use prove_models::{prove_models, ProveModelsArgs, ProveModelsOutput};
 mod semantic_parity;
 pub use semantic_parity::ReconcileFlags;
 pub use semantic_parity::{
@@ -386,6 +388,7 @@ define_commands! {
     Incremental => ("incremental", true),
     CiCheck => ("ci-check", false),
     Consolidate => ("consolidate", false),
+    ProveModels => ("prove-models", false),
     SharedModels => ("shared-models", false),
     Minimize => ("minimize", false),
     Reduce => ("reduce", false),
@@ -2086,6 +2089,12 @@ pub enum Request {
         /// `--same-tie-breaking`: assume tied rows are broken alike before and after.
         same_tie_breaking: bool,
     },
+    /// `kumosql prove-models`: do two models of a project return the same rows?
+    ProveModels {
+        project_dir: PathBuf,
+        args: ProveModelsArgs,
+        schema: Option<PathBuf>,
+    },
     SharedModels {
         project_dir: PathBuf,
         /// A compiled Dataform graph for `project_dir` (see [`Request::Actions`]). A patch over a
@@ -2539,6 +2548,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Incremental { schema, .. }
         | Request::CiCheck { schema, .. }
         | Request::Consolidate { schema, .. }
+        | Request::ProveModels { schema, .. }
         | Request::SharedModels { schema, .. }
         | Request::Minimize { schema, .. }
         | Request::Reduce { schema, .. }
@@ -3458,6 +3468,12 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                     allow_delete: allow_delete.clone(),
                 },
             ),
+            pretty,
+        ),
+        Request::ProveModels {
+            project_dir, args, ..
+        } => Output::document(
+            prove_models::prove_models_with_schema(project_dir, args, schema),
             pretty,
         ),
         Request::SharedModels {

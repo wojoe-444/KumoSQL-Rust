@@ -1,5 +1,5 @@
-//! What a project refactor (`reduce`, `verify`, `apply-plan`, `consolidate`, `model-reuse`) may
-//! let its proofs rest on.
+//! What a project refactor (`reduce`, `verify`, `apply-plan`, `consolidate`, `model-reuse`) and
+//! `prove-models` may let their proofs rest on.
 //!
 //! By default a refactor assumes that the enabled, retained Dataform assertions of the project
 //! pass: a declared unique key or NOT NULL column that such an assertion states is admitted, the
@@ -31,7 +31,8 @@ pub struct RefactorAdmission {
     pub assume_assertions: bool,
     /// Assumption categories admitted wholesale (`--admit`): `universal` accepts a proof scoped to
     /// inputs on which both sides succeed, `data` authorizes every declared fact, and for
-    /// `consolidate` `execution` admits stable-per-query calls and float aggregation order.
+    /// `consolidate` and `prove-models` `execution` admits stable-per-query calls and float
+    /// aggregation order.
     /// `reduce`, `verify` and `apply-plan` take theirs from [`crate::ReduceKeepArgs::admit`]
     /// instead, which also admits `execution`; `model-reuse` refuses `execution`, and `user` never
     /// applies to a refactor.
@@ -41,8 +42,8 @@ pub struct RefactorAdmission {
     /// each fact a proof would need).
     pub data: Option<String>,
     /// A contract manifest (`kumosql/contracts/v1`) or saved facts report. A fact it records a
-    /// failed check of is never used. For `model-reuse`, which reads no project, its enabled
-    /// assertion contracts are also the assertions assumed to pass.
+    /// failed check of is never used. For `model-reuse`, which reads no project, and
+    /// `prove-models` its enabled assertion contracts are also assertions assumed to pass.
     pub contracts: Option<PathBuf>,
 }
 
@@ -98,7 +99,7 @@ impl RefactorAdmission {
         self.resolve_inner(None, false)
     }
 
-    /// The policy of `consolidate`: `--admit` takes `universal`, `data` and `execution`.
+    /// The policy of `consolidate` and `prove-models`: `--admit` takes `universal`, `data` and `execution`.
     pub(crate) fn resolve_admitting_execution(&self) -> Result<ResolvedAdmission, CliError> {
         self.resolve_inner(None, true)
     }
@@ -128,7 +129,7 @@ impl RefactorAdmission {
         let mut policy = crate::admission_policy(admit.as_deref(), data.as_deref())?;
         if policy.admit.user || (policy.admit.execution && edit.is_none() && !execution) {
             return Err(bad_args(if execution {
-                "--admit for consolidate takes `universal`, `data` and `execution`, not `user`"
+                "--admit for consolidate and prove-models takes `universal`, `data` and `execution`, not `user`"
             } else {
                 "--admit for model-reuse takes only `universal` and `data`"
             }));

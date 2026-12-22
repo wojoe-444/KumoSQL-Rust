@@ -635,6 +635,58 @@ pub enum ParityAnalysis {
         #[command(flatten)]
         common: Common,
     },
+    /// Prove that two models of a project return the same rows, through the models upstream of
+    /// them, or show source rows on which they differ.
+    ///
+    /// Upstream models that are proved equal stand for each other (`lemmas`), then the two models
+    /// are compared; when that is not enough, the models upstream are pasted in as subqueries.
+    /// Columns are compared by position. `status` says what was found and `admission` whether one
+    /// model may replace the other under the flags given. Nothing is run or written.
+    #[command(name = "prove-models")]
+    ProveModels {
+        /// Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// The first model: its full name, or the last parts of it that name one model.
+        #[arg(value_name = "LEFT")]
+        left: String,
+        /// The second model.
+        #[arg(value_name = "RIGHT")]
+        right: String,
+        #[command(flatten)]
+        compiled: CompiledArg,
+        #[command(flatten)]
+        admit: FoldAdmitArgs,
+        #[command(flatten)]
+        ties: EditTieArgs,
+        /// Accept proofs assuming LIMIT picks stable rows.
+        #[arg(long)]
+        stable_selection: bool,
+        #[command(flatten)]
+        congruence: CongruenceArgs,
+        #[command(flatten)]
+        admission: RefactorAdmissionArgs,
+        /// Let the proof assume the tables that `kumosql equivalence add --whole` saved as equal,
+        /// when it finds no admitted proof without them. The ones used are listed in
+        /// `equivalences`; only --admit data admits such a proof.
+        #[arg(long)]
+        equivalences: bool,
+        /// With --equivalences: the folder of the saved crosswalk (default: the KumoSQL data
+        /// folder).
+        #[arg(long, value_name = "DIR", requires = "equivalences")]
+        data_dir: Option<PathBuf>,
+        /// When nothing is proved, also list the facts under which the two would be equal
+        /// (`conditions`, with check SQL). Costs more proofs.
+        #[arg(long)]
+        conditions: bool,
+        #[command(flatten)]
+        search: SearchArgs,
+        /// Optional per-proof timeout in seconds.
+        #[arg(long)]
+        timeout_seconds: Option<f64>,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Dry-run repeated-CTE detection and shared-model extraction proposals (never writes files).
     SharedModels {
         /// Dataform project folder.
@@ -1398,6 +1450,7 @@ impl ParityAnalysis {
             | Self::Incremental { common, .. }
             | Self::CiCheck { common, .. }
             | Self::Consolidate { common, .. }
+            | Self::ProveModels { common, .. }
             | Self::SharedModels { common, .. }
             | Self::Minimize { common, .. }
             | Self::Reduce { common, .. }
@@ -1445,6 +1498,7 @@ impl ParityAnalysis {
             | Self::FingerprintSql { .. }
             | Self::CiCheck { .. }
             | Self::Consolidate { .. }
+            | Self::ProveModels { .. }
             | Self::SharedModels { .. }
             | Self::Reduce { .. }
             | Self::Advisor { .. }
@@ -1922,6 +1976,43 @@ impl ParityAnalysis {
                     migrate_assertions,
                     usage,
                     allow_delete,
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            Self::ProveModels {
+                project_dir,
+                left,
+                right,
+                compiled,
+                admit: FoldAdmitArgs { admit },
+                ties,
+                stable_selection,
+                congruence,
+                admission,
+                equivalences,
+                data_dir,
+                conditions,
+                search,
+                timeout_seconds,
+                common,
+            } => (
+                Request::ProveModels {
+                    project_dir,
+                    args: kumosql_cli::ProveModelsArgs {
+                        left,
+                        right,
+                        compiled: compiled.compiled,
+                        admission: admission.admission(admit),
+                        same_tie_breaking: ties.same_tie_breaking,
+                        stable_selection,
+                        congruence: congruence.options(),
+                        conditions,
+                        equivalences,
+                        data_dir,
+                        search: search.bounds(),
+                        timeout_seconds: parse_float(timeout_seconds)?,
+                    },
                     schema: common.schema,
                 },
                 common.pretty,
