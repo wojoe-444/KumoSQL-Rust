@@ -242,6 +242,7 @@ pub(crate) fn overlay(raw: Pipeline, graph: &Value, options: &LoadOptions) -> Pi
     // the graph lists every action, so none of what the files hide stays unknown, but the files
     // are still what two snapshots are compared by
     compiled.input_digest = raw.input_digest;
+    compiled.support_digest = raw.support_digest;
     compiled.reads_unlisted_files = raw.reads_unlisted_files;
     // what the folder scan found besides the actions: the generated files and the definitions a
     // later file of the same table replaced

@@ -566,3 +566,233 @@ fn a_ref_passed_to_a_helper_is_a_read_of_its_action() {
     assert!(!verification.verified(), "{got}: {reason}");
     assert_ne!(got, "unchanged", "{reason}");
 }
+
+/// A project whose `report` filters on a readable include value.
+fn constant_project() -> BTreeMap<String, String> {
+    let project = with(
+        base_project(),
+        "includes/helpers.js",
+        "module.exports = { FLOOR: \"0\", NAMES: [\"id\"] };\n",
+    );
+    let project = with(
+        project,
+        "definitions/report.sqlx",
+        "config { type: \"table\" }\nSELECT id, amount FROM ${ref(\"staged\")}\nWHERE amount > ${helpers.FLOOR}\n",
+    );
+    with(
+        project,
+        "definitions/via.sqlx",
+        "config { type: \"table\" }\nSELECT ${helpers.NAMES.join(\", \")} FROM ${ref(\"hidden\")}\n",
+    )
+}
+
+/// Modules are loaded once and shared, so code outside `includes/` that changes one changes what
+/// every action reads from it.
+#[test]
+fn a_write_to_an_include_from_outside_makes_its_readers_unknown() {
+    let sqlx = |code: &str| {
+        let text = format!("config {{ type: \"view\" }}\njs {{\n  {code}\n}}\nSELECT 1 AS x\n");
+        ("definitions/a_setup.sqlx", text)
+    };
+    let script = |code: &str| ("definitions/a_setup.js", format!("{code}\n"));
+    let expression = |code: &str| {
+        let text = format!("config {{ type: \"view\" }}\nSELECT ${{{code}}} AS x\n");
+        ("definitions/a_setup.sqlx", text)
+    };
+    for (path, text) in [
+        sqlx("helpers.FLOOR = \"5\";"),
+        sqlx("const h = helpers; h.FLOOR = \"5\";"),
+        sqlx("const h = require(\"includes/helpers\"); h.FLOOR = \"5\";"),
+        sqlx("require(\"includes/helpers\")[\"FLOOR\"] = \"5\";"),
+        sqlx("Object.assign(helpers, { FLOOR: \"5\" });"),
+        sqlx("delete helpers.FLOOR;"),
+        sqlx("helpers.NAMES.push(\"amount\");"),
+        sqlx("const { NAMES } = helpers; NAMES.push(\"amount\");"),
+        sqlx("const set = (h) => { h.FLOOR = \"5\"; }; set(helpers);"),
+        script("helpers.FLOOR = \"5\";"),
+        script("publish(\"made\").query(ctx => `SELECT 1 AS x`);\nhelpers.FLOOR = \"5\";"),
+        expression("helpers.NAMES.push(\"amount\")"),
+        expression("helpers.FLOOR = 5"),
+    ] {
+        let base = with(constant_project(), path, &text);
+        // another edit, so that the two states are not the same files
+        let head = with(
+            base.clone(),
+            "definitions/unrelated.sqlx",
+            "config { type: \"view\" }\nSELECT 1 AS x\n",
+        );
+        let verification = verify(base, head, &["final", "via", "other"]);
+        println!("{text}");
+        assert_unknown(&verification, "final", "helpers.FLOOR");
+        assert_unknown(&verification, "via", "helpers.NAMES");
+        assert_eq!(label(&verification, "other").0, "unchanged", "{text}");
+    }
+}
+
+/// Code that only reads a module, or changes something of its own, hides nothing.
+#[test]
+fn code_that_changes_no_include_hides_nothing() {
+    for (path, text) in [
+        (
+            "definitions/a_setup.sqlx",
+            "config { type: \"view\" }\njs {\n  const rows = [];\n  rows.push(helpers.FLOOR);\n}\nSELECT 1 AS x\n",
+        ),
+        (
+            "definitions/a_setup.js",
+            "const rows = [];\nrows.push(helpers.FLOOR);\npublish(\"made\").query(ctx => `SELECT 1 AS x`);\n",
+        ),
+        (
+            "definitions/a_setup.sqlx",
+            "config { type: \"view\" }\njs {\n  const local = {};\n  local.FLOOR = \"5\";\n}\nSELECT 1 AS x\n",
+        ),
+    ] {
+        let base = with(constant_project(), path, text);
+        let head = with(base.clone(), "definitions/orders.sqlx",
+            "config { type: \"declaration\", schema: \"raw\", name: \"orders\", description: \"x\" }\n");
+        let verification = verify(base, head, &["final", "via", "other"]);
+        for model in ["final", "via", "other"] {
+            let (got, reason) = label(&verification, model);
+            assert_eq!(got, "unchanged", "{model}: {reason}\n{text}");
+        }
+    }
+}
+
+/// A project in which `definitions/generated.js` holds `script`, and only `built`, which an
+/// include or a package makes, reads `hidden`.
+fn generated_project(script: &str) -> BTreeMap<String, String> {
+    let mut project = base_project();
+    for path in ["report", "final", "via"] {
+        project.remove(&format!("definitions/{path}.sqlx"));
+    }
+    let project = with(project, "definitions/generated.js", script);
+    let project = with(
+        project,
+        "definitions/reader.sqlx",
+        "config { type: \"table\" }\nSELECT id FROM ${ref(\"built\")}\n",
+    );
+    with(
+        project,
+        "includes/helpers.js",
+        "function make(define) {\n  (define || publish)(\"built\").query(ctx => `SELECT id FROM ${ctx.ref(\"hidden\")} WHERE id > 0`);\n}\nmodule.exports = { make };\n",
+    )
+}
+
+const LISTED: &str = "publish(\"listed\", { type: \"table\" }).query(ctx => `SELECT id FROM ${ctx.ref(\"staged\")}`);\n";
+
+/// A file whose own actions are read can still have an include or a package make others.
+#[test]
+fn a_definition_that_also_has_others_make_actions_is_not_fully_read() {
+    for call in [
+        "helpers.make();",
+        "const { make } = require(\"includes/helpers\");\nmake();",
+        "helpers.make(publish);",
+        "const define = publish;\ndefine(\"built\").query(ctx => `SELECT id FROM ${ctx.ref(\"hidden\")}`);",
+        "const pack = require(\"some-package\");\npack(\"built\");",
+    ] {
+        let base = generated_project(&format!("{LISTED}{call}\n"));
+        let result = reduce_files(base.clone(), &["other".to_string()], &options()).unwrap();
+        let shown = serde_json::to_string_pretty(&result.to_json()).unwrap();
+        assert!(result.removed.is_empty(), "{call}: {shown}");
+
+        let include = base["includes/helpers.js"].replace("> 0", "> 100");
+        let head = with(base.clone(), "includes/helpers.js", &include);
+        let verification = verify(base.clone(), head.clone(), &["reader", "other"]);
+        let (got, reason) = label(&verification, "reader");
+        assert_eq!(got, "unknown", "{call}: {reason}");
+        assert_eq!(label(&verification, "other").0, "unchanged", "{call}");
+
+        let report = report(&base, &head);
+        assert_eq!(changed(&report).get("d.reader").map(String::as_str), Some("unproven"), "{call}: {report:#}");
+        assert_ne!(ci_check::conclude(Some(&report), false), "success", "{call}");
+    }
+}
+
+/// An edit to actions nothing reads must not pass the check either.
+#[test]
+fn an_edit_to_generated_actions_nothing_reads_does_not_pass() {
+    for script in [
+        "helpers.make();\n".to_string(),
+        format!("{LISTED}helpers.make();\n"),
+    ] {
+        let mut base = generated_project(&script);
+        base.remove("definitions/reader.sqlx");
+        let include = base["includes/helpers.js"].replace("> 0", "> 100");
+        let head = with(base.clone(), "includes/helpers.js", &include);
+        let report = report(&base, &head);
+        assert_ne!(
+            ci_check::conclude(Some(&report), false),
+            "success",
+            "{script}: {report:#}"
+        );
+    }
+}
+
+/// A query set on a variable is not read, so the action's SQL is unknown.
+#[test]
+fn an_action_whose_query_is_set_elsewhere_is_unknown() {
+    let script = "const t = publish(\"built\", { type: \"table\" });\nt.query(ctx => `SELECT id FROM ${ctx.ref(\"hidden\")} WHERE id > 0`);\n";
+    let base = generated_project(script);
+    let head = with(
+        base.clone(),
+        "definitions/generated.js",
+        &script.replace("> 0", "> 100"),
+    );
+    let result = reduce_files(base.clone(), &["other".to_string()], &options()).unwrap();
+    assert!(result.removed.is_empty(), "{:?}", result.removed);
+    let verification = verify(base, head, &["built", "reader"]);
+    for model in ["built", "reader"] {
+        assert_eq!(label(&verification, model).0, "unknown", "{model}");
+    }
+}
+
+/// A file that only makes its own actions stays fully read, whatever it calls of an include.
+#[test]
+fn a_definition_that_only_reads_an_include_is_fully_read() {
+    let base = generated_project(&format!(
+        "const names = [\"a\"].map(n => helpers.label(n));\n{LISTED}"
+    ));
+    let mut base = with(
+        base,
+        "includes/helpers.js",
+        "const label = (n) => n;\nmodule.exports = { label };\n",
+    );
+    base.remove("definitions/reader.sqlx");
+    let keep = ["other".to_string(), "listed".to_string()];
+    let result = reduce_files(base, &keep, &options()).unwrap();
+    let shown = serde_json::to_string_pretty(&result.to_json()).unwrap();
+    assert!(
+        shown.contains("hidden") && !result.removed.is_empty(),
+        "{shown}"
+    );
+}
+
+/// The items a definition loops over are not known when something changes the list.
+#[test]
+fn a_loop_over_a_list_that_changes_is_not_fully_read() {
+    let script = "helpers.LIST.forEach(name => publish(name).query(ctx => `SELECT id FROM ${ctx.ref(\"staged\")}`));\n";
+    for (include, setup) in [
+        (
+            "const LIST = [\"listed\"];\nLIST.push(\"built\");\nmodule.exports = { LIST };\n",
+            "",
+        ),
+        (
+            "module.exports = { LIST: [\"listed\"] };\n",
+            "helpers.LIST.push(\"built\");\n",
+        ),
+    ] {
+        let base = generated_project(&format!("{setup}{script}"));
+        let base = with(base, "includes/helpers.js", include);
+        let head = with(
+            base.clone(),
+            "includes/helpers.js",
+            &format!("{include}// edited\n"),
+        );
+        let verification = verify(base, head, &["reader", "other"]);
+        assert_eq!(
+            label(&verification, "reader").0,
+            "unknown",
+            "{include}{setup}"
+        );
+        assert_eq!(label(&verification, "other").0, "unchanged");
+    }
+}
