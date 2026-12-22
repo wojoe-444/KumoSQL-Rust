@@ -3,9 +3,11 @@
 //! every query of a statement.
 
 use std::collections::BTreeMap;
+use std::ops::ControlFlow;
 
 use kumosql_prover::volatile::Nondeterminism;
 use kumosql_sql::ast::*;
+use kumosql_sql::expr_walk::PartMut;
 
 /// The query a statement's rewrite may change: the statement itself, the `AS` query of
 /// `CREATE TABLE/VIEW`, or the source of `INSERT ... SELECT`.
@@ -73,16 +75,21 @@ pub(crate) fn walk_refs_mut(query: &mut Query, f: &mut dyn FnMut(&mut TableFacto
         plain: true,
         table_arg: false,
     };
-    if let Some(with) = &mut query.with {
-        for (index, cte) in with.ctes.iter_mut().enumerate() {
-            let ctx = RefCtx {
-                root_cte: Some(index),
-                ..base
-            };
-            refs_query(&mut cte.query, &ctx, f);
+    let _ = PartMut::Query(query).visit_parts::<()>(&mut |child| {
+        match child {
+            PartMut::With(with) => {
+                for (index, cte) in with.ctes.iter_mut().enumerate() {
+                    let ctx = RefCtx {
+                        root_cte: Some(index),
+                        ..base
+                    };
+                    refs_in(PartMut::Query(&mut cte.query), ctx, f);
+                }
+            }
+            child => refs_in_child(false, child, base, f),
         }
-    }
-    refs_query_body(query, &base, f);
+        ControlFlow::Continue(())
+    });
 }
 
 /// Every table reference of `query` with its context, in [`walk_refs_mut`] order.
@@ -97,293 +104,62 @@ pub(crate) fn collect_refs(query: &Query) -> Vec<(ObjectName, Option<Ident>, Ref
     out
 }
 
-fn refs_query(query: &mut Query, ctx: &RefCtx, f: &mut dyn FnMut(&mut TableFactor, &RefCtx)) {
-    if let Some(with) = &mut query.with {
-        let inner = RefCtx {
-            nested_cte: true,
-            ..*ctx
-        };
-        for cte in &mut with.ctes {
-            refs_query(&mut cte.query, &inner, f);
-        }
-    }
-    refs_query_body(query, ctx, f);
-}
-
-fn refs_query_body(query: &mut Query, ctx: &RefCtx, f: &mut dyn FnMut(&mut TableFactor, &RefCtx)) {
-    refs_set_expr(&mut query.body, ctx, f);
-    for o in &mut query.order_by {
-        refs_expr(&mut o.expr, ctx, f);
-    }
-    if let Some(limit) = &mut query.limit {
-        refs_expr(&mut limit.count, ctx, f);
-        if let Some(o) = &mut limit.offset {
-            refs_expr(o, ctx, f);
-        }
-    }
-    let piped = RefCtx {
-        plain: false,
-        ..*ctx
-    };
-    for pipe in &mut query.pipes {
-        match pipe {
-            PipeOperator::Where(e) => refs_expr(e, ctx, f),
-            PipeOperator::Select { items, .. }
-            | PipeOperator::Extend(items)
-            | PipeOperator::Window(items) => refs_items(items, ctx, f),
-            PipeOperator::Set(assignments) => {
-                for a in assignments {
-                    refs_expr(&mut a.value, ctx, f);
-                }
-            }
-            PipeOperator::Aggregate {
-                items, group_by, ..
-            } => {
-                for item in items.iter_mut().chain(group_by.iter_mut()) {
-                    refs_expr(&mut item.expr, ctx, f);
-                }
-            }
-            PipeOperator::Join(join) => {
-                refs_factor(&mut join.relation, &piped, f);
-                if let JoinConstraint::On(e) = &mut join.constraint {
-                    refs_expr(e, ctx, f);
-                }
-            }
-            PipeOperator::OrderBy(items) => {
-                for o in items {
-                    refs_expr(&mut o.expr, ctx, f);
-                }
-            }
-            PipeOperator::Limit(limit) => refs_expr(&mut limit.count, ctx, f),
-            PipeOperator::SetOperation { queries, .. } => {
-                for q in queries {
-                    refs_query(q, ctx, f);
-                }
-            }
-            PipeOperator::Call { function, .. } => refs_function(function, ctx, f),
-            PipeOperator::Assert { condition, payload } => {
-                refs_expr(condition, ctx, f);
-                for e in payload {
-                    refs_expr(e, ctx, f);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-fn refs_items(
-    items: &mut [SelectItem],
-    ctx: &RefCtx,
-    f: &mut dyn FnMut(&mut TableFactor, &RefCtx),
-) {
-    for item in items {
-        match item {
-            SelectItem::Expr { expr, .. } => refs_expr(expr, ctx, f),
-            SelectItem::Wildcard(o) => {
-                for r in &mut o.replace {
-                    refs_expr(&mut r.expr, ctx, f);
-                }
-            }
-            SelectItem::QualifiedWildcard { qualifier, options } => {
-                refs_expr(qualifier, ctx, f);
-                for r in &mut options.replace {
-                    refs_expr(&mut r.expr, ctx, f);
-                }
-            }
-        }
-    }
-}
-
-fn refs_set_expr(body: &mut SetExpr, ctx: &RefCtx, f: &mut dyn FnMut(&mut TableFactor, &RefCtx)) {
-    match body {
-        SetExpr::Select(s) => {
-            refs_items(&mut s.projection, ctx, f);
-            for t in &mut s.from {
-                refs_twj(t, ctx, f);
-            }
-            for e in s
-                .where_clause
-                .iter_mut()
-                .chain(s.having.iter_mut())
-                .chain(s.qualify.iter_mut())
-            {
-                refs_expr(e, ctx, f);
-            }
-            if let Some(GroupBy::Items(items)) = &mut s.group_by {
-                for item in items {
-                    for e in item.exprs_mut() {
-                        refs_expr(e, ctx, f);
-                    }
-                }
-            }
-            for w in &mut s.window {
-                for e in &mut w.spec.partition_by {
-                    refs_expr(e, ctx, f);
-                }
-                for o in &mut w.spec.order_by {
-                    refs_expr(&mut o.expr, ctx, f);
-                }
-            }
-        }
-        SetExpr::Query(q) => refs_query(q, ctx, f),
-        SetExpr::SetOperation { left, right, .. } => {
-            refs_set_expr(left, ctx, f);
-            refs_set_expr(right, ctx, f);
-        }
-        SetExpr::From(from) => {
-            let piped = RefCtx {
+/// Every table reference inside one node, which sits at `ctx`.
+fn refs_in(part: PartMut<'_>, ctx: RefCtx, f: &mut dyn FnMut(&mut TableFactor, &RefCtx)) {
+    match part {
+        PartMut::TableArg(name) => {
+            // `TABLE t` is a read of t: visit it as a table factor and write back a rename
+            let mut factor = TableFactor::table(name.clone(), None);
+            let here = RefCtx {
                 plain: false,
-                ..*ctx
+                table_arg: true,
+                ..ctx
             };
-            for t in from {
-                refs_twj(t, &piped, f);
+            f(&mut factor, &here);
+            if let TableFactor::Table { name: renamed, .. } = factor {
+                *name = renamed;
             }
         }
-    }
-}
-
-fn refs_twj(t: &mut TableWithJoins, ctx: &RefCtx, f: &mut dyn FnMut(&mut TableFactor, &RefCtx)) {
-    refs_factor(&mut t.relation, ctx, f);
-    for join in &mut t.joins {
-        refs_factor(&mut join.relation, ctx, f);
-        if let JoinConstraint::On(e) = &mut join.constraint {
-            refs_expr(e, ctx, f);
-        }
-    }
-}
-
-fn refs_factor(
-    factor: &mut TableFactor,
-    ctx: &RefCtx,
-    f: &mut dyn FnMut(&mut TableFactor, &RefCtx),
-) {
-    let not_plain = RefCtx {
-        plain: false,
-        ..*ctx
-    };
-    match factor {
-        TableFactor::Table {
-            system_time,
-            sample,
-            ..
-        } => {
-            if let Some(e) = system_time {
-                refs_expr(e, ctx, f);
-            }
-            let here = if system_time.is_some() || sample.is_some() {
-                not_plain
-            } else {
-                *ctx
+        PartMut::Factor(factor @ TableFactor::Table { .. }) => {
+            let _ = PartMut::Factor(factor).visit_parts::<()>(&mut |child| {
+                refs_in(child, ctx, f);
+                ControlFlow::Continue(())
+            });
+            let versioned = matches!(factor, TableFactor::Table { system_time, sample, .. }
+                if system_time.is_some() || sample.is_some());
+            let here = RefCtx {
+                plain: ctx.plain && !versioned,
+                ..ctx
             };
             f(factor, &here);
         }
-        TableFactor::Derived { subquery, .. } => refs_query(subquery, ctx, f),
-        TableFactor::Unnest { array, .. } => refs_expr(array, ctx, f),
-        TableFactor::TableFunction { function, .. } => refs_function(function, ctx, f),
-        TableFactor::NestedJoin { table, .. } => refs_twj(table, ctx, f),
-        TableFactor::Pivot {
-            table,
-            aggregates,
-            value_column,
-            values,
-            ..
-        } => {
-            refs_factor(table, &not_plain, f);
-            for a in aggregates.iter_mut().chain(values.iter_mut()) {
-                refs_expr(&mut a.expr, ctx, f);
-            }
-            refs_expr(value_column, ctx, f);
-        }
-        TableFactor::Unpivot { table, .. } => refs_factor(table, &not_plain, f),
-        TableFactor::MatchRecognize { table, spec, .. } => {
-            refs_factor(table, &not_plain, f);
-            for e in spec.exprs_mut() {
-                refs_expr(e, ctx, f);
-            }
-        }
-        TableFactor::Align { table, spec, .. } => {
-            refs_factor(table, &not_plain, f);
-            for e in spec.exprs_mut() {
-                refs_expr(e, ctx, f);
-            }
+        part => {
+            let lists_plain = matches!(
+                part,
+                PartMut::Select(_) | PartMut::Factor(TableFactor::NestedJoin { .. })
+            );
+            let ctx = RefCtx {
+                nested_cte: ctx.nested_cte || matches!(part, PartMut::With(_)),
+                ..ctx
+            };
+            let _ = part.visit_parts::<()>(&mut |child| {
+                refs_in_child(lists_plain, child, ctx, f);
+                ControlFlow::Continue(())
+            });
         }
     }
 }
 
-fn refs_function(
-    function: &mut Function,
-    ctx: &RefCtx,
+/// A `FROM` item is plain only where a `SELECT` or a parenthesized join lists it: a pipe
+/// query's own factors and the input of a `PIVOT`-like operator are not.
+fn refs_in_child(
+    lists_plain: bool,
+    child: PartMut<'_>,
+    ctx: RefCtx,
     f: &mut dyn FnMut(&mut TableFactor, &RefCtx),
 ) {
-    let arg_ctx = RefCtx {
-        plain: false,
-        table_arg: true,
-        ..*ctx
-    };
-    for arg in &mut function.args {
-        match arg {
-            FunctionArg::Expr(e) => refs_expr(e, ctx, f),
-            FunctionArg::Table(name) => {
-                let mut factor = TableFactor::table(name.clone(), None);
-                f(&mut factor, &arg_ctx);
-                if let TableFactor::Table { name: renamed, .. } = factor {
-                    *name = renamed;
-                }
-            }
-            _ => {}
-        }
-    }
-    if let Some(h) = &mut function.having {
-        refs_expr(&mut h.expr, ctx, f);
-    }
-    for o in &mut function.order_by {
-        refs_expr(&mut o.expr, ctx, f);
-    }
-    if let Some(l) = &mut function.limit {
-        refs_expr(l, ctx, f);
-    }
-    if let Some(WindowType::Spec(spec)) = &mut function.over {
-        for e in &mut spec.partition_by {
-            refs_expr(e, ctx, f);
-        }
-        for o in &mut spec.order_by {
-            refs_expr(&mut o.expr, ctx, f);
-        }
-    }
-}
-
-/// Table references inside an expression: subqueries and `TABLE` arguments.
-fn refs_expr(expr: &mut Expr, ctx: &RefCtx, f: &mut dyn FnMut(&mut TableFactor, &RefCtx)) {
-    match expr {
-        Expr::Subquery(q) | Expr::Exists(q) | Expr::ArraySubquery(q) => refs_query(q, ctx, f),
-        Expr::InSubquery {
-            expr: e, subquery, ..
-        } => {
-            refs_expr(e, ctx, f);
-            refs_query(subquery, ctx, f);
-        }
-        Expr::LikeQuantified {
-            expr: e, patterns, ..
-        } => {
-            refs_expr(e, ctx, f);
-            match patterns {
-                LikePatterns::Subquery(q) => refs_query(q, ctx, f),
-                LikePatterns::Unnest(a) => refs_expr(a, ctx, f),
-                LikePatterns::List(list) => {
-                    for x in list {
-                        refs_expr(x, ctx, f);
-                    }
-                }
-            }
-        }
-        Expr::Function(function) => refs_function(function, ctx, f),
-        _ => {
-            for child in expr_children_mut(expr) {
-                refs_expr(child, ctx, f);
-            }
-        }
-    }
+    let plain = ctx.plain && (lists_plain || !matches!(child, PartMut::Factor(_)));
+    refs_in(child, RefCtx { plain, ..ctx }, f);
 }
 
 /// The direct sub-expressions of an expression (not those inside subqueries or functions).
@@ -686,5 +462,68 @@ mod tests {
             assert!(value_variation(&scan).is_some(), "{scan:?}");
         }
         assert_eq!(value_variation(&Nondeterminism::default()), None);
+    }
+
+    #[test]
+    fn every_reference_is_listed_in_order_with_where_it_sits() {
+        let refs = |sql: &str| -> Vec<String> {
+            let query = kumosql_sql::parse_query(sql).unwrap();
+            collect_refs(&query)
+                .into_iter()
+                .map(|(name, _, ctx)| {
+                    let mut text = name.parts().join(".");
+                    if let Some(i) = ctx.root_cte {
+                        text += &format!(" cte{i}");
+                    }
+                    for (on, word) in [
+                        (ctx.nested_cte, " nested"),
+                        (ctx.plain, " plain"),
+                        (ctx.table_arg, " arg"),
+                    ] {
+                        text += if on { word } else { "" };
+                    }
+                    text
+                })
+                .collect()
+        };
+        assert_eq!(
+            refs(
+                "WITH c AS (WITH n AS (SELECT 1 AS k FROM a) SELECT k FROM n), d AS (SELECT 1 FROM b) \
+                 SELECT (SELECT MAX(k) FROM p) FROM c JOIN (d CROSS JOIN e) ON c.k IN (SELECT k FROM o) \
+                 WHERE EXISTS (SELECT 1 FROM w) GROUP BY (SELECT k FROM g) HAVING (SELECT TRUE FROM h) \
+                 ORDER BY (SELECT k FROM s)"
+            ),
+            [
+                "a cte0 nested plain",
+                "n cte0 plain",
+                "b cte1 plain",
+                "p plain",
+                "c plain",
+                "d plain",
+                "e plain",
+                "o plain",
+                "w plain",
+                "h plain",
+                "g plain",
+                "s plain"
+            ]
+        );
+        // a version, a sample, a pivoted input, a TABLE argument and a pipe query's own tables
+        assert_eq!(
+            refs("SELECT 1 FROM a FOR SYSTEM_TIME AS OF (SELECT MAX(ts) FROM v), b TABLESAMPLE SYSTEM (1 PERCENT)"),
+            ["v plain", "a", "b"]
+        );
+        assert_eq!(
+            refs("SELECT 1 FROM (SELECT x, y FROM a) PIVOT(SUM(x) FOR y IN (1, 2)), b"),
+            ["a", "b plain"]
+        );
+        assert_eq!(
+            refs("SELECT 1 FROM f(TABLE a, (SELECT 1 FROM b))"),
+            ["a arg", "b plain"]
+        );
+        assert_eq!(
+            refs("FROM a |> JOIN b USING (k) |> WHERE k IN (SELECT k FROM c)"),
+            ["a", "b", "c plain"]
+        );
     }
 }

@@ -492,6 +492,11 @@ const TIE_HINT_FOR: [&str; 3] = [
 /// What would make the tie-dependent constructs provable.
 pub const TIE_HINT: &str = "hint: declare a unique key that the ordering covers (so no rows tie), or set same_tie_breaking to prove the pair on the assumption that ties are broken the same way in both queries";
 
+/// The reason of a pair left unknown because a value or a row selection can differ between
+/// runs.
+pub const UNSTABLE_SELECTION_REASON: &str =
+    "nondeterministic value or row selection was not proven stable";
+
 /// What a proof that accepts tie-dependent constructs rests on.
 pub const SAME_TIE_BREAKING_ASSUMPTION: &str =
     "rows that tie on an ordering are broken the same way in both queries (the result is the same up to the tie-breaking BigQuery leaves unspecified)";
@@ -951,9 +956,7 @@ fn checked_forms(
     let (rb, ra) = nondeterminism_with_keys(pr, opts.schema, opts.same_tie_breaking, keys);
     let blocking: Vec<String> = crate::util::dedup(lb.into_iter().chain(rb));
     if !blocking.is_empty() {
-        let mut out = SmtEquivalenceResult::unknown(
-            "nondeterministic value or row selection was not proven stable",
-        );
+        let mut out = SmtEquivalenceResult::unknown(UNSTABLE_SELECTION_REASON);
         out.diagnostics = blocking;
         if out
             .diagnostics

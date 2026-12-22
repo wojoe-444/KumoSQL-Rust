@@ -219,6 +219,7 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "unresolved_expressions": { "description": "Dataform expressions this entry names that could not be evaluated, as written.", "type": "array", "items": { "type": "string" } },
         "id": {
           "type": "string",
           "minLength": 1

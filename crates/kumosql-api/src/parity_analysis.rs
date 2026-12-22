@@ -485,6 +485,9 @@ pub(crate) fn table_profile_with_schema(
                 .into_iter()
                 .map(|(k, r)| (k, r.to_json()))
                 .collect();
+            let profiles: BTreeMap<String, Value> = pipeline.restore_masked(profiles);
+            let roles: BTreeMap<String, Value> = pipeline.restore_masked(roles);
+            let source_grains = pipeline.restore_masked(source_grains);
             Ok(Envelope::new(
                 Command::TableProfile,
                 TableProfileOutput {
@@ -565,11 +568,11 @@ pub(crate) fn duplicates_with_schema(
     let pipeline = load_project(project_dir, schema)?;
     let exact = duplicate_selects(&pipeline, min_nodes)
         .into_iter()
-        .map(|g| g.to_json())
+        .map(|g| pipeline.restore_masked_finding(g.to_json()))
         .collect();
     let near = near_duplicate_selects(&pipeline, min_nodes, t)
         .into_iter()
-        .map(|c| c.to_json())
+        .map(|c| pipeline.restore_masked_finding(c.to_json()))
         .collect();
     Ok(Envelope::new(
         Command::Duplicates,
@@ -665,7 +668,7 @@ pub(crate) fn overlap_with_schema(
         },
     )
     .map_err(|_| bad_args("the target model is not in this project"))?;
-    let mut json = result.to_json();
+    let mut json = pipeline.restore_masked(result.to_json());
     let summary = json["summary"].as_str().unwrap_or_default().to_string();
     let target = json["target"].take();
     let matches = json["matches"].as_array().cloned().unwrap_or_default();
@@ -749,7 +752,7 @@ pub(crate) fn rollups_with_schema(
         },
     )
     .map_err(|_| bad_args("the target model is not in this project"))?;
-    let mut json = result.to_json();
+    let mut json = pipeline.restore_masked(result.to_json());
     let summary = json["summary"].as_str().unwrap_or_default().to_string();
     let target = json["target"].take();
     let rollups = json["rollups"].as_array().cloned().unwrap_or_default();
@@ -2192,6 +2195,10 @@ pub struct ConsolidateOutput {
     /// For a conditional fold: what would settle it, cheapest first. All are needed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unlockers: Vec<Unlocker>,
+    /// For a fold left unproven only because rows can tie: one read-only query per tie-dependent
+    /// window, counting the groups of rows that tie (see `--same-tie-breaking`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tie_check_sql: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timed_out: Option<bool>,
     pub unread: Vec<ActionUnknown>,
@@ -2289,6 +2296,7 @@ pub fn consolidate_with(
         timeout,
         load_schema(schema)?.as_ref(),
         admission,
+        false,
         follow_up,
     )
 }
@@ -2314,6 +2322,7 @@ pub fn consolidate_admitting(
         timeout,
         load_schema(schema)?.as_ref(),
         admission,
+        false,
         &ConsolidateFollowUpArgs::default(),
     )
 }
@@ -2329,6 +2338,7 @@ pub(crate) fn consolidate_with_schema(
     timeout_seconds: Option<FloatArg>,
     schema: Option<&SchemaFile>,
     admission: &crate::RefactorAdmission,
+    same_tie_breaking: bool,
     follow_up: &ConsolidateFollowUpArgs,
 ) -> Result<Envelope<ConsolidateOutput>, CliError> {
     let ConsolidateFollowUpArgs {
@@ -2380,6 +2390,7 @@ pub(crate) fn consolidate_with_schema(
         timeout,
         admission: assumed.admission,
         admit_execution: execution,
+        same_tie_breaking,
         migrate_assertions: *migrate_assertions,
         usage,
         allow_delete: allow_delete.clone(),
@@ -2453,6 +2464,7 @@ pub(crate) fn consolidate_with_schema(
             proved_by: result.proved_by,
             unknown_reason: result.unknown_reason,
             unlockers: result.unlockers,
+            tie_check_sql: result.tie_check_sql,
             timed_out: result.timed_out.then_some(true),
             unread: read_gaps(&pipeline),
             record,
@@ -2726,6 +2738,10 @@ pub struct MinimizeOutput {
     pub rejected_moves: Vec<Value>,
     /// Every rejected move by reason code (`rejected_moves` keeps a few examples with their text).
     pub rejections: Rejections,
+    /// Rewrites were rejected because rows can tie: one read-only query per tie-dependent window
+    /// of the given tables, counting the groups of rows that tie (see `--same-tie-breaking`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tie_check_sql: Vec<String>,
     /// The cap on one table's SQL the search ran under, in bytes (`--max-sql-bytes`).
     pub max_sql_bytes: usize,
     /// How many tables the given tables read without being among them had their columns
@@ -2759,6 +2775,8 @@ pub struct MinimizeLimits {
     /// The assumption categories a kept step may rest on (`--admit`, see
     /// [`crate::project_edit_admission`]). The default admits none.
     pub admit: crate::CategorySet,
+    /// `--same-tie-breaking`: assume tied rows are broken alike before and after.
+    pub same_tie_breaking: bool,
     /// `--congruence` and `--shared-choice`: prove a step by congruence too.
     pub congruence: crate::CongruenceArgs,
 }
@@ -2928,6 +2946,7 @@ pub(crate) fn minimize_with_schema(
         work_budget,
         proof_cache,
         admit,
+        same_tie_breaking,
         congruence,
     } = limits;
     let crate::CongruenceArgs {
@@ -2957,6 +2976,7 @@ pub(crate) fn minimize_with_schema(
         congruence,
         shared_choice,
         admit_execution,
+        same_tie_breaking: *same_tie_breaking,
         exclude_moves: Vec::new(),
         ranking: None,
     };
@@ -2996,6 +3016,7 @@ pub(crate) fn minimize_with_schema(
             rejected: result.rejected,
             rejected_moves: result.rejected_moves,
             rejections: result.rejections,
+            tie_check_sql: result.tie_check_sql,
             max_sql_bytes: result.max_sql_bytes,
             column_sources: column_sources.to_json(),
             stopped: result.stopped,
@@ -3059,6 +3080,10 @@ pub struct ReduceOutput {
     /// keeps a few examples with their text): `{total, by_reason: [{code, count}]}`, most frequent
     /// first, then by code.
     pub rejections: Rejections,
+    /// Rewrites were rejected because rows can tie: one read-only query per tie-dependent window
+    /// of the tables read, counting the groups of rows that tie (see `--same-tie-breaking`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tie_check_sql: Vec<String>,
     /// Changes that are not proven and not in the patch, each `{moves, unproved, files, diff,
     /// checks}`: the files apply on top of the patch, and each check returns zero `violations`
     /// when that output keeps its rows.
@@ -3304,6 +3329,7 @@ pub(crate) fn reduce_with_schema(
         allow_worsening: _,
         cost: _,
         admit,
+        same_tie_breaking,
         congruence,
         stand_ins: _, // `stand_in_contracts`
     } = keep_args;
@@ -3342,6 +3368,7 @@ pub(crate) fn reduce_with_schema(
         progress: None,
         admission: policy,
         admit_execution: execution,
+        same_tie_breaking: *same_tie_breaking,
         congruence,
         shared_choice,
         assume_assertions: assume,
@@ -3420,6 +3447,7 @@ pub(crate) fn reduce_with_schema(
             tried: reduction.tried,
             rejected: reduction.rejected,
             rejections: reduction.rejections,
+            tie_check_sql: reduction.tie_check_sql,
             unproven: reduction.unproven,
             max_sql_bytes: reduction.max_sql_bytes,
             column_sources: json["column_sources"].take(),
@@ -3658,7 +3686,7 @@ pub(crate) fn metric_definition_with_schema(
     Ok(Envelope::new(
         Command::MetricDefinition,
         MetricDefinitionOutput {
-            definitions,
+            definitions: pipeline.restore_masked(definitions),
             unread: read_gaps(&pipeline),
         },
     ))
@@ -3756,7 +3784,7 @@ pub(crate) fn metric_diff_with_schema(
     Ok(Envelope::new(
         Command::MetricDiff,
         MetricDiffOutput {
-            diff: diff_metrics_with(&a, &b, &MetricDiffOptions::default()),
+            diff: pipeline.restore_masked(diff_metrics_with(&a, &b, &MetricDiffOptions::default())),
             unread: read_gaps(&pipeline),
             resolution: pipeline.input_resolution(),
         },
@@ -4031,7 +4059,7 @@ pub(crate) fn metric_candidates_with_schema(
         Command::MetricCandidates,
         MetricCandidatesOutput {
             settings,
-            candidates,
+            candidates: pipeline.restore_masked(candidates),
             bi,
             unread: read_gaps(&pipeline),
             resolution: pipeline.input_resolution(),
@@ -4129,7 +4157,7 @@ pub(crate) fn metric_proof_with_schema(
     Ok(Envelope::new(
         Command::MetricProof,
         MetricProofOutput {
-            proof,
+            proof: pipeline.restore_masked(proof),
             unread: read_gaps(&pipeline),
         },
     ))
@@ -4331,6 +4359,21 @@ fn prove_pair(
     }
 }
 
+/// Put masked Dataform expressions back into the report's texts.
+fn restore_consistency(pipeline: &Pipeline, report: &mut MetricConsistencyReport) {
+    for pair in report.clusters.iter_mut().flat_map(|c| &mut c.pairs) {
+        pair.diff = pipeline.restore_masked(pair.diff.clone());
+        if let Some(proof) = &mut pair.proof {
+            proof.detail = pipeline.restore_masked_text(&proof.detail).into_owned();
+        }
+    }
+    for divergence in &mut report.divergences {
+        divergence.explanation = pipeline
+            .restore_masked_text(&divergence.explanation)
+            .into_owned();
+    }
+}
+
 pub(crate) fn metric_consistency_with_schema(
     project_dir: &Path,
     params: &MetricConsistencyParams,
@@ -4384,7 +4427,8 @@ pub(crate) fn metric_consistency_with_schema(
         max_proofs,
     };
     options.validate().map_err(bad_args)?;
-    let report = kumosql_analysis::metrics::metric_consistency(&pipeline, &options);
+    let mut report = kumosql_analysis::metrics::metric_consistency(&pipeline, &options);
+    restore_consistency(&pipeline, &mut report);
     let gate = baseline.map(|keys| {
         let mut gate = evaluate_gate(&report, &keys);
         gate.enforced = enforced;
@@ -4560,7 +4604,7 @@ pub(crate) fn metric_acknowledge_with_schema(
     Ok(Envelope::new(
         Command::MetricAcknowledge,
         MetricAcknowledgeOutput {
-            recorded: record.entry,
+            recorded: pipeline.restore_masked(record.entry),
             replaced: record.replaced,
             file: record.file,
             unread: read_gaps(&pipeline),

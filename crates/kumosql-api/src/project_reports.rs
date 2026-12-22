@@ -10,9 +10,7 @@ use std::path::{Path, PathBuf};
 
 use kumosql_analysis::expression_search::{self, Group, Ladder};
 use kumosql_analysis::report_map::ReportMapError;
-use kumosql_analysis::shared_logic::{
-    propose_shared_logic, SharedLogicOptions, SharedLogicProposal,
-};
+use kumosql_analysis::shared_logic::{propose_shared_logic, SharedLogicOptions};
 use kumosql_pipeline::actions::{read_gaps, ActionUnknown};
 use kumosql_pipeline::boundary::{build_boundary, read_boundary_file};
 use kumosql_pipeline::definition_conflicts::{self, read_malloy_folders, PipelineProfiles};
@@ -463,7 +461,12 @@ pub fn boundary(
         producers: list("producers"),
         consumers: list("consumers"),
         note: section["note"].as_str().unwrap_or_default().to_string(),
-        table,
+        table: pipeline.restore_masked(table),
+    };
+    let report = BoundaryReport {
+        producers: pipeline.restore_masked(report.producers),
+        consumers: pipeline.restore_masked(report.consumers),
+        ..report
     };
     document(Command::Boundary, &pipeline, report)
 }
@@ -529,7 +532,10 @@ pub fn shared_logic(
             proposals: found.len(),
             ready: found.iter().filter(|p| p.ready()).count(),
         },
-        proposals: found.iter().map(SharedLogicProposal::to_json).collect(),
+        proposals: found
+            .iter()
+            .map(|p| pipeline.restore_masked_finding(p.to_json()))
+            .collect(),
     };
     document(Command::SharedLogic, &pipeline, report)
 }
@@ -554,8 +560,8 @@ pub fn filter_pushdown(
     let pipeline = project.load()?;
     let found = find_upstream_filter_proposals(&pipeline, &reads);
     let report = FilterPushdownReport {
-        proposals: found.proposals.iter().map(|p| p.to_json()).collect(),
-        refusals: found.refusals.iter().map(|r| r.to_json()).collect(),
+        proposals: pipeline.restore_masked(found.proposals.iter().map(|p| p.to_json()).collect()),
+        refusals: pipeline.restore_masked(found.refusals.iter().map(|r| r.to_json()).collect()),
     };
     document(Command::FilterPushdown, &pipeline, report)
 }
@@ -602,7 +608,11 @@ pub fn report_map(
             bad_args(e.to_string())
         }
     })?;
-    document(Command::ReportMap, &pipeline, mapped)
+    document(
+        Command::ReportMap,
+        &pipeline,
+        pipeline.restore_masked(mapped),
+    )
 }
 
 // ------------------------------------------------------------------------ request

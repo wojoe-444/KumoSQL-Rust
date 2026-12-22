@@ -1024,15 +1024,23 @@ pub(super) fn relation_query(rel: &Rel) -> Option<Query> {
 
 /// Counts the rows a model's old query and its rewrite do not share, duplicates included.
 /// `core` is the base's own query, read in place of the stored table so that both sides see the
-/// same source rows.
+/// same source rows. Rows are compared column by column, or whole when `columns` cannot be named.
 pub(super) fn check_sql(
     old: &Query,
     rewrite: &Query,
     core: Option<&Query>,
     table: &str,
-    columns: &[(String, Expr)],
+    columns: Option<&[(String, Expr)]>,
 ) -> Option<String> {
+    // a whole row goes by a name no column is likely to have
+    let (o, n) = match columns {
+        Some(_) => ("o", "n"),
+        None => ("kumo_old_row", "kumo_new_row"),
+    };
     let row = |alias: &str| -> Option<String> {
+        let Some(columns) = columns else {
+            return Some(format!("TO_JSON_STRING({alias})"));
+        };
         let fields: Option<Vec<String>> = columns
             .iter()
             .map(|(c, _)| {
@@ -1055,11 +1063,11 @@ pub(super) fn check_sql(
         with = format!("kumo_core AS (\n{}\n), ", query_to_sql(core));
     }
     let sql = format!(
-        "WITH {with}kumo_old AS (\n{}\n), kumo_new AS (\n{}\n)\nSELECT COUNT(*) AS violations FROM (SELECT row_json FROM (SELECT {} AS row_json, 1 AS side FROM kumo_old AS o UNION ALL SELECT {} AS row_json, -1 AS side FROM kumo_new AS n) AS sides GROUP BY row_json HAVING SUM(side) != 0) AS differences",
+        "WITH {with}kumo_old AS (\n{}\n), kumo_new AS (\n{}\n)\nSELECT COUNT(*) AS violations FROM (SELECT row_json FROM (SELECT {} AS row_json, 1 AS side FROM kumo_old AS {o} UNION ALL SELECT {} AS row_json, -1 AS side FROM kumo_new AS {n}) AS sides GROUP BY row_json HAVING SUM(side) != 0) AS differences",
         query_to_sql(old),
         query_to_sql(&rewrite),
-        row("o")?,
-        row("n")?,
+        row(o)?,
+        row(n)?,
     );
     kumosql_sql::validate_generated_readonly_query(&sql).ok()?;
     Some(sql)

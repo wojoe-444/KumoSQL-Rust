@@ -347,7 +347,9 @@ pub(crate) fn change_report_with_schema(
         head: head.input_resolution(),
     };
     // Use diagnostic codes from both pipelines instead of the free-form messages.
-    let changes: Vec<ModelChange> = serde_json::from_value(report["changes"].take())
+    // A masked Dataform expression can be on either side, so each side names its own.
+    let changes = head.restore_masked(base.restore_masked(report["changes"].take()));
+    let changes: Vec<ModelChange> = serde_json::from_value(changes)
         .map_err(|_| CliError::internal("the change report has an unexpected shape"))?;
     let unmatched_external_consumers = report["unmatched_external_consumers"]
         .take()
@@ -369,6 +371,7 @@ pub(crate) fn change_report_with_schema(
         &head,
         &kumosql_analysis::metrics::MetricCandidateOptions::default(),
     );
+    let metric_consistency = head.restore_masked(base.restore_masked(metric_consistency));
     let gate_results = if gates.fail_on_behavior_change {
         vec![behavior_change_gate(&base, &head, &changes, gates)]
     } else {

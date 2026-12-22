@@ -369,7 +369,7 @@ pub fn transform_summary(pipeline: &Pipeline, table: Option<&str>) -> Transforms
         summarise(&reader, key, model, own, codes)
     });
     report.tables.sort_by(|a, b| a.table.cmp(&b.table));
-    report
+    pipeline.restore_masked(report)
 }
 
 /// Summarise a SQL query or script directly without needing a Dataform project on disk.
@@ -551,6 +551,11 @@ fn summarise(
             label_lookups: Vec::new(),
         },
     };
+    if !model.masked_expressions.is_empty() && !unknown.iter().any(|u| u.contains("masked_")) {
+        unknown.insert(
+            "masked_expression: a Dataform expression in the query could not be evaluated".into(),
+        );
+    }
     let reshape_only = !columns.is_empty() && breaking.is_empty() && unknown.is_empty();
     TableTransforms {
         table: key.to_string(),

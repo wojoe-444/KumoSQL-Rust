@@ -457,6 +457,7 @@ fn consolidate(
     run(
         py,
         Request::Consolidate {
+            same_tie_breaking: false,
             project_dir,
             compiled,
             tables,
@@ -558,6 +559,7 @@ fn minimize(
             proof_cache,
             max_sql_bytes,
             admit,
+            same_tie_breaking: false,
             congruence: Default::default(),
             schema,
         },

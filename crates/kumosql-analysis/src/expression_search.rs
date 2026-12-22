@@ -79,8 +79,12 @@ fn resolve_tokens(text: &str, masked: &[String]) -> String {
     }
     token_re()
         .replace_all(text, |c: &regex::Captures| {
+            // Hand-built models number placeholders by position. A loader's placeholder is a
+            // digest of its expression, so it stays and the report restores it.
             let n: usize = c[1].parse().unwrap_or(usize::MAX);
-            format!("${{{}}}", masked.get(n).map(String::as_str).unwrap_or("?"))
+            masked
+                .get(n)
+                .map_or_else(|| c[0].to_string(), |text| format!("${{{text}}}"))
         })
         .into_owned()
 }

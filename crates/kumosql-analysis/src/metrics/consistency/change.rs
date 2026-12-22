@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use kumosql_pipeline::Pipeline;
 
@@ -13,7 +13,7 @@ use crate::metrics::{
 };
 
 /// What happened to a metric of a cluster.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MetricChangeKind {
     /// The change adds a metric that clusters with others.
@@ -24,7 +24,7 @@ pub enum MetricChangeKind {
 }
 
 /// A difference the change introduces between the changed metric and another member.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IntroducedDifference {
     /// The other member of the cluster.
     pub against: MetricId,
@@ -33,7 +33,7 @@ pub struct IntroducedDifference {
     pub explanation: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MetricChangeFinding {
     pub kind: MetricChangeKind,
     /// The id of the cluster in the head project.
@@ -53,7 +53,7 @@ pub struct MetricChangeFinding {
 }
 
 /// The findings of a change report.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MetricChanges {
     /// Sorted by cluster id, then metric.
     pub findings: Vec<MetricChangeFinding>,

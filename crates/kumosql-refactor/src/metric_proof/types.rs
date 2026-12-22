@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use kumosql_analysis::metrics::{ColumnRef, DifferenceKind, MetricDefinitionOptions, MetricDiff};
 use kumosql_prover::{NumericTolerance, SearchConfig, SnapshotPin, VerdictReason};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// The schema id of the JSON document.
@@ -54,7 +54,7 @@ impl Default for GapOptions {
 }
 
 /// One shared grain key. `name` is the column the SQL gives it on both sides.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GrainKey {
     pub name: String,
     /// The source meaning both sides' keys resolve to (`col:proj.raw.orders.order_date`).
@@ -66,7 +66,7 @@ pub struct GrainKey {
 }
 
 /// Why two metrics cannot be compared at one grain.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NotComparableKind {
     /// A definition could not be read, or one side's grain is unknown.
@@ -81,7 +81,7 @@ pub enum NotComparableKind {
 }
 
 /// The grain two metrics are compared at.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "relation", rename_all = "snake_case")]
 pub enum SharedGrain {
     /// The same keys: compared as they are.
@@ -115,7 +115,7 @@ impl SharedGrain {
 }
 
 /// A fact a verdict rests on, with where it comes from.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsedFact {
     /// The premise as the prover states it (`proj.raw.orders.status is NOT NULL (declared)`).
     pub statement: String,
@@ -125,7 +125,7 @@ pub struct UsedFact {
 }
 
 /// What was decided about the pair.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum MetricVerdict {
     /// The prover proved the two metric queries return the same rows at the shared grain, under
@@ -165,7 +165,7 @@ impl MetricVerdict {
 }
 
 /// A difference of the diff that project facts make vacuous.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VacuousDifference {
     /// The index into `diff.differences`.
     pub difference: usize,
@@ -176,29 +176,42 @@ pub struct VacuousDifference {
 }
 
 /// The value of both metrics at one shared grain key of a counterexample.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KeyValues {
     /// The key values, in the order of the grain's keys.
     pub key: Vec<Value>,
     /// The left value; omitted when the left query has no row for the key. `null` is a NULL
     /// value.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub left: Option<Value>,
     /// The right value, likewise.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub right: Option<Value>,
     pub differs: bool,
 }
 
+/// A value that is in the document: `null` stays a NULL value rather than reading as omitted.
+fn present<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(deserializer).map(Some)
+}
+
 /// One table of a counterexample.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CounterexampleTable {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<Value>>,
 }
 
 /// Source rows on which the two metrics differ, within the declared constraints.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MetricCounterexample {
     /// Source table (`project.dataset.table`) to its rows.
     pub tables: BTreeMap<String, CounterexampleTable>,
@@ -212,7 +225,7 @@ pub struct MetricCounterexample {
 }
 
 /// The read-only SQL that sizes the gap over the real tables. Never executed.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GapSql {
     /// One row: keys compared, keys on one side only, keys that differ, their share, the largest
     /// and the total absolute difference.
@@ -225,7 +238,7 @@ pub struct GapSql {
 }
 
 /// Which side of the pair an adjustment is made to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AdjustedSide {
     Left,
@@ -233,7 +246,7 @@ pub enum AdjustedSide {
 }
 
 /// Why a difference could not be turned off by itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AttributionBlock {
     /// The metric is a ratio; its parts are not rebuilt.
@@ -253,7 +266,7 @@ pub enum AttributionBlock {
 }
 
 /// A query that turns off one difference and compares the adjusted metric with the other side.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AttributionQuery {
     /// The index into `diff.differences` of the difference this query neutralizes.
     pub difference: usize,
@@ -273,14 +286,14 @@ pub struct AttributionQuery {
     pub blocked: Option<BlockedAttribution>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BlockedAttribution {
     pub kind: AttributionBlock,
     pub reason: VerdictReason,
 }
 
 /// The result of [`prove_metric_pair`](super::prove_metric_pair).
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MetricProof {
     pub left: ColumnRef,
     pub right: ColumnRef,

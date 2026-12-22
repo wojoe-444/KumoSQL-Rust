@@ -286,6 +286,7 @@ fn proof_options(
             accept_error_scope: false,
         },
         admit_execution: false,
+        congruence: false,
     })
 }
 

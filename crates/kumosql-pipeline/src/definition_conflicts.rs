@@ -339,10 +339,16 @@ impl<'p> Placeholders<'p> {
             return Some((meaning.to_string(), filters.to_vec()));
         }
         let texts = self.closure(key).clone();
+        let pipeline = self.pipeline;
         let mut failed = false;
         let mut swap = |text: &str| {
             sqlx_token_re()
                 .replace_all(text, |caps: &regex::Captures<'_>| {
+                    // A loaded project's placeholder names one expression wherever it is.
+                    if let Some(found) = pipeline.masked_names.get(&caps[0].to_ascii_lowercase()) {
+                        // As written: whitespace can sit inside a string.
+                        return found.replace("\r\n", "\n");
+                    }
                     let n: usize = caps[1].parse().unwrap_or(usize::MAX);
                     match texts.get(&n) {
                         Some(options) if options.len() == 1 => {
