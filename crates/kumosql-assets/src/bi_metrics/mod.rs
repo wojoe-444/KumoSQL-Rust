@@ -313,10 +313,7 @@ fn member_literal(text: &str) -> Result<String, String> {
     let t = text.trim();
     if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
         let inner = t[1..t.len() - 1].replace("\"\"", "\"");
-        return Ok(format!(
-            "'{}'",
-            inner.replace('\\', "\\\\").replace('\'', "\\'")
-        ));
+        return Ok(kumosql_sql::quote_string_literal(&inner));
     }
     if t.parse::<f64>().is_ok() {
         return Ok(t.to_string());

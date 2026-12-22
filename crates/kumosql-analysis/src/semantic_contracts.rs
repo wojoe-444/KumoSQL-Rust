@@ -30,6 +30,7 @@ use kumosql_pipeline::Pipeline;
 use kumosql_prover::schema::{ProverSchema, TableFactsSpec, TableSchema};
 use kumosql_prover::tie_determinism::{check_query_ties_with, TieFacts, TieKind};
 use kumosql_sql::ast::{Query, SelectItem, SetExpr, Statement, TableFactor};
+use kumosql_sql::quote_backtick_ident_escaped;
 use serde::{Deserialize, Serialize};
 
 /// Serializable view of a single tie-determinism finding for a `pick` FD contract.
@@ -155,7 +156,7 @@ pub fn build_pick_dedup_query(contract: &FdContract) -> Result<String, FdContrac
         source_cols
             .get(&col.to_ascii_lowercase())
             .cloned()
-            .unwrap_or_else(|| quote_ident(col))
+            .unwrap_or_else(|| quote_backtick_ident_escaped(col))
     };
     let mut proj_cols: Vec<String> = Vec::new();
     let mut seen = BTreeSet::new();
@@ -166,9 +167,13 @@ pub fn build_pick_dedup_query(contract: &FdContract) -> Result<String, FdContrac
     {
         if seen.insert(col.to_ascii_lowercase()) {
             if source_cols.is_empty() {
-                proj_cols.push(quote_ident(col));
+                proj_cols.push(quote_backtick_ident_escaped(col));
             } else {
-                proj_cols.push(format!("{} AS {}", read(col), quote_ident(col)));
+                proj_cols.push(format!(
+                    "{} AS {}",
+                    read(col),
+                    quote_backtick_ident_escaped(col)
+                ));
             }
         }
     }
@@ -190,7 +195,7 @@ pub fn build_pick_dedup_query(contract: &FdContract) -> Result<String, FdContrac
                 Some(false) => " NULLS LAST",
                 None => "",
             };
-            format!("{} {dir}{nulls}", quote_ident(&k.column))
+            format!("{} {dir}{nulls}", quote_backtick_ident_escaped(&k.column))
         })
         .collect::<Vec<_>>()
         .join(", ");
@@ -217,14 +222,10 @@ pub fn build_pick_dedup_query(contract: &FdContract) -> Result<String, FdContrac
     ))
 }
 
-fn quote_ident(name: &str) -> String {
-    format!("`{}`", name.replace('`', ""))
-}
-
 fn quote_table_ident(table: &str) -> String {
     table
         .split('.')
-        .map(quote_ident)
+        .map(quote_backtick_ident_escaped)
         .collect::<Vec<_>>()
         .join(".")
 }

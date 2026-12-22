@@ -363,6 +363,13 @@ enum Cmd {
         /// --contracts`). Its facts authorize the proofs that rest on them.
         #[arg(long, value_name = "FILE")]
         contracts: Option<PathBuf>,
+        /// Assumption categories a kept step may rest on, comma-separated, as for `minimize`:
+        /// universal (runtime errors are not modeled), data (declared keys, NOT NULL and foreign
+        /// keys of --schema) and execution (deterministic routines, float aggregation order, same
+        /// tie-breaking, exact arithmetic, stable_query). user is refused. Default: none. A
+        /// rewrite that is found but not admitted is reported under `unadmitted`, never as `sql`.
+        #[arg(long, value_name = "CATEGORIES")]
+        admit: Option<String>,
     },
     /// Prove equivalence of two queries.
     Prove {
@@ -1481,16 +1488,21 @@ fn request(
             schema,
             facts,
             contracts,
-        } => (
-            Request::Rewrite {
-                sql: input(query.sql)?,
-                rules: rule,
-                schema,
-                facts: facts.map(kumosql_api::JsonInput::File),
-                contracts,
-            },
-            query.output.pretty,
-        ),
+            admit,
+        } => {
+            let admit = kumosql_api::project_edit_admission(admit.as_deref())?;
+            (
+                Request::Rewrite {
+                    sql: input(query.sql)?,
+                    rules: rule,
+                    schema,
+                    facts: facts.map(kumosql_api::JsonInput::File),
+                    contracts,
+                    admit,
+                },
+                query.output.pretty,
+            )
+        }
         Cmd::Prove {
             pair,
             contracts,

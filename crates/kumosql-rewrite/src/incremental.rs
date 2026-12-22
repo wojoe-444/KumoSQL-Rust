@@ -27,13 +27,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use kumosql_prover::admission::AdmissionPolicy;
+use kumosql_prover::assumptions::AssumptionCategory;
 use kumosql_prover::{ProveOptions, VerdictReason};
 use serde::Serialize;
 
 use crate::engine::{default_registry, RegistryError, RewriteRule, RuleOutput, RuleRegistry};
 use crate::rewrite::{
-    canonical_rule_order, combine_steps, result_from_output_admitting, PipelineResult,
-    RewriteResult, Verification,
+    canonical_rule_order, combine_steps, result_from_output_authorized, verify_rewrite_admitting,
+    PipelineResult, RewriteResult, Verification,
 };
 
 /// The most passes of the canonical order one call runs.
@@ -46,6 +47,8 @@ pub struct IncrementalOptions {
     pub prove: ProveOptions,
     /// What automatic use may rely on beyond an unconditional proof.
     pub policy: AdmissionPolicy,
+    /// Admit the execution assumptions too (`--admit execution`).
+    pub admit_execution: bool,
 }
 
 /// Why a rule's output was not kept.
@@ -74,6 +77,43 @@ pub struct SkippedRule {
     /// it (literals redacted).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unknown_reason: Option<VerdictReason>,
+}
+
+/// A premise that keeps an [`UnadmittedRewrite`] from being admitted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MissingPremise {
+    /// The rule whose step needs it.
+    pub rule: String,
+    /// A stable name such as `runtime_errors`, `unique_key` or `tie_breaking`.
+    pub code: String,
+    pub premise: String,
+    /// The `--admit` category that admits it; `null` when none does.
+    pub admit: Option<String>,
+}
+
+/// A rewrite that was found but is **not** proven and admitted. See [`unadmitted_rewrite`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct UnadmittedRewrite {
+    /// The input with every unrefuted rule step applied. Unproven: never apply it unchecked.
+    pub sql: String,
+    /// `not_admitted` when every step has a proof that rests on premises the policy does not
+    /// authorize; `unproven` when some step has no proof.
+    pub status: UnadmittedStatus,
+    /// The rules that changed `sql`, in order.
+    pub rules: Vec<String>,
+    pub missing_premises: Vec<MissingPremise>,
+    /// The `--admit` categories that, added to the current policy, make this exact `sql` the
+    /// proven output (checked by running it). Empty when no category does.
+    pub admit: Vec<String>,
+    /// Why each step was not kept. Never quotes the query.
+    pub reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnadmittedStatus {
+    NotAdmitted,
+    Unproven,
 }
 
 /// The outcome of [`apply_rules_incremental`].
@@ -115,11 +155,6 @@ impl IncrementalResult {
 }
 
 fn skipped(step: &RewriteResult, pass: usize) -> SkippedRule {
-    let refuted = step
-        .verification
-        .details
-        .iter()
-        .any(|d| d.contains(": refuted:"));
     let (status, reason) = if !step.rule_success {
         let codes: Vec<&str> = step.diagnostics.iter().map(|d| d.code.as_str()).collect();
         let reason = if codes.is_empty() {
@@ -128,7 +163,7 @@ fn skipped(step: &RewriteResult, pass: usize) -> SkippedRule {
             format!("the rule did not complete ({})", codes.join(", "))
         };
         (SkipStatus::Failed, reason)
-    } else if refuted {
+    } else if refuted(step) {
         (
             SkipStatus::Refuted,
             "the prover found the rule's output not equivalent to its input".to_string(),
@@ -149,9 +184,177 @@ fn skipped(step: &RewriteResult, pass: usize) -> SkippedRule {
     }
 }
 
+fn refuted(step: &RewriteResult) -> bool {
+    step.verification
+        .details
+        .iter()
+        .any(|d| d.contains(": refuted:"))
+}
+
+fn proof_evidence<'a>(step: &'a RewriteResult, key: &str) -> Option<&'a serde_json::Value> {
+    step.verification
+        .checks
+        .iter()
+        .find(|c| c.kind == "equivalence_proof")?
+        .evidence
+        .get(key)
+}
+
+/// Whether an unaccepted step's text may be shown as an unproven candidate: a guard outside the
+/// prover (a changed `ORDER BY`, script structure, a dynamic expression) did not refuse it.
+fn offerable(step: &RewriteResult) -> bool {
+    proof_evidence(step, "structural").is_none()
+}
+
 fn apply_checked(rule: &dyn RewriteRule, sql: &str, options: &IncrementalOptions) -> RewriteResult {
     let output: RuleOutput = rule.apply(sql);
-    result_from_output_admitting(rule.name(), sql, output, &options.prove, &options.policy)
+    result_from_output_authorized(
+        rule.name(),
+        sql,
+        output,
+        &options.prove,
+        &options.policy,
+        options.admit_execution,
+    )
+}
+
+/// The rewrite the rules find but [`apply_rules_incremental`] does not return: `sql` with every
+/// unrefuted rule step applied, the premises that step-by-step admission misses, and the `--admit`
+/// categories that would grant them. `None` when every step was proven and admitted, or nothing
+/// more was found.
+///
+/// The result is never proven or admitted output. `proven` is the SQL the incremental run returned.
+pub fn unadmitted_rewrite<S: AsRef<str>>(
+    names: &[S],
+    sql: &str,
+    proven: &str,
+    options: &IncrementalOptions,
+) -> Result<Option<UnadmittedRewrite>, RegistryError> {
+    let registry = default_registry();
+    let rules: Vec<Arc<dyn RewriteRule>> = names
+        .iter()
+        .map(|n| registry.get(n.as_ref()))
+        .collect::<Result<_, _>>()?;
+    let canonical = names.iter().map(AsRef::as_ref).eq(canonical_rule_order());
+    let mut current = sql.to_string();
+    let mut applied = Vec::new();
+    let mut blocked_steps = Vec::new();
+    for _ in 0..if canonical { MAX_PASSES } else { 1 } {
+        let mut changed = false;
+        for rule in &rules {
+            let step = apply_checked(rule.as_ref(), &current, options);
+            if !step.rule_success || step.sql == step.input_sql {
+                continue;
+            }
+            if !step.success() && (refuted(&step) || !offerable(&step)) {
+                continue;
+            }
+            changed = true;
+            current.clone_from(&step.sql);
+            applied.push(step.rule.clone());
+            if !step.success() {
+                blocked_steps.push(step);
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    if blocked_steps.is_empty() || current == proven || current == sql {
+        return Ok(None);
+    }
+    // steps that are each unproven must not add up to a refuted change
+    let whole = verify_rewrite_admitting(sql, &current, None, &options.prove, &options.policy);
+    if whole.details.iter().any(|d| d.contains(": refuted:")) {
+        return Ok(None);
+    }
+    let mut missing_premises: Vec<MissingPremise> = Vec::new();
+    let mut reasons = Vec::new();
+    let mut all_proven = true;
+    for step in &blocked_steps {
+        let blocked = proof_evidence(step, "blocked_premises")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        // a step with no proof leaves an unknown reason that is not about its premises
+        let proofs = proof_evidence(step, "proofs").and_then(|v| v.as_array());
+        all_proven &= proofs.is_some_and(|proofs| {
+            proofs.iter().all(|p| {
+                matches!(
+                    p["outcome"].as_str(),
+                    Some("unconditional" | "scoped" | "conditional")
+                ) && p["missing"].as_array().is_none_or(Vec::is_empty)
+            })
+        });
+        for entry in blocked {
+            let text = |key: &str| entry[key].as_str().map(str::to_owned);
+            let premise = MissingPremise {
+                rule: step.rule.clone(),
+                code: text("code").unwrap_or_default(),
+                premise: text("premise").unwrap_or_default(),
+                admit: text("admit"),
+            };
+            if !missing_premises
+                .iter()
+                .any(|m| m.premise == premise.premise && m.admit == premise.admit)
+            {
+                missing_premises.push(premise);
+            }
+        }
+        for detail in &step.verification.details {
+            let reason = format!("{}: {detail}", step.rule);
+            if !reasons.contains(&reason) {
+                reasons.push(reason);
+            }
+        }
+    }
+    let admit = categories_that_admit(names, sql, &current, options, &missing_premises)?;
+    Ok(Some(UnadmittedRewrite {
+        sql: current,
+        status: if all_proven {
+            UnadmittedStatus::NotAdmitted
+        } else {
+            UnadmittedStatus::Unproven
+        },
+        rules: applied,
+        missing_premises,
+        admit,
+        reasons,
+    }))
+}
+
+/// The categories of `missing` when authorizing them makes `candidate` the proven output.
+fn categories_that_admit<S: AsRef<str>>(
+    names: &[S],
+    sql: &str,
+    candidate: &str,
+    options: &IncrementalOptions,
+    missing: &[MissingPremise],
+) -> Result<Vec<String>, RegistryError> {
+    let wanted: Vec<String> = [
+        AssumptionCategory::Universal,
+        AssumptionCategory::Execution,
+        AssumptionCategory::Data,
+    ]
+    .iter()
+    .map(|c| c.as_str().to_string())
+    .filter(|c| missing.iter().any(|m| m.admit.as_ref() == Some(c)))
+    .collect();
+    if wanted.is_empty() {
+        return Ok(wanted);
+    }
+    let has = |c: AssumptionCategory| wanted.iter().any(|w| w == c.as_str());
+    let mut wider = options.clone();
+    wider.policy.accept_error_scope |= has(AssumptionCategory::Universal);
+    wider.policy.authorized_facts |= has(AssumptionCategory::Data);
+    wider.admit_execution |= has(AssumptionCategory::Execution);
+    Ok(
+        if apply_rules_incremental(names, sql, &wider)?.sql() == candidate {
+            wanted
+        } else {
+            Vec::new()
+        },
+    )
 }
 
 /// [`apply_rules_incremental_in`] with the built-in registry.

@@ -11,7 +11,9 @@ The command returns a `kumosql/shared-core/v1` document (`kumosql schema shared-
 ## What a cluster says
 
 - **Residuals never block.** Filters, date ranges, grain and extra columns do not keep models apart. They are what each consumer keeps on top of the base (`consumers[].residual`).
-- **Ranking.** Clusters rank by repeated logic removed (`score`): joins weigh 3, CASE expressions 3 to 8 by branches, other derived expressions 1. `removed` counts each kind.
+- **Grouping.** Models that repeat two or more of the same joins (calendar joins aside) belong to one cluster, whatever lookup joins or own definitions each adds: those are residuals and `conflicts`. Models that each repeat such a core and share at most one join of it have different cores and stay apart, so one common join does not chain them together.
+- **Ranking.** Actionable clusters come first: those with an `existing` base (even when no rewrite could be written), a base with `sql` or a consumer with a rewrite. A `new` base with neither ranks after all of them, whatever its score. Within each, clusters rank by repeated logic removed (`score`), then by `id`: joins weigh 3, CASE expressions 3 to 8 by branches, other derived expressions 1. `removed` counts each kind.
+- **Real tables only.** A base is never built on something that is not a table, such as the result of a set operation or an unnested array. A cluster with no real table to build on and no existing base is left out and counted in `skipped` as `cluster_without_a_real_base_table`.
 - **Rewrites and checks.** Each consumer carries `rewrite_sql` (the model as a thin query over the base) and `check_sql`. The check compares the rewrite with that model's own old query. It never compares consumers with each other. `expect` is `violations = 0`.
 - **Joined rollups stay.** A joined subquery that groups, ranks or filters its table is kept as a derived table: the consumer joins it to the base.
 - **Decisions.** Models that define the same column or join differently are listed under `conflicts` as a decision for the owner, not a rejection.

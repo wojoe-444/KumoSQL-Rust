@@ -51,6 +51,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use kumosql_prover::util::quote_ident as ident;
+use kumosql_sql::quote_backtick_ident_escaped as table_ref;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -1328,7 +1330,7 @@ fn filter_key(f: &Filter) -> String {
 
 fn literal(v: &Value) -> String {
     match v {
-        Value::String(s) => format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'")),
+        Value::String(s) => kumosql_sql::quote_string_literal(s),
         Value::Bool(true) => "TRUE".into(),
         Value::Bool(false) => "FALSE".into(),
         Value::Null => "NULL".into(),
@@ -1348,23 +1350,6 @@ pub(crate) fn cube_col(col: &str) -> String {
         Some((t, c)) => format!("{}__{}", sanitize(t), sanitize(c)),
         None => sanitize(col),
     }
-}
-
-fn ident(s: &str) -> String {
-    let simple = s
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if simple {
-        s.to_string()
-    } else {
-        format!("`{}`", s.replace('`', "\\`"))
-    }
-}
-
-fn table_ref(s: &str) -> String {
-    format!("`{}`", s.replace('`', "\\`"))
 }
 
 fn dim_alias(dim: &str) -> String {

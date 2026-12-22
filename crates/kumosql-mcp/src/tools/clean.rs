@@ -261,6 +261,7 @@ fn proof_options(
             authorized_facts: authorized,
             ..Default::default()
         },
+        admit_execution: false,
     })
 }
 

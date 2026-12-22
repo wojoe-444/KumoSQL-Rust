@@ -33,6 +33,7 @@ use kumosql_sql::ast::{
     Expr, Ident, Literal, ObjectName, Query, Select, SelectItem, SetExpr, TableWithJoins,
 };
 use kumosql_sql::parse_expr;
+use kumosql_sql::quote_string_literal;
 use serde::{Deserialize, Serialize};
 
 /// How two branches' filters relate.
@@ -448,7 +449,9 @@ fn candidates(exprs: [&Expr; 2]) -> Option<BTreeMap<String, Vec<Cand>>> {
                     }
                 }
             }
-            Literal::String(s) => slot.push(Cand::str(quote(&s.value), s.value.clone())),
+            Literal::String(s) => {
+                slot.push(Cand::str(quote_string_literal(&s.value), s.value.clone()))
+            }
             Literal::Bool(b) => slot.push(Cand::bool(*b)),
             Literal::Date(s) => slot.push(Cand::date(s.clone())),
             _ => {}
@@ -479,7 +482,7 @@ fn candidates(exprs: [&Expr; 2]) -> Option<BTreeMap<String, Vec<Cand>>> {
                     add(expr, &Expr::Literal(Literal::String(s.clone())), &mut cols);
                     if let Some(parts) = column_parts(expr.unnested()) {
                         if let Some(slot) = parts.first().and_then(|p| cols.get_mut(p)) {
-                            slot.push(Cand::str(quote(&plain), plain));
+                            slot.push(Cand::str(quote_string_literal(&plain), plain));
                         }
                     }
                 }
@@ -503,10 +506,6 @@ fn candidates(exprs: [&Expr; 2]) -> Option<BTreeMap<String, Vec<Cand>>> {
         list.insert(0, Cand::null());
     }
     Some(cols)
-}
-
-fn quote(s: &str) -> String {
-    format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
 /// Convert one column's deduplicated candidate list into its `kumosql_eval` supertype and values,

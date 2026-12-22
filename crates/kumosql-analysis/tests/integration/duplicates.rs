@@ -172,7 +172,12 @@ fn extra_filter_after_aggregation_gets_no_shared_sql() {
         ),
     ]);
     assert_eq!(clusters.len(), 1);
-    assert_eq!(clusters[0].kind, "mixed");
+    assert_eq!(clusters[0].kind, "grouped_filters");
+    assert!(
+        clusters[0].reason.contains("aggregate"),
+        "{}",
+        clusters[0].reason
+    );
     assert!(clusters[0].shared_sql.is_none());
     assert!(clusters[0].variants.iter().any(|v| v
         .differences
@@ -187,7 +192,7 @@ fn filter_on_a_column_hidden_by_an_output_name_gets_no_shared_sql() {
         ("b", format!("{BASE} AND c.id > 10")),
     ]);
     assert_eq!(clusters.len(), 1);
-    assert_eq!(clusters[0].kind, "mixed");
+    assert_eq!(clusters[0].kind, "unabsorbable_filters");
     assert!(clusters[0].shared_sql.is_none());
 }
 
@@ -400,4 +405,17 @@ fn masked_expressions_split_otherwise_identical_copies() {
     ]);
     assert_eq!(find_duplicates(&p, 12, &same).len(), 1);
     assert!(find_duplicates(&p, 12, &different).is_empty());
+}
+
+#[test]
+fn a_cte_read_only_inside_a_rollup_keeps_sites_apart() {
+    let sql = |tier: u32| {
+        format!("WITH floors AS (SELECT MAX(amount) AS m FROM proj.raw.limits WHERE tier > {tier}), x AS (SELECT o.id, o.customer_id, SUM(o.amount) AS total FROM proj.raw.orders AS o WHERE o.amount > 0 GROUP BY ROLLUP(o.id, o.customer_id, (SELECT m FROM floors))) SELECT id FROM x")
+    };
+    let groups = find_duplicates(
+        &parsed(&[("a", sql(1)), ("b", sql(2))]),
+        12,
+        &BTreeMap::new(),
+    );
+    assert!(groups.is_empty(), "{groups:#?}");
 }

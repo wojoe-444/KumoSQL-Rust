@@ -45,7 +45,7 @@ pub fn admission_policy(
         .map_err(|message| CliError::new(ErrorKind::BadArguments, message))
 }
 
-/// `--admit` for the commands that edit or re-prove a project (`minimize`, `reduce`, `verify`,
+/// `--admit` for the commands that edit or re-prove SQL (`rewrite`, `minimize`, `reduce`, `verify`,
 /// `apply-plan`): the assumption categories a kept step or output may rest on. `universal`
 /// accepts the successful-results scope (`AdmissionPolicy::accept_error_scope`), `data` the
 /// declared facts of the schema (`AdmissionPolicy::authorized_facts`) and `execution` the
@@ -57,7 +57,7 @@ pub fn project_edit_admission(admit: Option<&str>) -> Result<CategorySet, CliErr
     if set.user {
         return Err(CliError::new(
             ErrorKind::BadArguments,
-            "--admit for minimize, reduce, verify and apply-plan accepts universal, execution and data, not user",
+            "--admit for rewrite, minimize, reduce, verify and apply-plan accepts universal, execution and data, not user",
         ));
     }
     Ok(set)
@@ -1526,6 +1526,9 @@ pub enum Request {
         facts: Option<JsonInput>,
         /// A contract manifest or saved facts report, applied as `prove --contracts` does.
         contracts: Option<PathBuf>,
+        /// The assumption categories a kept step may rest on (`--admit`, see
+        /// [`project_edit_admission`]).
+        admit: CategorySet,
     },
     Prove {
         left: String,
@@ -2558,9 +2561,17 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             rules,
             facts,
             contracts,
+            admit,
             ..
         } => Output::document(
-            sql::rewrite_with_inputs(sql, rules, schema, facts.as_ref(), contracts.as_deref()),
+            sql::rewrite_with_inputs(
+                sql,
+                rules,
+                schema,
+                facts.as_ref(),
+                contracts.as_deref(),
+                *admit,
+            ),
             pretty,
         ),
         Request::Prove {

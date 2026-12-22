@@ -31,4 +31,5 @@ clap.workspace = true
 kumosql-mcp.workspace = true
 kumosql-prover.workspace = true
 kumosql-analysis.workspace = true
+kumosql-eval.workspace = true
 jsonschema = { version = "0.64", default-features = false }

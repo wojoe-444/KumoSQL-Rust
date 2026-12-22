@@ -1222,7 +1222,7 @@ impl Gen {
             Gen::Null => "NULL".into(),
             Gen::Int(i) => i.to_string(),
             Gen::Float(f) => format!("{f:?}"),
-            Gen::Str(s) => format!("'{}'", s.replace('\'', "\\'")),
+            Gen::Str(s) => kumosql_sql::quote_string_literal(s),
             Gen::Bool(b) => if *b { "TRUE" } else { "FALSE" }.into(),
             Gen::Date(days) => {
                 let d = chrono::DateTime::from_timestamp_micros(EPOCH_MICROS + days * 24 * HOUR)

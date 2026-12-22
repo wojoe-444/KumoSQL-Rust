@@ -9,6 +9,8 @@ use kumosql_prover::{
     ContainmentSemantics, ContainmentStatus, EquivalenceStatus, TieReport,
 };
 use kumosql_rewrite::{apply_rules_incremental, canonical_rule_order, VerificationStatus};
+use kumosql_sql::ast::{Expr, GroupBy, GroupByItem, Literal, SelectItem, SetExpr, WindowType};
+use kumosql_sql::printer::query_to_sql;
 use kumosql_sql::{mask_sqlx, parse_query, split_sqlx_sections, sqlx, tokenize};
 use kumosql_types::{run_static_checks_ast, StaticCheckResult};
 use serde::Serialize;
@@ -216,11 +218,28 @@ pub struct RewriteOutput {
     /// For an `unproven` result: why, where, and what would settle it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unknown_reason: Option<kumosql_prover::VerdictReason>,
+    /// A rewrite that was found but is **not** proven and admitted. `sql` above never holds it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unadmitted: Option<UnadmittedOutput>,
+}
+
+/// [`kumosql_rewrite::UnadmittedRewrite`] with the queries to check it with. Nothing is run.
+#[derive(Debug, Serialize)]
+pub struct UnadmittedOutput {
+    #[serde(flatten)]
+    pub rewrite: kumosql_rewrite::UnadmittedRewrite,
+    /// Returns no rows when `sql` returns the same rows as the input, on the data it is run on.
+    /// Absent when SQLX cannot be rendered to a standalone query.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check_sql: Option<String>,
+    /// Each returns no rows when one window ordering of the input leaves no tie.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tie_check_sql: Vec<String>,
 }
 
 /// Apply a sequence of registered rules. Only return a changed query when verification passed.
 pub fn rewrite(sql: &str, rules: &[String]) -> Result<Envelope<RewriteOutput>, CliError> {
-    rewrite_with_inputs(sql, rules, None, None, None)
+    rewrite_with_inputs(sql, rules, None, None, None, Default::default())
 }
 
 /// [`rewrite`] with the inputs an `unknown_reason` asks for: a table schema file, table facts
@@ -241,6 +260,7 @@ pub fn rewrite_with(
         crate::load_schema(schema)?.as_ref(),
         facts,
         contracts,
+        Default::default(),
     )
 }
 
@@ -250,6 +270,7 @@ pub(crate) fn rewrite_with_inputs(
     schema: Option<&kumosql_pipeline::SchemaFile>,
     facts: Option<&crate::JsonInput>,
     contracts: Option<&std::path::Path>,
+    admit: crate::CategorySet,
 ) -> Result<Envelope<RewriteOutput>, CliError> {
     parse_query(&query_body(sql)?).map_err(|_| invalid_query())?;
     let table_facts = crate::parity_core::parse_table_facts(facts)?;
@@ -258,15 +279,15 @@ pub(crate) fn rewrite_with_inputs(
     if let Some(set) = &contract_set {
         crate::proofs::apply_contracts(set, &mut prover_schema);
     }
+    let (mut policy, admit_execution) = crate::edit_policy(admit);
+    policy.authorized_facts |= facts.is_some() || contracts.is_some();
     let options = kumosql_rewrite::IncrementalOptions {
         prove: kumosql_prover::ProveOptions {
             schema: (!prover_schema.is_empty()).then_some(prover_schema),
             ..Default::default()
         },
-        policy: kumosql_prover::admission::AdmissionPolicy {
-            authorized_facts: facts.is_some() || contracts.is_some(),
-            ..Default::default()
-        },
+        policy,
+        admit_execution,
     };
     let rules = if rules.is_empty() {
         canonical_rule_order()
@@ -304,6 +325,13 @@ pub(crate) fn rewrite_with_inputs(
     } else {
         sql.to_owned()
     };
+    let unadmitted = kumosql_rewrite::unadmitted_rewrite(&rules, sql, &output, &options)
+        .map_err(|_| CliError::new(ErrorKind::BadArguments, "unknown rewrite rule"))?
+        .map(|rewrite| UnadmittedOutput {
+            check_sql: comparison_check(sql, &rewrite.sql),
+            tie_check_sql: tie_checks(sql),
+            rewrite,
+        });
     Ok(Envelope::new(
         Command::Rewrite,
         RewriteOutput {
@@ -316,8 +344,115 @@ pub(crate) fn rewrite_with_inputs(
             applied_rules,
             skipped_rules,
             assumptions,
+            unadmitted,
         },
     ))
+}
+
+/// A read-only query that returns no rows when `candidate` returns the same rows as `original`.
+/// `None` when SQLX cannot be rendered to a standalone query.
+fn comparison_check(original: &str, candidate: &str) -> Option<String> {
+    let (left, right) = (query_body(original).ok()?, query_body(candidate).ok()?);
+    let verifier = kumosql_prover::build_bag_verifier_sql(&left, &right)?;
+    Some(format!(
+        "SELECT *\nFROM (\n{verifier}\n) AS comparison\nWHERE NOT equivalent"
+    ))
+}
+
+/// For each window of the outer `SELECT` whose result depends on tied rows: a query listing the
+/// tied groups.
+fn tie_checks(sql: &str) -> Vec<String> {
+    let Some(query) = query_body(sql).ok().and_then(|sql| parse_query(&sql).ok()) else {
+        return Vec::new();
+    };
+    if check_query_ties(&query, &Default::default()).deterministic() {
+        return Vec::new();
+    }
+    let SetExpr::Select(select) = &query.body else {
+        return Vec::new();
+    };
+    // a grouped query's windows read the groups, not the rows of FROM
+    if select.group_by.is_some() || select.having.is_some() {
+        return Vec::new();
+    }
+    let mut windows = Vec::new();
+    let items = select.projection.iter().filter_map(|item| match item {
+        SelectItem::Expr { expr, .. } => Some(expr),
+        _ => None,
+    });
+    for expr in items.chain(&select.qualify) {
+        expr.walk_shallow(&mut |e| {
+            if let Expr::Function(f) = e {
+                let name = f
+                    .name
+                    .0
+                    .last()
+                    .map_or(String::new(), |p| p.value.to_uppercase());
+                let spec = match &f.over {
+                    Some(WindowType::Spec(spec)) => Some(spec),
+                    Some(WindowType::Named(name)) => select
+                        .window
+                        .iter()
+                        .find(|w| w.name.value.eq_ignore_ascii_case(&name.value))
+                        .map(|w| &w.spec),
+                    None => None,
+                };
+                if let Some(spec) = spec.filter(|s| {
+                    s.base.is_none()
+                        && matches!(
+                            name.as_str(),
+                            "ROW_NUMBER"
+                                | "NTILE"
+                                | "LAG"
+                                | "LEAD"
+                                | "FIRST_VALUE"
+                                | "LAST_VALUE"
+                                | "NTH_VALUE"
+                                | "ARRAY_AGG"
+                                | "STRING_AGG"
+                        )
+                }) {
+                    let keys: Vec<Expr> = spec
+                        .partition_by
+                        .iter()
+                        .chain(spec.order_by.iter().map(|o| &o.expr))
+                        .cloned()
+                        .collect();
+                    if !windows.contains(&keys) {
+                        windows.push(keys);
+                    }
+                }
+            }
+            true
+        });
+    }
+    windows
+        .into_iter()
+        .filter_map(|keys| {
+            let template = parse_query("SELECT COUNT(*) AS tied_rows FROM t HAVING COUNT(*) > 1");
+            let mut check = template.ok()?;
+            let SetExpr::Select(grouped) = &mut check.body else {
+                return None;
+            };
+            grouped.from = select.from.clone();
+            grouped.where_clause = select.where_clause.clone();
+            if !keys.is_empty() {
+                grouped.group_by = Some(GroupBy::Items(
+                    (1..=keys.len())
+                        .map(|i| GroupByItem::Expr(Expr::Literal(Literal::int(i as i64))))
+                        .collect(),
+                ));
+                for (i, key) in keys.into_iter().enumerate() {
+                    grouped.projection.insert(
+                        i,
+                        SelectItem::expr(key, Some(&format!("tie_key_{}", i + 1))),
+                    );
+                }
+            }
+            check.with = query.with.clone();
+            Some(query_to_sql(&check))
+        })
+        .collect()
 }
 
 #[derive(Debug, Serialize)]
