@@ -418,7 +418,23 @@ pub fn redirect(
 /// A value that changes from run to run whatever is assumed about ties, or `""`: a clock, RAND,
 /// a UUID, a system variable, sampling, an approximate aggregate, a wildcard table or time travel.
 pub fn run_dependent(query: &Query) -> String {
-    let scan = kumosql_prover::volatile::scan_query(query);
+    run_dependent_scan(query, kumosql_prover::volatile::scan_query(query))
+}
+
+/// [`run_dependent`], except that stable-per-query calls (`CURRENT_DATE()`) do not count. A proof
+/// over such a query states [`kumosql_prover::volatile::STABLE_QUERY_ASSUMPTION`] instead.
+pub fn run_dependent_beyond_stable(query: &Query) -> String {
+    let mut scan = kumosql_prover::volatile::scan_query(query);
+    scan.stable.clear();
+    run_dependent_scan(query, scan)
+}
+
+/// The stable-per-query functions a query calls, upper case, sorted and without repeats.
+pub fn stable_calls(query: &Query) -> Vec<String> {
+    call_names(&kumosql_prover::volatile::scan_query(query).stable)
+}
+
+fn run_dependent_scan(query: &Query, scan: Nondeterminism) -> String {
     let value = scan.per_row.first().or(scan.stable.first());
     (value.map(|site| format!("value nondeterminism: {site}")))
         .or_else(|| scan.hard_blocking().into_iter().next())
