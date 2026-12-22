@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::Read;
 use std::path::Path;
 
+use kumosql_pipeline::cycles::condensation;
 use kumosql_pipeline::transforms::transform_summary;
 use kumosql_pipeline::{Model, ModelKind, Pipeline};
 use kumosql_sql::ast::{BinaryOperator, Expr, Query, Select, SetExpr, TableFactor};
@@ -1285,126 +1286,6 @@ fn fallback_normalize_sql(text: &str) -> String {
 
 // ------------------------------------------------------------------ DAG depth & diamonds
 
-/// Compute SCC-safe longest-path DAG depth over the pipeline's upstream map.
-///
-/// Sources/declarations and models with no upstream edges have depth `0`; downstream nodes have
-/// `max(parent_depth + 1)`. Members of a cycle share their component's depth.
-fn compute_dag_depths(pipeline: &Pipeline) -> BTreeMap<String, usize> {
-    let upstream = pipeline.upstream();
-    let mut node_set: BTreeSet<String> = pipeline.models.keys().cloned().collect();
-    for (k, parents) in upstream {
-        node_set.insert(k.clone());
-        node_set.extend(parents.iter().cloned());
-    }
-    let nodes: Vec<String> = node_set.into_iter().collect();
-    let id_of: BTreeMap<&str, usize> = nodes
-        .iter()
-        .enumerate()
-        .map(|(i, k)| (k.as_str(), i))
-        .collect();
-    let n = nodes.len();
-    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for (child, parents) in upstream {
-        let Some(&ci) = id_of.get(child.as_str()) else {
-            continue;
-        };
-        for p in parents {
-            if let Some(&pi) = id_of.get(p.as_str()) {
-                if pi != ci {
-                    adj[pi].push(ci);
-                }
-            }
-        }
-    }
-    for edges in &mut adj {
-        edges.sort_unstable();
-        edges.dedup();
-    }
-
-    // Iterative Tarjan SCC to avoid stack overflow on very deep pipelines.
-    let mut index = 0usize;
-    let mut indices = vec![usize::MAX; n];
-    let mut low = vec![0usize; n];
-    let mut on_stack = vec![false; n];
-    let mut tarjan_stack = Vec::new();
-    let mut comp_of = vec![0usize; n];
-    let mut comp_count = 0usize;
-
-    for start in 0..n {
-        if indices[start] != usize::MAX {
-            continue;
-        }
-        let mut call_stack: Vec<(usize, usize)> = vec![(start, 0)];
-        indices[start] = index;
-        low[start] = index;
-        index += 1;
-        tarjan_stack.push(start);
-        on_stack[start] = true;
-
-        while let Some((v, edge_idx)) = call_stack.last_mut() {
-            let v = *v;
-            if *edge_idx < adj[v].len() {
-                let w = adj[v][*edge_idx];
-                *edge_idx += 1;
-                if indices[w] == usize::MAX {
-                    indices[w] = index;
-                    low[w] = index;
-                    index += 1;
-                    tarjan_stack.push(w);
-                    on_stack[w] = true;
-                    call_stack.push((w, 0));
-                } else if on_stack[w] {
-                    low[v] = low[v].min(indices[w]);
-                }
-            } else {
-                call_stack.pop();
-                if let Some(&(parent, _)) = call_stack.last() {
-                    low[parent] = low[parent].min(low[v]);
-                }
-                if low[v] == indices[v] {
-                    while let Some(w) = tarjan_stack.pop() {
-                        on_stack[w] = false;
-                        comp_of[w] = comp_count;
-                        if w == v {
-                            break;
-                        }
-                    }
-                    comp_count += 1;
-                }
-            }
-        }
-    }
-
-    let mut comp_next: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); comp_count];
-    let mut indegree = vec![0usize; comp_count];
-    for (u, edges) in adj.iter().enumerate() {
-        let cu = comp_of[u];
-        for &v in edges {
-            let cv = comp_of[v];
-            if cu != cv && comp_next[cu].insert(cv) {
-                indegree[cv] += 1;
-            }
-        }
-    }
-    let mut ready: VecDeque<usize> = (0..comp_count).filter(|&c| indegree[c] == 0).collect();
-    let mut comp_depth = vec![0usize; comp_count];
-    while let Some(c) = ready.pop_front() {
-        for &next_c in &comp_next[c] {
-            comp_depth[next_c] = comp_depth[next_c].max(comp_depth[c] + 1);
-            indegree[next_c] -= 1;
-            if indegree[next_c] == 0 {
-                ready.push_back(next_c);
-            }
-        }
-    }
-
-    nodes
-        .into_iter()
-        .enumerate()
-        .map(|(i, k)| (k, comp_depth[comp_of[i]]))
-        .collect()
-}
-
 struct ReadGraph {
     upstream: BTreeMap<String, BTreeSet<String>>,
     downstream: BTreeMap<String, BTreeSet<String>>,
@@ -1747,7 +1628,11 @@ pub fn score_pipeline(
         endpoint_map.insert(key.clone(), is_explicit_endpoint(key, model, config));
     }
 
-    let depths = compute_dag_depths(pipeline);
+    // longest-path depth over the model graph; the members of a cycle share their component's
+    let depths: BTreeMap<String, usize> = condensation(pipeline.upstream())
+        .into_iter()
+        .flat_map(|c| c.members.into_iter().map(move |m| (m, c.depth)))
+        .collect();
     let mut unknown = Vec::new();
     let mut findings = Vec::new();
 
