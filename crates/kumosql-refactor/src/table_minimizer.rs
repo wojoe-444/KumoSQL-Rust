@@ -4055,16 +4055,7 @@ fn fast_unwrap_single_derived(outer: &Query) -> Option<Query> {
     else {
         return None;
     };
-    if subquery.with.is_some()
-        || !subquery.pipes.is_empty()
-        || subquery.limit.is_some()
-        || !subquery.order_by.is_empty()
-    {
-        return None;
-    }
-    let SetExpr::Select(inner) = &subquery.body else {
-        return None;
-    };
+    let inner = subquery.only_select()?;
     if inner.distinct
         || inner.group_by.is_some()
         || inner.having.is_some()

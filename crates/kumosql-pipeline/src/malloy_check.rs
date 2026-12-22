@@ -166,6 +166,18 @@ struct Source {
     parent: Option<usize>,
 }
 
+/// Join keys as `join_profile` reads them: `column` or `left=right`, joined by `separator`.
+pub fn key_pairs_text(pairs: &[(String, String)], separator: &str) -> String {
+    let each = pairs.iter().map(|(a, b)| {
+        if a == b {
+            a.clone()
+        } else {
+            format!("{a}={b}")
+        }
+    });
+    each.collect::<Vec<_>>().join(separator)
+}
+
 impl Source {
     fn at(&self) -> String {
         format!("{}:{}", self.file, self.line)
@@ -828,10 +840,7 @@ impl<'a> Evidence<'a> {
 
     fn label(&self, table: &str) -> String {
         match self.key(table) {
-            Some(key) => {
-                let parts: Vec<&str> = key.split('.').collect();
-                parts[parts.len().saturating_sub(2)..].join(".")
-            }
+            Some(key) => kumosql_types::ratio_check::short(&key),
             None => table.to_string(),
         }
     }
@@ -978,17 +987,7 @@ impl<'a> Evidence<'a> {
             }
         });
         let names = columns.join(",");
-        let keys = pairs
-            .iter()
-            .map(|(a, b)| {
-                if a == b {
-                    a.clone()
-                } else {
-                    format!("{a}={b}")
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(",");
+        let keys = key_pairs_text(pairs, ",");
         let join_call = format!(
             "join_profile left={} right={} keys={keys} project=BILLING_PROJECT run=true",
             left.unwrap_or("BASE_TABLE"),

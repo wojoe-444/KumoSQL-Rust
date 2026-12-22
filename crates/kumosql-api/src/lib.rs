@@ -715,39 +715,30 @@ fn display_name(path: &Path) -> String {
 }
 
 fn require_dir(path: &Path, role: &str) -> Result<(), CliError> {
-    if path.is_dir() {
+    require(path, path.is_dir(), role, "a folder")
+}
+
+/// The error for a path that is not the `kind` of thing its `role` needs.
+fn require(path: &Path, fits: bool, role: &str, kind: &str) -> Result<(), CliError> {
+    if fits {
         return Ok(());
     }
     let name = display_name(path);
-    if path.exists() {
-        Err(CliError::new(
+    Err(if path.exists() {
+        CliError::new(
             ErrorKind::NotReadable,
-            format!("the {role} {name} is not a folder"),
-        ))
+            format!("the {role} {name} is not {kind}"),
+        )
     } else {
-        Err(CliError::new(
+        CliError::new(
             ErrorKind::NotFound,
             format!("the {role} {name} does not exist"),
-        ))
-    }
+        )
+    })
 }
 
 fn require_file(path: &Path, role: &str) -> Result<(), CliError> {
-    if path.is_file() {
-        return Ok(());
-    }
-    let name = display_name(path);
-    if path.exists() {
-        Err(CliError::new(
-            ErrorKind::NotReadable,
-            format!("the {role} {name} is not a file"),
-        ))
-    } else {
-        Err(CliError::new(
-            ErrorKind::NotFound,
-            format!("the {role} {name} does not exist"),
-        ))
-    }
+    require(path, path.is_file(), role, "a file")
 }
 
 /// Read the `--schema` file, when given. A missing file is `not_found`; one that does not read as

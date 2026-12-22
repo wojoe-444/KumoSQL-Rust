@@ -6,6 +6,21 @@ const RESERVED_WINDOWS_NAMES: &[&str] = &[
     "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
 ];
 
+/// `path` with `.` and `..` folded away, without asking the file system.
+pub fn fold_dots(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 /// Whether `path` has one of the given extensions, ignoring ASCII case.
 pub fn has_extension(path: impl AsRef<Path>, extensions: &[&str]) -> bool {
     let extension = path.as_ref().extension().and_then(|e| e.to_str());

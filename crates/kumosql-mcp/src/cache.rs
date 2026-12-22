@@ -14,7 +14,7 @@
 
 pub use kumosql_core::sha256_bytes_hex as sha;
 use std::collections::BTreeMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
@@ -40,17 +40,7 @@ pub fn normalized(path: &Path) -> PathBuf {
         std::env::current_dir().unwrap_or_default().join(path)
     };
     // resolve the deepest existing ancestor, then add the rest lexically
-    let mut out = PathBuf::new();
-    for part in absolute.components() {
-        match part {
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::CurDir => {}
-            other => out.push(other.as_os_str()),
-        }
-    }
-    let mut existing = out.clone();
+    let mut existing = kumosql_core::paths::fold_dots(&absolute);
     let mut rest = Vec::new();
     while !existing.exists() {
         match existing.file_name() {

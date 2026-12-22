@@ -34,9 +34,7 @@ use crate::ast_util::{
     has_aggregate, has_window, one_part, query_is_volatile, walk_refs_mut,
 };
 use crate::cleanup::{factor_name, simplify_select, strip_query_parens};
-use crate::query_optimizer::{
-    cte_name_counts, parse_body, plain_select, rewrite_candidates, Catalog,
-};
+use crate::query_optimizer::{cte_name_counts, parse_body, rewrite_candidates, Catalog};
 use crate::sqlx::Input;
 
 /// Table (`"m.orders"`) -> its column names, in order.
@@ -493,7 +491,7 @@ fn remove_cte(query: &mut Query, name: &str) {
 
 /// The base table of `SELECT * FROM dataset.table [WHERE p]`, or `None`.
 fn star_body(query: &Query, allow_where: bool) -> Option<(TableFactor, Option<Expr>)> {
-    let select = plain_select(query)?;
+    let select = query.only_select()?;
     if select.distinct
         || select.select_as.is_some()
         || select.group_by.is_some()
@@ -696,7 +694,7 @@ fn fold_star_sources(root: &mut Query) -> bool {
 /// The select list of a derived table or CTE that can be folded into its reader, as
 /// lower-case name -> expression.
 fn mergeable(body: &Query) -> Option<(Select, BTreeMap<String, Expr>)> {
-    let select = plain_select(body)?;
+    let select = body.only_select()?;
     if select.distinct
         || select.select_as.is_some()
         || select.group_by.is_some()
@@ -1119,7 +1117,7 @@ fn fold_outer_filter(root: &mut Query) -> bool {
             }
             _ => return,
         };
-        let Some(inner) = plain_select(&body) else {
+        let Some(inner) = body.only_select() else {
             return;
         };
         if inner.select_as.is_some() || inner.qualify.is_some() || !inner.window.is_empty() {

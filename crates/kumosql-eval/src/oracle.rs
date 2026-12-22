@@ -296,20 +296,13 @@ impl Exec {
     }
 
     fn key(&self, name: &ObjectName, st: &St) -> String {
-        let parts: Vec<String> = name.parts().iter().map(|p| p.to_lowercase()).collect();
-        match parts.len() {
-            1 => {
-                let temp = format!("_session.{}", parts[0]);
-                if st.tables.contains_key(&temp) {
-                    temp
-                } else {
-                    format!("{}.{}.{}", self.project, self.dataset, parts[0])
-                }
+        if let [table] = name.parts().as_slice() {
+            let temp = format!("_session.{}", table.to_lowercase());
+            if st.tables.contains_key(&temp) {
+                return temp;
             }
-            2 if parts[0] == "_session" => format!("_session.{}", parts[1]),
-            2 => format!("{}.{}.{}", self.project, parts[0], parts[1]),
-            _ => parts.join("."),
         }
+        self.create_key(name, false)
     }
 
     fn create_key(&self, name: &ObjectName, temp: bool) -> String {
@@ -1352,7 +1345,7 @@ impl Exec {
     // ------------------------------------------------------------------ queries
 
     fn query(&mut self, q: &Query, env: &Env, st: &St) -> E<Rel> {
-        if q.with.is_some() || !q.pipes.is_empty() || !q.order_by.is_empty() || q.limit.is_some() {
+        if !q.is_only_body() {
             return unsupported("WITH / ORDER BY / LIMIT / pipes");
         }
         self.set_expr(&q.body, env, st)

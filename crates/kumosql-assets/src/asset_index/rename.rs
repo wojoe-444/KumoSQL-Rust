@@ -24,7 +24,7 @@
 //! the table in the warehouse.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
@@ -848,23 +848,8 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// `path` with `.` and `..` folded away, without asking the file system.
-fn lexical(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::CurDir => {}
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
-}
-
 fn key_of(path: &Path) -> String {
-    let text = posix(&lexical(path));
+    let text = posix(&kumosql_core::paths::fold_dots(path));
     if cfg!(windows) {
         text.to_lowercase()
     } else {
@@ -877,7 +862,7 @@ fn resolve_link(file: &Path, target: &str) -> Option<PathBuf> {
     if path.is_empty() || path.starts_with('/') {
         return None; // relative to a site's root, not to this folder
     }
-    Some(lexical(&file.parent()?.join(path)))
+    Some(kumosql_core::paths::fold_dots(&file.parent()?.join(path)))
 }
 
 fn has_scheme(target: &str) -> bool {
@@ -1137,7 +1122,7 @@ impl Planner<'_> {
                     files.insert(
                         key,
                         PlanFile {
-                            path: lexical(&absolute),
+                            path: kumosql_core::paths::fold_dots(&absolute),
                             label: row.path.clone(),
                             s,
                             sha256: row.file_sha256.clone(),

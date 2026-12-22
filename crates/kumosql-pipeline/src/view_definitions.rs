@@ -111,7 +111,12 @@ impl ViewSource for kumosql_bq::Catalog {
 // ------------------------------------------------------------------ knowing a table is a view
 
 fn full_name(pipeline: &Pipeline, key: &str) -> String {
-    let mut parts: Vec<String> = key
+    full_parts(pipeline, key).join(".")
+}
+
+/// The parts of a table name, with the default project first when only a dataset is written.
+fn full_parts(pipeline: &Pipeline, name: &str) -> Vec<String> {
+    let mut parts: Vec<String> = name
         .replace('`', "")
         .split('.')
         .filter(|p| !p.is_empty())
@@ -120,7 +125,7 @@ fn full_name(pipeline: &Pipeline, key: &str) -> String {
     if parts.len() == 2 && !pipeline.default_project.is_empty() {
         parts.insert(0, pipeline.default_project.clone());
     }
-    parts.join(".")
+    parts
 }
 
 /// What BigQuery says the table is (`VIEW`, `TABLE`, ...), when KumoSQL knows; `None` otherwise.
@@ -215,15 +220,7 @@ fn read_tables<'m>(
 }
 
 fn triple(pipeline: &Pipeline, name: &str) -> Option<(String, String, String)> {
-    let mut parts: Vec<String> = name
-        .replace('`', "")
-        .split('.')
-        .filter(|p| !p.is_empty())
-        .map(str::to_string)
-        .collect();
-    if parts.len() == 2 && !pipeline.default_project.is_empty() {
-        parts.insert(0, pipeline.default_project.clone());
-    }
+    let parts = full_parts(pipeline, name);
     if parts.len() != 3 {
         return None;
     }

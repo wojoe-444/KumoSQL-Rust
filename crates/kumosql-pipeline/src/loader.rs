@@ -2503,20 +2503,8 @@ fn member_keys(block: &serde_json::Map<String, Value>) -> Vec<Vec<String>> {
 }
 
 fn plain_query(query: &kumosql_sql::ast::Query) -> Option<&kumosql_sql::ast::Select> {
-    use kumosql_sql::ast::SetExpr;
-    if query.with.is_some()
-        || !query.order_by.is_empty()
-        || query.limit.is_some()
-        || !query.pipes.is_empty()
-    {
-        return None;
-    }
-    match &query.body {
-        SetExpr::Select(s) if !s.distinct && s.select_as.is_none() && s.window.is_empty() => {
-            Some(s)
-        }
-        _ => None,
-    }
+    let plain = query.only_select()?;
+    (!plain.distinct && plain.select_as.is_none() && plain.window.is_empty()).then_some(plain)
 }
 
 fn single_from(select: &kumosql_sql::ast::Select) -> Option<&kumosql_sql::ast::TableFactor> {
@@ -2649,11 +2637,7 @@ fn generated_non_null(parent: &Target, sql: &str) -> Option<Vec<String>> {
         return None;
     }
     let query = kumosql_sql::parse_query(sql).ok()?;
-    if query.with.is_some()
-        || !query.order_by.is_empty()
-        || query.limit.is_some()
-        || !query.pipes.is_empty()
-    {
+    if !query.is_only_body() {
         return None;
     }
     fn branches<'q>(s: &'q SetExpr, out: &mut Vec<&'q kumosql_sql::ast::Select>) -> Option<()> {

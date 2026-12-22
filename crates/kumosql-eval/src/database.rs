@@ -287,18 +287,21 @@ impl EvalResult {
     }
 }
 
+/// Whether two results have as many rows, and columns of the same types.
+fn same_shape(a: &EvalResult, b: &EvalResult) -> bool {
+    a.columns.len() == b.columns.len()
+        && a.rows.len() == b.rows.len()
+        && a.columns
+            .iter()
+            .zip(&b.columns)
+            .all(|((_, x), (_, y))| x == y)
+}
+
 /// Whether two results hold the same multiset of rows with the same column types (names and row order are not
 /// compared). Values compare as GROUP BY does (NaN equals NaN); when either result is `inexact`, FLOAT64 values
 /// may differ in their last bits (relative 1e-12).
 pub fn results_bag_equal(a: &EvalResult, b: &EvalResult) -> bool {
-    if a.columns.len() != b.columns.len() || a.rows.len() != b.rows.len() {
-        return false;
-    }
-    if a.columns
-        .iter()
-        .zip(&b.columns)
-        .any(|((_, x), (_, y))| x != y)
-    {
+    if !same_shape(a, b) {
         return false;
     }
     let approx = a.inexact || b.inexact;
@@ -314,14 +317,7 @@ pub fn results_equal(a: &EvalResult, b: &EvalResult) -> bool {
     if !(a.ordered && b.ordered) {
         return results_bag_equal(a, b);
     }
-    if a.columns.len() != b.columns.len() || a.rows.len() != b.rows.len() {
-        return false;
-    }
-    if a.columns
-        .iter()
-        .zip(&b.columns)
-        .any(|((_, x), (_, y))| x != y)
-    {
+    if !same_shape(a, b) {
         return false;
     }
     let approx = a.inexact || b.inexact;
