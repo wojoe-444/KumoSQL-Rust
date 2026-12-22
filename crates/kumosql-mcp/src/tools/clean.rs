@@ -252,14 +252,37 @@ fn proof_options(
         })?;
         authorized = true;
     }
+    // every prover option is listed: a new one does not compile until it is placed
+    let kumosql_prover::ProveOptions {
+        ignore_row_order,
+        compare_names,
+        schema: _,
+        counterexamples,
+        conditional,
+        search,
+        oracle,
+        oracle_seeds,
+        extended_syntax,
+        timeout,
+        same_tie_breaking,
+    } = kumosql_prover::ProveOptions::default();
     Ok(kumosql_rewrite::IncrementalOptions {
         prove: kumosql_prover::ProveOptions {
+            ignore_row_order,
+            compare_names,
             schema: (!schema.is_empty()).then_some(schema),
-            ..Default::default()
+            counterexamples,
+            conditional,
+            search,
+            oracle,
+            oracle_seeds,
+            extended_syntax,
+            timeout,
+            same_tie_breaking,
         },
         policy: kumosql_prover::admission::AdmissionPolicy {
             authorized_facts: authorized,
-            ..Default::default()
+            accept_error_scope: false,
         },
         admit_execution: false,
     })

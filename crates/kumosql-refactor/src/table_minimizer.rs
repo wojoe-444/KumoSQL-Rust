@@ -363,6 +363,47 @@ pub struct MinimizeOptions {
     pub ranking: Option<std::sync::Arc<RankingConfig>>,
 }
 
+impl MinimizeOptions {
+    /// What a kept step may rest on. Every field of both structs is listed: a new one does not
+    /// compile until it is placed.
+    fn authority(&self) -> Authority {
+        let MinimizeOptions {
+            sources: _,
+            dialect: _,
+            max_seconds: _,
+            max_steps: _,
+            work_budget: _,
+            max_attempts: _,
+            max_sql_bytes: _,
+            resume: _,
+            proof_cache: _,
+            fixed: _,
+            incremental: _,
+            checked: _,
+            keep_columns: _,
+            factor: _,
+            lower_score_only: _,
+            timeout: _,
+            progress: _,
+            admission,
+            congruence,
+            shared_choice,
+            admit_execution,
+            exclude_moves: _,
+            ranking: _,
+        } = self;
+        Authority {
+            policy: *admission,
+            // a stored and a recomputed table are not assumed to pick the same LIMIT rows
+            stable_selection: false,
+            congruence: *congruence,
+            shared_choice: *shared_choice,
+            conditional: false,
+            admit_execution: *admit_execution,
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------- setup
 
 type Facts = (
@@ -963,12 +1004,7 @@ fn prepare(
         unscored: RefCell::new(0),
         scores: RefCell::default(),
         proofs: RefCell::default(),
-        authority: Authority {
-            congruence: options.congruence,
-            shared_choice: options.shared_choice,
-            admit_execution: options.admit_execution,
-            ..Authority::from(options.admission)
-        },
+        authority: options.authority(),
         timeout: options.timeout,
         cache: options.proof_cache.clone(),
         timed_out: std::cell::Cell::new(0),

@@ -68,12 +68,18 @@ pub fn project_edit_admission(admit: Option<&str>) -> Result<CategorySet, CliErr
 pub(crate) fn edit_policy(
     admit: CategorySet,
 ) -> (kumosql_prover::admission::AdmissionPolicy, bool) {
+    let CategorySet {
+        universal,
+        execution,
+        data,
+        user: _, // refused by `project_edit_admission`
+    } = admit;
     (
         kumosql_prover::admission::AdmissionPolicy {
-            authorized_facts: admit.data,
-            accept_error_scope: admit.universal,
+            authorized_facts: data,
+            accept_error_scope: universal,
         },
-        admit.execution,
+        execution,
     )
 }
 
@@ -112,6 +118,8 @@ pub use business::{
 mod containment_input;
 mod cost_options;
 pub use cost_options::CostOptions;
+mod proof_options;
+pub use proof_options::CongruenceArgs;
 mod cube_plan;
 pub use cube_plan::{
     cube_plan, cube_plan_json, cube_plan_json_with_contracts, cube_plan_json_with_options,
@@ -1600,6 +1608,8 @@ pub enum Request {
         broad: String,
         set: bool,
         same_tie_breaking: bool,
+        /// A table schema file (column names and types for the prover).
+        schema: Option<PathBuf>,
     },
     Assets {
         kind: AssetKind,
@@ -2005,6 +2015,8 @@ pub enum Request {
         /// [`project_edit_admission`]). With `execution`, tables whose only nondeterminism is
         /// stable-per-query calls may be rewritten, resting on the `stable_query` assumption.
         admit: CategorySet,
+        /// `--congruence` and `--shared-choice`: prove a step by congruence too.
+        congruence: CongruenceArgs,
         schema: Option<PathBuf>,
     },
     Reduce {
@@ -2359,6 +2371,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Assertions { schema, .. }
         | Request::ProveWithContracts { schema, .. }
         | Request::Rewrite { schema, .. }
+        | Request::QueryContainment { schema, .. }
         | Request::Replay { schema, .. }
         | Request::SemanticParity { schema, .. }
         | Request::Checks { schema, .. }
@@ -2429,7 +2442,6 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Prove { .. }
         | Request::Check { .. }
         | Request::Lineage { .. }
-        | Request::QueryContainment { .. }
         | Request::Assets { .. }
         | Request::CatalogImport { .. }
         | Request::BusinessChecks { .. }
@@ -2468,7 +2480,6 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Prove { .. }
         | Request::Check { .. }
         | Request::Lineage { .. }
-        | Request::QueryContainment { .. }
         | Request::Assets { .. }
         | Request::CatalogImport { .. }
         | Request::BusinessChecks { .. }
@@ -2698,8 +2709,9 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             broad,
             set,
             same_tie_breaking,
+            ..
         } => Output::document(
-            query_containment(narrow, broad, *set, *same_tie_breaking),
+            sql::query_containment_with_schema(narrow, broad, *set, *same_tie_breaking, schema),
             pretty,
         ),
         Request::Assets { kind, path } => Output::document(scan_assets(*kind, path), pretty),
@@ -3257,6 +3269,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             proof_cache,
             max_sql_bytes,
             admit,
+            congruence,
             ..
         } => Output::document(
             parity_analysis::minimize_with_schema(
@@ -3273,6 +3286,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                     work_budget: *work_budget,
                     proof_cache: proof_cache.clone(),
                     admit: *admit,
+                    congruence: *congruence,
                 },
                 *max_sql_bytes,
                 schema,

@@ -79,44 +79,6 @@ impl Rolled {
 }
 
 impl Ir {
-    fn kids(&self) -> Vec<&Ir> {
-        match self {
-            Ir::Col { .. } | Ir::Lit(..) | Ir::Null => Vec::new(),
-            Ir::Neg(e) | Ir::Not(e) | Ir::IsNull(e, _) | Ir::Cast(e, _) => vec![e],
-            Ir::Bin(_, a, b) | Ir::Like(a, b, _) => vec![a, b],
-            Ir::In(e, items, _) => std::iter::once(&**e).chain(items).collect(),
-            Ir::Agg { arg, filter, .. } => arg.iter().chain(filter.iter()).map(|b| &**b).collect(),
-            Ir::Func(_, args) => args.iter().collect(),
-            Ir::Case(arms, other) => arms
-                .iter()
-                .flat_map(|(c, v)| [c, v])
-                .chain(other.iter().map(|b| &**b))
-                .collect(),
-            Ir::Time(t) => t.kids(),
-        }
-    }
-
-    fn kids_mut(&mut self) -> Vec<&mut Ir> {
-        match self {
-            Ir::Col { .. } | Ir::Lit(..) | Ir::Null => Vec::new(),
-            Ir::Neg(e) | Ir::Not(e) | Ir::IsNull(e, _) | Ir::Cast(e, _) => vec![e],
-            Ir::Bin(_, a, b) | Ir::Like(a, b, _) => vec![a, b],
-            Ir::In(e, items, _) => std::iter::once(&mut **e).chain(items).collect(),
-            Ir::Agg { arg, filter, .. } => arg
-                .iter_mut()
-                .chain(filter.iter_mut())
-                .map(|b| &mut **b)
-                .collect(),
-            Ir::Func(_, args) => args.iter_mut().collect(),
-            Ir::Case(arms, other) => arms
-                .iter_mut()
-                .flat_map(|(c, v)| [c, v])
-                .chain(other.iter_mut().map(|b| &mut **b))
-                .collect(),
-            Ir::Time(t) => t.kids_mut(),
-        }
-    }
-
     /// SQL that would only fail when run: `serve` reports it, but a plan must not offer it.
     fn flaw(&self) -> Option<String> {
         match self {
