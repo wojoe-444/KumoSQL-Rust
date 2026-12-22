@@ -1341,10 +1341,12 @@ fn serve_with_schema(
         Some(dir) => Some(load_project(dir, schema)?),
         None => None,
     };
+    let defaults = ServingOptions::default();
     let options = ServingOptions {
         equivalence,
         synthetic,
-        ..ServingOptions::default()
+        seeds: defaults.seeds,
+        timeout: defaults.timeout,
     };
     let report = check_serving_path_with_root(
         run_file,
