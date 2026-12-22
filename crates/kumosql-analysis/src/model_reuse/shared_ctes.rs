@@ -266,6 +266,11 @@ impl Shared {
                 }
             }
             let body = decide(&assessment, &caller.admission);
+            reuse.missing.extend(super::unproven::missing_premises(
+                &body,
+                &caller.admission,
+                |policy| decide(&assessment, &policy),
+            ));
             admission = Some(match admission {
                 Some(a) => a.and(body),
                 None => body,
