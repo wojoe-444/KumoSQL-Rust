@@ -98,18 +98,7 @@ pub fn clip(text: &str, limit: usize) -> String {
     kumosql_core::clip_ellipsis(text, limit)
 }
 
-/// `1234567` -> `"1,234,567"`.
-pub fn group_thousands(value: u64) -> String {
-    let digits = value.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
-}
+pub use kumosql_core::text::group_thousands;
 
 /// Percent-encode one URL path segment (Python's `quote(value, safe="")`).
 pub(crate) fn quote_segment(value: &str) -> String {

@@ -34,6 +34,7 @@
 //! What this cannot see is the warehouse: whether a table exists there, how old it is, and the
 //! partitioning of a table neither the repository nor a snapshot describes.
 
+use kumosql_core::ci_output::clip;
 use std::collections::{BTreeMap, BTreeSet};
 
 use kumosql_types::partition_pruning::{self, Partitioning};
@@ -149,19 +150,6 @@ pub struct Finding {
 pub fn short(key: &str) -> String {
     let parts: Vec<&str> = key.split('.').collect();
     parts[parts.len().saturating_sub(2)..].join(".")
-}
-
-fn clip(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
-        text.to_string()
-    } else {
-        format!(
-            "{}...",
-            text.chars()
-                .take(limit.saturating_sub(3))
-                .collect::<String>()
-        )
-    }
 }
 
 /// Replace internal SQLX placeholder tokens and lifted subquery CTE names with readable labels.

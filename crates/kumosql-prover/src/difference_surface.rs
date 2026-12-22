@@ -229,22 +229,14 @@ fn as_range(e: &Expr) -> Option<(Expr, Range)> {
         if column.get_or_insert(col.clone()) != &col {
             return None;
         }
-        let tighter_lo = |cur: Option<(Decimal, bool)>, new: (Decimal, bool)| match cur {
-            Some(c) if c.0 > new.0 || (c.0 == new.0 && !c.1) => Some(c),
-            _ => Some(new),
-        };
-        let tighter_hi = |cur: Option<(Decimal, bool)>, new: (Decimal, bool)| match cur {
-            Some(c) if c.0 < new.0 || (c.0 == new.0 && !c.1) => Some(c),
-            _ => Some(new),
-        };
         match op {
-            BinaryOperator::Gt => lo = tighter_lo(lo, (v, false)),
-            BinaryOperator::GtEq => lo = tighter_lo(lo, (v, true)),
-            BinaryOperator::Lt => hi = tighter_hi(hi, (v, false)),
-            BinaryOperator::LtEq => hi = tighter_hi(hi, (v, true)),
+            BinaryOperator::Gt => lo = Some(max_lo(lo, (v, false))),
+            BinaryOperator::GtEq => lo = Some(max_lo(lo, (v, true))),
+            BinaryOperator::Lt => hi = Some(min_hi(hi, (v, false))),
+            BinaryOperator::LtEq => hi = Some(min_hi(hi, (v, true))),
             BinaryOperator::Eq => {
-                lo = tighter_lo(lo, (v, true));
-                hi = tighter_hi(hi, (v, true));
+                lo = Some(max_lo(lo, (v, true)));
+                hi = Some(min_hi(hi, (v, true)));
             }
             _ => return None,
         }

@@ -60,15 +60,7 @@ pub fn short(key: &str) -> String {
 }
 
 /// `text` on one line, cut to `limit` characters with `...`.
-pub fn clip(text: &str, limit: usize) -> String {
-    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if joined.chars().count() <= limit {
-        joined
-    } else {
-        let keep = limit.saturating_sub(3).max(1);
-        format!("{}...", joined.chars().take(keep).collect::<String>())
-    }
-}
+pub use kumosql_core::clip_ellipsis as clip;
 
 // ------------------------------------------------------------------ the project
 

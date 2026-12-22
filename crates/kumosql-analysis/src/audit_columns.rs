@@ -31,6 +31,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
+use crate::join_sql::thousands;
 use regex::Regex;
 use serde_json::{json, Value as Json};
 
@@ -155,10 +156,6 @@ impl AuditCandidate {
         }
         row
     }
-}
-
-fn thousands(n: u64) -> String {
-    crate::join_sql::thousands(n)
 }
 
 /// `{key: row}` for [`propose_from_rows`]: the key is the key columns' values as JSON text; a

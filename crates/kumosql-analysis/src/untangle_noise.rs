@@ -254,32 +254,7 @@ impl SuppressionFile {
 
 /// `*` matches any run of characters (also none), `?` exactly one. Both sides are compared as
 /// given: lower-case them first.
-pub fn glob_matches(glob: &str, text: &str) -> bool {
-    let g: Vec<char> = glob.chars().collect();
-    let t: Vec<char> = text.chars().collect();
-    let (mut gi, mut ti) = (0usize, 0usize);
-    let (mut star, mut mark) = (None::<usize>, 0usize);
-    while ti < t.len() {
-        if gi < g.len() && (g[gi] == '?' || g[gi] == t[ti]) && g[gi] != '*' {
-            gi += 1;
-            ti += 1;
-        } else if gi < g.len() && g[gi] == '*' {
-            star = Some(gi);
-            mark = ti;
-            gi += 1;
-        } else if let Some(s) = star {
-            gi = s + 1;
-            mark += 1;
-            ti = mark;
-        } else {
-            return false;
-        }
-    }
-    while gi < g.len() && g[gi] == '*' {
-        gi += 1;
-    }
-    gi == g.len()
-}
+pub use kumosql_core::glob::wildcard_match as glob_matches;
 
 impl Suppression {
     fn matches(&self, f: &UntangleFinding) -> bool {

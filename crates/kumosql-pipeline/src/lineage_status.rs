@@ -22,6 +22,8 @@ use std::fmt;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
 
+use kumosql_core::glob::wildcard_match;
+
 use crate::pipeline::{split_reference, Pipeline};
 use crate::types::{ColumnRef, ColumnTrace};
 
@@ -438,7 +440,7 @@ impl RootSet {
         let name = normalize_table(table);
         self.patterns
             .iter()
-            .find(|p| glob_match(p.as_bytes(), name.as_bytes()))
+            .find(|p| wildcard_match(p, &name))
             .map(String::as_str)
     }
 }
@@ -454,28 +456,6 @@ fn normalize_table(name: &str) -> String {
         .replace('`', "")
         .replacen(':', ".", 1)
         .to_lowercase()
-}
-
-/// `*` any run of characters, `?` one character, everything else literal.
-fn glob_match(pattern: &[u8], text: &[u8]) -> bool {
-    let (mut p, mut t) = (0usize, 0usize);
-    let mut star: Option<(usize, usize)> = None;
-    while t < text.len() {
-        if p < pattern.len() && (pattern[p] == b'?' || pattern[p] == text[t]) {
-            p += 1;
-            t += 1;
-        } else if p < pattern.len() && pattern[p] == b'*' {
-            star = Some((p, t));
-            p += 1;
-        } else if let Some((sp, st)) = star {
-            p = sp + 1;
-            t = st + 1;
-            star = Some((sp, st + 1));
-        } else {
-            return false;
-        }
-    }
-    pattern[p..].iter().all(|&c| c == b'*')
 }
 
 /// Options of [`Pipeline::trace_column_with`].
@@ -1141,5 +1121,8 @@ mod tests {
         assert!(!roots.matches("xy.d.t"));
         assert!(!RootSet::new().matches("proj.raw.orders"));
         assert_eq!(roots.matching_pattern("lake.a.b"), Some("lake.*"));
+        // `?` is one character, and a `*` in a wildcard table's name is an ordinary one.
+        assert!(roots.matches("xéy.d.t"));
+        assert!(RootSet::from_patterns(["*.raw"]).matches("*x.raw"));
     }
 }
