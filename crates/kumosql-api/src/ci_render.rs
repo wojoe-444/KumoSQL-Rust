@@ -50,6 +50,11 @@ fn bad_args(message: &str) -> CliError {
 
 /// Check the `--json-link` and `--max-chars` values.
 fn check_options(r: &RenderedRequest) -> Result<usize, CliError> {
+    if r.format != OutputFormat::Markdown && (r.json_link.is_some() || r.max_chars.is_some()) {
+        return Err(bad_args(
+            "--json-link and --max-chars are for --format markdown",
+        ));
+    }
     if let Some(link) = &r.json_link {
         let shaped = (link.starts_with("https://") || link.starts_with("http://"))
             && link.len() <= 2000

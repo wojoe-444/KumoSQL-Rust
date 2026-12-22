@@ -74,6 +74,7 @@ mod metric_diff;
 mod metric_end_to_end;
 mod metric_proof;
 mod near_duplicate_shapes;
+mod options_in_effect;
 mod parity_analysis;
 mod project_inputs;
 mod project_lineage;

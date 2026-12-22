@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
-use kumosql_analysis::baseline::GateResult;
+use kumosql_analysis::baseline::{GateResult, Offender};
 use kumosql_pipeline::Pipeline;
 use kumosql_refactor::backtest::{self, Change, MeasuredSaving};
 use kumosql_refactor::cost_model::Pricing;
@@ -461,6 +461,9 @@ pub struct ChangeSaving {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MeasuredSavingsReport {
     pub unit: String,
+    /// The days compared on each side of a change.
+    pub window_days: f64,
+    pub jobs: SavingsJobs,
     /// Each change, in the order it was deployed.
     pub changes: Vec<ChangeSaving>,
     pub measured: usize,
@@ -472,10 +475,24 @@ pub struct MeasuredSavingsReport {
     pub gates: Vec<GateResult>,
 }
 
+/// The jobs of a history that [`measured_savings`] compares.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct SavingsJobs {
+    /// Rows of the history files, within `--from` and `--to`.
+    pub rows: usize,
+    /// Jobs whose cost was compared.
+    pub counted: usize,
+    /// Left out: failed jobs.
+    pub failed: usize,
+    /// Left out: scripts whose child jobs are in the history too.
+    pub script_parents: usize,
+}
+
 /// The jobs whose cost counts: not failed, and not a script whose child jobs are in the history
 /// too, which would count twice.
-fn counted_jobs(records: &[Value]) -> Vec<ObservedJob> {
+fn counted_jobs(records: &[Value]) -> (Vec<ObservedJob>, SavingsJobs) {
     let mut jobs = jobs_from_records(records);
+    let (mut failed_jobs, mut script_parents) = (0, 0);
     let parents: BTreeSet<String> = jobs
         .iter()
         .filter(|j| !j.parent_job_id.is_empty())
@@ -485,9 +502,18 @@ fn counted_jobs(records: &[Value]) -> Vec<ObservedJob> {
         let failed = j.error_result.as_ref().is_some_and(|e| {
             !matches!(e, Value::Null | Value::Bool(false)) && e.as_str() != Some("")
         });
-        !failed && !parents.contains(&j.job_id)
+        let parent = parents.contains(&j.job_id);
+        failed_jobs += usize::from(failed);
+        script_parents += usize::from(parent && !failed);
+        !failed && !parent
     });
-    jobs
+    let counts = SavingsJobs {
+        rows: records.len(),
+        counted: jobs.len(),
+        failed: failed_jobs,
+        script_parents,
+    };
+    (jobs, counts)
 }
 
 /// The tables of the project a job writes or reads.
@@ -516,7 +542,7 @@ pub fn measured_savings(
     if args.top == 0 {
         return Err(bad_args("--top must be at least 1"));
     }
-    let jobs = counted_jobs(&args.jobs.records()?);
+    let (jobs, counts) = counted_jobs(&args.jobs.records()?);
     require_file(&args.changes, "--changes file")?;
     let mut changes: Vec<Change> = backtest::load_changes(&args.changes).map_err(|_| {
         bad_input(format!(
@@ -610,10 +636,18 @@ pub fn measured_savings(
             .map_err(|_| CliError::internal("the predictions could not be scored"))?;
         Some(score)
     };
-    let regressions = rows
+    let worse: Vec<Offender> = rows
         .iter()
         .filter(|r| r.saving_per_day.is_some_and(|s| s < 0.0))
-        .count();
+        .map(|r| Offender {
+            subject: format!("change:{}", r.id),
+            baseline: None,
+            current: r.saving_per_day,
+            delta: None,
+            detail: None,
+        })
+        .collect();
+    let regressions = worse.len();
     let gates = args
         .fail_on_regression
         .then(|| GateResult {
@@ -621,13 +655,15 @@ pub fn measured_savings(
             passed: regressions == 0,
             measured: regressions as f64,
             threshold: 0.0,
-            offenders: Vec::new(),
+            offenders: worse,
             message: format!("{regressions} change(s) cost more per day after than before"),
         })
         .into_iter()
         .collect();
     let report = MeasuredSavingsReport {
         unit: args.unit.clone(),
+        window_days: days,
+        jobs: counts,
         measured: rows.iter().filter(|r| r.saving_per_day.is_some()).count(),
         changes: rows,
         prediction_score,

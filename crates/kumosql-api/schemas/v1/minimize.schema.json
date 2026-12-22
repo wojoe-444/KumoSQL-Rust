@@ -203,6 +203,7 @@
     "rejected_moves": { "type": "array", "items": { "type": "object" } },
     "stopped": { "type": "string" },
     "seconds": { "type": "number" },
+    "timed_out_proofs": { "description": "Proofs of moves that --timeout-seconds or the end of the time budget cut short: such a move is rejected. Left out when there is none.", "type": "integer", "minimum": 1 },
     "complexity_unscored_tables": { "type": "integer", "minimum": 0 },
     "evidence": { "type": "string" },
     "work_budget": { "description": "With --work-budget: the limit the search ran under, in units of prover work.", "type": "integer", "minimum": 0 },

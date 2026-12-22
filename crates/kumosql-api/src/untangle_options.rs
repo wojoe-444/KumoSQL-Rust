@@ -144,6 +144,12 @@ impl UntangleOptions {
             }
             kinds.insert(kind.to_string());
         }
+        if self.today.is_some() && self.suppressions.is_none() {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "--today is the date that --suppressions expire by: give --suppressions",
+            ));
+        }
         let today = match &self.today {
             Some(text) => parse_date(text)
                 .ok_or_else(|| bad_args("--today must be an ISO date (YYYY-MM-DD)".to_string()))?,

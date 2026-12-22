@@ -78,6 +78,13 @@ impl Folder {
         document
     }
 
+    /// What a call that ends well prints.
+    pub fn text(&self, args: &[&str]) -> String {
+        let out = self.spawn(args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
     /// The document of a call that ends well.
     pub fn output(&self, args: &[&str]) -> Value {
         let out = self.spawn(args);

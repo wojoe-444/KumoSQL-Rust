@@ -87,6 +87,7 @@ fn parity(models: ModelSelection) -> (i32, Value, String) {
             admission: Default::default(),
             reconcile: Default::default(),
             models: Some(models),
+            now: None,
         },
         false,
     );
@@ -487,6 +488,7 @@ fn sql_arguments_and_a_model_cannot_be_mixed() {
             admission: Default::default(),
             reconcile: Default::default(),
             models: Some(selection(&dir.0, "fct_sales_new", "fct_sales_old")),
+            now: None,
         },
         false,
     );
@@ -510,6 +512,7 @@ fn parity_with_schema(models: ModelSelection, schema: Option<PathBuf>) -> (i32, 
             admission: Default::default(),
             reconcile: Default::default(),
             models: Some(models),
+            now: None,
         },
         false,
     );

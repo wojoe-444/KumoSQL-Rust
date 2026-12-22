@@ -23,6 +23,7 @@ fn parity(legacy: &str, replacement: &str, columns: Option<&[&str]>) -> Value {
             admission: Default::default(),
             reconcile: Default::default(),
             models: None,
+            now: None,
         },
         false,
     );

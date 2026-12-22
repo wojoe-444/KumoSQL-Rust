@@ -15,6 +15,19 @@ error freedom, authorize a substitution, or change production verdicts. Unsuppor
 shapes or settings return `Unsupported`; inconsistent evidence returns `Invalid` or
 fails decoding. None is a refutation.
 
+## Command line
+
+```sh
+kumosql certificate "SELECT id FROM orders WHERE k > 10 AND k > 5" "SELECT id FROM orders WHERE k > 10" --schema schema.sql --save filter.json
+kumosql certificate "$(cat before.sql)" "$(cat after.sql)" --schema schema.sql --check filter.json
+```
+
+The first command prints and saves a certificate (`status` is `certified`). The second replays it
+on the queries and the schema given then: `still_holds`, `invalid` or `unsupported`. It also covers
+`GROUP BY` of one `INT64` key against `SELECT DISTINCT`, in both directions
+(`certificate::group_distinct` in Rust). `--ignore-names` leaves the output names out of the claim;
+give it both times. A certificate file holds fingerprints and column positions, not SQL.
+
 ## Two directional rules
 
 - `SELECT id FROM orders WHERE k > 10 AND k > 5` → `SELECT id FROM orders WHERE k > 10`.

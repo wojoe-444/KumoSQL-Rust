@@ -221,6 +221,9 @@ pub struct ParityReport {
     /// The replacement side as it was compared, when it was taken from a model by name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub right: Option<ParitySide>,
+    /// The contracts that were given and not used, each with why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_contracts: Vec<String>,
 }
 
 /// One side of a comparison taken from a model of a project: what was compared and where it came
@@ -439,6 +442,7 @@ impl ParityReport {
             known_differences: None,
             left: None,
             right: None,
+            excluded_contracts: Vec::new(),
         }
     }
 }
@@ -1203,6 +1207,7 @@ fn compare_parity(request: &ParityRequest) -> ParityReport {
             known_differences: None,
             left: None,
             right: None,
+            excluded_contracts: Vec::new(),
         };
         return demonstrate(request, &comparison, &target_model, report);
     }
@@ -1235,6 +1240,7 @@ fn compare_parity(request: &ParityRequest) -> ParityReport {
             known_differences: None,
             left: None,
             right: None,
+            excluded_contracts: Vec::new(),
         };
     };
 
@@ -1450,6 +1456,7 @@ fn prove_candidate(
         known_differences: None,
         left: None,
         right: None,
+        excluded_contracts: Vec::new(),
     }
 }
 
@@ -1925,6 +1932,7 @@ fn identical_report(
         known_differences: None,
         left: None,
         right: None,
+        excluded_contracts: Vec::new(),
     })
 }
 

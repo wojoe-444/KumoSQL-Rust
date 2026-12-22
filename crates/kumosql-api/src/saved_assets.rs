@@ -820,7 +820,7 @@ fn current_index(given: Option<&Path>) -> Result<AssetIndex, CliError> {
     Ok(index)
 }
 
-fn save_new(document: &Value, path: &Path, role: &str) -> Result<String, CliError> {
+pub(crate) fn save_new(document: &Value, path: &Path, role: &str) -> Result<String, CliError> {
     if path.exists() {
         return Err(bad_args(format!(
             "the output file {} exists; give a new name",
@@ -848,6 +848,11 @@ pub fn rename_asset(args: &RenameAssetArgs) -> Result<Envelope<RenameAssetOutput
     let named = !args.names.is_empty() || args.pairs.is_some();
     if args.plan.is_some() && named {
         return Err(bad_args("give either names to rename or --plan, not both"));
+    }
+    if args.action == RenameAction::Plan && (args.ignore_generated || args.ignore_workbooks) {
+        return Err(bad_args(
+            "--ignore-generated and --ignore-workbooks are for the search of --apply or --check",
+        ));
     }
     if let Some(pairs) = &args.pairs {
         require_file(pairs, "pairs file")?;

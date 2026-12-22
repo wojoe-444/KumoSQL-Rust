@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/certificate.schema.json",
+  "title": "kumosql certificate",
+  "description": "A proof certificate of one rewrite, or the check of a saved one.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "status",
+    "rule",
+    "reason",
+    "certificate",
+    "certificate_file"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/certificate/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "status": {
+      "description": "certified: a certificate was made and checked. still_holds: the saved certificate holds for these queries and this schema. invalid: it does not. unsupported: no rule covers the queries. The last two do not say that the queries differ.",
+      "enum": [
+        "certified",
+        "still_holds",
+        "invalid",
+        "unsupported"
+      ]
+    },
+    "rule": {
+      "description": "The rewrite that the certificate claims.",
+      "enum": [
+        "remove_weaker_conjunct",
+        "remove_unused_left_join",
+        "group_by_to_distinct",
+        "distinct_to_group_by",
+        null
+      ]
+    },
+    "reason": {
+      "description": "Why there is no certificate, or why the saved one does not hold.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "certificate": {
+      "description": "The new certificate, as --save writes it. It holds fingerprints and column positions, not SQL. Null with --check.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "certificate_file": {
+      "description": "The name of the file written with --save.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    }
+  }
+}

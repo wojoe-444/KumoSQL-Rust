@@ -1,12 +1,14 @@
 //! Argument parsing for the tools over one or two queries: `optimize`, `canonicalize`,
-//! `difference`, `sample-check`, `sample-data`, `prove-backend` and `rewrite-rules`.
+//! `difference`, `certificate`, `sample-check`, `sample-data`, `prove-backend` and
+//! `rewrite-rules`.
 
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
 use kumosql_cli::{
-    CanonicalizeArgs, CliError, DifferenceArgs, FloatArg, JsonInput, OptimizeArgs, ProofBackend,
-    ProveBackendArgs, QueryTool, Request, SampleCheckArgs, SampleDataArgs, TableDeclarations,
+    CanonicalizeArgs, CertificateArgs, CliError, DifferenceArgs, FloatArg, JsonInput, OptimizeArgs,
+    ProofBackend, ProveBackendArgs, QueryTool, Request, SampleCheckArgs, SampleDataArgs,
+    TableDeclarations,
 };
 
 use crate::shared_args::{BackendSharedChoiceArg, OptimizeAdmitArgs, TieArgs};
@@ -157,6 +159,31 @@ pub enum QueryTools {
         #[command(flatten)]
         printing: Printing,
     },
+    /// Make a small proof certificate for one rewrite, or check a saved one.
+    ///
+    /// Rules: a filter that a stronger one implies, a LEFT JOIN to grouped rows that nothing
+    /// reads, and GROUP BY of one key against DISTINCT. The check replays the rule on the queries
+    /// and the schema given now, without a search. A certificate holds no SQL.
+    Certificate {
+        /// The query to simplify, as SQL or SQLX. Use - on either side for stdin.
+        before: String,
+        /// The simpler query.
+        after: String,
+        /// Table schema file with column names and types. Same formats as `prove --schema`.
+        #[arg(long, value_name = "FILE")]
+        schema: Option<PathBuf>,
+        /// Leave the output column names out of the claim.
+        #[arg(long)]
+        ignore_names: bool,
+        /// Write the certificate to a new JSON file. Nothing is written when there is none.
+        #[arg(long, value_name = "FILE", conflicts_with = "check")]
+        save: Option<PathBuf>,
+        /// Check this saved certificate against the queries.
+        #[arg(long, value_name = "FILE")]
+        check: Option<PathBuf>,
+        #[command(flatten)]
+        printing: Printing,
+    },
     /// Run two queries on generated rows and compare the results.
     ///
     /// A difference is a real counterexample, printed with its rows. Agreement is evidence, not
@@ -301,6 +328,28 @@ impl QueryTools {
                         same_tie_breaking: ties.same_tie_breaking,
                         rule_name,
                         save_rule,
+                    }),
+                    printing,
+                )
+            }
+            Self::Certificate {
+                before,
+                after,
+                schema,
+                ignore_names,
+                save,
+                check,
+                printing,
+            } => {
+                let (before, after) = crate::inputs(before, after)?;
+                (
+                    QueryTool::Certificate(CertificateArgs {
+                        before,
+                        after,
+                        schema,
+                        ignore_names,
+                        save,
+                        check,
                     }),
                     printing,
                 )

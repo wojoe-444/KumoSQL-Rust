@@ -70,6 +70,8 @@
           }
         },
         "complete": { "type": "boolean", "description": "True when no pipeline gap blocks lineage." },
+        "gap_details": { "description": "Where each gap is: the model, table or file, its code, and the views (graph, lineage, impact, dead_columns) a blocking gap makes incomplete. Left out when there is none.", "type": "array", "items": { "type": "object", "required": ["asset", "code", "blocking", "effect"], "additionalProperties": false, "properties": { "asset": { "type": "string" }, "code": { "type": "string", "minLength": 1 }, "blocking": { "type": "boolean" }, "effect": { "type": "array", "items": { "type": "string" } } } } },
+        "jobs_read": { "description": "With --jobs: what the inputs hold (rows, scripts) and what was left out (dry_runs, failed, no_query_text) or read once (runs_folded).", "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
         "gaps": {
           "description": "Counts by pipeline gap code, including informational gaps.",
           "type": "object",
@@ -114,10 +116,10 @@
       }
     },
     {
-      "description": "One record of --format ndjson (lineage and impact): one JSON object per line, each valid on its own. An edge record is one hop of column lineage; a consumer record (impact only) is a reader outside the project of a column.",
+      "description": "One record of --format ndjson (lineage and impact): one JSON object per line, each valid on its own. An edge record is one hop of column lineage; an incomplete record comes last, only when edges may be missing, and names the reasons; a consumer record (impact only) is a reader outside the project of a column.",
       "required": ["record", "command"],
       "properties": {
-        "record": { "enum": ["edge", "consumer"] },
+        "record": { "enum": ["edge", "consumer", "incomplete"] },
         "command": { "enum": ["lineage", "impact"] }
       },
       "oneOf": [
@@ -132,6 +134,13 @@
             "source": { "enum": ["project", "jobs", "views"] },
             "direction": { "enum": ["upstream", "downstream"] },
             "distance": { "type": "integer", "minimum": 1 }
+          }
+        },
+        {
+          "required": ["record", "reasons"],
+          "properties": {
+            "record": { "const": "incomplete" },
+            "reasons": { "type": "array", "items": { "type": "string" } }
           }
         },
         {

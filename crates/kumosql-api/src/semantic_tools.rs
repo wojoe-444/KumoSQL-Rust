@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use kumosql_analysis::baseline::GateResult;
+use kumosql_analysis::baseline::{GateResult, Offender};
 use kumosql_analysis::contract_tables::{ContractTableResolver, TableResolution};
 use kumosql_analysis::cube_semantic::load_output_spec;
 use kumosql_analysis::semantic_contracts::{
@@ -519,6 +519,9 @@ pub struct SemanticCoverageOutput {
     /// Which optional inputs were read: `models`, `output_specs`, `catalog`, `dashboards`.
     pub inputs: Vec<&'static str>,
     pub output_spec_errors: Vec<OutputSpecError>,
+    /// What of the Malloy models could not be read: nothing in it counts as covered.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub malloy_not_read: Vec<crate::CheckMalloyUnknown>,
     /// Files of the output-spec folders that are not output specs.
     pub skipped_documents: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -629,6 +632,14 @@ pub fn semantic_coverage(
             profile,
         },
     );
+    let malloy_not_read = malloy
+        .iter()
+        .flat_map(|read| &read.unknown)
+        .map(|(what, reason)| crate::CheckMalloyUnknown {
+            what: what.clone(),
+            reason: reason.clone(),
+        })
+        .collect();
     let mut gates = Vec::new();
     for CoverageMinimum { layer, ratio } in &args.minimums {
         let known = coverage.layers.iter().find(|l| l.layer == *layer);
@@ -655,11 +666,24 @@ pub fn semantic_coverage(
         });
     }
     if args.fail_on_catalog {
-        gates.push(count_gate(
-            "catalog",
-            coverage.catalog_findings.len(),
-            "catalog entries name something that does not exist",
-        ));
+        let found = &coverage.catalog_findings;
+        gates.push(GateResult {
+            offenders: found
+                .iter()
+                .map(|f| Offender {
+                    subject: format!("{}:{}", f.entity_kind, f.entity_name),
+                    baseline: None,
+                    current: None,
+                    delta: None,
+                    detail: Some(f.kind.clone()),
+                })
+                .collect(),
+            ..count_gate(
+                "catalog",
+                found.len(),
+                "catalog entries name something that does not exist",
+            )
+        });
     }
     document(
         Command::SemanticCoverage,
@@ -668,6 +692,7 @@ pub fn semantic_coverage(
             coverage,
             inputs,
             output_spec_errors,
+            malloy_not_read,
             skipped_documents,
             gates,
         },

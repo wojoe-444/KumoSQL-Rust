@@ -615,6 +615,7 @@ const OTHERS: &[(&str, &[&str])] = &[
     ("sqlx-config show", &[]),
     ("asof-check", &[]),
     ("canonicalize", &["--schema"]),
+    ("certificate", &["--schema"]),
     ("contracts-check", &[]),
     ("mine-facts", &[]),
     ("measured-savings", &["--schema", "--compiled"]),
@@ -1043,9 +1044,10 @@ const DECLARED_ELSEWHERE: &[(&str, &str, usize, &str)] = &[
     (
         "query_tool_args.rs",
         "schema",
-        1,
+        2,
         "`Tables`, beside --facts and --contracts, of `optimize`, `difference`, `prove-backend` \
-         (whose --schema is shown by the cases here) and the other query tools",
+         (whose --schema is shown by the cases here) and the other query tools; `certificate`, \
+         which takes no facts",
     ),
     (
         "type_tool_args.rs",

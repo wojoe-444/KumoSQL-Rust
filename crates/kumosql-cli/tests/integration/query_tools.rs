@@ -1,5 +1,5 @@
-//! `optimize`, `canonicalize`, `difference`, `sample-check`, `sample-data`, `prove-backend` and
-//! `rewrite-rules`, through the binary.
+//! `optimize`, `canonicalize`, `difference`, `certificate`, `sample-check`, `sample-data`,
+//! `prove-backend` and `rewrite-rules`, through the binary.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -130,6 +130,73 @@ fn equal_queries_have_one_canonical_form() {
         &["--keep-row-order"],
     );
     assert_ne!(a["fingerprint"], ordered["fingerprint"]);
+}
+
+#[test]
+fn a_certificate_holds_only_for_its_queries_and_schema() {
+    let folder = Folder::new("certificate");
+    let long = "SELECT id FROM shop.orders WHERE customer_id > 10 AND customer_id > 5";
+    let short = "SELECT id FROM shop.orders WHERE customer_id > 10";
+    let run = |before: &str, after: &str, more: &[&str]| {
+        let args = [&[before, after, "--schema", "schema.sql"], more].concat();
+        folder.report(Command::Certificate, &args)
+    };
+    let made = run(long, short, &["--save", "filter.json"]);
+    assert_eq!(made["status"], "certified", "{made:#}");
+    assert_eq!(made["rule"], "remove_weaker_conjunct");
+    let saved = fs::read_to_string(folder.0.join("filter.json")).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&saved).unwrap(),
+        made["certificate"]
+    );
+    assert!(!saved.contains("customer_id") && !saved.contains("shop"));
+
+    let check = ["--check", "filter.json"];
+    assert_eq!(run(long, short, &check)["status"], "still_holds");
+    let other = "SELECT id FROM shop.orders WHERE customer_id > 10 AND customer_id > 6";
+    assert_eq!(run(other, short, &check)["status"], "invalid");
+    let unnamed = [&check[..], &["--ignore-names"]].concat();
+    assert_eq!(run(long, short, &unnamed)["status"], "invalid");
+
+    // The rules go one way, except between GROUP BY and DISTINCT.
+    let back = run(short, long, &["--save", "none.json"]);
+    assert_eq!(back["status"], "unsupported");
+    assert!(back["reason"].as_str().unwrap().contains("other order"));
+    assert!(!folder.0.join("none.json").exists());
+    let grouped = "SELECT id FROM shop.orders GROUP BY id";
+    let distinct = "SELECT DISTINCT id FROM shop.orders";
+    let rule = |a: &str, b: &str| run(a, b, &[])["rule"].clone();
+    assert_eq!(rule(grouped, distinct), "group_by_to_distinct");
+    assert_eq!(rule(distinct, grouped), "distinct_to_group_by");
+    run(grouped, distinct, &["--save", "distinct.json"]);
+    let checked = run(grouped, distinct, &["--check", "distinct.json"]);
+    assert_eq!(checked["status"], "still_holds");
+
+    // Another column type is another schema, and a file is never replaced.
+    fs::write(
+        folder.0.join("schema.sql"),
+        SCHEMA.replace("amount NUMERIC", "amount FLOAT64"),
+    )
+    .unwrap();
+    assert_eq!(run(long, short, &check)["status"], "invalid");
+    let schema = ["--schema", "schema.sql"];
+    let again = [
+        &["certificate", long, short],
+        &schema[..],
+        &["--save", "filter.json"],
+    ]
+    .concat();
+    assert!(folder.refused(&again).contains("exists"));
+    assert!(folder
+        .refused(&["certificate", long, short])
+        .contains("--schema"));
+    let not_one = [
+        &["certificate", long, short],
+        &schema[..],
+        &["--check", "facts.json"],
+    ]
+    .concat();
+    folder.refused(&not_one);
 }
 
 #[test]

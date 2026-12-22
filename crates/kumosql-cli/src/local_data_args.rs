@@ -275,7 +275,7 @@ pub enum LocalData {
         #[arg(long)]
         include_samples: bool,
         /// How many keys of each kind are shown (1 to 100).
-        #[arg(long, default_value_t = 5)]
+        #[arg(long, default_value_t = 5, requires = "include_samples")]
         sample_limit: usize,
         /// Exit with status 3 when the gate trips.
         #[arg(long = "fail-on", value_enum, value_name = "GATE")]

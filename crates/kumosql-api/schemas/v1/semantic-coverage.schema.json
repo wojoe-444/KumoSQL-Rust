@@ -19,6 +19,7 @@
   ],
   "additionalProperties": false,
   "properties": {
+    "malloy_not_read": { "description": "What of the Malloy models could not be read: nothing in it counts as covered. Left out when there is none.", "type": "array", "items": { "type": "object", "required": ["what", "reason"], "additionalProperties": false, "properties": { "what": { "type": "string" }, "reason": { "type": "string" } } } },
     "schema": {
       "const": "kumosql/semantic-coverage/v1"
     },
@@ -398,7 +399,22 @@
         "threshold": {
           "type": "number"
         },
-        "offenders": {"type": "array", "maxItems": 0},
+        "offenders": {
+          "description": "For the catalog gate: each finding as KIND:NAME of the catalog entry, with what is missing as detail.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["subject", "baseline", "current", "delta"],
+            "additionalProperties": false,
+            "properties": {
+              "subject": { "type": "string", "minLength": 1 },
+              "baseline": { "type": ["number", "null"] },
+              "current": { "type": ["number", "null"] },
+              "delta": { "type": ["number", "null"] },
+              "detail": { "type": "string" }
+            }
+          }
+        },
         "message": {
           "type": "string"
         }

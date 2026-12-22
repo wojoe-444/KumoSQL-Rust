@@ -59,7 +59,12 @@ pub struct UntangleGateArgs {
     #[arg(long = "fail-on-regression")]
     fail_on_regression: bool,
     /// Score points an axis or group may rise before --fail-on-regression trips (default 0).
-    #[arg(long, value_name = "X", default_value_t = 0.0)]
+    #[arg(
+        long,
+        value_name = "X",
+        default_value_t = 0.0,
+        requires = "fail_on_regression"
+    )]
     tolerance: f64,
     /// Gate: fail when the total score rose by more than N over the baseline. Needs --baseline.
     #[arg(long = "max-score-delta", value_name = "N")]

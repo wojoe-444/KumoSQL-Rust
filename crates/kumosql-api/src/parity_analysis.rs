@@ -63,7 +63,7 @@ use kumosql_pipeline::job_reads::{
 };
 use kumosql_pipeline::malloy_model::{read_malloy_dir_ignoring, MalloyUnknown};
 use kumosql_pipeline::{
-    docs_keys, malloy as malloy_keys, HistoryWindow, InputResolution, Pipeline, SchemaFile,
+    docs_keys, malloy as malloy_keys, HistoryWindow, InputResolution, Pipeline, RootSet, SchemaFile,
 };
 use kumosql_prover::VerdictReason;
 use kumosql_refactor::advisor::{
@@ -172,7 +172,42 @@ pub(crate) fn parse_timeout(
     Ok(Some(Duration::from_secs_f64(val)))
 }
 
-fn parse_assume_grain(specs: &[String], pipeline: &Pipeline) -> Result<Vec<GrainClaim>, CliError> {
+/// Whether `name` is a table of the project, or one that a model or the query `sql` reads.
+fn knows_table(pipeline: &Pipeline, sql: Option<&str>, name: &str) -> bool {
+    if pipeline.resolve(name).is_some() {
+        return true;
+    }
+    let parts = |text: &str| -> Vec<String> {
+        let text = text.replace('`', "").to_lowercase();
+        text.rsplit('.').map(str::to_string).collect()
+    };
+    let wanted = parts(name);
+    // both names end in the same parts
+    let same = |table: &String| parts(table).iter().zip(&wanted).all(|(a, b)| a == b);
+    let reads = |p: &Pipeline| p.table_statuses(&RootSet::default()).keys().any(same);
+    reads(pipeline) || sql.is_some_and(|sql| reads(&Pipeline::from_sql_with_schema(sql, None)))
+}
+
+/// Refuse a value of `flag` about a table that nothing here has: it would change nothing.
+fn require_known_table(
+    pipeline: &Pipeline,
+    sql: Option<&str>,
+    name: &str,
+    flag: &str,
+) -> Result<(), CliError> {
+    if knows_table(pipeline, sql, name) {
+        return Ok(());
+    }
+    Err(bad_args(format!(
+        "{flag} names a table that the input neither has nor reads"
+    )))
+}
+
+fn parse_assume_grain(
+    specs: &[String],
+    pipeline: &Pipeline,
+    sql: Option<&str>,
+) -> Result<Vec<GrainClaim>, CliError> {
     let mut claims = Vec::new();
     for spec in specs {
         let Some((table, cols_text)) = spec.split_once('=') else {
@@ -187,6 +222,7 @@ fn parse_assume_grain(specs: &[String], pipeline: &Pipeline) -> Result<Vec<Grain
         if table.is_empty() || cols.is_empty() {
             return Err(bad_args("--assume-grain expects TABLE=col1,col2"));
         }
+        require_known_table(pipeline, sql, table, "--assume-grain")?;
         claims.push(source_grain::assumed(pipeline, table, cols));
     }
     Ok(claims)
@@ -223,14 +259,23 @@ fn read_sizes(sizes: Option<&Path>) -> Result<BTreeMap<String, TableSize>, CliEr
 }
 
 /// What `--role` and `--sizes` say about the tables. A table without a row count adds none.
-fn role_options(roles: &[String], sizes: Option<&Path>) -> Result<RoleOptions, CliError> {
+fn role_options(
+    pipeline: &Pipeline,
+    roles: &[String],
+    sizes: Option<&Path>,
+) -> Result<RoleOptions, CliError> {
+    let declared = parse_role_overrides(roles)?;
+    // a role is worked out for each table of the project and for no other
+    if declared.keys().any(|name| pipeline.resolve(name).is_none()) {
+        return Err(bad_args("--role names a table that is not in the project"));
+    }
     Ok(RoleOptions {
         row_counts: read_sizes(sizes)?
             .into_iter()
             .filter(|(_, size)| size.rows > 0.0)
             .map(|(table, size)| (table, size.rows as i64))
             .collect(),
-        declared: parse_role_overrides(roles)?,
+        declared,
     })
 }
 
@@ -261,7 +306,7 @@ impl CandidateScope {
         if self.roles.is_empty() && self.sizes.is_none() {
             return Ok(None);
         }
-        let options = role_options(&self.roles, self.sizes.as_deref())?;
+        let options = role_options(pipeline, &self.roles, self.sizes.as_deref())?;
         Ok(Some(infer_roles(pipeline, &options)))
     }
 }
@@ -284,6 +329,15 @@ pub(crate) fn selected_models(
             .filter(|(key, model)| selection.selects(key, model))
             .map(|(key, _)| key.clone())
             .collect()
+    })
+}
+
+/// The table of each `col:table.column` in one side of a `--mapping`.
+fn mapped_tables(side: &str) -> impl Iterator<Item = &str> {
+    side.split("col:").skip(1).filter_map(|rest| {
+        let end = rest.find(|c: char| !(c.is_alphanumeric() || "_-.$`".contains(c)));
+        let path = &rest[..end.unwrap_or(rest.len())];
+        path.rsplit_once('.').map(|(table, _)| table)
     })
 }
 
@@ -326,11 +380,12 @@ fn collect_project_grains(
     project_dir: &Path,
     pipeline: &Pipeline,
     assumed: &[String],
+    sql: Option<&str>,
 ) -> Result<(BTreeMap<String, GrainClaim>, DeclaredGrains), CliError> {
     let docs = docs_keys::read_folder(project_dir);
     let malloy = malloy_keys::read_folder(project_dir);
     let mut claims = source_grain::collect(pipeline, &|s| pipeline.resolve(s), &docs, &malloy);
-    claims.extend(parse_assume_grain(assumed, pipeline)?);
+    claims.extend(parse_assume_grain(assumed, pipeline, sql)?);
     let best = source_grain::best(&claims);
     let declared = source_grain::declared_grains(&claims);
     Ok((best, declared))
@@ -574,11 +629,12 @@ pub(crate) fn table_profile_with_schema(
     sizes: Option<&Path>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<TableProfileOutput>, CliError> {
-    let role_opts = role_options(role_declared, sizes)?;
     match (project_dir, sql) {
         (Some(dir), None) => {
             let pipeline = load_project_with(dir, schema, compiled)?;
-            let (source_grains, declared) = collect_project_grains(dir, &pipeline, assume_grain)?;
+            let role_opts = role_options(&pipeline, role_declared, sizes)?;
+            let (source_grains, declared) =
+                collect_project_grains(dir, &pipeline, assume_grain, None)?;
             let profiles = profile_pipeline(&pipeline, &declared)
                 .into_iter()
                 .map(|(k, p)| (k, p.to_json()))
@@ -604,8 +660,14 @@ pub(crate) fn table_profile_with_schema(
         (None, Some(sql_text)) => {
             // a single query has no project, so no compiled graph
             check_project_sql(sql_text)?;
+            if !role_declared.is_empty() || sizes.is_some() {
+                return Err(bad_args(
+                    "--role and --sizes are about the tables of a project: give PROJECT_DIR",
+                ));
+            }
             let pipeline = Pipeline::from_sql_with_schema(sql_text, schema);
-            let claims = parse_assume_grain(assume_grain, &pipeline)?;
+            let role_opts = RoleOptions::default();
+            let claims = parse_assume_grain(assume_grain, &pipeline, Some(sql_text))?;
             let source_grains = source_grain::best(&claims);
             let declared = source_grain::declared_grains(&claims);
             let profile = profile_sql(sql_text, schema, Some(&declared));
@@ -767,7 +829,7 @@ pub(crate) fn overlap_with_schema(
 ) -> Result<Envelope<OverlapOutput>, CliError> {
     let min_coverage = check_min_coverage(min_coverage)?;
     let pipeline = load_project_with(project_dir, schema, compiled)?;
-    let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
+    let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain, sql)?;
     let target = scan_target(model, sql)?;
     let (models, roles) = (scope.models(&pipeline), scope.roles(&pipeline)?);
     let result = find_overlaps(
@@ -854,8 +916,15 @@ pub(crate) fn rollups_with_schema(
 ) -> Result<Envelope<RollupsOutput>, CliError> {
     let min_coverage = check_min_coverage(min_coverage)?;
     let pipeline = load_project_with(project_dir, schema, compiled)?;
-    let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
+    let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain, sql)?;
     let parsed_mappings = parse_grain_mappings(mappings)?;
+    for mapping in &parsed_mappings {
+        for side in [&mapping.child, &mapping.parent] {
+            for table in mapped_tables(side) {
+                require_known_table(&pipeline, sql, table, "--mapping")?;
+            }
+        }
+    }
     let target = scan_target(model, sql)?;
     let (models, roles) = (scope.models(&pipeline), scope.roles(&pipeline)?);
     let result = find_rollups(
@@ -1360,6 +1429,12 @@ pub struct ReconcileSqlOutput {
     /// that can match nothing here, and where each expected-size check is in the SQL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub known_differences: Option<kumosql_analysis::known_differences::KnownDifferenceReport>,
+    /// The names of `--rules` in order: the query counts the rows rule 1 explains as `r1`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<String>,
+    /// Left column to the rule that the crosswalk (`--map`) says explains it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub explanations: BTreeMap<String, String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1492,6 +1567,8 @@ pub(crate) fn reconcile_sql_with_schema(
             comparisons: plan.comparisons,
             float_tolerance: plan.float_tolerance,
             known_differences: plan.known_report,
+            rules: plan.rules.into_iter().map(|rule| rule.name).collect(),
+            explanations: plan.explanations,
         },
     ))
 }
@@ -3074,6 +3151,21 @@ pub(crate) fn shared_models_with_schema(
             return Err(bad_args("--kind must be 'view' or 'table'"));
         }
     }
+    if group_id.is_none() {
+        if name.is_some() || kind.is_some() {
+            return Err(bad_args(
+                "--name and --kind are for the model that --group-id extracts",
+            ));
+        }
+        if schedules.is_some() && !tiers {
+            return Err(bad_args("schedules are used with --group-id or --tiers"));
+        }
+        if *admit != crate::CategorySet::default() && !tiers && !near_duplicates {
+            return Err(bad_args(
+                "--admit is used with --group-id, --tiers or --near-duplicates",
+            ));
+        }
+    }
     let conventions = conventions.map(load_conventions).transpose()?;
     let pipeline = load_project_with(project_dir, schema, compiled)?;
     let files = read_project_files(project_dir);
@@ -3100,8 +3192,20 @@ pub(crate) fn shared_models_with_schema(
     };
     let patch = match group_id {
         Some(id) => {
-            let extracted = extract_shared_model(&files, id, &options)
-                .map_err(|_| bad_input("could not build a shared-model patch for that group"))?;
+            let group = groups.iter().find(|group| group.id == id).ok_or_else(|| {
+                bad_input("--group-id is not the id of a group in `groups` (see --min-nodes)")
+            })?;
+            if !group.extractable() {
+                return Err(bad_input(
+                    "the group of --group-id cannot be extracted: `problem` in its entry of `groups` says why",
+                ));
+            }
+            let extracted = extract_shared_model(&files, id, &options).map_err(|_| {
+                bad_input(match name {
+                    Some(_) => "--name is not free, or not letters, digits and underscores",
+                    None => "could not build a shared-model patch for that group",
+                })
+            })?;
             Some(extracted.to_json())
         }
         None => None,
@@ -3220,6 +3324,10 @@ pub struct MinimizeOutput {
     pub column_sources: Value,
     pub stopped: String,
     pub seconds: f64,
+    /// Proofs of moves that `--timeout-seconds` or the end of the time budget cut short: such a
+    /// move is rejected. Left out when there is none.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub timed_out_proofs: usize,
     pub complexity_unscored_tables: usize,
     pub evidence: String,
     /// The deterministic work budget the search ran under, when one was given.
@@ -3244,6 +3352,10 @@ pub struct MinimizeOutput {
     /// `--allow-worsening`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub move_ranking: Option<Value>,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 /// What a minimization must leave alone, and how it judges its moves.
@@ -3290,7 +3402,17 @@ pub struct MinimizeLimits {
     pub resume: Option<std::path::PathBuf>,
 }
 
-fn open_proof_cache(dir: &Path) -> Result<std::sync::Arc<kumosql_prover::ProofCache>, CliError> {
+/// What a proof cache did, as a report gives it.
+pub(crate) fn proof_cache_stats(used: &kumosql_prover::CacheStats) -> Value {
+    serde_json::json!({
+        "lookups": used.lookups, "hits": used.hits, "misses": used.misses,
+        "stored": used.stored, "hit_rate": used.hit_rate(),
+    })
+}
+
+pub(crate) fn open_proof_cache(
+    dir: &Path,
+) -> Result<std::sync::Arc<kumosql_prover::ProofCache>, CliError> {
     kumosql_prover::ProofCache::open(crate::proofs::extended_target(dir))
         .map(std::sync::Arc::new)
         .map_err(|_| {
@@ -3388,7 +3510,7 @@ pub fn minimize_within(
 }
 
 /// The cap of `--max-sql-bytes`: a whole number of bytes from 1 to the ceiling.
-fn check_max_sql_bytes(requested: Option<usize>) -> Result<Option<usize>, CliError> {
+pub(crate) fn check_max_sql_bytes(requested: Option<usize>) -> Result<Option<usize>, CliError> {
     effective_max_sql_bytes(requested).map_err(|_| {
         bad_args(format!(
             "--max-sql-bytes must be a whole number from 1 to {MAX_SQL_BYTES_CEILING}"
@@ -3471,6 +3593,9 @@ pub(crate) fn minimize_with_schema(
         let config = axes.ranking(cost)?;
         Some(std::sync::Arc::new(config))
     };
+    for name in protect {
+        given_table(&map, name, "--protect")?;
+    }
     let table_pairs: Vec<(String, String)> = map.into_iter().collect();
     // Columns the tables read but do not define: the caller's schema first, then what the
     // compiled graph (when given) resolves for them. Names only, never a key or NOT NULL column.
@@ -3534,8 +3659,10 @@ pub(crate) fn minimize_with_schema(
         ranking,
     };
     let cache_before = options.proof_cache.as_ref().map(|cache| cache.stats());
-    let result = minimize_tables(&table_pairs, protect, &options).map_err(|_| {
-        bad_input(if resumed {
+    let result = minimize_tables(&table_pairs, protect, &options).map_err(|e| {
+        bad_input(if e.0 == "the tables read each other in a cycle" {
+            "the tables read each other in a cycle"
+        } else if resumed {
             "could not minimize the supplied tables; the state file may belong to other tables or options"
         } else {
             "could not minimize the supplied tables"
@@ -3549,13 +3676,7 @@ pub(crate) fn minimize_with_schema(
         .proof_cache
         .as_ref()
         .zip(cache_before)
-        .map(|(cache, before)| {
-            let used = cache.stats().since(&before);
-            serde_json::json!({
-                "lookups": used.lookups, "hits": used.hits, "misses": used.misses,
-                "stored": used.stored, "hit_rate": used.hit_rate(),
-            })
-        });
+        .map(|(cache, before)| proof_cache_stats(&cache.stats().since(&before)));
     let json = result.to_json();
     let proofs = json["proofs"]
         .as_object()
@@ -3583,6 +3704,7 @@ pub(crate) fn minimize_with_schema(
             column_sources: column_sources.to_json(),
             stopped: result.stopped,
             seconds: json["seconds"].as_f64().unwrap_or(result.seconds),
+            timed_out_proofs: result.timed_out_proofs,
             complexity_unscored_tables: result.unscored,
             evidence: json["evidence"].as_str().unwrap_or_default().to_string(),
             work_budget: limits.work_budget,
@@ -3985,7 +4107,7 @@ pub(crate) fn reduce_with_schema(
         if e.0 == kumosql_refactor::project_reduction::keep_set::EMPTY_KEEP_SET {
             bad_args(kumosql_refactor::project_reduction::keep_set::EMPTY_KEEP_SET)
         } else {
-            bad_input("could not build a reduction proposal for this project")
+            crate::stack::input_error(e, "build a reduction proposal")
         }
     })?;
     let mut json = reduction.to_json();
@@ -4196,6 +4318,20 @@ pub(crate) fn advisor_with_schema(
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<AdvisorOutput>, CliError> {
     let pricing = inputs.pricing.pricing()?;
+    if sizes.is_none()
+        && (inputs.changed_fraction.is_some()
+            || inputs.late_spread.is_some()
+            || inputs.key_span.is_some())
+    {
+        return Err(bad_args(
+            "--changed-fraction, --late-spread and --key-span need --sizes",
+        ));
+    }
+    if jobs.is_none() && (refresh_per_day.is_some() || budget_bytes.is_some()) {
+        return Err(bad_args(
+            "--refresh-per-day and --budget-bytes need --jobs: only a job history gives candidates",
+        ));
+    }
     let defaults = CostAssumptions::default();
     let given = |value: Option<FloatArg>, default: f64| value.map_or(default, FloatArg::get);
     let assumptions = CostAssumptions::new(
@@ -4317,7 +4453,7 @@ pub(crate) fn metric_definition_with_schema(
         return Err(bad_args("--branches needs --model and --column"));
     }
     let pipeline = load_project_and_views(project_dir, schema, compiled)?;
-    let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
+    let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain, None)?;
     let options = MetricDefinitionOptions {
         declared_grains: declared,
     };
@@ -4479,7 +4615,7 @@ pub(crate) fn metric_diff_with_schema(
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<MetricDiffOutput>, CliError> {
     let pipeline = load_project_and_views(project_dir, schema, compiled)?;
-    let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
+    let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain, None)?;
     let options = MetricDefinitionOptions {
         declared_grains: declared,
     };
@@ -4798,7 +4934,7 @@ fn candidate_setup(
     let explicit_split = params.split_threshold.or(file.split_threshold);
     let split_threshold = explicit_split.unwrap_or(DEFAULT_SPLIT_THRESHOLD.max(pair_threshold));
     let mut pipeline = load_project_and_views(project_dir, schema, compiled)?;
-    let (_, declared) = collect_project_grains(project_dir, &pipeline, &params.assume_grain)?;
+    let (_, declared) = collect_project_grains(project_dir, &pipeline, &params.assume_grain, None)?;
     let defaults = MetricCandidateOptions::default();
     let options = MetricCandidateOptions {
         selection: MetricSelection {
@@ -4983,7 +5119,7 @@ pub(crate) fn metric_proof_with_schema(
         Some(n) => n,
     };
     let pipeline = load_project_with(project_dir, schema, compiled)?;
-    let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
+    let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain, None)?;
     options.definition = MetricDefinitionOptions {
         declared_grains: declared,
     };
@@ -5588,7 +5724,7 @@ pub(crate) fn time_window(
     Ok((start, end))
 }
 
-fn window_bound(text: Option<&str>, flag: &str) -> Result<Option<String>, CliError> {
+pub(crate) fn window_bound(text: Option<&str>, flag: &str) -> Result<Option<String>, CliError> {
     let Some(text) = text else { return Ok(None) };
     let window = HistoryWindow::unbounded().with_start(text);
     match window.start {

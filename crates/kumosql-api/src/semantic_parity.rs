@@ -11,7 +11,7 @@ use kumosql_analysis::semantic_parity::{
 use kumosql_assets::bi_workbook::refs::split_ref;
 use kumosql_assets::bi_workbook::{open_workbook, FieldView, WorkbookView};
 use kumosql_contracts::ProverBridge;
-use kumosql_facts::{AdmissionContext, SelectionPolicy};
+use kumosql_facts::SelectionPolicy;
 use kumosql_pipeline::SchemaFile;
 use kumosql_prover::{Assumption, AssumptionCategory, AssumptionPolicy, ProverSchema};
 use serde::Deserialize;
@@ -60,13 +60,30 @@ pub(crate) fn load_known(
     })
 }
 
+/// [`load_known`] when a file is given; without one there are no entries for model names to match.
+pub(crate) fn load_known_opt(
+    path: Option<&Path>,
+    old_model: Option<&str>,
+    new_model: Option<&str>,
+) -> Result<Option<KnownSet>, CliError> {
+    if path.is_none() && (old_model.is_some() || new_model.is_some()) {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "--old-model and --new-model need --known-differences",
+        ));
+    }
+    path.map(|path| load_known(path, old_model, new_model))
+        .transpose()
+}
+
 impl ReconcileFlags {
     /// The known differences to read the verdict through, when `--known-differences` was given.
     pub fn known_set(&self) -> Result<Option<KnownSet>, CliError> {
-        self.known_differences
-            .as_deref()
-            .map(|path| load_known(path, self.old_model.as_deref(), self.new_model.as_deref()))
-            .transpose()
+        load_known_opt(
+            self.known_differences.as_deref(),
+            self.old_model.as_deref(),
+            self.new_model.as_deref(),
+        )
     }
 
     pub fn is_empty(&self) -> bool {
@@ -307,24 +324,39 @@ pub fn extract_workbook_columns(path: &Path) -> Result<Vec<String>, String> {
     }
 }
 
+/// What a proof may use, what its contracts assume, and the contracts left out with the reason.
+type ProverInputs = (Option<ProverSchema>, Vec<String>, Vec<String>);
+
 fn build_prover_schema(
     schema: Option<&SchemaFile>,
     contracts: Option<&Path>,
-) -> Result<(Option<ProverSchema>, Vec<String>), CliError> {
+    now: Option<i64>,
+) -> Result<ProverInputs, CliError> {
     let mut tables = crate::sql::prover_schema_from_schema(schema);
     let mut contract_notes = Vec::new();
+    let mut excluded = Vec::new();
     if let Some(contracts_path) = contracts {
         let set = load_contracts(contracts_path)?;
         let bridge = ProverBridge::from_contracts(
             &set,
             SelectionPolicy::contractual(),
-            &AdmissionContext::new(),
+            &crate::parity_core::admission_ctx(now),
         );
         let applied = bridge.apply(&mut tables);
         let notes = bridge.notes(&applied);
         contract_notes = notes.assumptions;
+        excluded = crate::parity_core::excluded_contract_lines(&bridge);
+    } else if now.is_some() {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "--now needs --contracts",
+        ));
     }
-    Ok(((!tables.is_empty()).then_some(tables), contract_notes))
+    Ok((
+        (!tables.is_empty()).then_some(tables),
+        contract_notes,
+        excluded,
+    ))
 }
 
 /// Check semantic information parity between a legacy SQL query and either a replacement query or
@@ -388,6 +420,7 @@ pub fn semantic_parity_with_policy(
         admission,
         &ReconcileFlags::default(),
         None,
+        None,
     )
 }
 
@@ -406,6 +439,7 @@ pub(crate) fn semantic_parity_with_schema(
     admission: &AssumptionPolicy,
     reconcile: &ReconcileFlags,
     models: Option<&ModelSelection>,
+    now: Option<i64>,
 ) -> Result<Envelope<ParityReport>, CliError> {
     let mut named = reconcile.clone();
     let mut sides = None;
@@ -418,8 +452,10 @@ pub(crate) fn semantic_parity_with_schema(
             ));
         }
         let (left, right) = crate::parity_models::resolve(selection, schema)?;
-        named.old_model.get_or_insert_with(|| left.model.clone());
-        named.new_model.get_or_insert_with(|| right.model.clone());
+        if named.known_differences.is_some() {
+            named.old_model.get_or_insert_with(|| left.model.clone());
+            named.new_model.get_or_insert_with(|| right.model.clone());
+        }
         sides = Some((left, right));
     }
     let reconcile = &named;
@@ -482,7 +518,8 @@ pub(crate) fn semantic_parity_with_schema(
         (None, None) => None,
     };
 
-    let (prover_schema, contract_assumptions) = build_prover_schema(schema, contracts)?;
+    let (prover_schema, contract_assumptions, excluded_contracts) =
+        build_prover_schema(schema, contracts, now)?;
     let known = reconcile.known_set()?;
     let reconcile = reconcile.options(prover_schema.as_ref())?;
     let request = ParityRequest {
@@ -514,6 +551,7 @@ pub(crate) fn semantic_parity_with_schema(
             report.status = ParityStatus::ParityWithAssumptions;
         }
     }
+    report.excluded_contracts = excluded_contracts;
     if let Some((left, right)) = sides {
         report.left = Some(left);
         report.right = Some(right);

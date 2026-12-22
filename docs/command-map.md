@@ -148,6 +148,7 @@ schema` name is the first column.
 | `optimize` | `kumosql optimize` | `kumosql_api::optimize_sql` | `kumosql_rewrite::query_optimizer` | `kumosql/optimize/v1` |
 | `canonicalize` | `kumosql canonicalize` | `kumosql_api::canonicalize` | `kumosql_prover::canonical` | `kumosql/canonicalize/v1` |
 | `difference` | `kumosql difference` | `kumosql_api::difference` | `kumosql_prover::difference_surface` | `kumosql/difference/v1` |
+| `certificate` | `kumosql certificate` | `kumosql_api::certificate` | `kumosql_prover::certificate` | `kumosql/certificate/v1` |
 | `sample-check` | `kumosql sample-check` | `kumosql_api::sample_check` | `kumosql_prover::synthetic` | `kumosql/sample-check/v1` |
 | `sample-data` | `kumosql sample-data` | `kumosql_api::sample_data` | `kumosql_prover::synthetic` | `kumosql/sample-data/v1` |
 | `prove-backend` | `kumosql prove-backend` | `kumosql_api::prove_backend` | `kumosql_prover` | `kumosql/prove-backend/v1` |
@@ -181,6 +182,7 @@ schema (`kumosql schema error`) but no command line of its own.
 | `contracts` | A contract manifest (JSON or YAML) or a saved kumosql/facts/v1 report |
 | `documented-keys` | Markdown files with YAML front matter, or YAML files, holding a keys mapping of table names to key columns, or a folder of them |
 | `proof-record` | A kumosql/proof-record/v1 file written by prove --record |
+| `proof-certificate` | A certificate of one rewrite (JSON) written by certificate --save |
 | `request-json` | One versioned kumosql/<command>-request/v1 JSON document |
 | `profiles-json` | Saved data profiles (one profile, a list, or {"profiles": [...]}) |
 | `compiled-graph-json` | The JSON printed by dataform compile --json |

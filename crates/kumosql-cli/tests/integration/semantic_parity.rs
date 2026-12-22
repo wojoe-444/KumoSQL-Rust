@@ -91,6 +91,7 @@ fn inline_parity_matches_api_and_schema_is_strict() {
             admission: Default::default(),
             reconcile: Default::default(),
             models: None,
+            now: None,
         },
         false,
     );

@@ -20,7 +20,7 @@ pub struct InputFormat {
 }
 
 /// The input formats a command can read, by [`InputFormat::id`].
-pub const INPUT_FORMATS: [InputFormat; 47] = [
+pub const INPUT_FORMATS: [InputFormat; 48] = [
     InputFormat {
         id: "sql",
         description: "SQL or SQLX text, a local file, or - for stdin",
@@ -52,6 +52,10 @@ pub const INPUT_FORMATS: [InputFormat; 47] = [
     InputFormat {
         id: "proof-record",
         description: "A kumosql/proof-record/v1 file written by prove --record",
+    },
+    InputFormat {
+        id: "proof-certificate",
+        description: "A certificate of one rewrite (JSON) written by certificate --save",
     },
     InputFormat {
         id: "request-json",
@@ -1369,6 +1373,12 @@ fn entry(command: Command) -> Option<Entry> {
             "difference",
             "kumosql_prover::difference_surface",
             &["sql", "table-schema", "json-input", "contracts"],
+        ),
+        Command::Certificate => e(
+            "certificate",
+            "certificate",
+            "kumosql_prover::certificate",
+            &["sql", "table-schema", "proof-certificate"],
         ),
         Command::SampleCheck => e(
             "sample-check",

@@ -569,6 +569,7 @@ pub(super) fn verify_with_premises(
                 .cloned()
                 .collect::<Vec<String>>(),
         ),
+        usage_unmatched: second.usage_unmatched.clone(),
         // a cycle either part could not clear stays unproved
         skipped_cycles: {
             let mut cycles = second.skipped_cycles.clone();

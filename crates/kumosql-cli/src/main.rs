@@ -624,6 +624,10 @@ enum Cmd {
         /// Contract manifest or saved facts report to apply to the prover schema.
         #[arg(long, value_name = "FILE")]
         contracts: Option<PathBuf>,
+        /// Judge --contracts at this Unix timestamp in seconds. A contract with an `expires_at`
+        /// is used only when this is given and is before it.
+        #[arg(long, value_name = "SECONDS", requires = "contracts")]
+        now: Option<i64>,
         #[command(flatten)]
         schema: SchemaArg,
         #[command(flatten)]
@@ -1898,6 +1902,7 @@ fn request(
             star,
             workbook,
             contracts,
+            now,
             schema,
             ties,
             congruence,
@@ -1941,6 +1946,7 @@ fn request(
                     admission,
                     reconcile: reconcile.flags(),
                     models,
+                    now,
                 },
                 output.pretty,
             )
@@ -2001,7 +2007,7 @@ fn request(
         Cmd::Workbook(inner) => inner.request(),
         Cmd::Notebook(inner) => inner.request(),
         Cmd::AssetIndex(inner) => inner.request(),
-        Cmd::RenameAsset(inner) => inner.request(),
+        Cmd::RenameAsset(inner) => inner.request()?,
         Cmd::ReportDependencies(inner) => inner.request(),
         Cmd::Config {
             project_dir,
