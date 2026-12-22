@@ -49,6 +49,7 @@
 //! file. When the file is not known (a compiled graph without file names) or the condition
 //! cannot be found (it contains a `${...}` interpolation), `line` is `null`.
 
+use kumosql_core::ci_output::clip;
 use std::collections::{BTreeSet, HashMap};
 
 use kumosql_sql::ast::{
@@ -826,19 +827,6 @@ fn judge(l: &Side, r: &Side) -> Option<MismatchKind> {
 fn one_sided(casted: &Side, target: &GType, other: &GType) -> Option<MismatchKind> {
     (!(equivalent(&casted.ty, other) && equivalent(target, other)))
         .then_some(MismatchKind::OneSidedCast)
-}
-
-fn clip(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
-        text.to_string()
-    } else {
-        format!(
-            "{}...",
-            text.chars()
-                .take(limit.saturating_sub(3))
-                .collect::<String>()
-        )
-    }
 }
 
 // ----------------------------------------------------------------------------- the check

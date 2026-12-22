@@ -629,7 +629,8 @@ fn settle(shape: Option<Shape>, record: Option<&ColumnLineage>, walked: bool) ->
     shape
 }
 
-fn filter_kind(kind: FilterKind) -> &'static str {
+/// The clause of a filter as reports name it.
+pub fn filter_kind(kind: FilterKind) -> &'static str {
     match kind {
         FilterKind::Where => "where",
         FilterKind::Join => "join",

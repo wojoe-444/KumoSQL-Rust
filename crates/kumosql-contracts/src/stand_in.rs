@@ -37,12 +37,12 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::sql_emit::Aggregate;
 use crate::sql_emit::{
-    build_sqlx_assertion, ensure_generated_readonly, function_reconciliation_sql, has_extension,
+    build_sqlx_assertion, ensure_generated_readonly, function_reconciliation_sql,
     is_valid_column_ident, mismatch_sql, parse_column_expr, parse_json_strict,
     parse_scope_predicate, parse_yaml_strict, predicate_columns, quote_column, quote_table,
-    reconciliation_sql, validate_bounded_text, validate_description, validate_readonly_predicate,
-    validate_table_ident, ColumnExpr, Comparison, ContractAssertion, Enumerate, SideSpec,
-    SideValue, MAX_CONTRACT_ID_CHARS, MAX_OWNER_CHARS,
+    reads_as_json, reconciliation_sql, validate_bounded_text, validate_description,
+    validate_readonly_predicate, validate_table_ident, ColumnExpr, Comparison, ContractAssertion,
+    Enumerate, SideSpec, SideValue, MAX_CONTRACT_ID_CHARS, MAX_OWNER_CHARS,
 };
 
 /// The `schema` value of every v1 stand-in equivalence contract.
@@ -466,12 +466,7 @@ impl StandInContract {
     /// Parses and validates a JSON or YAML stand-in contract document using `source`'s extension
     /// (`.json`, `.yaml`, `.yml`) or leading character as a format hint.
     pub fn from_str_auto(source: &str, text: &str) -> Result<Self, StandInContractError> {
-        let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text).trim_start();
-        if has_extension(source, &["json"]) {
-            Self::from_json(text)
-        } else if has_extension(source, &["yaml", "yml"]) {
-            Self::from_yaml(text)
-        } else if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        if reads_as_json(source, text) {
             Self::from_json(text)
         } else {
             Self::from_yaml(text)
