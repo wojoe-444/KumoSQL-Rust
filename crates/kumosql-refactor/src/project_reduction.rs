@@ -3025,6 +3025,21 @@ fn cyclic_models(
     fixed_why: &BTreeMap<String, String>,
     project: &Project,
 ) -> Vec<String> {
+    cyclic_components(needed, fixed_why, project)
+        .into_iter()
+        .flatten()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// The dependency cycles among the models of `needed` that are not already fixed: each strongly
+/// connected component of more than one model, or one model that reads itself.
+fn cyclic_components(
+    needed: &BTreeSet<String>,
+    fixed_why: &BTreeMap<String, String>,
+    project: &Project,
+) -> Vec<Vec<String>> {
     let active: BTreeSet<String> = needed
         .iter()
         .filter(|k| !fixed_why.contains_key(*k))
@@ -3061,7 +3076,7 @@ fn cyclic_models(
         lowlink: BTreeMap<String, usize>,
         stack: Vec<String>,
         on_stack: BTreeSet<String>,
-        cyclic: BTreeSet<String>,
+        cyclic: Vec<Vec<String>>,
     }
     impl<'a> Tarjan<'a> {
         fn visit(&mut self, v: &str) {
@@ -3108,7 +3123,7 @@ fn cyclic_models(
                         .get(&component[0])
                         .is_some_and(|n| n.contains(&component[0]));
                 if component.len() > 1 || self_loop {
-                    self.cyclic.extend(component);
+                    self.cyclic.push(component);
                 }
             }
         }
@@ -3120,14 +3135,14 @@ fn cyclic_models(
         lowlink: BTreeMap::new(),
         stack: Vec::new(),
         on_stack: BTreeSet::new(),
-        cyclic: BTreeSet::new(),
+        cyclic: Vec::new(),
     };
     for v in &active {
         if !t.indices.contains_key(v) {
             t.visit(v);
         }
     }
-    t.cyclic.into_iter().collect()
+    t.cyclic
 }
 
 fn removal_reasons(moves: &[String]) -> BTreeMap<String, String> {
