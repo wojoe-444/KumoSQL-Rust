@@ -44,8 +44,7 @@ use kumosql_sql::sqlx::{defuse_comment_templates, is_table_reference, RefTarget,
 use kumosql_sql::validation::{validate_readonly_query_with_max, MAX_READONLY_QUERY_CHARS};
 use kumosql_sql::{
     has_sqlx_placeholder, looks_like_sqlx, mask_sqlx, parse_sqlx_config, parse_statements,
-    split_sqlx_sections, to_sql_compact, tokenize, Ident, ObjectName, Query, SetExpr, Statement,
-    TableFactor,
+    split_sqlx_sections, to_sql_compact, tokenize, Ident, ObjectName, Statement, TableFactor,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as JsonValue};
@@ -390,21 +389,6 @@ pub struct SqlValidateOutput {
     pub reasons: Vec<String>,
 }
 
-fn is_query_shaped(query: &Query) -> bool {
-    fn body(set: &SetExpr) -> bool {
-        match set {
-            SetExpr::Select(_) | SetExpr::From(_) => true,
-            SetExpr::Query(q) => is_query_shaped(q),
-            SetExpr::SetOperation { left, right, .. } => body(left) && body(right),
-        }
-    }
-    body(&query.body)
-        && query
-            .with
-            .as_ref()
-            .is_none_or(|w| w.ctes.iter().all(|c| is_query_shaped(&c.query)))
-}
-
 /// Guard against pathological multi-megabyte SQLX headers while allowing realistic config blocks.
 const MAX_SQLX_SOURCE_CHARS: usize = 1_000_000;
 
@@ -469,7 +453,9 @@ fn validate_sqlx_query_body(body: &str, max_chars: usize) -> Result<(), &'static
         Ok(checked) if checked.len() != 1 => Err("expected exactly one statement"),
         Ok(checked) => match &checked[0] {
             Statement::Query(query) => {
-                if !is_query_shaped(query) || checked[0].contains_dml_or_ddl() {
+                if !kumosql_sql::validation::is_query_shaped(query)
+                    || checked[0].contains_dml_or_ddl()
+                {
                     Err("query contains DML, DDL, or non-query branches")
                 } else {
                     Ok(())
@@ -525,7 +511,7 @@ fn validate_sqlx_ops_readonly(body: &str) -> bool {
             return false;
         };
         if !checked.iter().all(
-            |s| matches!(s, Statement::Query(q) if is_query_shaped(q) && !s.contains_dml_or_ddl()),
+            |s| matches!(s, Statement::Query(q) if kumosql_sql::validation::is_query_shaped(q) && !s.contains_dml_or_ddl()),
         ) {
             return false;
         }
@@ -668,7 +654,9 @@ pub fn sql_validate(
             }
             Ok(stmts) => match &stmts[0] {
                 Statement::Query(query) => {
-                    if !is_query_shaped(query) || stmts[0].contains_dml_or_ddl() {
+                    if !kumosql_sql::validation::is_query_shaped(query)
+                        || stmts[0].contains_dml_or_ddl()
+                    {
                         reasons.push("query contains DML, DDL, or non-query branches".to_string());
                     } else {
                         reasons.push(

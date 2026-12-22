@@ -116,26 +116,8 @@ fn is_subquery(e: &Expr) -> bool {
 }
 
 fn is_aggregate_or_window(e: &Expr) -> bool {
-    match e {
-        Expr::Function(f) => {
-            f.over.is_some()
-                || matches!(
-                    f.name.base_name().to_uppercase().as_str(),
-                    "SUM"
-                        | "COUNT"
-                        | "AVG"
-                        | "MIN"
-                        | "MAX"
-                        | "ANY_VALUE"
-                        | "ARRAY_AGG"
-                        | "STRING_AGG"
-                        | "COUNTIF"
-                        | "LOGICAL_AND"
-                        | "LOGICAL_OR"
-                )
-        }
-        _ => false,
-    }
+    matches!(e, Expr::Function(f)
+        if f.over.is_some() || kumosql_sql::catalog::is_aggregate_name(&f.upper_name()))
 }
 
 fn column_parts(expr: &Expr) -> Option<Vec<String>> {

@@ -718,6 +718,15 @@ fn rows_filtered_lists_conditions_in_path_order_and_proves_removals() {
     let (e, failed) = call(
         &p,
         "rows_filtered",
+        json!({"table": "customer_totals", "predicate": "APPROX_COUNT_DISTINCT(total) > 1"}),
+    );
+    assert!(
+        failed && e["error"].as_str().unwrap().contains("simple condition"),
+        "{e}"
+    );
+    let (e, failed) = call(
+        &p,
+        "rows_filtered",
         json!({"table": "customer_totals", "predicate": "customer_id > UNIX_DATE(CURRENT_DATE())"}),
     );
     assert!(

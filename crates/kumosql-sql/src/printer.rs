@@ -181,29 +181,6 @@ fn escape_bytes(value: &[u8]) -> String {
     out
 }
 
-/// Precedence of an expression as an operand: 255 for anything that never needs parentheses.
-fn precedence(expr: &Expr) -> u8 {
-    match expr {
-        Expr::BinaryOp { op, .. } => op.precedence(),
-        Expr::IsNull { .. }
-        | Expr::IsBool { .. }
-        | Expr::IsDistinctFrom { .. }
-        | Expr::InList { .. }
-        | Expr::InSubquery { .. }
-        | Expr::InUnnest { .. }
-        | Expr::Between { .. }
-        | Expr::Like { .. }
-        | Expr::LikeQuantified { .. } => COMPARISON_PRECEDENCE,
-        Expr::UnaryOp {
-            op: UnaryOperator::Not,
-            ..
-        } => NOT_PRECEDENCE,
-        Expr::UnaryOp { .. } => UNARY_PRECEDENCE,
-        Expr::Lambda { .. } | Expr::NamedArg { .. } => 0,
-        _ => 255,
-    }
-}
-
 struct Printer {
     pretty: bool,
 }
@@ -1202,7 +1179,7 @@ impl Printer {
             SelectItem::Wildcard(o) => format!("*{}", self.wildcard_options(o, i)),
             SelectItem::QualifiedWildcard { qualifier, options } => {
                 let q = self.expr(qualifier, i);
-                let q = if precedence(qualifier) < 255 {
+                let q = if qualifier.precedence() < 255 {
                     format!("({q})")
                 } else {
                     q
@@ -1663,7 +1640,7 @@ impl Printer {
 
     /// `expr`, parenthesized when its precedence is below `min` (or equal, with `strict`).
     fn operand(&self, expr: &Expr, min: u8, strict: bool, i: usize) -> String {
-        let p = precedence(expr);
+        let p = expr.precedence();
         let text = self.expr(expr, i);
         if p < min || (strict && p == min) {
             format!("({text})")

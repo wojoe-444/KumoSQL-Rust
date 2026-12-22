@@ -1937,6 +1937,58 @@ impl Expr {
         }
     }
 
+    /// How tightly the expression binds as an operand: 255 for anything that never needs
+    /// parentheses, so less than that is an operator expression (`CASE` excepted).
+    pub fn precedence(&self) -> u8 {
+        match self {
+            Expr::BinaryOp { op, .. } => op.precedence(),
+            Expr::IsNull { .. }
+            | Expr::IsBool { .. }
+            | Expr::IsDistinctFrom { .. }
+            | Expr::InList { .. }
+            | Expr::InSubquery { .. }
+            | Expr::InUnnest { .. }
+            | Expr::Between { .. }
+            | Expr::Like { .. }
+            | Expr::LikeQuantified { .. } => COMPARISON_PRECEDENCE,
+            Expr::UnaryOp {
+                op: UnaryOperator::Not,
+                ..
+            } => NOT_PRECEDENCE,
+            Expr::UnaryOp { .. } => UNARY_PRECEDENCE,
+            Expr::Lambda { .. } | Expr::NamedArg { .. } => 0,
+            _ => 255,
+        }
+    }
+
+    /// The kind of an expression, for a refusal that quotes no source text.
+    pub fn kind_label(&self) -> &'static str {
+        match self {
+            Expr::Function(_) => "a function call",
+            Expr::Case { .. } => "a CASE expression",
+            Expr::Cast { .. } => "a cast",
+            Expr::Like { .. } | Expr::LikeQuantified { .. } => "LIKE",
+            Expr::BinaryOp { .. } | Expr::UnaryOp { .. } => "arithmetic or an unsupported operator",
+            Expr::Subquery(_)
+            | Expr::Exists(_)
+            | Expr::InSubquery { .. }
+            | Expr::ArraySubquery(_) => "a subquery",
+            Expr::InUnnest { .. } => "IN UNNEST",
+            Expr::Parameter(_) => "a query parameter",
+            Expr::FieldAccess { .. } | Expr::Subscript { .. } => "a nested field or array element",
+            Expr::Extract { .. } => "EXTRACT",
+            Expr::Struct { .. } | Expr::Tuple(_) | Expr::Array { .. } => "a struct or array value",
+            Expr::Literal(Literal::Float(_) | Literal::Numeric(_) | Literal::BigNumeric(_)) => {
+                "a floating point or numeric literal"
+            }
+            Expr::Literal(
+                Literal::Date(_) | Literal::Datetime(_) | Literal::Time(_) | Literal::Timestamp(_),
+            ) => "a date or time literal",
+            Expr::Literal(_) => "a literal of an unsupported type",
+            _ => "an unsupported expression",
+        }
+    }
+
     /// The expression without any wrapping parentheses.
     pub fn unnested(&self) -> &Expr {
         let mut expr = self;
