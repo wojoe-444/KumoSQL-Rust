@@ -118,7 +118,8 @@ pub struct ConsumerUsage {
     pub consumers: Vec<Consumer>,
     /// Rows or records read.
     pub rows_read: usize,
-    /// Why records were left out, with how many.
+    /// Why records were left out, with how many. `invalid_frequency` counts the readers that were
+    /// kept without their frequency, which is not a count.
     pub skipped: BTreeMap<String, usize>,
 }
 
@@ -422,9 +423,10 @@ fn add_flat(builder: &mut Builder, row: &Row, parent: Option<(&str, &str)>) {
     let frequency = match present(row, FREQUENCY_KEYS).map(frequency_of) {
         None => None,
         Some(Ok(f)) => f,
+        // whoever reads the table still reads it: only the count is unknown
         Some(Err(())) => {
             builder.skip("invalid_frequency");
-            return;
+            None
         }
     };
     let listed_columns = present(row, COLUMN_KEYS).map(columns_of);
@@ -448,7 +450,7 @@ fn add_flat(builder: &mut Builder, row: &Row, parent: Option<(&str, &str)>) {
                             Some(Ok(f)) => f,
                             Some(Err(())) => {
                                 builder.skip("invalid_frequency");
-                                continue;
+                                None
                             }
                             None => None,
                         },
@@ -573,7 +575,7 @@ fn add_job(builder: &mut Builder, row: &Row) {
                         Some(Ok(f)) => f,
                         Some(Err(())) => {
                             builder.skip("invalid_frequency");
-                            continue;
+                            None
                         }
                         None => None,
                     };
@@ -1179,10 +1181,12 @@ mod tests {
     }
 
     #[test]
-    fn a_bad_frequency_skips_the_row_and_says_so() {
+    fn a_bad_frequency_keeps_the_reader_and_says_so() {
         let u = usage("consumer,table,frequency\na,shop.orders,many\nb,shop.orders,2\n");
         assert_eq!(u.skipped["invalid_frequency"], 1);
-        assert_eq!(u.consumers.len(), 1);
+        assert_eq!(u.consumers.len(), 2);
+        assert_eq!(u.consumers[0].reads[0].frequency, None);
+        assert_eq!(u.consumers[1].reads[0].frequency, Some(2));
     }
 
     #[test]

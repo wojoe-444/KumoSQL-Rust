@@ -401,6 +401,7 @@ fn incremental(
         py,
         Request::Incremental {
             changing_tables: Vec::new(),
+            facts: Default::default(),
             project_dir,
             compiled,
             sqlx,

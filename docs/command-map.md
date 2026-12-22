@@ -216,7 +216,7 @@ schema (`kumosql schema error`) but no command line of its own.
 | `semantic-catalog` | A semantic catalog (kumosql/catalog/v1, YAML or JSON): domains, glossaries, data products, metrics and annotations |
 | `sqlx-config-plan` | A plan saved with kumosql sqlx-config edit --output (JSON) |
 | `dataform-schedules` | Workflow or release configurations as the Dataform API lists them (workflowConfigs, releaseConfigs), or the same lists in YAML or JSON |
-| `table-sizes` | The size of each table: a JSON object of table names, each with rows and optionally bytes, distinct counts by column (columns) and column types (types) |
+| `table-sizes` | The size of each table: a JSON object of table names, each with rows and optionally bytes, bytes by column (columns) and column types (types) |
 | `conventions-file` | A YAML file of rules for new models: name prefix and pattern, required tags, description and schema |
 | `sql-definitions` | CREATE VIEW, FUNCTION and PROCEDURE statements (.sql files or folders), or an INFORMATION_SCHEMA.VIEWS or ROUTINES export (JSON, JSON lines or CSV) |
 | `column-docs` | Column documentation kept outside the project: folders of Markdown pages with a table of columns, or a JSON or YAML object of table.column names with their attributes |

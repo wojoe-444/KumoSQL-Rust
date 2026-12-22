@@ -10,6 +10,7 @@
 //! `--project-dir` subfolder of a repository) call [`find_project`].
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use kumosql_pipeline::analysis_cache::AnalysisCache;
@@ -134,6 +135,8 @@ struct Scan {
     contracts_now: Option<i64>,
     proof_project: Option<crate::ProofProject>,
     unused_contracts: std::collections::BTreeSet<crate::UnusedContract>,
+    /// By usage file, so that a file read twice counts once.
+    usage_skipped: BTreeMap<std::path::PathBuf, BTreeMap<String, usize>>,
     loaded: Vec<ProjectLocation>,
 }
 
@@ -156,6 +159,7 @@ pub(crate) fn begin(options: &RunOptions) {
             contracts_now: options.contracts_now,
             proof_project: options.proof_project.clone(),
             unused_contracts: Default::default(),
+            usage_skipped: Default::default(),
             loaded: Vec::new(),
         });
     });
@@ -178,6 +182,38 @@ pub(crate) fn note_unused(contracts: Vec<crate::UnusedContract>) {
             scan.unused_contracts.extend(contracts);
         }
     });
+}
+
+/// Keep the rows of a usage file that were left out, by reason, for the report of this run.
+pub(crate) fn note_usage_skipped(path: &Path, skipped: &BTreeMap<String, usize>) {
+    if skipped.is_empty() {
+        return;
+    }
+    SCAN.with(|s| {
+        if let Some(scan) = s.borrow_mut().as_mut() {
+            scan.usage_skipped
+                .insert(path.to_path_buf(), skipped.clone());
+        }
+    });
+}
+
+/// Print the rows of the usage files that this run left out as `usage_rows_skipped`. Call it
+/// before [`finish`].
+pub(crate) fn attach_usage_skipped(output: crate::Output, pretty: bool) -> crate::Output {
+    let files = SCAN.with(|s| {
+        let mut scan = s.borrow_mut();
+        scan.as_mut()
+            .map(|s| std::mem::take(&mut s.usage_skipped))
+            .unwrap_or_default()
+    });
+    let mut total: BTreeMap<String, usize> = BTreeMap::new();
+    for (reason, count) in files.into_values().flatten() {
+        *total.entry(reason).or_default() += count;
+    }
+    if total.is_empty() {
+        return output;
+    }
+    crate::config::splice_member(output, "usage_rows_skipped", &total, pretty)
 }
 
 /// Print the contracts that this run left out as `unused_contracts`. Call it before [`finish`].

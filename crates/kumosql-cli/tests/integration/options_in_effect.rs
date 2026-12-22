@@ -32,7 +32,7 @@ fn project(name: &str) -> Folder {
     let jobs = json!([job("a", false), job("b", true)]);
     folder.write("jobs.json", &jobs.to_string());
     folder.write("usage.csv", USAGE);
-    folder.write("sizes.json", "{\"shop.daily\": 100}");
+    folder.write("sizes.json", "{\"shop.daily\": {\"rows\": 100}}");
     folder
 }
 

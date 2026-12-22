@@ -8,6 +8,7 @@
   "additionalProperties": false,
   "properties": {
     "schema": { "const": "kumosql/baseline-update/v1" },
+    "usage_rows_skipped": {"description": "Rows of the --usage files that were left out, by reason, as rows.skipped of `kumosql usage` counts them. invalid_frequency counts readers that were kept without a frequency. Left out when there is none.", "type": "object", "minProperties": 1, "additionalProperties": {"type": "integer", "minimum": 1}},
     "kumosql_version": { "$ref": "#/$defs/version" },
     "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
     "project": { "$ref": "#/$defs/projectLocation" },

@@ -472,6 +472,7 @@ fn incremental(f: &Fixture, with: bool) -> Value {
         seed: 0,
         change_kinds: Vec::new(),
         changing_tables: Vec::new(),
+        facts: Default::default(),
         schema: None,
     })
 }

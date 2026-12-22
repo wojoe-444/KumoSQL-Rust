@@ -15,12 +15,12 @@ use std::time::Duration;
 
 use kumosql_analysis::duplicates::{duplicate_selects, near_duplicate_selects};
 use kumosql_analysis::fingerprint::{
-    compare_tables_sql, diff_rows_sql, plan_output_comparison, table_fingerprint_sql, Location,
-    Locator, PlanOptions,
+    diff_rows_sql, plan_output_comparison, Location, Locator, PlanOptions, TableComparison,
 };
 use kumosql_analysis::incremental::{
-    check_incremental, infer_sources, known_source_columns, same_table, scan_pipeline_with,
-    source_names, summarise as summarise_incremental, SearchOptions, CHANGE_KINDS, CONTRACTS,
+    check_incremental, incremental_model_from_pipeline, infer_sources, is_event_time_type,
+    same_table, scan_pipeline_with, stated_sources, summarise as summarise_incremental,
+    IncrementalModel, SearchOptions, StatedFacts, CHANGE_KINDS, CONTRACTS,
 };
 use kumosql_analysis::join_sql;
 use kumosql_analysis::joinorder::{
@@ -270,9 +270,9 @@ fn read_sizes(sizes: Option<&Path>) -> Result<BTreeMap<String, TableSize>, CliEr
         return Ok(BTreeMap::new());
     };
     require_file(path, "sizes file")?;
-    load_sizes(path).map_err(|_| {
+    load_sizes(path).map_err(|why| {
         bad_input(format!(
-            "the sizes file {} could not be read as table sizes",
+            "the sizes file {} could not be read as table sizes: {why}",
             display_name(path)
         ))
     })
@@ -1931,28 +1931,9 @@ pub(crate) fn fingerprint_sql_with_schema(
         for t in plan.tables {
             let cols = t.columns.as_deref();
             let predicate = plan.r#where.get(&t.model).map(String::as_str);
-            let before_sql = table_fingerprint_sql(
-                &t.before_table,
-                cols,
-                Some(&t.model),
-                predicate,
-                &plan.normalize,
-            );
-            let after_sql = table_fingerprint_sql(
-                &t.after_table,
-                cols,
-                Some(&t.model),
-                predicate,
-                &plan.normalize,
-            );
-            let compare_sql = compare_tables_sql(
-                &t.before_table,
-                &t.after_table,
-                cols,
-                Some(&t.model),
-                predicate,
-                &plan.normalize,
-            );
+            let before_sql = t.fingerprint_sql(false, predicate, &plan.normalize);
+            let after_sql = t.fingerprint_sql(true, predicate, &plan.normalize);
+            let compare_sql = t.compare_sql(predicate, &plan.normalize);
             let has_keys = || {
                 keys.iter()
                     .all(|key| cols.is_some_and(|c| c.iter().any(|c| c.eq_ignore_ascii_case(key))))
@@ -2067,36 +2048,73 @@ pub(crate) fn fingerprint_sql_with_schema(
     if before_table == after_table {
         return Err(bad_args("--before and --after must name different tables"));
     }
-    let mut resolved_cols: Option<Vec<String>> = if !columns.is_empty() {
-        Some(columns.to_vec())
-    } else if let Some(sf) = schema {
-        match (sf.fields(before_table), sf.fields(after_table)) {
-            (Some(bf), Some(af)) => {
-                let aset: BTreeSet<String> = af.iter().map(|f| f.name.to_lowercase()).collect();
-                let shared: Vec<String> = bf
-                    .iter()
-                    .filter(|f| aset.contains(&f.name.to_lowercase()))
-                    .map(|f| f.name.clone())
-                    .collect();
-                (!shared.is_empty()).then_some(shared)
+    let model = label.unwrap_or(after_table).to_string();
+    let mut diagnostics = Vec::new();
+    let mut diagnose = |code: &str, message: &str| {
+        diagnostics.push(FingerprintDiagnostic {
+            model: model.clone(),
+            code: code.to_string(),
+            message: message.to_string(),
+        });
+    };
+    let mut only_before: Vec<String> = Vec::new();
+    let mut only_after: Vec<String> = Vec::new();
+    let mut resolved_cols: Option<Vec<String>> = if columns.is_empty() {
+        let listed = |table: &str| {
+            let fields = schema.and_then(|schema| schema.fields(table))?;
+            Some(fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>())
+        };
+        match (listed(before_table), listed(after_table)) {
+            (Some(before), Some(after)) => {
+                let has = |names: &[String], name: &String| {
+                    names.iter().any(|n| n.eq_ignore_ascii_case(name))
+                };
+                only_after = after.iter().filter(|c| !has(&before, c)).cloned().collect();
+                let (shared, only) = before.into_iter().partition(|c| has(&after, c));
+                only_before = only;
+                Some(shared).filter(|shared: &Vec<String>| !shared.is_empty())
             }
-            (Some(bf), None) => Some(bf.iter().map(|f| f.name.clone()).collect()),
-            (None, Some(af)) => Some(af.iter().map(|f| f.name.clone()).collect()),
-            (None, None) => None,
+            (Some(one), None) | (None, Some(one)) => {
+                diagnose(
+                    "unknown_columns",
+                    "the schema lists one of the two tables, so the columns of the other are taken to be the same",
+                );
+                Some(one)
+            }
+            (None, None) => {
+                diagnose(
+                    "unknown_columns",
+                    "the columns are unknown; comparing whole rows only, which is sensitive to column order: give --schema or --column",
+                );
+                None
+            }
         }
     } else {
-        None
+        Some(columns.to_vec())
+    };
+    let ignores = |column: &String| {
+        scope
+            .ignore_columns
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(column))
     };
     let mut ignored = Vec::new();
+    for only in [&mut only_before, &mut only_after] {
+        ignored.extend(only.iter().filter(|c| ignores(c)).cloned());
+        only.retain(|c| !ignores(c));
+    }
+    if !only_before.is_empty() || !only_after.is_empty() {
+        diagnose(
+            "columns_differ",
+            "the two tables do not have the same columns (only_before, only_after), so the comparison does not match; leave a column out with --ignore-column",
+        );
+    }
     if !scope.ignore_columns.is_empty() {
         let columns = resolved_cols.as_mut().ok_or_else(|| {
             bad_args("--ignore-column needs the columns of the tables: give --schema or --column")
         })?;
         columns.retain(|column| {
-            let skip = scope
-                .ignore_columns
-                .iter()
-                .any(|name| name.eq_ignore_ascii_case(column));
+            let skip = ignores(column);
             if skip {
                 ignored.push(column.clone());
             }
@@ -2106,19 +2124,19 @@ pub(crate) fn fingerprint_sql_with_schema(
             return Err(bad_args("--ignore-column leaves no column to compare"));
         }
     }
-    let model = label.unwrap_or(after_table).to_string();
-    let cols = resolved_cols.as_deref();
-    let before_sql =
-        table_fingerprint_sql(before_table, cols, Some(&model), where_clause, normalize);
-    let after_sql = table_fingerprint_sql(after_table, cols, Some(&model), where_clause, normalize);
-    let compare_sql = compare_tables_sql(
-        before_table,
-        after_table,
-        cols,
-        Some(&model),
-        where_clause,
-        normalize,
-    );
+    let pair = TableComparison {
+        model,
+        before_table: before_table.to_string(),
+        after_table: after_table.to_string(),
+        columns: resolved_cols,
+        only_before,
+        only_after,
+        ignored,
+    };
+    let cols = pair.columns.as_deref();
+    let before_sql = pair.fingerprint_sql(false, where_clause, normalize);
+    let after_sql = pair.fingerprint_sql(true, where_clause, normalize);
+    let compare_sql = pair.compare_sql(where_clause, normalize);
     ensure_readonly_output(&before_sql, "fingerprint query")?;
     ensure_readonly_output(&after_sql, "fingerprint query")?;
     ensure_readonly_output(&compare_sql, "fingerprint compare query")?;
@@ -2145,19 +2163,19 @@ pub(crate) fn fingerprint_sql_with_schema(
             executed: false,
             one_query: None,
             tables: vec![FingerprintTableSql {
-                model,
-                before_table: before_table.to_string(),
-                after_table: after_table.to_string(),
-                columns: resolved_cols,
-                only_before: Vec::new(),
-                only_after: Vec::new(),
-                ignored,
+                model: pair.model,
+                before_table: pair.before_table,
+                after_table: pair.after_table,
+                columns: pair.columns,
+                only_before: pair.only_before,
+                only_after: pair.only_after,
+                ignored: pair.ignored,
                 before_sql,
                 after_sql,
                 compare_sql,
                 diff_sql,
             }],
-            diagnostics: Vec::new(),
+            diagnostics,
             unmatched: Vec::new(),
             resolution: None,
         },
@@ -2550,10 +2568,115 @@ pub struct IncrementalOutput {
     pub models: Vec<kumosql_analysis::incremental::ScanRow>,
     pub summary: BTreeMap<String, BTreeMap<String, usize>>,
     pub unread: Vec<ActionUnknown>,
+    /// What the caller stated and nothing checked. The verdicts rest on it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub assumptions: Vec<String>,
     /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
     /// files; absent for a single `--sqlx` model, which has no project.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolution: Option<InputResolution>,
+}
+
+/// What the caller of [`incremental`] states about the tables and the output.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IncrementalFacts {
+    /// `TABLE=COL[,COL]`: the columns that identify a row of a source table.
+    pub assume_grain: Vec<String>,
+    /// `TABLE=COL`: the event-time column of a source table.
+    pub event_times: Vec<String>,
+    /// Output columns that may differ from a full refresh, such as a load time.
+    pub ignore_columns: Vec<String>,
+}
+
+impl IncrementalFacts {
+    /// The facts, each checked against the tables and columns that `models` read and write.
+    fn read(
+        &self,
+        models: &[IncrementalModel],
+        columns: &BTreeMap<String, Vec<(String, String)>>,
+    ) -> Result<StatedFacts, CliError> {
+        let pairs = |specs: &[String], usage: &str| {
+            kumosql_mcp::parse_assumed_grain(specs).map_err(|_| bad_args(usage))
+        };
+        let keys = pairs(&self.assume_grain, "--assume-grain expects TABLE=COL[,COL]")?;
+        let mut event_times = Vec::new();
+        for (table, mut named) in pairs(&self.event_times, "--event-time expects TABLE=COL")? {
+            match (named.pop(), named.is_empty()) {
+                (Some(column), true) => event_times.push((table, column)),
+                _ => return Err(bad_args("--event-time expects TABLE=COL")),
+            }
+        }
+        let read: BTreeSet<String> = models
+            .iter()
+            .flat_map(|model| infer_sources(model, &BTreeMap::new()).into_keys())
+            .collect();
+        let known = |table: &str, column: &str, flag: &str| {
+            if !read.iter().any(|source| same_table(source, table)) {
+                return Err(CliError::new(
+                    ErrorKind::NotFound,
+                    format!("{flag} names a table that no incremental model reads"),
+                ));
+            }
+            let mut listed = columns.iter().filter(|(name, _)| same_table(name, table));
+            let (Some((_, listed)), None) = (listed.next(), listed.next()) else {
+                return Ok(None);
+            };
+            let found = listed.iter().find(|(c, _)| c.eq_ignore_ascii_case(column));
+            found.map(|(_, ty)| Some(ty.as_str())).ok_or_else(|| {
+                let message = format!("{flag} names a column that the schema does not list");
+                CliError::new(ErrorKind::NotFound, message)
+            })
+        };
+        for (table, key) in &keys {
+            for column in key {
+                known(table, column, "--assume-grain")?;
+            }
+        }
+        for (table, column) in &event_times {
+            if known(table, column, "--event-time")?.is_some_and(|ty| !is_event_time_type(ty)) {
+                return Err(bad_args(
+                    "--event-time names a column that is not a DATE, DATETIME or TIMESTAMP",
+                ));
+            }
+        }
+        let ignore_columns = crate::local_data::split_names(&self.ignore_columns);
+        for column in &ignore_columns {
+            let written = models.iter().any(|model| {
+                let query = kumosql_sql::parse_query(&model.full_sql).ok();
+                query
+                    .and_then(|q| q.known_output_names())
+                    .is_none_or(|names| names.iter().any(|name| name.eq_ignore_ascii_case(column)))
+            });
+            if !written {
+                return Err(CliError::new(
+                    ErrorKind::NotFound,
+                    "--ignore-column names a column that no incremental model writes",
+                ));
+            }
+        }
+        Ok(StatedFacts {
+            keys,
+            event_times,
+            ignore_columns,
+        })
+    }
+}
+
+/// `facts` as sentences.
+fn incremental_assumptions(facts: &StatedFacts) -> Vec<String> {
+    let keys = facts.keys.iter().map(|(table, key)| {
+        let key = key.join(", ");
+        format!("{table} has one row per {key}")
+    });
+    let times = facts
+        .event_times
+        .iter()
+        .map(|(table, column)| format!("{column} is the event time of {table}"));
+    let ignored = facts
+        .ignore_columns
+        .iter()
+        .map(|column| format!("{column} may differ from a full refresh"));
+    keys.chain(times).chain(ignored).collect()
 }
 
 /// Analyze incremental models in a Dataform project or a single SQLX model offline.
@@ -2565,6 +2688,7 @@ pub fn incremental(
     batches: usize,
     seed: u64,
     change_kinds: &[String],
+    facts: &IncrementalFacts,
     schema: Option<&Path>,
 ) -> Result<Envelope<IncrementalOutput>, CliError> {
     incremental_with_schema(
@@ -2576,6 +2700,7 @@ pub fn incremental(
         seed,
         change_kinds,
         &[],
+        facts,
         load_schema(schema)?.as_ref(),
     )
 }
@@ -2590,6 +2715,7 @@ pub(crate) fn incremental_with_schema(
     seed: u64,
     change_kinds: &[String],
     changing_tables: &[String],
+    facts: &IncrementalFacts,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<IncrementalOutput>, CliError> {
     for kind in change_kinds {
@@ -2597,12 +2723,13 @@ pub(crate) fn incremental_with_schema(
             return Err(bad_args("unknown --change-kind value"));
         }
     }
-    let search = SearchOptions {
+    let mut search = SearchOptions {
         seeds,
         batches,
         seed,
         tables: (!changing_tables.is_empty()).then(|| changing_tables.to_vec()),
         time_limit: Some(Duration::from_secs(30)),
+        stated: StatedFacts::default(),
     };
     let overrides: BTreeMap<String, Vec<(String, String)>> = schema
         .map(|sf| {
@@ -2618,8 +2745,11 @@ pub(crate) fn incremental_with_schema(
                 .collect()
         })
         .unwrap_or_default();
-    let check_changing = |read: &mut dyn Iterator<Item = String>| {
-        let read: Vec<String> = read.collect();
+    let check_changing = |models: &[IncrementalModel]| {
+        let read: BTreeSet<String> = models
+            .iter()
+            .flat_map(|model| infer_sources(model, &BTreeMap::new()).into_keys())
+            .collect();
         if changing_tables
             .iter()
             .all(|table| read.iter().any(|source| same_table(source, table)))
@@ -2640,7 +2770,13 @@ pub(crate) fn incremental_with_schema(
                 ));
             }
             let pipeline = load_project_with(dir, schema, compiled)?;
-            check_changing(&mut source_names(&pipeline).into_iter())?;
+            let read: Vec<IncrementalModel> = pipeline
+                .models
+                .values()
+                .filter_map(|model| incremental_model_from_pipeline(model).ok())
+                .collect();
+            check_changing(&read)?;
+            search.stated = facts.read(&read, &overrides)?;
             let models = scan_pipeline_with(&pipeline, &search, &overrides);
             let summary = summarise_incremental(&models);
             Ok(Envelope::new(
@@ -2649,6 +2785,7 @@ pub(crate) fn incremental_with_schema(
                     models,
                     summary,
                     unread: read_gaps(&pipeline),
+                    assumptions: incremental_assumptions(&search.stated),
                     resolution: Some(pipeline.input_resolution()),
                 },
             ))
@@ -2656,7 +2793,7 @@ pub(crate) fn incremental_with_schema(
         (None, Some(text)) => {
             // a single model has no project, so no compiled graph
             check_project_sql(text)?;
-            let model = kumosql_analysis::incremental::parse_incremental_sqlx(text, "model")
+            let mut model = kumosql_analysis::incremental::parse_incremental_sqlx(text, "model")
                 .map_err(|error| {
                     let reason = error.to_string();
                     let safe = [
@@ -2674,8 +2811,9 @@ pub(crate) fn incremental_with_schema(
             if !holds_query(&model.incremental_sql) {
                 return Err(bad_input("the --sqlx model has no query"));
             }
-            let sources = infer_sources(&model, &known_source_columns(&model, &overrides));
-            check_changing(&mut sources.keys().cloned())?;
+            check_changing(std::slice::from_ref(&model))?;
+            search.stated = facts.read(std::slice::from_ref(&model), &overrides)?;
+            let sources = stated_sources(&mut model, &overrides, &search.stated);
             let verdicts = if change_kinds.is_empty() {
                 CONTRACTS
                     .iter()
@@ -2704,6 +2842,7 @@ pub(crate) fn incremental_with_schema(
                     models,
                     summary,
                     unread: Vec::new(),
+                    assumptions: incremental_assumptions(&search.stated),
                     resolution: None,
                 },
             ))
@@ -3215,6 +3354,9 @@ pub struct SharedModelsOutput {
     /// proved and admitted group carries SQL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub near_duplicate_groups: Option<Vec<Value>>,
+    /// Production schedules of `--workflows` that could not be used in full.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unresolved_schedules: Vec<crate::UnresolvedSchedule>,
 }
 
 /// Dry-run repeated-CTE detection and shared-model extraction proposals. Never writes files.
@@ -3391,7 +3533,7 @@ pub(crate) fn shared_models_with_schema(
         min_nodes: Some(min_nodes),
         admission,
         conventions: conventions.as_ref(),
-        schedules: schedules.as_ref(),
+        schedules: schedules.as_ref().map(|s| &s.by_table),
     };
     let patch = match group_id {
         Some(id) => {
@@ -3477,6 +3619,7 @@ pub(crate) fn shared_models_with_schema(
                 .map(|group| near_duplicate_json(group, *conditions))
                 .collect()
             }),
+            unresolved_schedules: schedules.map(|s| s.unresolved).unwrap_or_default(),
         },
     ))
 }
@@ -4425,6 +4568,9 @@ pub struct AdvisorOutput {
     /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
     /// SQLX, SQL or JavaScript files.
     pub resolution: InputResolution,
+    /// Production schedules of `--workflows` that could not be used in full.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unresolved_schedules: Vec<crate::UnresolvedSchedule>,
 }
 
 /// Offline materialization, incremental-fit, and cost advice over a Dataform project.
@@ -4561,18 +4707,20 @@ pub(crate) fn advisor_with_schema(
     let loaded_sizes = read_sizes(sizes)?;
     let table_bytes = (!loaded_sizes.is_empty()).then(|| bytes_by_last_name(&loaded_sizes));
     let defaults = MaterializationOptions::default();
+    let (schedules, unresolved_schedules) = match &inputs.schedules {
+        Some(files) => {
+            let read = crate::dataform_files::schedule_names(&pipeline, files)?;
+            (read.by_table, read.unresolved)
+        }
+        None => Default::default(),
+    };
     let mat_options = MaterializationOptions {
         sizes: loaded_sizes,
         refresh_per_day: refresh_per_day.map(FloatArg::get),
         days: days.map(FloatArg::get),
         budget_bytes: budget_bytes.map(FloatArg::get),
         pricing,
-        schedules: inputs
-            .schedules
-            .as_ref()
-            .map(|files| crate::dataform_files::schedule_names(&pipeline, files))
-            .transpose()?
-            .unwrap_or_default(),
+        schedules,
         exact_limit: defaults.exact_limit,
     };
     let mat_advice = advise(&pipeline, &loaded_jobs, &mat_options);
@@ -4607,6 +4755,7 @@ pub(crate) fn advisor_with_schema(
             jobs_loaded: loaded_jobs.len(),
             unread: read_gaps(&pipeline),
             resolution: pipeline.input_resolution(),
+            unresolved_schedules,
         },
     ))
 }

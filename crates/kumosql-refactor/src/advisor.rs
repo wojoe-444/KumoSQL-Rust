@@ -98,22 +98,59 @@ impl TableSize {
     }
 }
 
+/// A count in a sizes file: a number that is not negative, or the text of one (BigQuery exports
+/// write 64-bit integers as text).
+fn size_number(value: &Value) -> Option<f64> {
+    let number = match value {
+        Value::String(text) => text.trim().parse().ok()?,
+        other => other.as_f64()?,
+    };
+    (number.is_finite() && number >= 0.0).then_some(number)
+}
+
 /// Table sizes from JSON: `{"p.d.t": {"rows": n, "bytes": b, "columns": {...}, "types": {...}}}`.
-pub fn parse_sizes(data: &Value) -> BTreeMap<String, TableSize> {
+/// `columns` has the bytes of each column. Another shape is an error, which names no table: sizes
+/// that are dropped without a word would leave every cost at its default.
+pub fn parse_sizes(data: &Value) -> Result<BTreeMap<String, TableSize>, String> {
+    let tables = data
+        .as_object()
+        .ok_or("it is not a JSON object with one entry per table")?;
     let mut out = BTreeMap::new();
-    for (key, row) in data.as_object().into_iter().flatten() {
-        let map = |field: &str| -> Option<&Map<String, Value>> { row.get(field)?.as_object() };
+    for (key, row) in tables {
+        let known = ["rows", "bytes", "columns", "types"];
+        if !known.iter().any(|field| row.get(*field).is_some()) {
+            return Err("a table has none of rows, bytes, columns and types".into());
+        }
+        let field = |name: &str| row.get(name).filter(|v| !v.is_null());
+        let number = |name: &str| match field(name) {
+            None => Ok(None),
+            Some(value) => match size_number(value) {
+                Some(number) => Ok(Some(number)),
+                None => Err(format!("the {name} of a table is not a count")),
+            },
+        };
+        let map = |name: &str| -> Result<Option<&Map<String, Value>>, String> {
+            match field(name) {
+                None => Ok(None),
+                Some(Value::Object(map)) => Ok(Some(map)),
+                Some(_) => Err(format!("the {name} of a table are not a JSON object")),
+            }
+        };
         out.insert(
             key.to_lowercase(),
             TableSize {
-                rows: row.get("rows").and_then(Value::as_f64).unwrap_or(0.0),
-                bytes: row.get("bytes").and_then(Value::as_f64),
-                columns: map("columns")
+                rows: number("rows")?.unwrap_or(0.0),
+                bytes: number("bytes")?,
+                columns: map("columns")?
                     .into_iter()
                     .flatten()
-                    .filter_map(|(k, v)| Some((k.to_lowercase(), v.as_f64()?)))
-                    .collect(),
-                types: map("types")
+                    .filter(|(_, v)| !v.is_null())
+                    .map(|(k, v)| match size_number(v) {
+                        Some(bytes) => Ok((k.to_lowercase(), bytes)),
+                        None => Err("the bytes of a column are not a count".to_string()),
+                    })
+                    .collect::<Result<_, _>>()?,
+                types: map("types")?
                     .into_iter()
                     .flatten()
                     .map(|(k, v)| {
@@ -128,14 +165,15 @@ pub fn parse_sizes(data: &Value) -> BTreeMap<String, TableSize> {
             },
         );
     }
-    out
+    Ok(out)
 }
 
 /// [`parse_sizes`] from a file.
 pub fn load_sizes(path: &std::path::Path) -> Result<BTreeMap<String, TableSize>, String> {
     let text = kumosql_core::fs_paths::read_to_string(path).map_err(|e| e.to_string())?;
-    let data: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    Ok(parse_sizes(&data))
+    let data: Value =
+        serde_json::from_str(&text).map_err(|_| "it is not valid JSON".to_string())?;
+    parse_sizes(&data)
 }
 
 // ---------------------------------------------------------------------------------- column bytes

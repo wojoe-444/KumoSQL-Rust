@@ -86,6 +86,52 @@ pub struct TableComparison {
     pub ignored: Vec<String>,
 }
 
+impl TableComparison {
+    /// The fingerprints of the `before` table, or of the `after` table: every compared column and
+    /// the columns that only this side has.
+    pub fn fingerprint_sql(
+        &self,
+        after: bool,
+        r#where: Option<&str>,
+        normalize: &BTreeMap<String, String>,
+    ) -> String {
+        format!(
+            "{}\nORDER BY column_name",
+            self.select(after, r#where, &lower_keys(normalize))
+        )
+    }
+
+    /// The fingerprints of both tables side by side. A column that one side lacks has no
+    /// checksum there, so it does not match.
+    pub fn compare_sql(
+        &self,
+        r#where: Option<&str>,
+        normalize: &BTreeMap<String, String>,
+    ) -> String {
+        let n = lower_keys(normalize);
+        compare_query(
+            &self.select(false, r#where, &n),
+            &self.select(true, r#where, &n),
+        )
+    }
+
+    fn select(&self, after: bool, r#where: Option<&str>, n: &BTreeMap<String, String>) -> String {
+        let (table, extra) = if after {
+            (&self.after_table, &self.only_after)
+        } else {
+            (&self.before_table, &self.only_before)
+        };
+        fingerprint_select(
+            &self.model,
+            table,
+            self.columns.as_deref(),
+            r#where,
+            n,
+            extra,
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComparisonDiagnostic {
     pub model: String,

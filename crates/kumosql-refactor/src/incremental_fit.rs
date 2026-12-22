@@ -61,7 +61,7 @@ pub const PATTERNS: [&str; 4] = [
     "outer_join_dimension",
 ];
 pub const STATUSES: [&str; 4] = ["candidate", "partial", "blocked", "no_suggestion"];
-pub const NOTICE: &str = "Suggestions only: nothing here says an incremental version equals the table; check a converted model with incremental-report.";
+pub const NOTICE: &str = "Suggestions only: nothing here says an incremental version equals the table; check a converted model with `kumosql incremental`.";
 
 const OLD: &str = "TIMESTAMP '1970-01-01'";
 const SELF: &str = "${self()}";
@@ -81,7 +81,7 @@ fn fix_for(code: &str) -> &'static str {
         "no_unique_key" => "keep a unique key of {parent} in the output (declare it as uniqueKey), or group by a selected key",
         "partition_outside_parent" => "derive the partition column from the changed table only",
         "unresolved_partition" => "select the partition column straight from the parent (no aggregate or struct on it), or key the model",
-        "nondeterministic" => "move the random or clock-dependent part out of the query; a clock value as an output column is fine (name it in ignore_columns)",
+        "nondeterministic" => "move the random or clock-dependent part out of the query; a clock value as an output column is fine (name it with --ignore-column of `kumosql incremental`)",
         _ => "",
     }
 }
@@ -567,7 +567,7 @@ fn parent_key(
     if parent.unique_key.is_empty() && has_id {
         return (
             Some("id".into()),
-            "assumed: a column named id, as incremental-report assumes".into(),
+            "assumed: a column named id, as `kumosql incremental` assumes".into(),
         );
     }
     (None, String::new())
@@ -2156,7 +2156,7 @@ fn query_blockers(q: &Query) -> (Vec<Blocker>, Vec<String>) {
     for clock in clocks {
         if let Some(i) = audit.iter().position(|(e, _)| *e == clock) {
             let (_, alias) = audit.remove(i);
-            let note = format!("{alias} is the run's clock: an audit column; name it in ignore_columns when you check the conversion");
+            let note = format!("{alias} is the run's clock: an audit column; name it with --ignore-column when you check the conversion with `kumosql incremental`");
             if !notes.contains(&note) {
                 notes.push(note);
             }
@@ -2282,7 +2282,7 @@ pub fn advise_table(
 
 // --------------------------------------------------------------------------- the sketch and its proof rule
 
-const SEARCH_ONLY: &str = "once converted, incremental-report can only search for counterexamples, which is bounded evidence, not a proof";
+const SEARCH_ONLY: &str = "once converted, `kumosql incremental` can only search for counterexamples, which is bounded evidence, not a proof";
 
 fn check(action: &Action, edges: &[EdgeFit], source_schema: Option<&SourceSchema>) -> Json {
     let none = |message: String, sketch: Json| json!({"checkable": false, "sketch": sketch, "rules": {}, "message": message});
@@ -2344,10 +2344,10 @@ fn check(action: &Action, edges: &[EdgeFit], source_schema: Option<&SourceSchema
             .map(|(c, r)| format!("{} under {c}", r.as_str().unwrap_or("")))
             .collect::<Vec<_>>()
             .join("; ");
-        let message = format!("checkable with incremental-report once converted: on the sources incremental-report would infer, {named} applies to this sketch. Run incremental-report on your converted model; that is the check");
+        let message = format!("checkable with `kumosql incremental` once converted: on the sources it would infer, {named} applies to this sketch. Run incremental-report on your converted model; that is the check");
         return json!({"checkable": true, "sketch": shown, "rules": rules, "message": message});
     }
-    none(format!("no proof rule applies to this sketch on the sources incremental-report would infer (it takes a column named id as a source's key and the first *_at or ts column it reads as its event time; --source-schema sets the columns): {SEARCH_ONLY}"), shown)
+    none(format!("no proof rule applies to this sketch on the sources `kumosql incremental` would infer (it takes a column named id as a source's key and the first *_at or ts column it reads as its event time; --source-schema sets the columns): {SEARCH_ONLY}"), shown)
 }
 
 struct Sketch {

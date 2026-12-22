@@ -183,7 +183,7 @@ pub const INPUT_FORMATS: [InputFormat; 48] = [
     },
     InputFormat {
         id: "table-sizes",
-        description: "The size of each table: a JSON object of table names, each with rows and optionally bytes, distinct counts by column (columns) and column types (types)",
+        description: "The size of each table: a JSON object of table names, each with rows and optionally bytes, bytes by column (columns) and column types (types)",
     },
     InputFormat {
         id: "conventions-file",

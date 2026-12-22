@@ -203,6 +203,7 @@ pub(crate) fn usage_refs(path: &Path) -> Result<Vec<UsageRef>, CliError> {
     if let Some(consumers) = kumosql_refactor::consumer_usage::parse(&text)
         .map_err(|e| bad_input(format!("the usage file {source} could not be read: {e}")))?
     {
+        crate::usage_input::note_skipped(path, &consumers);
         return Ok(refs_of(consumers.tables(), &source));
     }
     let table = UsageTable::parse(&text)

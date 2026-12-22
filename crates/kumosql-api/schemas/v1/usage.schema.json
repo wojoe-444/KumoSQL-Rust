@@ -24,7 +24,7 @@
         "read": { "description": "Rows or records read.", "type": "integer", "minimum": 0 },
         "tables_read": { "description": "Consumer and table pairs in the result.", "type": "integer", "minimum": 0 },
         "skipped": {
-          "description": "Records left out, by reason: failed_job, dry_run, view_definition, no_table, no_tables, invalid_frequency, writes.",
+          "description": "Records left out, by reason: failed_job, dry_run, view_definition, no_table, no_tables, invalid_frequency (the reader is kept without a frequency), writes.",
           "type": "object",
           "additionalProperties": { "type": "integer", "minimum": 1 }
         }

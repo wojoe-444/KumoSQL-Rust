@@ -1133,6 +1133,18 @@ fn random_value(rng: &mut StdRng, ty: &str) -> Gen {
     }
 }
 
+/// The `n`th value of a key column.
+fn key_value(rng: &mut StdRng, ty: &str, n: i64) -> Gen {
+    match ty.to_uppercase().as_str() {
+        "FLOAT64" | "NUMERIC" => Gen::Float(n as f64),
+        "STRING" => Gen::Str(format!("k{n}")),
+        "DATE" => Gen::Date(n),
+        "TIMESTAMP" | "DATETIME" => Gen::Ts(n),
+        "BOOL" => random_value(rng, ty),
+        _ => Gen::Int(n),
+    }
+}
+
 type Row = Vec<(String, Gen)>;
 
 fn where_of(row: &Row) -> String {
@@ -1183,11 +1195,12 @@ impl<'s> Generator<'s> {
         let table = &self.sources[name];
         let mut row = Vec::new();
         for (column, ty) in &table.columns {
-            let value = if table.key.contains(column) {
+            let is_time = Some(column) == table.time_column.as_ref();
+            let value = if table.key.contains(column) && !(is_time && table.key.len() > 1) {
                 let k = self.next_key.entry(name.to_string()).or_insert(0);
                 let v = *k;
                 *k += 1;
-                Gen::Int(v)
+                key_value(&mut self.rng, ty, v)
             } else if Some(column) == table.time_column.as_ref() {
                 let h = hour.unwrap_or(self.next_hour);
                 if ty.to_uppercase() == "DATE" {
@@ -1523,6 +1536,8 @@ pub struct SearchOptions {
     /// that reads none of them is checked with batches that change nothing.
     pub tables: Option<Vec<String>>,
     pub time_limit: Option<Duration>,
+    /// What a scan is told about the source tables and the output.
+    pub stated: StatedFacts,
 }
 
 impl Default for SearchOptions {
@@ -1533,6 +1548,7 @@ impl Default for SearchOptions {
             seed: 0,
             tables: None,
             time_limit: Some(Duration::from_secs(30)),
+            stated: StatedFacts::default(),
         }
     }
 }
@@ -2528,6 +2544,64 @@ pub fn infer_sources(
     out
 }
 
+/// What the caller states about the tables, in place of what [`infer_sources`] reads from the names
+/// of columns. A verdict rests on it: nothing here checks that it holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StatedFacts {
+    /// A source table, by any spelling of its name, and the columns that identify its rows.
+    pub keys: Vec<(String, Vec<String>)>,
+    /// A source table and the column with the time of its rows.
+    pub event_times: Vec<(String, String)>,
+    /// Output columns that may differ from a full refresh, such as a load time.
+    pub ignore_columns: Vec<String>,
+}
+
+/// Whether a column of type `ty` can hold an event time.
+pub fn is_event_time_type(ty: &str) -> bool {
+    ["DATE", "DATETIME", "TIMESTAMP"]
+        .iter()
+        .any(|t| ty.eq_ignore_ascii_case(t))
+}
+
+/// The tables `model` reads: [`infer_sources`] with the columns a schema has (see
+/// [`known_source_columns`]) and the stated keys and event times. The model gets the stated
+/// columns to ignore.
+pub fn stated_sources(
+    model: &mut IncrementalModel,
+    columns: &BTreeMap<String, Vec<(String, String)>>,
+    stated: &StatedFacts,
+) -> BTreeMap<String, SourceTable> {
+    let mut sources = infer_sources(model, &known_source_columns(model, columns));
+    for (name, table) in &mut sources {
+        for (_, key) in stated.keys.iter().filter(|(t, _)| same_table(t, name)) {
+            table.key = key.iter().map(|c| c.to_lowercase()).collect();
+            for column in &table.key {
+                if !table.columns.iter().any(|(c, _)| c == column) {
+                    let ty = guess_type(column).to_string();
+                    table.columns.push((column.clone(), ty));
+                }
+            }
+        }
+        for (_, time) in stated
+            .event_times
+            .iter()
+            .filter(|(t, _)| same_table(t, name))
+        {
+            let time = time.to_lowercase();
+            match table.columns.iter_mut().find(|(c, _)| *c == time) {
+                Some((_, ty)) if is_event_time_type(ty) => {}
+                Some((_, ty)) => *ty = "TIMESTAMP".into(),
+                None => table.columns.push((time.clone(), "TIMESTAMP".into())),
+            }
+            table.time_column = Some(time);
+        }
+    }
+    model
+        .ignore_columns
+        .extend(stated.ignore_columns.iter().cloned());
+    sources
+}
+
 /// The three contracts a project scan asks about.
 pub const CONTRACTS: [(&str, &[&str]); 3] = [
     ("append_only", &["insert_new", "empty"]),
@@ -2682,8 +2756,8 @@ pub fn scan_pipeline_with(
             continue;
         }
         let verdicts = match incremental_model_from_pipeline(m) {
-            Ok(model) => {
-                let sources = infer_sources(&model, &known_source_columns(&model, columns));
+            Ok(mut model) => {
+                let sources = stated_sources(&mut model, columns, &search.stated);
                 CONTRACTS
                     .iter()
                     .map(|(name, kinds)| {
