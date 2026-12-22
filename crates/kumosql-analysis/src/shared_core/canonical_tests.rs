@@ -292,3 +292,32 @@ fn a_model_too_large_to_inline_keeps_its_joins() {
     assert!(joins.contains(&ORDER_STOP), "{joins:?}");
     assert!(added(c).contains(&"p.raw.stops.stop_name"), "{:?}", c.base);
 }
+
+#[test]
+fn a_union_of_entities_with_null_placeholders_keeps_its_joins() {
+    // one branch per entity: the route key comes from two tables, and lookups two reports share
+    // do not count against the fact
+    let fact = (
+        "core",
+        "stop_fact",
+        "WITH spine AS (SELECT s.stop_id, s.route_id, CAST(NULL AS STRING) AS order_id FROM p.raw.stops AS s UNION ALL SELECT s.stop_id, s.route_id, o.order_id FROM p.raw.orders AS o JOIN p.raw.stops AS s ON o.stop_id = s.stop_id UNION ALL SELECT NULL, r.route_id, NULL FROM p.raw.routes AS r) SELECT sp.stop_id, sp.order_id, sp.route_id, r.route_name FROM spine AS sp LEFT JOIN p.raw.routes AS r ON sp.route_id = r.route_id".to_string(),
+    );
+    let mut models = stop_reports();
+    let lookups = "JOIN p.raw.extra_0 AS a ON a.stop_id = s.stop_id JOIN p.raw.extra_1 AS b ON b.stop_id = s.stop_id JOIN p.raw.extra_2 AS c ON c.stop_id = s.stop_id";
+    for name in ["noted", "noted_again"] {
+        let sql = format!(
+            "SELECT o.order_id, s.stop_name, a.note, b.note AS b, c.note AS c {JOINS} {lookups}"
+        );
+        models.push(("rpt", name, sql));
+    }
+    models.push(fact);
+    let report = run(&models);
+    let c = cluster(&report);
+    assert_eq!(c.base.kind, "existing", "{c:?}");
+    assert_eq!(c.base.table, "p.core.stop_fact");
+    let columns = added(c);
+    assert!(columns.contains(&"p.raw.stops.stop_name"), "{columns:?}");
+    for held in ["p.raw.orders.order_id", "p.raw.routes.route_name"] {
+        assert!(!columns.contains(&held), "{held}: {columns:?}");
+    }
+}
