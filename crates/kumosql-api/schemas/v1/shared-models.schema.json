@@ -48,6 +48,56 @@
     }
   },
   "$defs": {
+    "condition": {
+      "type": "object",
+      "required": [
+        "kind",
+        "table",
+        "columns",
+        "parent",
+        "parent_columns",
+        "text",
+        "check_sql"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "not_null",
+            "unique",
+            "foreign_key",
+            "not_nan"
+          ]
+        },
+        "table": {
+          "type": "string"
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "parent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent_columns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "text": {
+          "type": "string"
+        },
+        "check_sql": {
+          "type": "string"
+        }
+      }
+    },
     "near_duplicate_group": {
       "type": "object",
       "required": ["id", "kind", "name", "status", "reason", "shared_sql", "columns", "callers"],
@@ -71,6 +121,17 @@
       "required": ["fingerprint", "occurrences", "status", "sql", "residual_filters", "assumptions", "admission"],
       "additionalProperties": false,
       "properties": {
+        "conditions": {
+          "description": "With --conditions, for a caller that is not proven: the facts it would hold under, each with a query that counts the rows breaking it.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/condition"
+          }
+        },
+        "unlockers": {
+          "description": "With --conditions, for a caller that is not proven: what would settle it (all of it is needed).",
+          "$ref": "#/$defs/unlockers"
+        },
         "fingerprint": { "type": "string" },
         "occurrences": { "description": "model (location) of every copy of this variant.", "$ref": "#/$defs/strings" },
         "status": { "enum": ["proven", "proven_with_assumptions", "differs", "unknown"] },
