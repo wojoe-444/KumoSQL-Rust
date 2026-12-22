@@ -382,11 +382,6 @@ pub(crate) fn query_is_volatile(query: &Query) -> bool {
     value_variation(&kumosql_prover::volatile::scan_query(query)).is_some()
 }
 
-/// Whether an expression holds a subquery.
-pub(crate) fn has_subquery(expr: &Expr) -> bool {
-    kumosql_prover::util::contains_subquery(expr)
-}
-
 /// Whether an expression holds an aggregate call.
 pub(crate) fn has_aggregate(expr: &Expr) -> bool {
     kumosql_prover::util::contains_aggregate(expr)

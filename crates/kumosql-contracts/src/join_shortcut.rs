@@ -614,7 +614,7 @@ impl<'a> ShortcutEnv<'a> {
         let mut src_on_filters: Vec<Predicate> = Vec::new();
 
         for conjunct in on_expr.split_conjuncts() {
-            if let Some((sk, rk, m)) = parse_join_key_pair(conjunct, &src_lower, &ref_lower) {
+            if let Some((sk, rk, m)) = join_key_pair(conjunct, &src_lower, &ref_lower) {
                 key_pairs.push((sk, rk));
                 matchings.push(m);
             } else if let Some(pred) = translate_single_table(conjunct, &ref_lower) {
@@ -1134,7 +1134,8 @@ fn has_duplicate_aliases(aliases: &[String]) -> bool {
     aliases.iter().any(|a| !seen.insert(a.as_str()))
 }
 
-fn qualified_col(e: &Expr) -> Option<(String, Column)> {
+/// `qualifier.column` of a column reference, lower-cased.
+pub fn qualified_column(e: &Expr) -> Option<(String, Column)> {
     match e.unnested() {
         Expr::CompoundIdentifier(parts) if parts.len() == 2 => Some((
             parts[0].value.to_lowercase(),
@@ -1144,7 +1145,23 @@ fn qualified_col(e: &Expr) -> Option<(String, Column)> {
     }
 }
 
-fn parse_join_key_pair(e: &Expr, src: &str, ref_: &str) -> Option<(Column, Column, Matching)> {
+/// The columns of `left` and `right` as `(of src, of ref_)`, whichever side each is on.
+pub fn orient_pair(left: &Expr, right: &Expr, src: &str, ref_: &str) -> Option<(Column, Column)> {
+    let (lq, lc) = qualified_column(left)?;
+    let (rq, rc) = qualified_column(right)?;
+    if lq == src && rq == ref_ {
+        Some((lc, rc))
+    } else if lq == ref_ && rq == src {
+        Some((rc, lc))
+    } else {
+        None
+    }
+}
+
+/// `src.a = ref_.b` ([`Matching::Sql`]) or `src.a IS NOT DISTINCT FROM ref_.b`
+/// ([`Matching::NullSafe`]), either way round: `(a, b, matching)`. `IS DISTINCT FROM` and every
+/// other operator are not a match.
+pub fn join_key_pair(e: &Expr, src: &str, ref_: &str) -> Option<(Column, Column, Matching)> {
     let (left, right, matching) = match e.unnested() {
         Expr::BinaryOp {
             left,
@@ -1158,15 +1175,8 @@ fn parse_join_key_pair(e: &Expr, src: &str, ref_: &str) -> Option<(Column, Colum
         } => (left, right, Matching::NullSafe),
         _ => return None,
     };
-    let (lq, lc) = qualified_col(left)?;
-    let (rq, rc) = qualified_col(right)?;
-    if lq == src && rq == ref_ {
-        Some((lc, rc, matching))
-    } else if lq == ref_ && rq == src {
-        Some((rc, lc, matching))
-    } else {
-        None
-    }
+    let (a, b) = orient_pair(left, right, src, ref_)?;
+    Some((a, b, matching))
 }
 
 fn translate_single_table(e: &Expr, qualifier: &str) -> Option<Predicate> {
@@ -1352,24 +1362,10 @@ fn lower_predicate(p: &Predicate) -> Predicate {
 }
 
 fn flatten_conjuncts(preds: &[Predicate]) -> BTreeSet<Predicate> {
-    let mut out = BTreeSet::new();
-    fn push(p: &Predicate, out: &mut BTreeSet<Predicate>) {
-        match p {
-            Predicate::True => {}
-            Predicate::And { operands } => {
-                for o in operands {
-                    push(o, out);
-                }
-            }
-            other => {
-                out.insert(other.clone());
-            }
-        }
-    }
-    for p in preds {
-        push(&lower_predicate(p), &mut out);
-    }
-    out
+    preds
+        .iter()
+        .flat_map(|p| lower_predicate(p).conjunct_set())
+        .collect()
 }
 
 fn scope_covers(required: &Predicate, query_conjuncts: &BTreeSet<Predicate>) -> bool {

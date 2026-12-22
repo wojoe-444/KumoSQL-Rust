@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 
 use crate::ast_util::{
     and_all, collect_refs, conjuncts, expr_is_volatile, for_each_column_mut, has_aggregate,
-    has_subquery, has_window, one_part,
+    has_window, one_part,
 };
 use crate::cleanup::factor_name;
 use crate::sqlx::{resolver, Input};
@@ -295,7 +295,7 @@ fn occurrence_conjuncts(
                 .unwrap_or_default()
             {
                 let columns = crate::ast_util::columns_of(&conjunct);
-                if columns.is_empty() || has_subquery(&conjunct) || !deterministic(&conjunct) {
+                if columns.is_empty() || conjunct.has_subquery() || !deterministic(&conjunct) {
                     continue;
                 }
                 let own = columns.iter().all(|p| match p.as_slice() {

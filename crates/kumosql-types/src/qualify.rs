@@ -27,7 +27,7 @@ use kumosql_sql::ast::*;
 use kumosql_sql::error::SqlError;
 use serde::{Deserialize, Serialize};
 
-use crate::infer::{TypeCatalog, DATE_PARTS};
+use crate::infer::TypeCatalog;
 
 /// A column that was qualified.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -709,7 +709,7 @@ impl Qualifier<'_> {
         if place.clause == Clause::Alias && ctx.blocked.contains(&name) {
             return None;
         }
-        if in_function && DATE_PARTS.contains(&ident.value.to_ascii_uppercase().as_str()) {
+        if in_function && kumosql_sql::catalog::is_date_part(&ident.value) {
             return None;
         }
         let owners: Vec<usize> = ctx

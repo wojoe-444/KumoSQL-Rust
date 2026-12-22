@@ -5,6 +5,7 @@
 //! at a schema or at any fact: a column is nullable, unique or a key only as far as the query
 //! itself says.
 
+use kumosql_contracts::join_shortcut::{join_key_pair, orient_pair, qualified_column};
 use kumosql_facts::{Column, Fact, FactError, Matching, Predicate};
 use kumosql_pipeline::{AssertionClaim, AssertionClaimKind};
 use kumosql_sql::ast::{
@@ -1194,7 +1195,7 @@ impl Reader<'_> {
                 JoinConstraint::On(on) => {
                     for conjunct in split_and(on) {
                         if let Some((sk, rk, m)) =
-                            correlation(conjunct, &src.qualifier, &ref_.qualifier)
+                            join_key_pair(conjunct, &src.qualifier, &ref_.qualifier)
                         {
                             key_pairs.push((sk, rk));
                             key_matchings.push(m);
@@ -1293,8 +1294,8 @@ impl Reader<'_> {
             } else {
                 Predicate::all(ref_filters).normalized()
             };
-            let src_filter_terms = top_level_conjuncts(&src_filter);
-            let ref_filter_terms = top_level_conjuncts(&ref_filter);
+            let src_filter_terms = src_filter.conjunct_set();
+            let ref_filter_terms = ref_filter.conjunct_set();
 
             // Any `!=` / `<>` pair not guarded in the OR clause must have `IS NOT NULL` on both
             // sides in the scope filters; otherwise NULL mismatches would be silently skipped.
@@ -1371,7 +1372,7 @@ impl Reader<'_> {
             let mut matchings: Vec<Matching> = Vec::new();
             let mut residual: Vec<&Expr> = Vec::new();
             for conjunct in split_and(w) {
-                match correlation(conjunct, &child.qualifier, &parent.qualifier) {
+                match join_key_pair(conjunct, &child.qualifier, &parent.qualifier) {
                     Some((child_column, parent_column, matching)) => {
                         pairs.push((child_column, parent_column));
                         matchings.push(matching);
@@ -1543,50 +1544,11 @@ fn null_test_columns(e: &Expr, cols: &Columns<'_>) -> Option<Vec<Column>> {
     Some(dedupe(out))
 }
 
-/// `qualifier.column` of a column reference, lower-cased.
-fn qualified_column(e: &Expr) -> Option<(String, Column)> {
-    match e.unnested() {
-        Expr::CompoundIdentifier(parts) if parts.len() == 2 => Some((
-            parts[0].value.to_lowercase(),
-            Column::new(parts[1].value.to_lowercase()),
-        )),
-        _ => None,
-    }
-}
-
 /// `child.a = parent.b` (either way round): `(a, b)`.
 fn key_pair(e: &Expr, child: &str, parent: &str) -> Option<(Column, Column)> {
-    match correlation(e, child, parent)? {
+    match join_key_pair(e, child, parent)? {
         (c, p, Matching::Sql) => Some((c, p)),
         _ => None,
-    }
-}
-
-/// `child.a = parent.b` ([`Matching::Sql`]) or `child.a IS NOT DISTINCT FROM parent.b`
-/// ([`Matching::NullSafe`]), either way round: `(a, b, matching)`. `IS DISTINCT FROM` and every
-/// other operator are not a match.
-fn correlation(e: &Expr, child: &str, parent: &str) -> Option<(Column, Column, Matching)> {
-    let (left, right, matching) = match e.unnested() {
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::Eq,
-            right,
-        } => (left, right, Matching::Sql),
-        Expr::IsDistinctFrom {
-            left,
-            right,
-            negated: true,
-        } => (left, right, Matching::NullSafe),
-        _ => return None,
-    };
-    let (lq, lc) = qualified_column(left)?;
-    let (rq, rc) = qualified_column(right)?;
-    if lq == child && rq == parent {
-        Some((lc, rc, matching))
-    } else if lq == parent && rq == child {
-        Some((rc, lc, matching))
-    } else {
-        None
     }
 }
 
@@ -1646,18 +1608,6 @@ fn parent_is_null(e: &Expr, parent: &str) -> Option<Column> {
 struct AgreementClause {
     null_safe_pairs: Vec<(Column, Column)>,
     unguarded_neq_pairs: Vec<(Column, Column)>,
-}
-
-fn orient_pair(left: &Expr, right: &Expr, src: &str, ref_: &str) -> Option<(Column, Column)> {
-    let (lq, lc) = qualified_column(left)?;
-    let (rq, rc) = qualified_column(right)?;
-    if lq == src && rq == ref_ {
-        Some((lc, rc))
-    } else if lq == ref_ && rq == src {
-        Some((rc, lc))
-    } else {
-        None
-    }
 }
 
 /// Parses `(s.c IS NULL AND r.d IS NOT NULL)` or `(s.c IS NOT NULL AND r.d IS NULL)`
@@ -1818,23 +1768,4 @@ fn parse_agreement_clause(
         null_safe_pairs,
         unguarded_neq_pairs,
     }))
-}
-
-fn top_level_conjuncts(p: &Predicate) -> std::collections::BTreeSet<Predicate> {
-    let mut out = std::collections::BTreeSet::new();
-    fn push(p: &Predicate, out: &mut std::collections::BTreeSet<Predicate>) {
-        match p {
-            Predicate::True => {}
-            Predicate::And { operands } => {
-                for o in operands {
-                    push(o, out);
-                }
-            }
-            other => {
-                out.insert(other.clone());
-            }
-        }
-    }
-    push(p, &mut out);
-    out
 }

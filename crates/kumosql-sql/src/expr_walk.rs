@@ -800,6 +800,27 @@ impl Expr {
         out
     }
 
+    /// Whether a query is written anywhere inside: `(SELECT ..)`, `EXISTS`, `IN (SELECT ..)`,
+    /// `ARRAY(SELECT ..)` or `LIKE ANY (SELECT ..)`.
+    pub fn has_subquery(&self) -> bool {
+        fn go(part: Part<'_>) -> ControlFlow<()> {
+            match part {
+                Part::Query(_) => ControlFlow::Break(()),
+                other => other.visit_parts(&mut go),
+            }
+        }
+        go(Part::Expr(self)).is_break()
+    }
+
+    /// Whether this is a date-part word as an argument (`MONTH`, `WEEK(MONDAY)`), not a column.
+    pub fn is_date_part_word(&self) -> bool {
+        match self {
+            Expr::Identifier(i) => crate::catalog::is_date_part(&i.value),
+            Expr::Function(f) => matches!(f.upper_name().as_str(), "WEEK" | "ISOWEEK"),
+            _ => false,
+        }
+    }
+
     /// Split a conjunction (`a AND b AND c`, unwrapping parentheses) into its top-level conjuncts.
     pub fn split_conjuncts(&self) -> Vec<&Expr> {
         let mut out = Vec::new();
@@ -977,6 +998,32 @@ fn top_down_in<B>(
         },
         PartMut::Query(_) if !descend_subqueries => ControlFlow::Continue(()),
         other => other.visit_parts(&mut |p| top_down_in(p, descend_subqueries, f)),
+    }
+}
+
+impl TableWithJoins {
+    /// [`TableFactor::walk_factors`] over the relation and every joined one.
+    pub fn walk_factors<'a>(&'a self, f: &mut dyn FnMut(&'a TableFactor)) {
+        self.relation.walk_factors(f);
+        for join in &self.joins {
+            join.relation.walk_factors(f);
+        }
+    }
+}
+
+impl TableFactor {
+    /// `self`, then the factors it is built from: the members of a parenthesized join and the
+    /// input of `PIVOT`, `UNPIVOT`, `MATCH_RECOGNIZE` and `ALIGN`. Derived tables are not entered.
+    pub fn walk_factors<'a>(&'a self, f: &mut dyn FnMut(&'a TableFactor)) {
+        f(self);
+        match self {
+            TableFactor::NestedJoin { table, .. } => table.walk_factors(f),
+            TableFactor::Pivot { table, .. }
+            | TableFactor::Unpivot { table, .. }
+            | TableFactor::MatchRecognize { table, .. }
+            | TableFactor::Align { table, .. } => table.walk_factors(f),
+            _ => {}
+        }
     }
 }
 
@@ -1269,5 +1316,22 @@ mod tests {
         });
         let expected = [("b", true), ("a", true), ("d.u", false), ("a", true)];
         assert_eq!(seen, expected.map(|(n, c)| (n.to_string(), c)));
+    }
+
+    #[test]
+    fn has_subquery_sees_every_form_at_any_depth() {
+        for sql in [
+            "(SELECT 1)",
+            "EXISTS (SELECT 1)",
+            "a IN (SELECT b FROM u)",
+            "ARRAY(SELECT b FROM u)",
+            "a LIKE ANY (SELECT b FROM u)",
+            "COALESCE(x, IF(a LIKE ALL (SELECT b FROM u), 1, 2))",
+        ] {
+            assert!(crate::parse_expr(sql).unwrap().has_subquery(), "{sql}");
+        }
+        for sql in ["a IN (1, 2)", "a LIKE ANY ('x', 'y')", "a IN UNNEST(b)"] {
+            assert!(!crate::parse_expr(sql).unwrap().has_subquery(), "{sql}");
+        }
     }
 }

@@ -44,22 +44,11 @@ pub const DATE_PARTS: [&str; 21] = [
     "MILLENNIUM",
 ];
 
-/// The argument position of the date part of a function, when it has one.
-pub fn date_part_position(upper_name: &str) -> Option<usize> {
-    Some(match upper_name {
-        "DATE_TRUNC" | "DATETIME_TRUNC" | "TIMESTAMP_TRUNC" | "TIME_TRUNC" | "LAST_DAY" => 1,
-        "DATE_DIFF" | "DATETIME_DIFF" | "TIMESTAMP_DIFF" | "TIME_DIFF" => 2,
-        _ => return None,
-    })
-}
+pub use kumosql_sql::catalog::date_part_position;
 
 /// Whether `e` is a date-part word (`MONTH`, `WEEK(MONDAY)`).
 pub fn is_date_part(e: &Expr) -> bool {
-    match e {
-        Expr::Identifier(i) => DATE_PARTS.contains(&i.value.to_ascii_uppercase().as_str()),
-        Expr::Function(f) => matches!(f.upper_name().as_str(), "WEEK" | "ISOWEEK"),
-        _ => false,
-    }
+    e.is_date_part_word()
 }
 
 pub use kumosql_sql::catalog::BIGQUERY_AGGREGATES as AGGREGATES;
@@ -118,7 +107,7 @@ pub fn has_window(e: &Expr) -> bool {
 
 /// Whether an expression holds a subquery of any kind.
 pub fn has_subquery(e: &Expr) -> bool {
-    kumosql_prover::util::contains_subquery(e)
+    e.has_subquery()
 }
 
 /// The direct sub-expressions of an expression (subquery bodies excluded).
