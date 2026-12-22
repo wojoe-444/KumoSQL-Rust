@@ -22,6 +22,7 @@ mod git_refs;
 mod malloy_text;
 mod mcp_serve;
 mod parity_core;
+mod plan_partial;
 mod project_reports;
 mod proof_decisions;
 mod refactor_admission;

@@ -570,6 +570,11 @@ pub struct PlanRefactorOutput {
     /// The stages the budget left no time to start, in order. Left out when none was skipped.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped_stages: Vec<String>,
+    /// The changes that could not be proved and are left out of the plan:
+    /// `{stage, step, after_steps, unproved, files, diff, checks}`, each check a query whose
+    /// `violations` is 0 when that output's rows are unchanged. Left out when there is none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unproven: Vec<Value>,
     /// `--suggest-tests`: the body of a `kumosql/suggest-tests/v1` document for the original
     /// project, without its envelope and source. Left out without the flag.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -705,6 +710,7 @@ pub(crate) fn plan_refactor_with_schema(
             timed_out: verification.timed_out,
             budget_exhausted: planned.budget_exhausted,
             skipped_stages: planned.skipped_stages.clone(),
+            unproven: planned.unproven.clone(),
             suggested_tests,
             evidence: EVIDENCE.to_string(),
         },

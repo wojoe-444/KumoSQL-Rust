@@ -17,7 +17,11 @@
 //!    table of a usage export) needs any more is dropped.
 //!
 //! A stage enters the plan only when it changed the state and the state it leaves still proves
-//! every kept output against the original. The assembled plan is then run once more from the
+//! every kept output against the original. A stage that does not is tried again in parts (one
+//! stand-in contract, one cube consumer with the cubes it reads, one repeated `WITH` table at a
+//! time), each on the parts already kept, so what stays is proved as one state and a part that
+//! needs a dropped one is dropped too. What could not be proved is in
+//! [`PlanRefactor::unproven`] with its files and a check query. The assembled plan is then run once more from the
 //! original through [`apply_plan_with`], whose single final proof is the answer: the same plan
 //! given to `apply-plan` gives the same final state and the same verdicts. Nothing is written.
 //!
@@ -35,9 +39,10 @@
 use kumosql_analysis::duplicates::near_duplicate_selects;
 
 use super::stack::{
-    PlanDocument, PlanInputs, PlanRun, PlanStep, Runner, StandInContracts, StepReport, PLAN_SCHEMA,
+    PlanDocument, PlanInputs, PlanRun, PlanStep, Runner, StandInContracts, StepReport, MAX_STEPS,
+    PLAN_SCHEMA,
 };
-use super::verify::Verification;
+use super::verify::{file_changes, Verification};
 use super::*;
 use crate::shared_models::{repeated_ctes, RepeatedCte};
 
@@ -69,6 +74,11 @@ pub struct PlanRefactor {
     pub run: PlanRun,
     /// What each stage found and whether it went into the plan.
     pub stages: Vec<Value>,
+    /// The changes that could not be proved and are left out of the plan:
+    /// `{stage, step, after_steps, unproved, files, diff, checks}`. `files` apply to the project
+    /// after the first `after_steps` steps of the plan; each check query returns `violations`,
+    /// 0 when that output has the same rows as in the original.
+    pub unproven: Vec<Value>,
     pub notes: Vec<String>,
     /// The time budget ([`ReduceOptions::deadline`]) ran out: some stage was skipped or cut short,
     /// or the final run was. The plan is partial and best effort.
@@ -120,14 +130,16 @@ pub fn plan_refactor(
         checks: Vec::new(),
         rewrites: Vec::new(),
     };
-    let mut state = original.files.clone();
+    let mut kept = Kept {
+        state: original.files.clone(),
+        steps: Vec::new(),
+        last: None,
+        unproven: Vec::new(),
+    };
     let mut state_is_original = true;
-    let mut steps: Vec<PlanStep> = Vec::new();
     let mut stages: Vec<Value> = Vec::new();
     let notes: Vec<String> = Vec::new();
     let mut skipped: Vec<String> = Vec::new();
-    // the step report and the proof of the last stage that entered the plan
-    let mut last: Option<(Vec<StepReport>, Verification)> = None;
 
     let none = |_: &Value| -> Option<&'static str> { None };
 
@@ -141,21 +153,36 @@ pub fn plan_refactor(
         stages.push(skipped_stage("stand_ins", "replace_stand_in"));
         skipped.push("stand_ins".into());
     } else {
-        let row = run_stage(
+        let paths: Vec<String> = inputs.stand_ins.by_path.keys().cloned().collect();
+        let row = run_in_parts(
             &original,
             &mut runner,
-            &mut state,
-            &mut steps,
-            &mut last,
+            &mut kept,
             "stand_ins",
             PlanStep::ReplaceStandIn {
                 contract: "all".into(),
-                stand_ins: inputs.stand_ins.by_path.keys().cloned().collect(),
+                stand_ins: paths.clone(),
             },
             json!({}),
             &none,
             state_is_original.then_some(&original.pipeline),
             None,
+            |_| {
+                let ids = crate::util::dedup_keep_order(
+                    inputs
+                        .stand_ins
+                        .shared
+                        .iter()
+                        .chain(inputs.stand_ins.by_path.values().flatten())
+                        .map(|c| c.id.clone()),
+                );
+                ids.into_iter()
+                    .map(|contract| PlanStep::ReplaceStandIn {
+                        contract,
+                        stand_ins: paths.clone(),
+                    })
+                    .collect()
+            },
         )?;
         if row["included"] == true
             && row["changed_files"]
@@ -186,18 +213,19 @@ pub fn plan_refactor(
         stages.push(skipped_stage("cube_plan", cube_step.op()));
         skipped.push("cube_plan".into());
     } else {
-        let row = run_stage(
+        let row = run_in_parts(
             &original,
             &mut runner,
-            &mut state,
-            &mut steps,
-            &mut last,
+            &mut kept,
             "cube_plan",
             cube_step,
             json!({}),
             &costs_more,
             state_is_original.then_some(&original.pipeline),
             None,
+            |rejected| {
+                rejected.map_or_else(Vec::new, |(state, trial)| consumer_edits(state, trial))
+            },
         )?;
         if row["included"] == true
             && row["changed_files"]
@@ -217,10 +245,8 @@ pub fn plan_refactor(
         shared_models_stage(
             &original,
             &mut runner,
-            &mut state,
+            &mut kept,
             &mut state_is_original,
-            &mut steps,
-            &mut last,
             &mut stages,
         )?;
     }
@@ -239,23 +265,22 @@ pub fn plan_refactor(
         stages.push(skipped_stage("dead_upstream", sweep.op()));
         skipped.push("dead_upstream".into());
     } else {
-        let row = run_stage(
+        let row = run_in_parts(
             &original,
             &mut runner,
-            &mut state,
-            &mut steps,
-            &mut last,
+            &mut kept,
             "dead_upstream",
             sweep,
             json!({}),
             &none,
             state_is_original.then_some(&original.pipeline),
             None,
+            |_| Vec::new(),
         )?;
         stages.push(row);
     }
     finish(
-        &keep, options, &original, runner, state, steps, stages, notes, skipped, last,
+        &keep, options, &original, runner, kept, stages, notes, skipped,
     )
 }
 
@@ -263,10 +288,8 @@ pub fn plan_refactor(
 fn shared_models_stage(
     original: &Project,
     runner: &mut Runner<'_>,
-    state: &mut BTreeMap<String, String>,
+    kept: &mut Kept,
     state_is_original: &mut bool,
-    steps: &mut Vec<PlanStep>,
-    last: &mut Option<(Vec<StepReport>, Verification)>,
     stages: &mut Vec<Value>,
 ) -> Result<(), ReductionError> {
     let none = |_: &Value| -> Option<&'static str> { None };
@@ -282,7 +305,7 @@ fn shared_models_stage(
     let pipeline: &Pipeline = if *state_is_original {
         &original.pipeline
     } else {
-        loaded = kumosql_pipeline::load_from_files(state, None)
+        loaded = kumosql_pipeline::load_from_files(&kept.state, None)
             .map_err(|e| ReductionError(e.to_string()))?;
         &loaded
     };
@@ -290,7 +313,17 @@ fn shared_models_stage(
         cut_short(stages);
         return Ok(());
     }
-    let groups = repeated_ctes(pipeline, state, MIN_NODES);
+    let groups = repeated_ctes(pipeline, &kept.state, MIN_NODES);
+    let parts: Vec<PlanStep> = groups
+        .iter()
+        .filter(|g| g.extractable())
+        .map(|g| PlanStep::ExtractSharedModel {
+            group: g.id.clone(),
+            name: None,
+            kind: None,
+            min_nodes: None,
+        })
+        .collect();
     let repeated: Vec<Value> = groups
         .iter()
         .map(|g| json!({"group": g.id, "extractable": g.extractable()}))
@@ -326,18 +359,17 @@ fn shared_models_stage(
             kind: None,
             min_nodes: None,
         };
-        let row = run_stage(
+        let row = run_in_parts(
             original,
             runner,
-            state,
-            steps,
-            last,
+            kept,
             "shared_models",
             step,
             json!({"opportunities": opportunities}),
             &none,
             Some(pipeline),
             Some(groups),
+            |_| parts,
         )?;
         if row["included"] == true
             && row["changed_files"]
@@ -366,13 +398,24 @@ fn finish(
     options: &ReduceOptions,
     original: &Project,
     runner: Runner<'_>,
-    state: BTreeMap<String, String>,
-    steps: Vec<PlanStep>,
+    kept: Kept,
     stages: Vec<Value>,
     mut notes: Vec<String>,
     skipped: Vec<String>,
-    last: Option<(Vec<StepReport>, Verification)>,
 ) -> Result<PlanRefactor, ReductionError> {
+    let Kept {
+        state,
+        steps,
+        last,
+        unproven,
+    } = kept;
+    if !unproven.is_empty() {
+        notes.push(format!(
+            "{} change(s) could not be proved and are left out of the plan: see unproven, and run \
+             its check queries before applying any by hand",
+            unproven.len()
+        ));
+    }
     let plan = (!steps.is_empty()).then(|| PlanDocument {
         schema: Some(PLAN_SCHEMA.to_string()),
         keep: keep.to_vec(),
@@ -440,33 +483,49 @@ fn finish(
         plan,
         run,
         stages,
+        unproven,
         notes,
         budget_exhausted,
         skipped_stages: skipped,
     })
 }
 
-/// Try one stage on `state`: it enters the plan (and `state` moves on) only when it applied, its
-/// gate lets it through, and the state it leaves still proves every kept output against the
-/// original.
+/// The plan so far, and what was left out of it.
+struct Kept {
+    /// The files after the steps.
+    state: BTreeMap<String, String>,
+    steps: Vec<PlanStep>,
+    /// The step reports and the proof of the last step that entered the plan.
+    last: Option<(Vec<StepReport>, Verification)>,
+    unproven: Vec<Value>,
+}
+
+/// A step that changed the project and was not proved.
+struct Rejected {
+    trial: BTreeMap<String, String>,
+    /// `(output, why it did not hold)`.
+    failing: Vec<(String, String)>,
+}
+
+/// Try one step on the kept state: it enters the plan (and the state moves on) only when it
+/// applied, its gate lets it through, and the state it leaves still proves every kept output
+/// against the original.
 #[allow(clippy::too_many_arguments)]
 fn run_stage(
     original: &Project,
     runner: &mut Runner<'_>,
-    state: &mut BTreeMap<String, String>,
-    steps: &mut Vec<PlanStep>,
-    last: &mut Option<(Vec<StepReport>, Verification)>,
+    kept: &mut Kept,
     name: &str,
     step: PlanStep,
     extra: Value,
     gate: &dyn Fn(&Value) -> Option<&'static str>,
     cached_pipeline: Option<&Pipeline>,
     precomputed_repeated: Option<Vec<RepeatedCte>>,
-) -> Result<Value, ReductionError> {
-    let mut trial = state.clone();
+) -> Result<(Value, Option<Rejected>), ReductionError> {
+    let mut trial = kept.state.clone();
     let premises = runner.premises.len();
     let report = runner.run_with_cache(
-        steps.len() + 1,
+        kept.steps.len() + 1,
         &step,
         &mut trial,
         cached_pipeline,
@@ -484,6 +543,7 @@ fn run_stage(
         }
     }
     let mut proved = None;
+    let mut failing = Vec::new();
     let refused = if report.status != "applied" {
         Some(if report.status == "no_change" {
             "no_change"
@@ -495,17 +555,21 @@ fn run_stage(
     } else {
         let proof = runner.prove(original, trial.clone())?;
         if !proof.verified() {
-            row["unproved"] = json!(proof
-                .outputs
+            let unproved: Vec<_> = proof.outputs.iter().filter(|o| !o.holds()).collect();
+            row["unproved"] = json!(unproved
                 .iter()
-                .filter(|o| !o.holds())
                 .map(|o| json!({"model": o.model, "label": o.label, "reason": o.reason}))
                 .collect::<Vec<_>>());
+            failing = unproved
+                .iter()
+                .map(|o| (o.model.clone(), o.reason.clone()))
+                .collect();
         }
         let verified = proof.verified();
         proved = Some(proof);
         (!verified).then_some("not_proved")
     };
+    let mut rejected = None;
     match refused {
         Some(why) => {
             runner.premises.truncate(premises);
@@ -516,19 +580,199 @@ fn run_stage(
             } else {
                 why
             });
+            if why == "not_proved" {
+                rejected = Some(Rejected { trial, failing });
+            }
         }
         None => {
-            *state = trial;
-            steps.push(step);
+            kept.state = trial;
+            kept.steps.push(step);
             row["included"] = json!(true);
             if let Some(proof) = proved {
-                let mut reports = last.take().map(|(r, _)| r).unwrap_or_default();
+                let mut reports = kept.last.take().map(|(r, _)| r).unwrap_or_default();
                 reports.push(report);
-                *last = Some((reports, proof));
+                kept.last = Some((reports, proof));
             }
         }
     }
+    Ok((row, rejected))
+}
+
+/// Record a step that was not proved: what it changes and how to check it.
+fn leave_out(original: &Project, kept: &mut Kept, name: &str, step: &PlanStep, it: Rejected) {
+    let proposed = kumosql_pipeline::load_from_files(&it.trial, None).ok();
+    let mut entry = super::unproven::entry(
+        &kept.state,
+        &it.trial,
+        &original.pipeline,
+        proposed.as_ref(),
+        &it.failing,
+    );
+    entry["stage"] = json!(name);
+    entry["step"] = serde_json::to_value(step).unwrap_or(Value::Null);
+    entry["after_steps"] = json!(kept.steps.len());
+    entry["unproved"] = json!(it
+        .failing
+        .iter()
+        .map(|(model, reason)| json!({"model": model, "reason": reason}))
+        .collect::<Vec<_>>());
+    kept.unproven.push(entry);
+}
+
+/// [`run_stage`] for a whole stage; when it cannot be proved, or not applied, try the steps
+/// `parts` names one at a time (given the kept state and the rejected one, when there is one).
+#[allow(clippy::too_many_arguments)]
+fn run_in_parts(
+    original: &Project,
+    runner: &mut Runner<'_>,
+    kept: &mut Kept,
+    name: &str,
+    step: PlanStep,
+    extra: Value,
+    gate: &dyn Fn(&Value) -> Option<&'static str>,
+    cached_pipeline: Option<&Pipeline>,
+    precomputed_repeated: Option<Vec<RepeatedCte>>,
+    parts: impl FnOnce(Option<(&BTreeMap<String, String>, &BTreeMap<String, String>)>) -> Vec<PlanStep>,
+) -> Result<Value, ReductionError> {
+    let (mut row, rejected) = run_stage(
+        original,
+        runner,
+        kept,
+        name,
+        step.clone(),
+        extra,
+        gate,
+        cached_pipeline,
+        precomputed_repeated,
+    )?;
+    let parts = if row["reason"] == "not_proved" || row["reason"] == "not_applied" {
+        parts(rejected.as_ref().map(|r| (&kept.state, &r.trial)))
+    } else {
+        Vec::new()
+    };
+    if parts.len() < 2 {
+        if let Some(it) = rejected {
+            leave_out(original, kept, name, &step, it);
+        }
+        return Ok(row);
+    }
+    let mut units: Vec<Value> = Vec::new();
+    let mut changed: BTreeSet<String> = BTreeSet::new();
+    let (mut included, mut dropped) = (0usize, 0usize);
+    for part in parts {
+        if runner.options.budget_exhausted() || kept.steps.len() >= MAX_STEPS {
+            dropped += 1;
+            units.push(json!({"step": part, "included": false, "reason": "budget_exhausted"}));
+            continue;
+        }
+        let (unit, rejected) = run_stage(
+            original,
+            runner,
+            kept,
+            name,
+            part.clone(),
+            json!({}),
+            gate,
+            None,
+            None,
+        )?;
+        let mut entry = json!({"step": part, "included": unit["included"]});
+        for field in ["reason", "unproved", "changed_files", "notes"] {
+            if !unit[field].is_null() {
+                entry[field] = unit[field].clone();
+            }
+        }
+        units.push(entry);
+        if unit["included"] == true {
+            included += 1;
+            changed.extend(
+                unit["changed_files"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|f| f.as_str().map(str::to_string)),
+            );
+        } else {
+            dropped += 1;
+            if let Some(it) = rejected {
+                leave_out(original, kept, name, &part, it);
+            }
+        }
+    }
+    row["units"] = json!(units);
+    if included > 0 {
+        row["included"] = json!(true);
+        row["status"] = json!("applied");
+        row["changed_files"] = json!(changed);
+        if let Some(object) = row.as_object_mut() {
+            object.remove("unproved");
+            object.remove("step_verdict");
+            object.remove("detail");
+            object.remove("reason");
+        }
+        if dropped > 0 {
+            row["reason"] = json!("partially_proven");
+        }
+    }
     Ok(row)
+}
+
+/// One `edit` step for each model a cube patch rewrites, with the added files it reads (and
+/// those that only read them, such as their assertions).
+fn consumer_edits(
+    state: &BTreeMap<String, String>,
+    trial: &BTreeMap<String, String>,
+) -> Vec<PlanStep> {
+    let Ok(pipeline) = kumosql_pipeline::load_from_files(trial, None) else {
+        return Vec::new();
+    };
+    let changes = file_changes(state, trial);
+    let added: BTreeSet<&str> = changes
+        .iter()
+        .filter(|c| c.action == "add")
+        .map(|c| c.path.as_str())
+        .collect();
+    let key_of = |path: &str| {
+        pipeline
+            .models
+            .iter()
+            .find(|(_, m)| m.path.as_deref() == Some(path))
+            .map(|(k, _)| k.clone())
+    };
+    let upstream = pipeline.upstream();
+    let mut parts = Vec::new();
+    for change in changes.iter().filter(|c| c.action == "modify") {
+        let Some(key) = key_of(&change.path) else {
+            continue;
+        };
+        let mut files: BTreeMap<String, Option<String>> =
+            BTreeMap::from([(change.path.clone(), trial.get(&change.path).cloned())]);
+        let mut todo = vec![key];
+        let mut seen = BTreeSet::new();
+        while let Some(model) = todo.pop() {
+            for parent in upstream.get(&model).into_iter().flatten() {
+                let Some(path) = pipeline.models.get(parent).and_then(|m| m.path.as_deref()) else {
+                    continue;
+                };
+                if added.contains(path) && seen.insert(parent.clone()) {
+                    files.insert(path.to_string(), trial.get(path).cloned());
+                    todo.push(parent.clone());
+                }
+            }
+        }
+        for (reader, model) in &pipeline.models {
+            let reads_added = upstream
+                .get(reader)
+                .is_some_and(|parents| parents.iter().any(|p| seen.contains(p)));
+            if let Some(path) = model.path.as_deref() {
+                if reads_added && added.contains(path) {
+                    files.insert(path.to_string(), trial.get(path).cloned());
+                }
+            }
+        }
+        parts.push(PlanStep::Edit { files });
+    }
+    parts
 }
 
 fn verify_loaded_plain(
@@ -537,4 +781,81 @@ fn verify_loaded_plain(
     options: &ReduceOptions,
 ) -> Result<super::verify::Verification, ReductionError> {
     super::verify::verify_loaded(original, original.files.clone(), keep, options)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each rewritten consumer goes with the cube it reads and that cube's assertion, so dropping
+    /// one consumer leaves the other's files complete.
+    #[test]
+    fn a_cube_patch_splits_by_consumer() {
+        let files = |entries: &[(&str, &str)]| -> BTreeMap<String, String> {
+            entries
+                .iter()
+                .map(|(p, t)| (p.to_string(), t.to_string()))
+                .collect()
+        };
+        let base = [
+            (
+                "workflow_settings.yaml",
+                "defaultProject: shop\ndefaultDataset: reporting\n",
+            ),
+            (
+                "definitions/orders.sqlx",
+                "config { type: \"declaration\", database: \"shop\", schema: \"raw\", name: \"orders\" }\n",
+            ),
+            (
+                "definitions/a.sqlx",
+                "config { type: \"table\" }\nSELECT COUNT(*) AS n FROM ${ref(\"orders\")}\n",
+            ),
+            (
+                "definitions/b.sqlx",
+                "config { type: \"table\" }\nSELECT SUM(x) AS s FROM ${ref(\"orders\")}\n",
+            ),
+        ];
+        let state = files(&base);
+        let mut trial = state.clone();
+        trial.extend(files(&[
+            (
+                "definitions/a.sqlx",
+                "config { type: \"table\" }\nSELECT n FROM ${ref(\"cube_a\")}\n",
+            ),
+            (
+                "definitions/b.sqlx",
+                "config { type: \"table\" }\nSELECT s FROM ${ref(\"cube_b\")}\n",
+            ),
+            (
+                "definitions/cube_a.sqlx",
+                "config { type: \"table\" }\nSELECT COUNT(*) AS n FROM ${ref(\"orders\")}\n",
+            ),
+            (
+                "definitions/cube_b.sqlx",
+                "config { type: \"table\" }\nSELECT SUM(x) AS s FROM ${ref(\"orders\")}\n",
+            ),
+            (
+                "definitions/cube_a_check.sqlx",
+                "config { type: \"assertion\" }\nSELECT n FROM ${ref(\"cube_a\")} WHERE n < 0\n",
+            ),
+        ]));
+        let paths: Vec<Vec<String>> = consumer_edits(&state, &trial)
+            .into_iter()
+            .map(|step| match step {
+                PlanStep::Edit { files } => files.into_keys().collect(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            paths,
+            [
+                vec![
+                    "definitions/a.sqlx",
+                    "definitions/cube_a.sqlx",
+                    "definitions/cube_a_check.sqlx"
+                ],
+                vec!["definitions/b.sqlx", "definitions/cube_b.sqlx"],
+            ]
+        );
+    }
 }
