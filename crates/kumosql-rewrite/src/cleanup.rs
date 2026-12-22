@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use kumosql_sql::ast::*;
 
 use crate::ast_util::{
-    body_selects_mut, collect_refs, cte_dependency_errors, expr_children_mut,
+    body_selects_mut, collect_refs, column_parts, cte_dependency_errors, expr_children_mut,
     for_each_statement_query_mut, has_nested_with, is_dml, join_constraints_mut, named_as_value,
     one_part, query_is_volatile, statement_query, statement_query_mut, walk_refs_mut,
 };
@@ -740,14 +740,6 @@ impl RewriteRule for RemoveUnusedCtesRule {
 
 // ------------------------------------------------------------------ redundant DISTINCT
 
-fn plain_column(expr: &Expr) -> Option<Vec<String>> {
-    match expr {
-        Expr::Identifier(i) => Some(vec![i.value.clone()]),
-        Expr::CompoundIdentifier(parts) => Some(parts.iter().map(|p| p.value.clone()).collect()),
-        _ => None,
-    }
-}
-
 fn column_text(parts: &[String]) -> String {
     parts.join(".").to_lowercase()
 }
@@ -774,7 +766,7 @@ pub fn distinct_is_redundant(select: &Select) -> bool {
         let GroupByItem::Expr(e) = item else {
             return false;
         };
-        let Some(parts) = plain_column(e) else {
+        let Some(parts) = column_parts(e) else {
             return false;
         };
         keys.push(parts);
@@ -789,7 +781,7 @@ pub fn distinct_is_redundant(select: &Select) -> bool {
         let SelectItem::Expr { expr, alias } = item else {
             continue;
         };
-        let column = plain_column(expr);
+        let column = column_parts(expr);
         if let Some(c) = &column {
             projected.insert(column_text(c));
         }

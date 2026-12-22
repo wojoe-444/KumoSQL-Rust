@@ -21,7 +21,7 @@ use kumosql_sql::ast::*;
 use kumosql_sql::printer::expr_to_sql;
 use serde::{Deserialize, Serialize};
 
-use crate::sqlutil::{date_part_position, is_date_part};
+use crate::sqlutil::{column_parts, date_part_position, is_date_part};
 use crate::transforms::literal_name;
 use crate::types::{ColumnRef, FilterKind, Transform};
 
@@ -2636,7 +2636,7 @@ impl<'c> Tracer<'c> {
             }
             Expr::FieldAccess { expr: inner, field } => {
                 // `(a.b).c` over a plain column path narrows like `a.b.c`
-                if let Some(mut parts) = column_path(inner) {
+                if let Some(mut parts) = column_parts(inner.unnested()) {
                     parts.push(field.value.clone());
                     self.reference(scope, &parts)
                 } else {
@@ -2956,19 +2956,6 @@ fn merge_positional(a: &Relation, b: &Relation) -> Relation {
         }
     }
     out
-}
-
-fn column_path(expr: &Expr) -> Option<Vec<String>> {
-    match expr.unnested() {
-        Expr::Identifier(i) => Some(vec![i.value.clone()]),
-        Expr::CompoundIdentifier(parts) => Some(parts.iter().map(|p| p.value.clone()).collect()),
-        Expr::FieldAccess { expr, field } => {
-            let mut parts = column_path(expr)?;
-            parts.push(field.value.clone());
-            Some(parts)
-        }
-        _ => None,
-    }
 }
 
 fn collect_column_names(expr: &Expr, out: &mut HashSet<String>) {

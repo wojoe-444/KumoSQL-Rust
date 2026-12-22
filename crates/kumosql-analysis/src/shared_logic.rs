@@ -7,11 +7,13 @@
 //! shown, and any proposal whose reader list is incomplete, stays `unknown` and not ready.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ops::ControlFlow;
 
 use kumosql_pipeline::{build_query_graph, GraphOptions, GraphResult, ObservedRead, Pipeline};
 use kumosql_prover::volatile::{scan_query, value_variation};
 use kumosql_prover::{prove_equivalent, EquivalenceStatus, ProveOptions};
 use kumosql_sql::ast::*;
+use kumosql_sql::expr_walk::visit_queries_mut_cf;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -309,197 +311,35 @@ pub fn refactor_sql(
 /// Replace the `index`-th select (in [`select_sites`] order) with `replacement`; a select that is
 /// the body of a query takes that query's `ORDER BY` and `LIMIT` with it.
 pub(crate) fn replace_select(query: &mut Query, index: usize, replacement: Select) -> bool {
-    let mut walker = ReplaceWalker {
-        target: index,
-        seen: 0,
-        replacement: Some(replacement),
-    };
-    walker.query(query);
-    walker.replacement.is_none()
-}
-
-struct ReplaceWalker {
-    target: usize,
-    seen: usize,
-    replacement: Option<Select>,
-}
-
-impl ReplaceWalker {
-    fn done(&self) -> bool {
-        self.replacement.is_none()
-    }
-
-    fn hit(&mut self) -> Option<Select> {
-        let hit = self.seen == self.target;
-        self.seen += 1;
-        if hit {
-            self.replacement.take()
-        } else {
-            None
-        }
-    }
-
-    fn query(&mut self, q: &mut Query) {
-        if self.done() {
-            return;
-        }
-        if let Some(with) = &mut q.with {
-            for cte in &mut with.ctes {
-                self.query(&mut cte.query);
-            }
-        }
-        if q.pipes.is_empty() && matches!(q.body, SetExpr::Select(_)) {
-            if let Some(r) = self.hit() {
-                q.body = SetExpr::Select(Box::new(r));
-                q.order_by.clear();
-                q.limit = None;
-                return;
-            }
-            if let SetExpr::Select(s) = &mut q.body {
-                self.select_children(s);
-            }
-        } else {
-            self.set_expr(&mut q.body);
-        }
-        for pipe in &mut q.pipes {
-            match pipe {
-                PipeOperator::Where(e) => self.expr(e),
-                PipeOperator::Join(j) => self.join(j),
-                PipeOperator::SetOperation { queries, .. } => {
-                    for q in queries {
-                        self.query(q);
-                    }
-                }
-                _ => {}
-            }
-        }
-        for o in &mut q.order_by {
-            self.expr(&mut o.expr);
-        }
-    }
-
-    fn set_expr(&mut self, body: &mut SetExpr) {
-        if self.done() {
-            return;
-        }
+    fn select_at(body: &mut SetExpr, target: usize) -> Option<&mut Select> {
         match body {
-            SetExpr::Select(_) => {
-                if let Some(r) = self.hit() {
-                    *body = SetExpr::Select(Box::new(r));
-                    return;
-                }
-                if let SetExpr::Select(s) = body {
-                    self.select_children(s);
-                }
-            }
-            SetExpr::Query(q) => self.query(q),
+            SetExpr::Select(s) => (sqlutil::addr(s.as_ref()) == target).then_some(s.as_mut()),
             SetExpr::SetOperation { left, right, .. } => {
-                for side in [left, right] {
-                    match side.as_mut() {
-                        SetExpr::Query(q) => self.query(q),
-                        other => self.set_expr(other),
-                    }
-                }
+                select_at(left, target).or_else(|| select_at(right, target))
             }
-            SetExpr::From(items) => {
-                for t in items {
-                    self.twj(t);
-                }
-            }
+            SetExpr::Query(_) | SetExpr::From(_) => None,
         }
     }
-
-    fn select_children(&mut self, s: &mut Select) {
-        for item in &mut s.projection {
-            match item {
-                SelectItem::Expr { expr, .. } => self.expr(expr),
-                SelectItem::Wildcard(o) | SelectItem::QualifiedWildcard { options: o, .. } => {
-                    for r in &mut o.replace {
-                        self.expr(&mut r.expr);
-                    }
-                }
-            }
+    let target = match select_sites(query).get(index) {
+        Some(site) => sqlutil::addr(site.select),
+        None => return false,
+    };
+    let mut replacement = Some(replacement);
+    visit_queries_mut_cf(query, &mut |q| {
+        let whole = q.pipes.is_empty() && matches!(q.body, SetExpr::Select(_));
+        let Some(select) = select_at(&mut q.body, target) else {
+            return ControlFlow::Continue(());
+        };
+        if let Some(new) = replacement.take() {
+            *select = new;
         }
-        for t in &mut s.from {
-            self.twj(t);
+        if whole {
+            q.order_by.clear();
+            q.limit = None;
         }
-        for e in [&mut s.where_clause, &mut s.having, &mut s.qualify]
-            .into_iter()
-            .flatten()
-        {
-            self.expr(e);
-        }
-        if let Some(GroupBy::Items(items)) = &mut s.group_by {
-            for item in items {
-                for e in item.exprs_mut() {
-                    self.expr(e);
-                }
-            }
-        }
-    }
-
-    fn twj(&mut self, t: &mut TableWithJoins) {
-        self.factor(&mut t.relation);
-        for j in &mut t.joins {
-            self.join(j);
-        }
-    }
-
-    fn join(&mut self, j: &mut Join) {
-        self.factor(&mut j.relation);
-        if let JoinConstraint::On(e) = &mut j.constraint {
-            self.expr(e);
-        }
-    }
-
-    fn factor(&mut self, f: &mut TableFactor) {
-        if self.done() {
-            return;
-        }
-        match f {
-            TableFactor::Derived { subquery, .. } => self.query(subquery),
-            TableFactor::NestedJoin { table, .. } => self.twj(table),
-            TableFactor::Unnest { array, .. } => self.expr(array),
-            TableFactor::Pivot { table, .. }
-            | TableFactor::Unpivot { table, .. }
-            | TableFactor::MatchRecognize { table, .. }
-            | TableFactor::Align { table, .. } => self.factor(table),
-            TableFactor::TableFunction { function, .. } => {
-                for a in &mut function.args {
-                    if let FunctionArg::Expr(e) = a {
-                        self.expr(e);
-                    }
-                }
-            }
-            TableFactor::Table { .. } => {}
-        }
-    }
-
-    fn expr(&mut self, e: &mut Expr) {
-        if self.done() {
-            return;
-        }
-        match e {
-            Expr::Subquery(q) | Expr::Exists(q) | Expr::ArraySubquery(q) => self.query(q),
-            Expr::InSubquery { expr, subquery, .. } => {
-                self.expr(expr);
-                self.query(subquery);
-            }
-            Expr::LikeQuantified {
-                expr,
-                patterns: LikePatterns::Subquery(q),
-                ..
-            } => {
-                self.expr(expr);
-                self.query(q);
-            }
-            other => {
-                for child in other.children_mut() {
-                    self.expr(child);
-                }
-            }
-        }
-    }
+        ControlFlow::Break(())
+    })
+    .is_break()
 }
 
 /// CTEs the copies read that their model defines outside them; a shared model could not see these.
@@ -1302,4 +1142,39 @@ fn gap_reasons(pipeline: &Pipeline, graph: &GraphResult) -> Vec<String> {
         ));
     }
     reasons
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_select_site_can_be_replaced_and_only_that_one() {
+        let sql = "WITH c AS (SELECT a FROM t ORDER BY a LIMIT 3) \
+                   SELECT (SELECT MAX(b) FROM u) AS m FROM (SELECT a FROM v) AS d \
+                   JOIN c ON EXISTS (SELECT 1 FROM w) \
+                   UNION ALL (SELECT x FROM y ORDER BY x LIMIT 1) \
+                   UNION ALL SELECT z FROM q WHERE z IN (SELECT k FROM r) ORDER BY 1 LIMIT 9";
+        let tree = kumosql_sql::parse_query(sql).unwrap();
+        let print = kumosql_sql::printer::query_to_sql_compact;
+        let count = select_sites(&tree).len();
+        assert_eq!(count, 8);
+        let marker = kumosql_sql::parse_query("SELECT 7 AS marker").unwrap();
+        let marker = sqlutil::single_select(&marker).unwrap();
+        for index in 0..count {
+            let mut copy = tree.clone();
+            assert!(replace_select(&mut copy, index, marker.clone()));
+            assert_eq!(select_sites(&copy)[index].select, marker);
+            let text = print(&copy);
+            assert_eq!(text.matches("marker").count(), 1, "{text}");
+            // the query a select is the whole body of loses its ORDER BY and LIMIT
+            let site = &select_sites(&tree)[index];
+            let limited = site.query.is_some_and(|q| q.limit.is_some());
+            let limits = 3 - usize::from(limited);
+            assert_eq!(text.matches("LIMIT").count(), limits, "{text}");
+        }
+        let mut copy = tree.clone();
+        assert!(!replace_select(&mut copy, count, marker.clone()));
+        assert_eq!(print(&copy), print(&tree));
+    }
 }
