@@ -4132,7 +4132,7 @@ pub(crate) fn metric_proof_with_schema(
     Ok(Envelope::new(
         Command::MetricProof,
         MetricProofOutput {
-            proof,
+            proof: pipeline.restore_masked(proof),
             unread: read_gaps(&pipeline),
         },
     ))

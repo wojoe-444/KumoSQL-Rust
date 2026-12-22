@@ -5,6 +5,9 @@
 //! forward). The size bound, paging, argument checking and error answers live here, so a tool
 //! only builds its answer. Every tool also takes `max_bytes` and `offset`.
 
+use std::borrow::Cow;
+
+use kumosql_pipeline::Pipeline;
 use serde_json::{json, Map, Value};
 
 use crate::answer::{
@@ -342,6 +345,7 @@ pub fn call(tool: &Tool, project: &Project, arguments: Option<&Value>) -> (J, bo
     finish(tool, arguments, log.as_deref(), |args| {
         let mut answer = (tool.run)(project, args)?;
         cite_targets(project, args, &mut answer);
+        restore_masked(project, &mut answer);
         Ok(answer)
     })
 }
@@ -361,6 +365,7 @@ pub fn run_bounded(
     match crate::failure::guarded(|| {
         let mut answer = (tool.run)(project, args)?;
         cite_targets(project, args, &mut answer);
+        restore_masked(project, &mut answer);
         Ok(render_for(&answer, max_bytes, salt))
     }) {
         Ok(Ok(body)) => Ok(hard_cap(body, max_bytes)),
@@ -375,6 +380,43 @@ fn cite_targets(project: &Project, args: &Args, answer: &mut Answer) {
         if let Some(key) = args.str(name).and_then(|t| project.resolve(t).0) {
             answer.reference(&key, project.file_of(&key));
         }
+    }
+}
+
+/// Name masked Dataform expressions by their text, as the CLI does: an answer never shows the
+/// placeholder that stands for one.
+fn restore_masked(project: &Project, answer: &mut Answer) {
+    fn text(pipeline: &Pipeline, value: &mut String) {
+        if let Cow::Owned(restored) = pipeline.restore_masked_text(value) {
+            *value = restored;
+        }
+    }
+    fn walk(pipeline: &Pipeline, value: &mut J) {
+        match value {
+            J::Str(value) => text(pipeline, value),
+            J::List(items) => items.iter_mut().for_each(|v| walk(pipeline, v)),
+            J::Map(map) => {
+                *map = std::mem::take(map)
+                    .into_iter()
+                    .map(|(mut key, mut v)| {
+                        text(pipeline, &mut key);
+                        walk(pipeline, &mut v);
+                        (key, v)
+                    })
+                    .collect();
+            }
+            J::Null | J::Bool(_) | J::Int(_) | J::UInt(_) | J::Float(_) => {}
+        }
+    }
+    let pipeline = &project.pipeline;
+    if pipeline.masked_names.is_empty() {
+        return;
+    }
+    text(pipeline, &mut answer.summary);
+    let values = answer.fields.values_mut().chain(answer.counts.values_mut());
+    values.for_each(|v| walk(pipeline, v));
+    for listing in answer.lists.values_mut() {
+        listing.items.iter_mut().for_each(|v| walk(pipeline, v));
     }
 }
 

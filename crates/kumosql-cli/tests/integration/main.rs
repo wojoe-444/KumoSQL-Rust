@@ -20,6 +20,7 @@ mod external_consumers;
 mod format_files;
 mod git_refs;
 mod malloy_text;
+mod masked_expressions;
 mod mcp_serve;
 mod parity_core;
 mod plan_partial;

@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use kumosql_analysis::stand_in_discovery::draft_stand_in_contract;
 use kumosql_contracts::stand_in::{StandInContract, STAND_IN_SCHEMA};
 use kumosql_pipeline::Pipeline;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -43,7 +43,7 @@ pub const CONSUMER_WEIGHT: f64 = 0.5;
 pub const COST_WEIGHT: f64 = 1.0;
 
 /// Counts of what a check would make possible.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnlockCounts {
     pub near_duplicate_merges: usize,
     pub shared_model_extractions: usize,
@@ -64,7 +64,7 @@ pub struct UnlockCounts {
 }
 
 /// What a check unlocks if it returns zero violations.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Unlocks {
     /// Candidates this check alone settles.
     pub sole_blocker: UnlockCounts,
@@ -80,7 +80,7 @@ pub struct Unlocks {
 }
 
 /// One ranked check.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Recommendation {
     /// `t-` (or `si-` for a discovered stand-in) and 16 hex digits.
     pub id: String,
