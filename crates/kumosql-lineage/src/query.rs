@@ -1566,7 +1566,7 @@ impl Interp {
                     table: k.clone(),
                     path: vec!["_table_suffix".to_string()],
                 });
-                sv.dom = Dom::constant(crate::fold::string_literal(&suffix));
+                sv.dom = Dom::constant(kumosql_sql::quote_string_literal(&suffix));
                 vals.push(sv);
                 rows.push(ARow {
                     vals,
@@ -1863,7 +1863,7 @@ impl Interp {
                 let mut vals: Vec<Val> = keep.iter().map(|(i, _)| row.vals[*i].clone()).collect();
                 let label = match &group.alias {
                     Some(e) => kumosql_sql::printer::expr_to_sql(e),
-                    None => crate::fold::string_literal(
+                    None => kumosql_sql::quote_string_literal(
                         &group
                             .columns
                             .iter()

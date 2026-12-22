@@ -25,6 +25,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kumosql_pipeline::{ModelKind, Pipeline, Target};
+use kumosql_sql::{quote_backtick_ident_escaped, quote_string_literal};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
@@ -585,7 +586,13 @@ fn keyed_diff(
     let mut flags: Vec<String> = values
         .iter()
         .enumerate()
-        .map(|(i, c)| format!("STRUCT({} AS name, {} AS same)", string(c), same[i]))
+        .map(|(i, c)| {
+            format!(
+                "STRUCT({} AS name, {} AS same)",
+                quote_string_literal(c),
+                same[i]
+            )
+        })
         .collect();
     let all_same = if same.is_empty() {
         "TRUE".to_string()
@@ -594,7 +601,7 @@ fn keyed_diff(
     };
     flags.push(format!(
         "STRUCT({} AS name, {same_rows} OR NOT ({all_same}) AS same)",
-        string(ROW)
+        quote_string_literal(ROW)
     ));
     let changed = format!(
         "ARRAY(SELECT f.name FROM UNNEST([{}]) AS f WHERE NOT f.same)",
@@ -635,14 +642,14 @@ fn fingerprint_select(
         .map(|(i, (name, _))| {
             format!(
                 "STRUCT({} AS column_name, CAST(s.c{i} AS STRING) AS checksum)",
-                string(name)
+                quote_string_literal(name)
             )
         })
         .collect::<Vec<_>>()
         .join(",\n    ");
     format!(
         "SELECT {} AS model, x.column_name, s.row_count, x.checksum\nFROM (\n  SELECT\n    COUNT(*) AS row_count{aggregates}\n  FROM {} AS t{}\n) AS s\nCROSS JOIN UNNEST([\n    {structs}\n]) AS x",
-        string(label),
+        quote_string_literal(label),
         table_sql(table),
         where_sql(r#where)
     )
@@ -681,27 +688,23 @@ fn value_json(column: &str, n: &BTreeMap<String, String>) -> String {
 }
 
 fn struct_field(column: &str, n: &BTreeMap<String, String>) -> String {
-    format!("{} AS {}", value(column, n), identifier(column))
+    format!(
+        "{} AS {}",
+        value(column, n),
+        quote_backtick_ident_escaped(column)
+    )
 }
 
 fn value(column: &str, n: &BTreeMap<String, String>) -> String {
-    let reference = format!("t.{}", identifier(column));
+    let reference = format!("t.{}", quote_backtick_ident_escaped(column));
     match n.get(&column.to_lowercase()) {
         Some(template) => template.replace("{col}", &reference),
         None => reference,
     }
 }
 
-fn identifier(name: &str) -> String {
-    format!("`{}`", name.replace('\\', "\\\\").replace('`', "\\`"))
-}
-
 fn table_sql(name: &str) -> String {
-    format!("`{}`", name.trim_matches('`').replace('`', "\\`"))
-}
-
-fn string(value: &str) -> String {
-    format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
+    quote_backtick_ident_escaped(name.trim_matches('`'))
 }
 
 fn where_sql(p: Option<&str>) -> String {

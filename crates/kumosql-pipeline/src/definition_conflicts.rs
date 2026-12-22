@@ -488,10 +488,6 @@ fn malloy_aggregate(name: &str) -> Option<&'static str> {
 /// A field of a Malloy source by name: `(kind, expression)`.
 type Fields = BTreeMap<String, (String, String)>;
 
-fn quote(name: &str) -> String {
-    format!("`{name}`")
-}
-
 fn closing(tokens: &[(&str, String)], start: usize) -> Result<usize, String> {
     let mut depth = 0i32;
     for (j, t) in tokens.iter().enumerate().skip(start) {
@@ -558,7 +554,7 @@ pub fn malloy_sql(text: &str, fields: &Fields, trail: &[String]) -> Result<Strin
             if let (true, Some(agg), true) =
                 (method.0 == "word", malloy_aggregate(&method.1), closes)
             {
-                let mut argument = quote(&value);
+                let mut argument = kumosql_sql::quote_backtick_ident_escaped(&value);
                 if let Some((other_kind, expression)) = fields.get(&value) {
                     if other_kind != "dimension"
                         || trail.contains(&value)
@@ -612,9 +608,11 @@ pub fn malloy_sql(text: &str, fields: &Fields, trail: &[String]) -> Result<Strin
             continue;
         }
         if kind == "word" && !MALLOY_KEYWORDS.contains(&value.to_lowercase().as_str()) {
-            out.push(quote(&value));
+            out.push(kumosql_sql::quote_backtick_ident_escaped(&value));
         } else if kind == "quoted" {
-            out.push(quote(value.trim_matches('`')));
+            out.push(kumosql_sql::quote_backtick_ident_escaped(
+                value.trim_matches('`'),
+            ));
         } else {
             out.push(value);
         }
