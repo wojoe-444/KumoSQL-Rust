@@ -1,0 +1,100 @@
+{
+  "tables": {
+    "raw.orders": {
+      "columns": [
+        {
+          "name": "order_id",
+          "type": "INT64"
+        },
+        {
+          "name": "customer_id",
+          "type": "INT64"
+        },
+        {
+          "name": "store_id",
+          "type": "INT64"
+        },
+        {
+          "name": "status",
+          "type": "STRING"
+        },
+        {
+          "name": "amount",
+          "type": "NUMERIC"
+        },
+        {
+          "name": "note",
+          "type": "STRING"
+        },
+        {
+          "name": "ordered_on",
+          "type": "DATE"
+        },
+        {
+          "name": "ordered_at",
+          "type": "TIMESTAMP"
+        }
+      ]
+    },
+    "raw.customers": {
+      "columns": [
+        {
+          "name": "customer_id",
+          "type": "INT64"
+        },
+        {
+          "name": "region",
+          "type": "STRING"
+        },
+        {
+          "name": "first_name",
+          "type": "STRING"
+        },
+        {
+          "name": "last_name",
+          "type": "STRING"
+        },
+        {
+          "name": "email",
+          "type": "STRING"
+        }
+      ]
+    },
+    "raw.stores": {
+      "columns": [
+        {
+          "name": "store_id",
+          "type": "INT64"
+        },
+        {
+          "name": "store_name",
+          "type": "STRING"
+        },
+        {
+          "name": "region",
+          "type": "STRING"
+        },
+        {
+          "name": "is_open",
+          "type": "BOOL"
+        }
+      ]
+    },
+    "raw.web_events": {
+      "columns": [
+        {
+          "name": "event_id",
+          "type": "INT64"
+        },
+        {
+          "name": "session_id",
+          "type": "STRING"
+        },
+        {
+          "name": "event_at",
+          "type": "TIMESTAMP"
+        }
+      ]
+    }
+  }
+}

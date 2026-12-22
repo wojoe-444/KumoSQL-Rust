@@ -1,0 +1,15 @@
+config { type: "table" }
+
+WITH order_totals AS (
+  SELECT customer_id, COUNT(*) AS order_count, SUM(amount) AS total_amount
+  FROM ${ref("orders")}
+  GROUP BY customer_id
+)
+SELECT
+  c.customer_id,
+  c.region,
+  CONCAT(UPPER(SUBSTR(c.first_name, 1, 1)), '. ', INITCAP(TRIM(c.last_name))) AS display_name,
+  t.order_count,
+  t.total_amount
+FROM ${ref("customers")} AS c
+LEFT JOIN order_totals AS t ON c.customer_id = t.customer_id

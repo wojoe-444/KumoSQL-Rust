@@ -1,0 +1,6 @@
+config { type: "table" }
+
+SELECT o.customer_id, o.store_id, UPPER(TRIM(s.region)) AS store_region, s.store_name
+FROM ${ref("orders")} AS o
+JOIN ${ref("stores")} AS s ON o.store_id = s.store_id
+WHERE o.status IN ('paid', 'shipped') AND s.is_open

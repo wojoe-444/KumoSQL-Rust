@@ -1,0 +1,4 @@
+config { type: "view" }
+
+SELECT MAX(event_at) AS last_event_at
+FROM ${ref("event_log")}
