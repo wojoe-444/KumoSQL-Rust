@@ -1,7 +1,8 @@
 //! Projection of `Canon::propagate_constants`, the second-pass rule that reads
 //! a column fixed by a WHERE equality as its constant in the select list
 //! (VP-03.O5). The rule and its helpers `Canon::exact_column`, `int_value`,
-//! `int_expr` and `split_conjuncts` are matched token for token. Translated
+//! `int_expr`, `split_conjuncts`, `Expr::split_conjuncts` and `Expr::unnested`
+//! are matched token for token. Translated
 //! slots: the shape guard, the aggregate test of a select item, the operator
 //! and the `negated` flag of the conjunct patterns, and the declared-type
 //! test. Every other change fails closed. Expressions, the walk that replaces
@@ -232,14 +233,24 @@ fn int_expr_template() -> syn::ItemFn {
     )
 }
 
+/// `util::split_conjuncts` owns the conjuncts `Expr::split_conjuncts` finds,
+/// which looks through parentheses with `Expr::unnested`.
 #[rustfmt::skip]
 fn split_conjuncts_template() -> syn::ItemFn {
     syn::parse_quote!(
         pub fn split_conjuncts(expr: &Expr) -> Vec<Expr> {
+            expr.split_conjuncts().into_iter().cloned().collect()
+        }
+    )
+}
+
+#[rustfmt::skip]
+fn expr_split_conjuncts_template() -> syn::ItemFn {
+    syn::parse_quote!(
+        pub fn split_conjuncts(&self) -> Vec<&Expr> {
             let mut out = Vec::new();
-            fn go(e: &Expr, out: &mut Vec<Expr>) {
-                match e {
-                    Expr::Nested(inner) => go(inner, out),
+            fn go<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
+                match e.unnested() {
                     Expr::BinaryOp {
                         left,
                         op: BinaryOperator::And,
@@ -248,11 +259,24 @@ fn split_conjuncts_template() -> syn::ItemFn {
                         go(left, out);
                         go(right, out);
                     }
-                    other => out.push(other.clone()),
+                    other => out.push(other),
                 }
             }
-            go(expr, &mut out);
+            go(self, &mut out);
             out
+        }
+    )
+}
+
+#[rustfmt::skip]
+fn unnested_template() -> syn::ItemFn {
+    syn::parse_quote!(
+        pub fn unnested(&self) -> &Expr {
+            let mut expr = self;
+            while let Expr::Nested(inner) = expr {
+                expr = inner;
+            }
+            expr
         }
     )
 }
@@ -342,6 +366,9 @@ pub fn run() -> Result<()> {
     matched(&canonical, "", int_value_template())?;
     matched(&canonical, "", int_expr_template())?;
     matched(&util, "", split_conjuncts_template())?;
+    let walk = source("crates/kumosql-sql/src/expr_walk.rs")?;
+    matched(&walk, "Expr", expr_split_conjuncts_template())?;
+    matched(&ast, "Expr", unnested_template())?;
     let body = function(
         &canonical,
         owner,

@@ -1,89 +1,51 @@
 //! Project the last Input::new decision over the parser's table visits.
 //! Visitor paths and ObjectName.parts() are inputs. Derive CTE visibility
 //! from the enclosing WITH clauses instead of accepting the callback flag.
+use super::super::{parts, read_tree};
 use super::{check, function, text, Result, OWNER};
 use quote::quote;
 use std::fs;
-use syn::{Expr, File, Stmt};
+use syn::{Expr, File, Item, Stmt};
 
-fn visibility(ast: &File) -> Result<&'static str> {
-    let query = function(
-        ast,
+/// Which CTE names a query can read: the walk scopes each `WITH`, which the
+/// enumeration lists first, and `visible_ctes` cuts it for a CTE.
+fn visibility(ast: &File, walk: &File) -> Result<&'static str> {
+    read_tree::tables_walk(ast)?;
+    let mutated = parts::walkers(parts::MUTABLE, &["query"])?;
+    parts::translated("read visibility", &mutated, &[])?;
+    let visible = function(
+        walk,
         "",
-        "visit_query_tables_mut",
+        "visible_ctes",
         &text(quote!(
-            fn visit_query_tables_mut(
-                query: &mut Query, scopes: &mut Vec<Vec<String> >,
-                f: &mut dyn FnMut(&mut TableFactor, bool),
-            )
+            fn visible_ctes(with: &With, index: usize) -> Vec<String>
         )),
     )?;
-    // Pin the push/pop boundaries. ORDER BY, LIMIT and pipe traversal are
-    // deliberately outside the projection, as is the body traversal.
-    let [push, body, _, _, _, pop] = query.stmts.as_slice() else {
-        return Err("unsupported query traversal".into());
-    };
     for (condition, lean) in [
         (quote!(with.recursive), "f.recursive"),
         (quote!(!with.recursive), "!f.recursive"),
     ] {
         let expected: syn::Block = syn::parse_quote!({
-            let pushed = if let Some(with) = &mut query.with {
-                let names: Vec<String> = with.ctes.iter().map(|c| c.name.value.clone()).collect();
-                for index in 0..with.ctes.len() {
-                    let visible = if #condition { names.clone() } else { names[..index].to_vec() };
-                    scopes.push(visible);
-                    visit_query_tables_mut(&mut with.ctes[index].query, scopes, f);
-                    scopes.pop();
-                }
-                scopes.push(names);
-                true
-            } else { false };
-            visit_set_expr_tables_mut(&mut query.body, scopes, f);
-            if pushed { scopes.pop(); }
+            let end = if #condition {
+                with.ctes.len()
+            } else {
+                index
+            };
+            with.ctes[..end]
+                .iter()
+                .map(|c| c.name.value.clone())
+                .collect()
         });
-        if text(quote!({#push #body #pop})) == text(expected) {
+        if text(&visible) == text(expected) {
             return Ok(lean);
         }
     }
     Err("unsupported query scope".into())
 }
 
-fn binding(ast: &File) -> Result<(&'static str, &'static str)> {
-    let factor = function(
-        ast,
-        "",
-        "visit_factor_tables_mut",
-        &text(quote!(
-            fn visit_factor_tables_mut(
-                factor: &mut TableFactor, scopes: &mut Vec<Vec<String> >,
-                f: &mut dyn FnMut(&mut TableFactor, bool),
-            )
-        )),
-    )?;
-    let [Stmt::Expr(Expr::Match(m), None)] = factor.stmts.as_slice() else {
-        return Err("unsupported table visitor".into());
-    };
-    check(
-        m.attrs.is_empty()
-            && text(&m.expr) == "factor"
-            && m.arms.first().is_some_and(|arm| {
-                text(arm)
-                    == text(quote!(
-                        TableFactor::Table { name, system_time, sample, .. } => {
-                            if let Some(time) = system_time {
-                                visit_expr_tables_mut(time, scopes, f);
-                            }
-                            if let Some(sample) = sample {
-                                visit_expr_tables_mut(&mut sample.size, scopes, f);
-                            }
-                            let is_cte = bound(scopes, &name.table_name());
-                            f(factor, is_cte);
-                        }
-                    ))
-            }),
-        "table callback",
-    )?;
+/// Which bare table names a CTE in scope binds. `tables_walk` passes the
+/// answer for each table to the callback.
+fn binding(ast: &File, walk: &File) -> Result<(&'static str, &'static str)> {
     let table = function(
         ast,
         "ObjectName",
@@ -106,13 +68,18 @@ fn binding(ast: &File) -> Result<(&'static str, &'static str)> {
         "object paths",
     )?;
     let bound = function(
-        ast,
+        walk,
         "",
-        "bound",
+        "cte_bound",
         &text(quote!(
-            fn bound(scopes: &[Vec<String>], name: &TableName) -> bool
+            fn cte_bound(scopes: &CteScopes, name: &TableName) -> bool
         )),
     )?;
+    let scopes = walk.items.iter().any(|item| {
+        matches!(item, Item::Type(t) if t.ident == "CteScopes"
+            && text(&t.ty) == text(quote!(Vec<Vec<String> >)))
+    });
+    check(scopes, "CTE scopes")?;
     // TableName::from_parts is checked by --schema. The second pop
     // supplies the dataset and any remaining prefix supplies the project.
     for (qual, test) in [
@@ -129,16 +96,30 @@ fn binding(ast: &File) -> Result<(&'static str, &'static str)> {
             ),
             (quote!(n == &name.name), r#"n == (parts.getLast?.getD "")"#),
         ] {
-            if text(&bound)
-                == text(quote!({
-                    #qual && scopes.iter().any(|scope| scope.iter().any(|n| #same))
-                }))
-            {
+            if text(&bound) == text(quote!({ #qual && scopes.iter().flatten().any(|n| #same) })) {
                 return Ok((test, eq));
             }
         }
     }
     Err("unsupported CTE binding".into())
+}
+
+/// `physical_reads` reaches the walk through `Statement::visit_tables_mut`.
+/// Which statement clauses it walks is part of the trace the model is given.
+fn statement_entry(ast: &File) -> Result<()> {
+    let actual = function(
+        ast,
+        "Statement",
+        "visit_tables_mut",
+        &text(quote!(
+            fn visit_tables_mut(&mut self, f: &mut dyn FnMut(&mut TableFactor, bool))
+        )),
+    )?;
+    let expected: syn::Block = syn::parse_quote!({
+        let mut scopes = CteScopes::new();
+        let _ = parts_mut::statement::<()>(self, true, &mut |p| tables_mut_in(p, &mut scopes, f));
+    });
+    check(text(&actual) == text(expected), "statement table walk")
 }
 
 fn counter(sqlx: &File) -> Result<(&'static str, u64)> {
@@ -270,8 +251,11 @@ fn dynamic(sqlx: &File) -> Result<(String, String)> {
 pub fn run() -> Result<()> {
     let ast = syn::parse_file(&fs::read_to_string("crates/kumosql-sql/src/ast.rs")?)?;
     let sqlx = syn::parse_file(&fs::read_to_string("crates/kumosql-prover/src/sqlx.rs")?)?;
-    let recursive = visibility(&ast)?;
-    let (qualifier, matches) = binding(&ast)?;
+    let walk = syn::parse_file(&fs::read_to_string("crates/kumosql-sql/src/expr_walk.rs")?)?;
+    statement_entry(&ast)?;
+    read_tree::query_entry(&ast)?;
+    let recursive = visibility(&ast, &walk)?;
+    let (qualifier, matches) = binding(&ast, &walk)?;
     let (physical, increment) = counter(&sqlx)?;
     let (guard, predicate) = dynamic(&sqlx)?;
     println!(

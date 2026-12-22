@@ -43,22 +43,17 @@ TRANSLATED = {
                               "literal_iff", "candidate_iff", "simple_iff", "splice_eq", "write_eq",
                               "loop_spec", "run_spec", "plans", "reverse_unique", "concrete_iff",
                               "collected", "prepared_iff", "planned", "reference", "registered_read")}),
-    "sqlx.read_tree": ({"prover/sqlx:concrete", "sql/ast:MatchRecognize::exprs_mut",
-                        "sql/ast:Align::exprs_mut"} |
-                       {"sql/ast:visit_" + name + "_tables_mut" for name in (
-                           "query", "order", "limit", "items", "group", "window", "pivot",
-                           "unpivot", "set_expr", "twj", "factor", "function", "expr")},
+    "sqlx.read_tree": ({"prover/sqlx:concrete", "sql/ast:Query::visit_tables_mut",
+                        "sql/ast:tables_mut_in", "sql/expr_walk:visible_ctes",
+                        "sql/ast:MatchRecognize::exprs_mut", "sql/ast:Align::exprs_mut"},
                        {"ReadTreeProof." + name for name in (
                            "outer", "initial", "direct_eq", "lower_eq", "field_reads",
                            "all_reads", "multiplicity", "static_iff", "static_read", "checked_pair",
                            "admitted_alias", "binding_iff", "collision", "captured")}),
     "proof.float_walk": ({"prover/admission:query_has_no_float::<Check as Visitor>::visit_query"} |
                          {"sql/ast:" + name for name in (
-                             "walk_query", "walk_order_by", "walk_pipe", "walk_set_expr",
-                             "walk_select_item", "walk_select", "walk_group_by_item",
-                             "walk_window_spec", "walk_table_with_joins", "walk_join",
-                             "walk_table_factor", "MatchRecognize::exprs", "Align::exprs",
-                             "walk_function", "walk_expr")},
+                             "walk_query", "walk_expr", "walk_part", "MatchRecognize::exprs",
+                             "Align::exprs")},
                          {"FloatWalkProof." + name for name in (
                              "walk_step", "visited", "child_smaller", "reached", "hazard",
                              "clear_paths", "either_side", "pipe_split", "pipe_callbacks",
@@ -261,8 +256,8 @@ TRANSLATED = {
         "pair", "interpolated", "static_query", "bindings")},
         {"SqlxBinding.pair_iff", "SqlxBinding.static_iff", "SqlxBinding.binding_lookup",
          "SqlxTargets.exact_target", "SqlxTargets.separate_targets"}),
-    "sqlx.reads": ({"prover/sqlx:new", "prover/sqlx:physical_reads", "sql/ast:bound",
-                    "sql/ast:visit_query_tables_mut", "sql/ast:visit_factor_tables_mut",
+    "sqlx.reads": ({"prover/sqlx:new", "prover/sqlx:physical_reads", "sql/expr_walk:cte_bound",
+                    "sql/ast:tables_mut_in", "sql/expr_walk:visible_ctes",
                     "sql/ast:ObjectName::table_name", "sql/ast:ObjectName::dotted"},
                    {"ReadProof." + name for name in (
                        "visible_iff", "local_iff", "read_count", "dynamic_iff", "witnessed",
