@@ -40,6 +40,7 @@ fn scoped() -> ConsolidateOptions {
         admission: AdmissionPolicy {
             authorized_facts: false,
             accept_error_scope: true,
+            authorized_column_types: false,
         },
         ..ConsolidateOptions::default()
     }

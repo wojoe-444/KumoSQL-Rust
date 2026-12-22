@@ -3984,8 +3984,6 @@ fn answer_proofs(
     Some(proofs)
 }
 
-/// The record of the proof of `key`: what produced it and the fingerprints of the table's SQL
-/// before and after.
 /// What [`verify_tables`] reports for a protected table that was checked.
 fn protected_proof(
     setup: &Setup,
@@ -4012,6 +4010,8 @@ fn protected_proof(
         .with_admission(admission)
 }
 
+/// The record of the proof of `key`: what produced it and the fingerprints of the table's SQL
+/// before and after.
 fn proof_record(
     setup: &Setup,
     state: &BTreeMap<String, String>,

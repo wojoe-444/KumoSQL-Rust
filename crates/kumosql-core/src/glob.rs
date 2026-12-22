@@ -1,14 +1,23 @@
-//! Allocation-light, iterative `fnmatchcase`-style glob matching (`*`, `?`, `[...]`).
+//! Allocation-light, iterative glob matching: `fnmatchcase` style ([`glob_match`]) and plain
+//! wildcards ([`wildcard_match`]).
 
 /// Match `text` against `pattern` using `*`, `?`, and `[...]` (with `!` or `^` negation).
 /// Runs iteratively without regex compilation or exponential backtracking.
 pub fn glob_match(pattern: &str, text: &str) -> bool {
     let p: Vec<char> = pattern.chars().collect();
     let t: Vec<char> = text.chars().collect();
-    glob_at(&p, 0, &t, 0)
+    glob_at(&p, 0, &t, 0, true)
 }
 
-fn glob_at(p: &[char], mut pi: usize, t: &[char], mut ti: usize) -> bool {
+/// [`glob_match`] without classes: `*` is any run of characters, `?` one character, and every
+/// other character (`[` included) only itself.
+pub fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    glob_at(&p, 0, &t, 0, false)
+}
+
+fn glob_at(p: &[char], mut pi: usize, t: &[char], mut ti: usize, classes: bool) -> bool {
     let mut star: Option<(usize, usize)> = None;
     loop {
         if pi < p.len() {
@@ -23,7 +32,7 @@ fn glob_at(p: &[char], mut pi: usize, t: &[char], mut ti: usize) -> bool {
                     ti += 1;
                     continue;
                 }
-                '[' => {
+                '[' if classes => {
                     if let Some((matched, next)) = class_match(p, pi, t.get(ti).copied()) {
                         if matched {
                             pi = next;
@@ -99,5 +108,20 @@ mod tests {
         assert!(glob_match("tbl_[0-9][!a-z]", "tbl_4Z"));
         assert!(!glob_match("tbl_[0-9][!a-z]", "tbl_4z"));
         assert!(glob_match("[unclosed", "[unclosed"));
+    }
+
+    #[test]
+    fn wildcard_match_has_no_classes() {
+        assert!(wildcard_match("stg_*", "stg_orders"));
+        assert!(wildcard_match("*orders", "stg_orders"));
+        assert!(wildcard_match("a?c", "abc"));
+        assert!(wildcard_match("*", ""));
+        assert!(wildcard_match("p.?.x", "p.é.x"));
+        assert!(!wildcard_match("a?", "a"));
+        assert!(!wildcard_match("stg_*", "orders"));
+        assert!(wildcard_match("t[1]", "t[1]"));
+        assert!(!wildcard_match("t[1]", "t1"));
+        // A `*` in the text does not use up a `*` of the pattern.
+        assert!(wildcard_match("*.raw", "*x.raw"));
     }
 }

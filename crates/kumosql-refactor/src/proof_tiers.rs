@@ -233,7 +233,18 @@ pub fn unlockers_from_decisions(decisions: &[ProofDecision]) -> Vec<Unlocker> {
                     out.push(Unlocker::flag(FLAG_AUTHORIZED_FACTS))
                 }
                 (Discharge::Scope, _) => out.push(Unlocker::flag(FLAG_ERROR_SCOPE)),
-                (Discharge::External, _) => out.push(Unlocker::assumption(&premise.text, "")),
+                (Discharge::External, kind) => {
+                    let check = kumosql_prover::using_type_check(&premise.text);
+                    if kind == PremiseKind::NameResolution
+                        && kumosql_prover::canonical::is_using_premise(&premise.text)
+                    {
+                        out.push(Unlocker::flag(FLAG_AUTHORIZED_FACTS));
+                    }
+                    out.push(Unlocker::assumption(
+                        &premise.text,
+                        check.as_deref().unwrap_or(""),
+                    ));
+                }
                 (Discharge::Input | Discharge::Proved(_), _) => {}
             }
         }

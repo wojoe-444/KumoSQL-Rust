@@ -3829,12 +3829,15 @@ pub(crate) fn advisor_with_schema(
             .filter_map(|(name, sz)| sz.bytes.map(|b| (name.clone(), b)))
             .collect()
     });
+    let defaults = MaterializationOptions::default();
     let mat_options = MaterializationOptions {
         sizes: loaded_sizes,
         refresh_per_day: refresh_per_day.map(FloatArg::get),
         days: days.map(FloatArg::get),
         budget_bytes: budget_bytes.map(FloatArg::get),
-        ..MaterializationOptions::default()
+        pricing: defaults.pricing,
+        schedules: defaults.schedules,
+        exact_limit: defaults.exact_limit,
     };
     let mat_advice = advise(&pipeline, &loaded_jobs, &mat_options);
     let fit_schema = schema.map(|sf| {
@@ -3851,11 +3854,12 @@ pub(crate) fn advisor_with_schema(
             })
             .collect()
     });
+    let defaults = IncrementalFitOptions::default();
     let fit_options = IncrementalFitOptions {
         source_schema: fit_schema,
         table_bytes,
         limit,
-        ..IncrementalFitOptions::default()
+        assumptions: defaults.assumptions,
     };
     let fit_advice = advise_incremental_fit(&pipeline, &fit_options);
     let static_advice = advise_static(&pipeline, &static_limits.options());
@@ -4270,6 +4274,7 @@ fn candidate_setup(
     let split_threshold = explicit_split.unwrap_or(DEFAULT_SPLIT_THRESHOLD.max(pair_threshold));
     let mut pipeline = load_project_with(project_dir, schema, compiled)?;
     let (_, declared) = collect_project_grains(project_dir, &pipeline, &params.assume_grain)?;
+    let defaults = MetricCandidateOptions::default();
     let options = MetricCandidateOptions {
         selection: MetricSelection {
             models: params.select.clone(),
@@ -4283,7 +4288,10 @@ fn candidate_setup(
         definitions: MetricDefinitionOptions {
             declared_grains: declared,
         },
-        ..MetricCandidateOptions::default()
+        weights: defaults.weights,
+        max_cluster_size: defaults.max_cluster_size,
+        max_block_size: defaults.max_block_size,
+        evidence_floor: defaults.evidence_floor,
     };
     options.validate().map_err(bad_args)?;
     let (mut inputs, not_metrics) = metric_candidate_inputs(&pipeline, &options);
@@ -4414,10 +4422,11 @@ pub(crate) fn metric_proof_with_schema(
     use kumosql_refactor::metric_proof::{
         prove_metric_pair, MetricProofOptions, DEFAULT_TOP, MAX_TOP,
     };
+    let defaults = MetricProofOptions::default();
     let mut options = MetricProofOptions {
-        definition: MetricDefinitionOptions::default(),
-        gap: Default::default(),
         timeout: parse_timeout(timeout_seconds, "--timeout-seconds")?,
+        definition: defaults.definition,
+        gap: defaults.gap,
         search: search.config()?,
     };
     if let Some(text) = tolerance {
@@ -4700,10 +4709,12 @@ pub(crate) fn metric_consistency_with_schema(
         .data_dir
         .clone()
         .unwrap_or_else(kumosql_analysis::metrics::default_crosswalk_dir);
+    let defaults = kumosql_refactor::metric_proof::MetricProofOptions::default();
     let proof_options = kumosql_refactor::metric_proof::MetricProofOptions {
         definition: candidate_options.definitions.clone(),
         timeout: Some(Duration::from_secs(30)),
-        ..Default::default()
+        gap: defaults.gap,
+        search: defaults.search,
     };
     let prover = |a: &MetricId, b: &MetricId| prove_pair(&pipeline, &proof_options, a, b);
     let max_proofs = if params.prove {
@@ -4794,7 +4805,7 @@ pub(crate) fn consistency_output(
                 out.gate.as_ref(),
                 &kumosql_analysis::metrics::MarkdownOptions {
                     json_link: json_link.map(str::to_string),
-                    ..Default::default()
+                    limit: kumosql_analysis::metrics::MarkdownOptions::default().limit,
                 },
             ),
             stderr: None,

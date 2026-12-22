@@ -1,6 +1,9 @@
 //! Canonical BigQuery / GoogleSQL identifier and string-literal quoting helpers.
 
 use crate::token::{escape_identifier, escape_string, QuoteStyle};
+use regex::{Captures, Regex};
+use std::borrow::Cow;
+use std::sync::OnceLock;
 
 /// Validate and backtick-quote an identifier strictly: rejects empty names, backticks,
 /// backslashes, and all control characters (including `\n`, `\r`, `\0`, `\t`, `\x7f`).
@@ -40,6 +43,25 @@ pub fn quote_string_literal(text: &str) -> String {
     format!("'{}'", escape_string(text, QuoteStyle::Single))
 }
 
+/// `text` with each masked `${...}` token (`__sqlx_token_N__`, `__kumo_x_…__`, in any case) put
+/// back as the text `original` gives for it. A pair of backticks around a token (a printer's
+/// quotes) goes with it; a single backtick and a token `original` does not know stay as written.
+pub fn unmask_tokens<'t, 'o>(
+    text: &'t str,
+    original: impl Fn(&str) -> Option<&'o str>,
+) -> Cow<'t, str> {
+    static TOKENS: OnceLock<Regex> = OnceLock::new();
+    let tokens = TOKENS.get_or_init(|| {
+        let token = "__(?:sqlx_token_[0-9]+|kumo_x_[0-9a-f]{12})__";
+        Regex::new(&format!("(?i)`{token}`|{token}")).expect("a fixed pattern")
+    });
+    tokens.replace_all(text, |found: &Captures| {
+        original(found[0].trim_matches('`'))
+            .unwrap_or(&found[0])
+            .to_string()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -62,6 +84,22 @@ mod tests {
         assert_eq!(
             quote_string_literal("a'b\\c\nd\re\tf"),
             "'a\\'b\\\\c\\nd\\re\\tf'"
+        );
+    }
+
+    #[test]
+    fn a_token_takes_only_a_whole_pair_of_backticks_with_it() {
+        let back = |token: &str| (token == "__sqlx_token_1__").then_some("${x}");
+        assert_eq!(
+            unmask_tokens(
+                "`__sqlx_token_1__`, `a.__sqlx_token_1__` `__sqlx_token_1__.b` `__sqlx_token_2__`",
+                back
+            ),
+            "${x}, `a.${x}` `${x}.b` `__sqlx_token_2__`"
+        );
+        assert_eq!(
+            unmask_tokens("`__sqlx_token_1__``__sqlx_token_1__`", back),
+            "${x}${x}"
         );
     }
 }

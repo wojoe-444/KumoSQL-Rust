@@ -463,11 +463,7 @@ fn shown(original: &str) -> String {
         .chars()
         .map(|c| if c.is_whitespace() { ' ' } else { c })
         .collect();
-    if flat.chars().count() > SHOWN {
-        format!("{}...", flat.chars().take(SHOWN).collect::<String>())
-    } else {
-        flat
-    }
+    kumosql_core::text::clip_after(&flat, SHOWN, "...")
 }
 
 /// An unknown that names the expressions that were not shared.

@@ -912,9 +912,14 @@ pub fn mcp_cube_planner(call: &kumosql_mcp::CubePlanCall) -> Result<Value, Strin
             .ok_or_else(|| format!("{CUBE_PLAN_ERROR}unknown policy"))?,
         ),
     };
+    let defaults = crate::ExistingCubeOptions::default();
     let existing = crate::ExistingCubeOptions {
         schema: call.schema.clone(),
-        ..Default::default()
+        project: defaults.project,
+        schemas: defaults.schemas,
+        names: defaults.names,
+        tags: defaults.tags,
+        emit_sqlx: defaults.emit_sqlx,
     };
     let envelope = crate::cube_plan_output_specs_with_options(
         call.request.as_deref(),

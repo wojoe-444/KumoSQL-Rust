@@ -101,51 +101,103 @@ fn parse_float(value: Option<f64>) -> Result<Option<FloatArg>, CliError> {
     value.map(FloatArg::from_f64).transpose()
 }
 
-/// The keep rules `verify`, `apply-plan` and `plan-refactor` take.
-struct StackKeepRules {
-    usage: Vec<PathBuf>,
+/// The flags `verify`, `apply-plan` and `plan-refactor` share. Their `--keep`, `--stand-ins` and
+/// `--repo` differ in meaning, so each command declares its own.
+#[derive(Debug, Args)]
+pub struct StackFlags {
+    /// A keep-set saved from an earlier reduce run, used as given.
+    #[arg(long, value_name = "FILE")]
     keep_file: Option<PathBuf>,
+    /// A usage export; every table it names is a kept output and is never dropped (repeatable,
+    /// also the `usage` config key).
+    #[arg(long, value_name = "FILE")]
+    usage: Vec<PathBuf>,
+    /// Schema name glob whose actions stay (repeatable, also config `protected.schemas`).
+    #[arg(long = "protect-schema", value_name = "GLOB")]
     protect_schemas: Vec<String>,
+    /// Table or action name glob that stays (repeatable, also config `protected.names`).
+    #[arg(long = "protect-name", value_name = "GLOB")]
     protect_names: Vec<String>,
+    /// Assertions: `--keep-assertions strict` never drops any assertion (`verify` also requires
+    /// every assertion of the base). The bare flag means the default.
+    #[arg(long, value_name = "MODE", num_args = 0..=1, default_missing_value = "guarding")]
     keep_assertions: Option<KeepAssertionsMode>,
+    /// Optional per-proof timeout in seconds.
+    #[arg(long)]
+    timeout_seconds: Option<f64>,
+    /// Logical table names (repeatable): files or folders of semantic source documents with
+    /// `source` and `table`, or mappings of name to table. A contract's stand_in or canonical
+    /// written as such a name resolves to that table. Default: `semantic.logical_tables` of
+    /// kumosql.yaml.
+    #[arg(long = "logical-tables", value_name = "PATH")]
+    logical_tables: Vec<PathBuf>,
+    #[command(flatten)]
+    admit: EditAdmitArgs,
+    #[command(flatten)]
+    congruence: CongruenceArgs,
+    #[command(flatten)]
+    ties: EditTieArgs,
 }
 
-impl StackKeepRules {
-    /// Every field of the API struct is listed: a new one does not compile until this decides
-    /// whether these commands take it.
-    fn keep_args(
+impl StackFlags {
+    /// The arguments of one of the three requests. `admission` is `None` for `plan-refactor`,
+    /// which keeps only stages proved without assumed assertions. Every field of the API
+    /// structs is listed: a new one does not compile until this decides what these commands give.
+    fn stack_args(
         self,
-        admit: kumosql_api::CategorySet,
-        congruence: kumosql_api::CongruenceArgs,
-        same_tie_breaking: bool,
-    ) -> kumosql_cli::ReduceKeepArgs {
+        keep: Vec<String>,
+        stand_ins: Vec<PathBuf>,
+        repo: Option<PathBuf>,
+        compiled: Option<PathBuf>,
+        head_compiled: Option<PathBuf>,
+        admission: Option<RefactorAdmissionArgs>,
+    ) -> Result<kumosql_cli::StackArgs, CliError> {
         let Self {
-            usage,
             keep_file,
+            usage,
             protect_schemas,
             protect_names,
             keep_assertions,
-        } = self;
-        kumosql_cli::ReduceKeepArgs {
-            usage,
-            keep_file,
-            allow_delete: Vec::new(),
-            protect_schemas,
-            protect_names,
-            strict_assertions: keep_assertions == Some(KeepAssertionsMode::Strict),
-            migrate_assertions: false,
-            preview: false,
-            exclude_moves: Vec::new(),
-            pin: Vec::new(),
-            score_weights: BTreeMap::new(),
-            max_axis_worsening: None,
-            allow_worsening: false,
-            cost: Default::default(),
+            timeout_seconds,
+            logical_tables,
             admit,
-            same_tie_breaking,
             congruence,
-            stand_ins: Vec::new(),
-        }
+            ties,
+        } = self;
+        let admit = admit.categories()?;
+        Ok(kumosql_cli::StackArgs {
+            keep,
+            repo,
+            compiled,
+            head_compiled,
+            keep_args: kumosql_cli::ReduceKeepArgs {
+                usage,
+                keep_file,
+                allow_delete: Vec::new(),
+                protect_schemas,
+                protect_names,
+                strict_assertions: keep_assertions == Some(KeepAssertionsMode::Strict),
+                migrate_assertions: false,
+                preview: false,
+                exclude_moves: Vec::new(),
+                pin: Vec::new(),
+                score_weights: BTreeMap::new(),
+                max_axis_worsening: None,
+                allow_worsening: false,
+                cost: Default::default(),
+                admit,
+                same_tie_breaking: ties.same_tie_breaking,
+                congruence: congruence.options(),
+                stand_ins: Vec::new(),
+            },
+            timeout_seconds: parse_float(timeout_seconds)?,
+            stand_ins,
+            logical_tables,
+            admission: match admission {
+                Some(flags) => flags.admission(None),
+                None => kumosql_cli::RefactorAdmission::without_assumed_assertions(admit.data),
+            },
+        })
     }
 }
 
@@ -1087,23 +1139,6 @@ pub enum ParityAnalysis {
         /// config key).
         #[arg(long = "keep")]
         keep: Vec<String>,
-        /// A keep-set saved from an earlier reduce run, used as given.
-        #[arg(long, value_name = "FILE")]
-        keep_file: Option<PathBuf>,
-        /// A usage export; every table it names is a kept output (repeatable, also the `usage`
-        /// config key).
-        #[arg(long, value_name = "FILE")]
-        usage: Vec<PathBuf>,
-        /// Schema name glob whose actions stay (repeatable, also config `protected.schemas`).
-        #[arg(long = "protect-schema", value_name = "GLOB")]
-        protect_schemas: Vec<String>,
-        /// Table or action name glob that stays (repeatable, also config `protected.names`).
-        #[arg(long = "protect-name", value_name = "GLOB")]
-        protect_names: Vec<String>,
-        /// Assertions: `--keep-assertions strict` also requires every assertion of the base. The bare
-        /// flag means the default.
-        #[arg(long, value_name = "MODE", num_args = 0..=1, default_missing_value = "guarding")]
-        keep_assertions: Option<KeepAssertionsMode>,
         /// A folder inside the git repository that revisions are read from (default: the folder
         /// side, else the current folder). Only committed files are read; nothing is written.
         #[arg(long, value_name = "DIR")]
@@ -1116,15 +1151,6 @@ pub enum ParityAnalysis {
         /// leave unevaluated unknown.
         #[arg(long, value_name = "FILE")]
         head_compiled: Option<PathBuf>,
-        /// Optional per-proof timeout in seconds.
-        #[arg(long)]
-        timeout_seconds: Option<f64>,
-        #[command(flatten)]
-        admit: EditAdmitArgs,
-        #[command(flatten)]
-        congruence: CongruenceArgs,
-        #[command(flatten)]
-        ties: EditTieArgs,
         /// A kumosql/stand-in/v1 contract file (JSON or YAML) or a folder of them (repeatable;
         /// config `stand_ins` and the stand-in contracts among `semantic.contracts`). A reader of
         /// a contract's stand_in table that reads only its keys and column_map columns is
@@ -1133,14 +1159,10 @@ pub enum ParityAnalysis {
         /// otherwise it is refused and stand_in_checks carries the contract's read-only check SQL.
         #[arg(long = "stand-ins", value_name = "PATH")]
         stand_ins: Vec<PathBuf>,
-        /// Logical table names (repeatable): files or folders of semantic source documents with
-        /// `source` and `table`, or mappings of name to table. A contract's stand_in or canonical
-        /// written as such a name resolves to that table. Default: `semantic.logical_tables` of
-        /// kumosql.yaml.
-        #[arg(long = "logical-tables", value_name = "PATH")]
-        logical_tables: Vec<PathBuf>,
         #[command(flatten)]
         admission: RefactorAdmissionArgs,
+        #[command(flatten)]
+        flags: StackFlags,
         #[command(flatten)]
         common: Common,
     },
@@ -1159,31 +1181,11 @@ pub enum ParityAnalysis {
         /// Output model to keep (repeatable), in addition to the plan's own `keep`.
         #[arg(long = "keep")]
         keep: Vec<String>,
-        /// A keep-set saved from an earlier reduce run, used as given.
-        #[arg(long, value_name = "FILE")]
-        keep_file: Option<PathBuf>,
-        /// A usage export; every table it names is a kept output (repeatable, also the `usage`
-        /// config key).
-        #[arg(long, value_name = "FILE")]
-        usage: Vec<PathBuf>,
-        /// Schema name glob whose actions stay (repeatable, also config `protected.schemas`).
-        #[arg(long = "protect-schema", value_name = "GLOB")]
-        protect_schemas: Vec<String>,
-        /// Table or action name glob that stays (repeatable, also config `protected.names`).
-        #[arg(long = "protect-name", value_name = "GLOB")]
-        protect_names: Vec<String>,
-        /// Assertions: `--keep-assertions strict` never drops any assertion. The bare flag means the
-        /// default.
-        #[arg(long, value_name = "MODE", num_args = 0..=1, default_missing_value = "guarding")]
-        keep_assertions: Option<KeepAssertionsMode>,
         /// A folder inside the git repository that a revision is read from.
         #[arg(long, value_name = "DIR")]
         repo: Option<PathBuf>,
         #[command(flatten)]
         compiled: ProjectGraphArg,
-        /// Optional per-proof timeout in seconds.
-        #[arg(long)]
-        timeout_seconds: Option<f64>,
         /// Optional wall-clock budget of the whole run, in seconds: one deadline for every step,
         /// every proof and the final proof. Steps it leaves no time for are skipped
         /// (`skipped_steps`, `budget_exhausted`), and `--write` then writes nothing.
@@ -1193,26 +1195,16 @@ pub enum ParityAnalysis {
         /// against the original. Without it nothing is written.
         #[arg(long)]
         write: bool,
-        #[command(flatten)]
-        admit: EditAdmitArgs,
-        #[command(flatten)]
-        congruence: CongruenceArgs,
-        #[command(flatten)]
-        ties: EditTieArgs,
         /// A kumosql/stand-in/v1 contract file or folder that every replace_stand_in and reduce
         /// step reads (repeatable; default: `stand_ins` of kumosql.yaml, and the stand-in
         /// contracts among `semantic.contracts`). Applied only with --admit data; the final proof
         /// rests on the contracts the steps applied.
         #[arg(long = "stand-ins", value_name = "PATH")]
         stand_ins: Vec<PathBuf>,
-        /// Logical table names (repeatable): files or folders of semantic source documents with
-        /// `source` and `table`, or mappings of name to table. A contract's stand_in or canonical
-        /// written as such a name resolves to that table. Default: `semantic.logical_tables` of
-        /// kumosql.yaml.
-        #[arg(long = "logical-tables", value_name = "PATH")]
-        logical_tables: Vec<PathBuf>,
         #[command(flatten)]
         admission: RefactorAdmissionArgs,
+        #[command(flatten)]
+        flags: StackFlags,
         #[command(flatten)]
         common: Common,
     },
@@ -1231,52 +1223,20 @@ pub enum ParityAnalysis {
         /// key), or `--protect-schema` / `--protect-name` (or the `protected` config key).
         #[arg(long = "keep")]
         keep: Vec<String>,
-        /// A keep-set saved from an earlier reduce run, used as given.
-        #[arg(long, value_name = "FILE")]
-        keep_file: Option<PathBuf>,
-        /// A usage export; every table it names is a kept output and is never dropped (repeatable,
-        /// also the `usage` config key).
-        #[arg(long, value_name = "FILE")]
-        usage: Vec<PathBuf>,
-        /// Schema name glob whose actions stay (repeatable, also config `protected.schemas`).
-        #[arg(long = "protect-schema", value_name = "GLOB")]
-        protect_schemas: Vec<String>,
-        /// Table or action name glob that stays (repeatable, also config `protected.names`).
-        #[arg(long = "protect-name", value_name = "GLOB")]
-        protect_names: Vec<String>,
-        /// Assertions: `--keep-assertions strict` never drops any assertion. The bare flag means the
-        /// default.
-        #[arg(long, value_name = "MODE", num_args = 0..=1, default_missing_value = "guarding")]
-        keep_assertions: Option<KeepAssertionsMode>,
         /// A folder inside the git repository that a revision is read from.
         #[arg(long, value_name = "DIR")]
         repo: Option<PathBuf>,
         #[command(flatten)]
         compiled: ProjectGraphArg,
-        /// Optional per-proof timeout in seconds.
-        #[arg(long)]
-        timeout_seconds: Option<f64>,
         /// Optional wall-clock budget of the whole run, in seconds: one deadline for every stage,
         /// every proof and the final run. Stages it leaves no time for are skipped and the plan is
         /// marked partial (`budget_exhausted`, `skipped_stages`).
         #[arg(long)]
         max_seconds: Option<f64>,
-        #[command(flatten)]
-        admit: EditAdmitArgs,
-        #[command(flatten)]
-        congruence: CongruenceArgs,
-        #[command(flatten)]
-        ties: EditTieArgs,
         /// A kumosql/stand-in/v1 contract file or folder (repeatable; default: `stand_ins` of
         /// kumosql.yaml). The plan's replace_stand_in step names these paths.
         #[arg(long = "stand-ins", value_name = "PATH")]
         stand_ins: Vec<PathBuf>,
-        /// Logical table names (repeatable): files or folders of semantic source documents with
-        /// `source` and `table`, or mappings of name to table. A contract's stand_in or canonical
-        /// written as such a name resolves to that table. Default: `semantic.logical_tables` of
-        /// kumosql.yaml.
-        #[arg(long = "logical-tables", value_name = "PATH")]
-        logical_tables: Vec<PathBuf>,
         /// A kumosql/cube-plan-request/v1 file for the cube stage (written into the plan).
         /// Default: the outputs are the project's aggregate models.
         #[arg(long = "cube-request", value_name = "FILE")]
@@ -1310,6 +1270,8 @@ pub enum ParityAnalysis {
             requires = "suggest_tests"
         )]
         suggest_tests_top: Option<usize>,
+        #[command(flatten)]
+        flags: StackFlags,
         #[command(flatten)]
         common: Common,
     },
@@ -2279,48 +2241,25 @@ impl ParityAnalysis {
                 base,
                 head,
                 keep,
-                keep_file,
-                usage,
-                protect_schemas,
-                protect_names,
-                keep_assertions,
                 repo,
                 base_compiled,
                 head_compiled,
-                timeout_seconds,
-                admit,
-                congruence,
-                ties,
                 admission,
                 stand_ins,
-                logical_tables,
+                flags,
                 common,
             } => (
                 Request::Verify {
                     base,
                     head,
-                    args: kumosql_cli::StackArgs {
+                    args: flags.stack_args(
                         keep,
-                        repo,
-                        compiled: base_compiled,
-                        head_compiled,
-                        keep_args: StackKeepRules {
-                            usage,
-                            keep_file,
-                            protect_schemas,
-                            protect_names,
-                            keep_assertions,
-                        }
-                        .keep_args(
-                            admit.categories()?,
-                            congruence.options(),
-                            ties.same_tie_breaking,
-                        ),
-                        timeout_seconds: parse_float(timeout_seconds)?,
                         stand_ins,
-                        logical_tables,
-                        admission: admission.admission(None),
-                    },
+                        repo,
+                        base_compiled,
+                        head_compiled,
+                        Some(admission),
+                    )?,
                     schema: common.schema,
                 },
                 common.pretty,
@@ -2329,22 +2268,13 @@ impl ParityAnalysis {
                 project,
                 plan,
                 keep,
-                keep_file,
-                usage,
-                protect_schemas,
-                protect_names,
-                keep_assertions,
                 repo,
                 compiled,
-                timeout_seconds,
                 max_seconds,
                 write,
-                admit,
-                congruence,
-                ties,
                 stand_ins,
-                logical_tables,
                 admission,
+                flags,
                 common,
             } => {
                 let plan = if plan.as_os_str() == "-" {
@@ -2356,28 +2286,14 @@ impl ParityAnalysis {
                     Request::ApplyPlan {
                         project,
                         plan,
-                        args: kumosql_cli::StackArgs {
+                        args: flags.stack_args(
                             keep,
-                            repo,
-                            compiled: compiled.compiled,
-                            head_compiled: None,
-                            keep_args: StackKeepRules {
-                                usage,
-                                keep_file,
-                                protect_schemas,
-                                protect_names,
-                                keep_assertions,
-                            }
-                            .keep_args(
-                                admit.categories()?,
-                                congruence.options(),
-                                ties.same_tie_breaking,
-                            ),
-                            timeout_seconds: parse_float(timeout_seconds)?,
                             stand_ins,
-                            logical_tables,
-                            admission: admission.admission(None),
-                        },
+                            repo,
+                            compiled.compiled,
+                            None,
+                            Some(admission),
+                        )?,
                         max_seconds: parse_float(max_seconds)?,
                         write,
                         schema: common.schema,
@@ -2388,20 +2304,10 @@ impl ParityAnalysis {
             Self::PlanRefactor {
                 project,
                 keep,
-                keep_file,
-                usage,
-                protect_schemas,
-                protect_names,
-                keep_assertions,
                 repo,
                 compiled,
-                timeout_seconds,
                 max_seconds,
-                admit,
-                congruence,
-                ties,
                 stand_ins,
-                logical_tables,
                 cube_request,
                 existing_schema,
                 existing_name,
@@ -2410,36 +2316,20 @@ impl ParityAnalysis {
                 schedule,
                 suggest_tests,
                 suggest_tests_top,
+                flags,
                 common,
             } => (
                 Request::PlanRefactor {
                     project,
                     args: kumosql_cli::PlanRefactorArgs {
-                        stack: kumosql_cli::StackArgs {
+                        stack: flags.stack_args(
                             keep,
-                            repo,
-                            compiled: compiled.compiled,
-                            head_compiled: None,
-                            keep_args: StackKeepRules {
-                                usage,
-                                keep_file,
-                                protect_schemas,
-                                protect_names,
-                                keep_assertions,
-                            }
-                            .keep_args(
-                                admit.categories()?,
-                                congruence.options(),
-                                ties.same_tie_breaking,
-                            ),
-                            timeout_seconds: parse_float(timeout_seconds)?,
                             stand_ins,
-                            logical_tables,
-                            // plan-refactor keeps only stages proved without assumed assertions
-                            admission: kumosql_cli::RefactorAdmission::without_assumed_assertions(
-                                admit.categories()?.data,
-                            ),
-                        },
+                            repo,
+                            compiled.compiled,
+                            None,
+                            None,
+                        )?,
                         cube_request,
                         existing_schemas: existing_schema,
                         existing_names: existing_name,

@@ -78,6 +78,7 @@ pub(crate) fn edit_policy(
         kumosql_prover::admission::AdmissionPolicy {
             authorized_facts: data,
             accept_error_scope: universal,
+            authorized_column_types: data,
         },
         execution,
     )
@@ -1341,10 +1342,12 @@ fn serve_with_schema(
         Some(dir) => Some(load_project(dir, schema)?),
         None => None,
     };
+    let defaults = ServingOptions::default();
     let options = ServingOptions {
         equivalence,
         synthetic,
-        ..ServingOptions::default()
+        seeds: defaults.seeds,
+        timeout: defaults.timeout,
     };
     let report = check_serving_path_with_root(
         run_file,

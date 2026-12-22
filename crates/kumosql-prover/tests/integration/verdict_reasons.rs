@@ -118,6 +118,7 @@ fn identical_text_discloses_that_it_says_nothing_about_two_executions() {
         &AdmissionPolicy {
             authorized_facts: true,
             accept_error_scope: true,
+            authorized_column_types: false,
         },
     );
     assert!(!admission.permitted, "{admission:?}");

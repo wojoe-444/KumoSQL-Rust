@@ -326,6 +326,7 @@ fn shared_choice_is_a_named_assumption_that_default_policy_never_admits() {
     let all = AdmissionPolicy {
         authorized_facts: true,
         accept_error_scope: true,
+        authorized_column_types: false,
     };
     assert!(!decide(&assessment, &all).permitted);
 }

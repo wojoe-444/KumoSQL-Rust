@@ -10,7 +10,7 @@
 //! [`Args`]: crate::registry::Args
 //! [`Answer`]: crate::answer::Answer
 
-use kumosql_pipeline::{ColumnFilter, FilterEffect, FilterKind};
+use kumosql_pipeline::{ColumnFilter, FilterEffect};
 
 use crate::answer::clip;
 use crate::registry::Tool;
@@ -79,16 +79,7 @@ pub fn all() -> Vec<Tool> {
     tools
 }
 
-pub fn kind_name(kind: FilterKind) -> &'static str {
-    match kind {
-        FilterKind::Where => "where",
-        FilterKind::Join => "join",
-        FilterKind::Having => "having",
-        FilterKind::Qualify => "qualify",
-        FilterKind::Exists => "exists",
-        FilterKind::InSubquery => "in_subquery",
-    }
-}
+pub use kumosql_pipeline::transforms::filter_kind as kind_name;
 
 pub fn effect_name(effect: FilterEffect) -> &'static str {
     match effect {

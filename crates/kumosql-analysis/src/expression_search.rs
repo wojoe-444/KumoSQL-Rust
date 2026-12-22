@@ -487,12 +487,7 @@ pub fn ladder_of(case: &Expr, masked: &[String]) -> Option<Ladder> {
 }
 
 fn show(text: &str) -> String {
-    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if joined.chars().count() <= 40 {
-        joined
-    } else {
-        format!("{}...", joined.chars().take(37).collect::<String>())
-    }
+    kumosql_core::clip_ellipsis(text, 40)
 }
 
 /// What `mine` does differently from `other`, as short phrases.

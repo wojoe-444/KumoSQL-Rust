@@ -12,12 +12,6 @@ pub fn redact_model_name(name: &str) -> String {
 
 /// Clip and JSON-quote a data value so values from tables are clearly marked as data, never instructions.
 pub fn clip_data_value(raw: &str, max_chars: usize) -> String {
-    let clipped: String = if raw.chars().count() > max_chars {
-        let mut s: String = raw.chars().take(max_chars).collect();
-        s.push('…');
-        s
-    } else {
-        raw.to_string()
-    };
+    let clipped = crate::text::clip_after(raw, max_chars, "…");
     serde_json::to_string(&clipped).unwrap_or_else(|_| "\"\"".to_string())
 }

@@ -126,6 +126,7 @@ fn stronger_filter_discloses_facts_used_to_align_another_slot() {
             admission: AdmissionPolicy {
                 authorized_facts: true,
                 accept_error_scope: true,
+                authorized_column_types: false,
             },
             ..positional(mode)
         };
@@ -187,6 +188,7 @@ fn an_undischarged_nan_note_keeps_the_containment_conditional() {
         admission: AdmissionPolicy {
             authorized_facts: true,
             accept_error_scope: true,
+            authorized_column_types: false,
         },
     };
     let d = r.decision(NARROW, BROAD, None, &all);
@@ -407,6 +409,7 @@ fn the_same_text_discharges_nothing_for_a_containment() {
         admission: AdmissionPolicy {
             authorized_facts: true,
             accept_error_scope: true,
+            authorized_column_types: false,
         },
         ..positional(BAG)
     };
@@ -572,6 +575,7 @@ fn unknown_schema_note_stays_external_for_both_admission_paths() {
     let policy = AdmissionPolicy {
         authorized_facts: true,
         accept_error_scope: true,
+        authorized_column_types: false,
     };
     let a = assess(sql, sql, &eq, &opts);
     let c = assess_containment(sql, sql, &sub, None);

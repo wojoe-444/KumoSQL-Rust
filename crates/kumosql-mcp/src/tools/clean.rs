@@ -284,6 +284,7 @@ fn proof_options(
         policy: kumosql_prover::admission::AdmissionPolicy {
             authorized_facts: authorized,
             accept_error_scope: false,
+            authorized_column_types: false,
         },
         admit_execution: false,
         congruence: false,

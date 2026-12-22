@@ -13,7 +13,7 @@
 //! undischarged premise and keeps a proof conditional.
 
 use kumosql::prover::canonical::{
-    ERRORS_ASSUMPTION, NAN_ASSUMPTION, QUALIFIED_ASSUMPTION, ROUTINE_ASSUMPTION, USING_ASSUMPTION,
+    is_using_premise, ERRORS_ASSUMPTION, NAN_ASSUMPTION, QUALIFIED_ASSUMPTION, ROUTINE_ASSUMPTION,
 };
 use kumosql::prover::smt::SAME_TIE_BREAKING_ASSUMPTION;
 use kumosql::prover::{
@@ -106,7 +106,7 @@ pub fn classify(assumption: &str, discharged: &[String]) -> Basis {
         {
             Basis::External("arithmetic")
         }
-        a if a == USING_ASSUMPTION || a == QUALIFIED_ASSUMPTION => Basis::External("resolution"),
+        a if is_using_premise(a) || a == QUALIFIED_ASSUMPTION => Basis::External("resolution"),
         // "T has exactly its declared columns (declared)", "a and b have the same T type (declared)"
         a if a.ends_with("(declared)")
             && (a.contains("has exactly its declared columns")
@@ -121,7 +121,11 @@ pub fn classify(assumption: &str, discharged: &[String]) -> Basis {
             Basis::Declared
         }
         // "T.c holds INT64 values (declared type)": the type the caller supplied
-        a if a.ends_with(" values (declared type)") => Basis::Schema,
+        a if a.ends_with(" values (declared type)")
+            || a.ends_with(" values (declared type of a USING column)") =>
+        {
+            Basis::Schema
+        }
         _ => Basis::Unknown,
     }
 }
