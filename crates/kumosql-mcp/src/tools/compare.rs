@@ -7,7 +7,7 @@
 //! queries return different rows) or `unknown` (with the reason; it is never read as "different"
 //! or as "the same").
 //!
-//! What the command line adds with `--conditional`, `--explain-difference` and `--verifier-sql` is
+//! What `kumosql prove` and `kumosql difference` report about conditions, differences and check SQL is
 //! asked for too, with the same prover calls, and only inside the same time limit:
 //!
 //! * when the verdict is not `equivalent`, the **conditional search** looks for facts the queries
