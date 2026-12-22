@@ -189,6 +189,7 @@ fn replay_evidence() {
                             let policy = AdmissionPolicy {
                                 authorized_facts,
                                 accept_error_scope,
+                                authorized_column_types: false,
                             };
                             let v = verify_rewrite_admitting(&left, &right, None, &opts, &policy);
                             let permitted = v.trusted();

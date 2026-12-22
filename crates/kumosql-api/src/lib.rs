@@ -78,6 +78,7 @@ pub(crate) fn edit_policy(
         kumosql_prover::admission::AdmissionPolicy {
             authorized_facts: data,
             accept_error_scope: universal,
+            authorized_column_types: data,
         },
         execution,
     )

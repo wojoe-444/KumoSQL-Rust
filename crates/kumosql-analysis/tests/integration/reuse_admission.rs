@@ -25,6 +25,7 @@ fn scoped() -> ReuseOptions {
         admission: AdmissionPolicy {
             authorized_facts: false,
             accept_error_scope: true,
+            authorized_column_types: false,
         },
         ..options()
     }
@@ -78,6 +79,7 @@ fn an_ordered_query_is_never_admitted() {
             admission: AdmissionPolicy {
                 authorized_facts: true,
                 accept_error_scope: true,
+                authorized_column_types: false,
             },
             ..options()
         },
@@ -160,6 +162,7 @@ fn a_declared_key_is_admitted_only_when_authorized() {
         &declared(AdmissionPolicy {
             authorized_facts: true,
             accept_error_scope: false,
+            authorized_column_types: false,
         }),
     );
     let premise = format!("orders.id {}", kumosql_prover::EXACT_VALUE_PREMISE);

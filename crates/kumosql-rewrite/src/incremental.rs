@@ -95,6 +95,10 @@ pub struct MissingPremise {
     pub premise: String,
     /// The `--admit` category that admits it; `null` when none does.
     pub admit: Option<String>,
+    /// A read-only query that returns no rows when the premise holds, for a premise that names
+    /// what to read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check_sql: Option<String>,
 }
 
 /// A rewrite that was found but is **not** proven and admitted. See [`unadmitted_rewrite`].
@@ -303,6 +307,7 @@ pub fn unadmitted_rewrite<S: AsRef<str>>(
                 code: text("code").unwrap_or_default(),
                 premise: text("premise").unwrap_or_default(),
                 admit: text("admit"),
+                check_sql: text("check_sql"),
             };
             if !missing_premises
                 .iter()
@@ -357,6 +362,7 @@ fn categories_that_admit<S: AsRef<str>>(
     let mut wider = options.clone();
     wider.policy.accept_error_scope |= has(AssumptionCategory::Universal);
     wider.policy.authorized_facts |= has(AssumptionCategory::Data);
+    wider.policy.authorized_column_types |= has(AssumptionCategory::Data);
     wider.admit_execution |= has(AssumptionCategory::Execution);
     Ok(
         if apply_rules_incremental(names, sql, &wider)?.sql() == candidate {

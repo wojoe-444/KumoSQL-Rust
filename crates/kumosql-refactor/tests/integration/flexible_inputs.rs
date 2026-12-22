@@ -34,6 +34,7 @@ fn accept_error_scope() -> kumosql_prover::admission::AdmissionPolicy {
     kumosql_prover::admission::AdmissionPolicy {
         authorized_facts: false,
         accept_error_scope: true,
+        authorized_column_types: false,
     }
 }
 

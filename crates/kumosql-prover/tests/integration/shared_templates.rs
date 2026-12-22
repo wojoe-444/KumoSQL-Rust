@@ -75,6 +75,7 @@ fn the_proof_is_conditional_and_refused_by_the_strict_default() {
         let policy = AdmissionPolicy {
             authorized_facts,
             accept_error_scope: true,
+            authorized_column_types: false,
         };
         assert!(!decide(&report, &policy).permitted);
     }

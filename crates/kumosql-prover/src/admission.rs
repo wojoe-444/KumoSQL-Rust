@@ -25,8 +25,8 @@ use kumosql_sql::ast::*;
 use serde::Serialize;
 
 use crate::canonical::{
-    ERRORS_ASSUMPTION, FLOAT_AGGREGATION_ASSUMPTION, NAN_ASSUMPTION, QUALIFIED_ASSUMPTION,
-    ROUTINE_ASSUMPTION, USING_ASSUMPTION,
+    is_using_premise, ERRORS_ASSUMPTION, FLOAT_AGGREGATION_ASSUMPTION, NAN_ASSUMPTION,
+    QUALIFIED_ASSUMPTION, ROUTINE_ASSUMPTION, USING_ASSUMPTION,
 };
 use crate::equivalence::{EquivalenceResult, EquivalenceStatus, ProveOptions};
 use crate::schema::{base_type, ProverSchema, DECLARED_FACTS_NOTE};
@@ -276,6 +276,10 @@ pub struct AdmissionPolicy {
     /// Accept the successful-results scope: the edit may change which inputs raise an SQL error.
     /// Off by default.
     pub accept_error_scope: bool,
+    /// Accept that the two sides of a `USING` join have one type where the inputs do not declare
+    /// both (`--admit data`). No declaration and no assertion grants it. Off by default.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub authorized_column_types: bool,
 }
 
 /// Why automatic use was refused (or what a permitted use relied on).
@@ -567,6 +571,14 @@ pub(crate) fn check_premises(
                     AdmissionCode::AuthorizedPremise,
                     premise.text.clone(),
                 )),
+            (Discharge::External, PremiseKind::NameResolution)
+                if policy.authorized_column_types && is_using_premise(&premise.text) =>
+            {
+                relied.push(AdmissionReason::new(
+                    AdmissionCode::AuthorizedPremise,
+                    premise.text.clone(),
+                ))
+            }
             (Discharge::External, _) => refusals.push(AdmissionReason::new(
                 AdmissionCode::ExternalPremise,
                 premise.text.clone(),
@@ -625,6 +637,10 @@ impl Registry {
                 }
                 for (c, t) in &table.types {
                     let t = base_type(t);
+                    texts.insert(
+                        crate::schema::using_type_fact(&format!("{key}.{c}"), &t),
+                        PremiseKind::DeclaredType,
+                    );
                     use crate::comparison::Domain;
                     if !matches!(
                         Domain::from_base_type(&t),
@@ -682,14 +698,16 @@ impl Registry {
     }
 
     fn premise(&self, text: &str, structure: &Structure) -> Premise {
-        let kind = self.texts.get(text).copied().unwrap_or(
+        let kind = self.texts.get(text).copied().unwrap_or_else(|| {
             // the prover records the site after the assumption
             if is_same_tie_breaking(text) {
                 PremiseKind::SameTieBreaking
+            } else if is_using_premise(text) {
+                PremiseKind::NameResolution
             } else {
                 PremiseKind::Unrecognized
-            },
-        );
+            }
+        });
         let discharge = match kind {
             PremiseKind::DeclaredType => Discharge::Input,
             PremiseKind::Unrecognized => Discharge::External,
