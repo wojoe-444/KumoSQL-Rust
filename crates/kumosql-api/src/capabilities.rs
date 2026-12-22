@@ -20,7 +20,7 @@ pub struct InputFormat {
 }
 
 /// The input formats a command can read, by [`InputFormat::id`].
-pub const INPUT_FORMATS: [InputFormat; 33] = [
+pub const INPUT_FORMATS: [InputFormat; 41] = [
     InputFormat {
         id: "sql",
         description: "SQL or SQLX text, a local file, or - for stdin",
@@ -148,6 +148,38 @@ pub const INPUT_FORMATS: [InputFormat; 33] = [
     InputFormat {
         id: "duckdb-database",
         description: "A local DuckDB database file, read by the DuckDB program the user installed",
+    },
+    InputFormat {
+        id: "asset-index",
+        description: "A saved asset index (kumosql asset-index add): one local JSON file of who reads, writes, defines and names each table",
+    },
+    InputFormat {
+        id: "report-dependencies",
+        description: "Tables that reports read, declared in version 1 JSON",
+    },
+    InputFormat {
+        id: "rename-plan",
+        description: "A rename plan saved with kumosql rename-asset --output, or OLD NEW pairs (text, YAML or JSON)",
+    },
+    InputFormat {
+        id: "semantic-catalog",
+        description: "A semantic catalog (kumosql/catalog/v1, YAML or JSON): domains, glossaries, data products, metrics and annotations",
+    },
+    InputFormat {
+        id: "sqlx-config-plan",
+        description: "A plan saved with kumosql sqlx-config edit --output (JSON)",
+    },
+    InputFormat {
+        id: "dataform-schedules",
+        description: "Workflow or release configurations as the Dataform API lists them (workflowConfigs, releaseConfigs), or the same lists in YAML or JSON",
+    },
+    InputFormat {
+        id: "sql-definitions",
+        description: "CREATE VIEW, FUNCTION and PROCEDURE statements (.sql files or folders), or an INFORMATION_SCHEMA.VIEWS or ROUTINES export (JSON, JSON lines or CSV)",
+    },
+    InputFormat {
+        id: "file-columns",
+        description: "The columns of loaded files: a JSON object of file URIs, each with a list of columns",
     },
     InputFormat {
         id: "reconcile-rules",
@@ -284,7 +316,13 @@ fn entry(command: Command) -> Option<Entry> {
             "lineage",
             "lineage",
             "kumosql_pipeline::lineage",
-            &["sql", "compiled-graph-json", "job-history", "table-schema"],
+            &[
+                "sql",
+                "dataform-project",
+                "compiled-graph-json",
+                "job-history",
+                "table-schema",
+            ],
         ),
         Command::QueryContainment => e(
             "query-containment",
@@ -884,6 +922,75 @@ fn entry(command: Command) -> Option<Entry> {
             "kumosql_analysis::audit_columns",
             &["data-file"],
         ),
+        Command::WorkbookView => e(
+            "workbook view",
+            "workbook_view",
+            "kumosql_assets::bi_workbook",
+            &["tableau-workbook"],
+        ),
+        Command::WorkbookFind => e(
+            "workbook find",
+            "workbook_find",
+            "kumosql_assets::bi_workbook",
+            &["tableau-workbook"],
+        ),
+        Command::WorkbookTables => e(
+            "workbook tables",
+            "workbook_tables",
+            "kumosql_assets::bi_workbook",
+            &["tableau-workbook"],
+        ),
+        Command::WorkbookPatch => e(
+            "workbook patch",
+            "workbook_patch",
+            "kumosql_assets::bi_workbook",
+            &["tableau-workbook"],
+        ),
+        Command::NotebookTimeline => e(
+            "notebook timeline",
+            "notebook_timeline",
+            "kumosql_assets::notebook_text",
+            &["notebook"],
+        ),
+        Command::AssetIndexAdd => e(
+            "asset-index add",
+            "asset_index_add",
+            "kumosql_assets::asset_index",
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "job-history",
+                "tableau-workbook",
+                "notebook",
+                "boundary-file",
+                "report-dependencies",
+            ],
+        ),
+        Command::AssetIndexRefresh => e(
+            "asset-index refresh",
+            "asset_index_refresh",
+            "kumosql_assets::asset_index",
+            &["asset-index"],
+        ),
+        Command::AssetIndexShow => e(
+            "asset-index show",
+            "asset_index_show",
+            "kumosql_assets::asset_index",
+            &["asset-index"],
+        ),
+        Command::AssetIndexAsk => e(
+            "asset-index ask",
+            "asset_index_ask",
+            "kumosql_assets::asset_index",
+            &["asset-index"],
+        ),
+        Command::RenameAsset => e(
+            "rename-asset",
+            "rename_asset",
+            "kumosql_assets::asset_index",
+            &["asset-index", "rename-plan"],
+        ),
         Command::RepeatedWork => e(
             "repeated-work",
             "repeated_work",
@@ -902,11 +1009,57 @@ fn entry(command: Command) -> Option<Entry> {
             "kumosql_pipeline::analysis_cache",
             &[],
         ),
+        Command::SqlxConfigShow => e(
+            "sqlx-config show",
+            "sqlx_config_show",
+            "kumosql_pipeline::sqlx_config",
+            &["dataform-project"],
+        ),
+        Command::SqlxConfigEdit => e(
+            "sqlx-config edit",
+            "sqlx_config_edit",
+            "kumosql_pipeline::sqlx_config",
+            &["dataform-project", "sqlx-config-plan"],
+        ),
+        Command::Schedules => e(
+            "schedules",
+            "schedules",
+            "kumosql_pipeline::workflow_configs",
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "dataform-schedules",
+            ],
+        ),
+        Command::ScriptLineage => e(
+            "script-lineage",
+            "script_lineage",
+            "kumosql_lineage",
+            &[
+                "sql",
+                "table-schema",
+                "sql-definitions",
+                "file-columns",
+                "job-history",
+            ],
+        ),
         Command::CatalogImport => e(
             "catalog import",
             "catalog_import",
             "kumosql_assets::openmetadata_import",
             &["openmetadata-entities"],
+        ),
+        Command::CatalogCheck => e(
+            "catalog check",
+            "catalog_check",
+            "kumosql_assets::semantic_catalog",
+            &["semantic-catalog"],
+        ),
+        Command::CatalogExport => e(
+            "catalog export",
+            "catalog_export",
+            "kumosql_assets::openmetadata_export",
+            &["semantic-catalog"],
         ),
         Command::Capabilities => e("capabilities", "capabilities", "kumosql_api", &[]),
         Command::Error => return None,

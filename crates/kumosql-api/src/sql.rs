@@ -245,7 +245,8 @@ pub fn rewrite(sql: &str, rules: &[String]) -> Result<Envelope<RewriteOutput>, C
 /// (`{table: {unique_keys, not_null, functional_dependencies}}`, as `ties --facts`) and a contract
 /// manifest or saved facts report (as `prove --contracts`). Declared facts and contracts are the
 /// caller's statement that the data satisfies them, so supplying either authorizes the proofs that
-/// rest on them; the premises are listed in `assumptions`.
+/// rest on them; the premises are listed in `assumptions`. [`crate::Request::Rewrite`] also takes
+/// the assumption categories of `--admit`.
 pub fn rewrite_with(
     sql: &str,
     rules: &[String],
@@ -291,11 +292,33 @@ pub(crate) fn rewrite_with_inputs(
     }
     let (mut policy, admit_execution) = crate::edit_policy(authority.admit);
     policy.authorized_facts |= facts.is_some() || contracts.is_some();
+    // every prover option is listed: a new one does not compile until it is placed
+    let kumosql_prover::ProveOptions {
+        ignore_row_order,
+        compare_names,
+        schema: _,
+        counterexamples,
+        conditional,
+        search,
+        oracle,
+        oracle_seeds,
+        extended_syntax,
+        timeout,
+        same_tie_breaking: _, // the caller's
+    } = kumosql_prover::ProveOptions::default();
     let options = kumosql_rewrite::IncrementalOptions {
         prove: kumosql_prover::ProveOptions {
+            ignore_row_order,
+            compare_names,
             schema: (!prover_schema.is_empty()).then_some(prover_schema),
+            counterexamples,
+            conditional,
+            search,
+            oracle,
+            oracle_seeds,
+            extended_syntax,
+            timeout,
             same_tie_breaking: authority.same_tie_breaking,
-            ..Default::default()
         },
         policy,
         admit_execution,
@@ -556,6 +579,17 @@ pub fn query_containment(
     set: bool,
     same_tie_breaking: bool,
 ) -> Result<Envelope<ProofOutput<ContainmentStatus>>, CliError> {
+    query_containment_with_schema(narrow, broad, set, same_tie_breaking, None)
+}
+
+/// [`query_containment`] with a table schema.
+pub(crate) fn query_containment_with_schema(
+    narrow: &str,
+    broad: &str,
+    set: bool,
+    same_tie_breaking: bool,
+    schema: Option<&kumosql_pipeline::SchemaFile>,
+) -> Result<Envelope<ProofOutput<ContainmentStatus>>, CliError> {
     let semantics = if set {
         ContainmentSemantics::Set
     } else {
@@ -563,10 +597,13 @@ pub fn query_containment(
     };
     let n = comparison_input(narrow)?;
     let b = comparison_input(broad)?;
+    let mut tables = prover_schema_from_schema(schema);
+    crate::parity_core::align_prover_schema_to_sqls(&mut tables, &[&n, &b]);
+    let tables = (!tables.is_empty()).then_some(tables);
     let result = check_containment_with_ties(
         &n,
         &b,
-        None,
+        tables.as_ref(),
         semantics,
         &Default::default(),
         same_tie_breaking,
@@ -574,10 +611,16 @@ pub fn query_containment(
     let decision = result.decision(
         &n,
         &b,
-        None,
+        tables.as_ref(),
+        // nothing to authorize: a schema file states no facts, and containment compares neither
+        // names nor types, so automatic use is never permitted from here
         &kumosql_prover::ContainmentPolicy {
             semantics,
-            ..Default::default()
+            columns_by_position: false,
+            admission: kumosql_prover::admission::AdmissionPolicy {
+                authorized_facts: false,
+                accept_error_scope: false,
+            },
         },
     );
     let listed = assumptions(result.assumptions, narrow, broad, same_tie_breaking);

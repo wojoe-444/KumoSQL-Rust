@@ -6,6 +6,7 @@
 //! table (`orders`, `sales.orders`, a full key in any case) into the one key the project uses, or
 //! says which tables are close. Nothing here writes a file or reaches a network.
 
+pub use kumosql_core::text::similarity as ratio;
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -995,44 +996,6 @@ impl Project {
             _ => Some(folder.clone()),
         }
     }
-}
-
-/// difflib's `SequenceMatcher.ratio()`: twice the matched characters over the total length.
-pub fn ratio(a: &str, b: &str) -> f64 {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    let total = a.len() + b.len();
-    if total == 0 {
-        return 1.0;
-    }
-    2.0 * matched(&a, &b) as f64 / total as f64
-}
-
-fn matched(a: &[char], b: &[char]) -> usize {
-    if a.is_empty() || b.is_empty() {
-        return 0;
-    }
-    // the longest common block, then the same on both sides of it (Ratcliff/Obershelp)
-    let (mut best, mut at_a, mut at_b) = (0, 0, 0);
-    let mut previous = vec![0usize; b.len() + 1];
-    for i in 1..=a.len() {
-        let mut current = vec![0usize; b.len() + 1];
-        for j in 1..=b.len() {
-            if a[i - 1] == b[j - 1] {
-                current[j] = previous[j - 1] + 1;
-                if current[j] > best {
-                    best = current[j];
-                    at_a = i - best;
-                    at_b = j - best;
-                }
-            }
-        }
-        previous = current;
-    }
-    if best == 0 {
-        return 0;
-    }
-    best + matched(&a[..at_a], &b[..at_b]) + matched(&a[at_a + best..], &b[at_b + best..])
 }
 
 /// Up to five table keys near `folded`, the closest first.

@@ -44,14 +44,6 @@ pub struct RefactorAdmission {
     /// failed check of is never used. For `model-reuse`, which reads no project, its enabled
     /// assertion contracts are also the assertions assumed to pass.
     pub contracts: Option<PathBuf>,
-    /// `--same-tie-breaking` (also implied by `--admit execution`): a proof may assume that rows
-    /// tying on an ordering are broken the same way before and after. It covers only an edit that
-    /// leaves every tie-dependent window and `LIMIT` as it was, and is listed in `assumptions`.
-    /// Not for `model-reuse`.
-    pub same_tie_breaking: bool,
-    /// `--congruence`: when the whole-pair proof fails, prove the changed subtrees plus an
-    /// identical context. Not for `model-reuse`.
-    pub congruence: bool,
 }
 
 impl Default for RefactorAdmission {
@@ -61,8 +53,6 @@ impl Default for RefactorAdmission {
             admit: None,
             data: None,
             contracts: None,
-            same_tie_breaking: false,
-            congruence: false,
         }
     }
 }
@@ -80,7 +70,12 @@ impl RefactorAdmission {
     /// `--admit` authorizes declared facts: strict, unless `data` already authorizes every one.
     pub fn without_assumed_assertions(admits_data: bool) -> Self {
         if admits_data {
-            Self::default()
+            Self {
+                assume_assertions: true,
+                admit: None,
+                data: None,
+                contracts: None,
+            }
         } else {
             Self::strict()
         }
@@ -100,11 +95,6 @@ impl RefactorAdmission {
 
     /// The policy of `model-reuse`: `--admit` takes `universal` and `data`.
     pub(crate) fn resolve(&self) -> Result<ResolvedAdmission, CliError> {
-        if self.same_tie_breaking || self.congruence {
-            return Err(bad_args(
-                "model-reuse takes neither --same-tie-breaking nor --congruence",
-            ));
-        }
         self.resolve_inner(None, false)
     }
 
@@ -128,7 +118,14 @@ impl RefactorAdmission {
         edit: Option<CategorySet>,
         execution: bool,
     ) -> Result<ResolvedAdmission, CliError> {
-        let mut policy = crate::admission_policy(self.admit.as_deref(), self.data.as_deref())?;
+        // every field is listed: a new one does not compile until it is resolved here
+        let Self {
+            assume_assertions,
+            admit,
+            data,
+            contracts,
+        } = self;
+        let mut policy = crate::admission_policy(admit.as_deref(), data.as_deref())?;
         if policy.admit.user || (policy.admit.execution && edit.is_none() && !execution) {
             return Err(bad_args(if execution {
                 "--admit for consolidate takes `universal`, `data` and `execution`, not `user`"
@@ -136,18 +133,24 @@ impl RefactorAdmission {
                 "--admit for model-reuse takes only `universal` and `data`"
             }));
         }
-        if let Some(edit) = edit {
-            policy.admit.universal |= edit.universal;
-            policy.admit.data |= edit.data;
-            policy.admit.execution |= edit.execution;
-            if edit.user {
+        if let Some(CategorySet {
+            universal,
+            execution,
+            data,
+            user,
+        }) = edit
+        {
+            policy.admit.universal |= universal;
+            policy.admit.data |= data;
+            policy.admit.execution |= execution;
+            if user {
                 return Err(bad_args(
                     "--admit for reduce, verify and apply-plan accepts universal, execution and data, not user",
                 ));
             }
         }
         let authorize = policy.admit.data || policy.data == DataRule::Authorize;
-        if authorize && !self.assume_assertions {
+        if authorize && !*assume_assertions {
             return Err(bad_args(
                 "--strict-admission cannot be combined with --admit data or --data authorize",
             ));
@@ -155,9 +158,8 @@ impl RefactorAdmission {
         let check_sql = !authorize && policy.data == DataRule::RequireCheckSql;
         // an explicit --data rule replaces the assumption: refuse and require_check_sql assume
         // nothing, authorize admits every declared fact
-        let assume = self.assume_assertions && self.data.is_none() && !authorize;
-        let contracts = self
-            .contracts
+        let assume = *assume_assertions && data.is_none() && !authorize;
+        let contracts = contracts
             .as_deref()
             .map(crate::proofs::load_contracts)
             .transpose()?;
@@ -169,8 +171,6 @@ impl RefactorAdmission {
                 accept_error_scope: policy.admit.universal,
             },
             execution: policy.admit.execution,
-            same_tie_breaking: self.same_tie_breaking,
-            congruence: self.congruence,
             check_sql,
             withheld,
             contracts,
@@ -188,10 +188,6 @@ pub(crate) struct ResolvedAdmission {
     /// Admit execution assumptions (`--admit execution` of reduce, verify, apply-plan and
     /// consolidate).
     pub execution: bool,
-    /// Assume tied rows are broken alike (`--same-tie-breaking`).
-    pub same_tie_breaking: bool,
-    /// Prove by congruence when needed (`--congruence`).
-    pub congruence: bool,
     /// Give the check SQL of the declared facts a proof would need.
     pub check_sql: bool,
     /// Facts a contract records a failed check of.

@@ -520,8 +520,6 @@ pub struct ConsolidateOptions {
     /// `--same-tie-breaking` (see [`Authority::same_tie_breaking`]): the fold may assume tied
     /// rows are broken alike, when it leaves every tie-dependent window as it was.
     pub same_tie_breaking: bool,
-    /// `--congruence` (see [`Authority::congruence`]).
-    pub congruence: bool,
     /// Settle the inline `assertions` (`uniqueKey`, `nonNull`, `rowConditions`) of each folded
     /// table as `reduce --migrate-assertions` does, and rewrite each standalone assertion that
     /// reads a folded table to read what the folded tables read. Every move is proved; what cannot
@@ -534,6 +532,52 @@ pub struct ConsolidateOptions {
     pub usage: Vec<UsageRef>,
     /// Folded tables that may go although a usage export names them (`--allow-delete`).
     pub allow_delete: Vec<String>,
+}
+
+impl ConsolidateOptions {
+    /// What the fold check may rest on, and the refactor-check options of each assertion it moves.
+    /// Every field of the three structs is listed: a new one does not compile until it is placed.
+    fn proof_options(&self) -> (Authority, ProveModelsOptions) {
+        let ConsolidateOptions {
+            schema,
+            stable_selection,
+            include_generated: _,
+            timeout,
+            admission,
+            admit_execution,
+            same_tie_breaking,
+            migrate_assertions: _,
+            usage: _,
+            allow_delete: _,
+        } = self;
+        let authority = Authority {
+            policy: *admission,
+            stable_selection: *stable_selection,
+            // a fold adds WITH tables, so the two queries never share the identical context
+            // congruence needs
+            congruence: false,
+            shared_choice: false,
+            conditional: true,
+            admit_execution: *admit_execution,
+            same_tie_breaking: *same_tie_breaking,
+        };
+        let models = ProveModelsOptions {
+            declared: Vec::new(),
+            schema: schema.clone(),
+            edited_copy: false,
+            conditional: false,
+            bounded_check: None,
+            timeout: *timeout,
+            contracts: None,
+            admission: *admission,
+            stable_selection: *stable_selection,
+            congruence: false,
+            shared_choice: false,
+            admit_execution: *admit_execution,
+            same_tie_breaking: *same_tie_breaking,
+        };
+        (authority, models)
+    }
 }
 
 fn selection_assumption(text: &str) -> bool {
@@ -669,15 +713,7 @@ pub fn consolidate_tables(
         None,
         &[],
         options.timeout,
-        Authority {
-            policy: options.admission,
-            stable_selection: options.stable_selection,
-            conditional: true,
-            admit_execution: options.admit_execution,
-            same_tie_breaking: options.same_tie_breaking,
-            congruence: options.congruence,
-            ..Authority::default()
-        },
+        options.proof_options().0,
     );
     let (ok, assumptions, why, admission) = (
         check.ok,
@@ -1036,21 +1072,7 @@ fn probe_holds(
         probe.models.insert(model.key(), model);
     }
     probe.invalidate();
-    let result = prove_models(
-        &probe,
-        &keys[0],
-        &keys[1],
-        &ProveModelsOptions {
-            schema: options.schema.clone(),
-            timeout: options.timeout,
-            admission: options.admission,
-            stable_selection: options.stable_selection,
-            admit_execution: options.admit_execution,
-            same_tie_breaking: options.same_tie_breaking,
-            congruence: options.congruence,
-            ..ProveModelsOptions::default()
-        },
-    )?;
+    let result = prove_models(&probe, &keys[0], &keys[1], &options.proof_options().1)?;
     if result.admitted() {
         Ok(())
     } else {

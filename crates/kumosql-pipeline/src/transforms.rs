@@ -92,7 +92,7 @@ use kumosql_sql::expr_to_sql;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::known_schema;
-use crate::lineage::{is_template_token, AGGREGATES};
+use crate::lineage::is_template_token;
 use crate::pipeline::Pipeline;
 use crate::schema_file::SchemaFile;
 use crate::types::{ColumnLineage, FilterKind, LineageStatus, Model, ModelKind, Target, Transform};
@@ -1588,13 +1588,16 @@ impl Reader<'_> {
         {
             let shape = match aggregate.unnested() {
                 Expr::Function(f)
-                    if f.over.is_none() && !f.distinct && f.args.len() == 1 && is_aggregate(f) =>
+                    if f.over.is_none()
+                        && !f.distinct
+                        && f.args.len() == 1
+                        && crate::sqlutil::is_aggregate_call(f) =>
                 {
                     let value = match &f.args[0] {
                         FunctionArg::Expr(e) => self.value_shape(e, &cx),
                         _ => Shape::new(ColumnClass::Literal),
                     };
-                    let name = function_name(f);
+                    let name = crate::sqlutil::base_function_name(f);
                     let breaks = value.breaks.clone().or_else(|| key.breaks.clone());
                     if !plain || !key.class.is_plain() || !value.class.is_copy() {
                         derived(ColumnClass::Aggregate, &[value, key.clone()]).with_reason(
@@ -1812,15 +1815,9 @@ impl Reader<'_> {
         exprs.extend(select.qualify.iter());
         match &select.group_by {
             Some(GroupBy::Items(group)) => {
-                let mut keys = Vec::new();
-                for g in group {
-                    group_exprs(g, &mut keys);
-                }
+                let keys = group.iter().flat_map(GroupByItem::exprs);
                 // an ordinal or alias groups by the projection expression it names
-                exprs.extend(
-                    keys.into_iter()
-                        .map(|e| projection_expr(e, select).unwrap_or(e)),
-                );
+                exprs.extend(keys.map(|e| projection_expr(e, select).unwrap_or(e)));
             }
             // `GROUP BY ALL` groups by every projection expression that does not aggregate
             Some(GroupBy::All) => {
@@ -2122,12 +2119,11 @@ impl Reader<'_> {
             }
             Some(GroupBy::Items(group)) => {
                 if !aggregated {
-                    let mut text = Vec::new();
-                    for g in group {
-                        let mut exprs = Vec::new();
-                        group_exprs(g, &mut exprs);
-                        text.extend(exprs.iter().map(|e| expr_to_sql(e)));
-                    }
+                    let text: Vec<String> = group
+                        .iter()
+                        .flat_map(GroupByItem::exprs)
+                        .map(expr_to_sql)
+                        .collect();
                     rel.conditions.push(condition(
                         "group_by",
                         format!("GROUP BY {}", text.join(", ")),
@@ -2362,7 +2358,7 @@ impl Reader<'_> {
         if f.over.is_some() {
             return derived(ColumnClass::Window, &operands);
         }
-        if is_aggregate(f) {
+        if crate::sqlutil::is_aggregate_call(f) {
             return match self.conditional_pivot(f, cx) {
                 Some(PivotCheck::Pivot(shape)) => shape,
                 Some(PivotCheck::Not(reason)) => {
@@ -2389,7 +2385,7 @@ impl Reader<'_> {
             return None;
         };
         let (key, value) = conditional(arg)?;
-        let name = function_name(f);
+        let name = crate::sqlutil::base_function_name(f);
         if !group.plain {
             return Some(PivotCheck::Not(format!(
                 "{name} of a conditional value, grouped by keys that are not all input columns"
@@ -2552,28 +2548,6 @@ fn is_copy_expr(expr: &Expr) -> bool {
     }
 }
 
-fn is_aggregate(f: &Function) -> bool {
-    AGGREGATES.contains(&function_name(f).as_str())
-}
-
-fn function_name(f: &Function) -> String {
-    let name = f.upper_name();
-    name.strip_prefix("SAFE.").unwrap_or(&name).to_string()
-}
-
-fn group_exprs<'e>(item: &'e GroupByItem, out: &mut Vec<&'e Expr>) {
-    match item {
-        GroupByItem::Expr(e) => out.push(e),
-        GroupByItem::Rollup(list) | GroupByItem::Cube(list) => out.extend(list.iter()),
-        GroupByItem::GroupingSets(items) => {
-            for i in items {
-                group_exprs(i, out);
-            }
-        }
-        GroupByItem::Empty => {}
-    }
-}
-
 /// A `GROUP BY` ordinal or alias as the projection expression it names.
 fn projection_expr<'s>(e: &Expr, select: &'s Select) -> Option<&'s Expr> {
     let exprs: Vec<(&Expr, Option<&Ident>)> = select
@@ -2659,7 +2633,7 @@ fn equality_key(cond: &Expr) -> Option<&Expr> {
 fn conditional(arg: &Expr) -> Option<(&Expr, &Expr)> {
     let key_of = equality_key;
     match arg.unnested() {
-        Expr::Function(f) if function_name(f) == "IF" && f.args.len() == 3 => {
+        Expr::Function(f) if crate::sqlutil::base_function_name(f) == "IF" && f.args.len() == 3 => {
             let args: Vec<&Expr> = f
                 .args
                 .iter()

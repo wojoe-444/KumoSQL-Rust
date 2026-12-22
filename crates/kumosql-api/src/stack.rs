@@ -141,34 +141,88 @@ fn options(
     let deadline = max_seconds.and_then(|_| {
         std::time::Instant::now().checked_add(std::time::Duration::from_secs_f64(max))
     });
-    let admission = args.admission.resolve_with(Some(args.keep_args.admit))?;
+    // every field of each struct is listed: a new one does not compile until it is placed
+    let StackArgs {
+        keep: _, // passed to the run beside these options
+        repo: _,
+        compiled,
+        keep_args,
+        timeout_seconds: _, // `timeout` above
+        stand_ins: _,       // the stack's contracts, not the reduction's
+        logical_tables: _,
+        admission,
+    } = args;
+    let ReduceKeepArgs {
+        usage: _, // `policy`
+        keep_file: _,
+        allow_delete: _,
+        protect_schemas: _,
+        protect_names: _,
+        preview: _,
+        strict_assertions,
+        migrate_assertions,
+        exclude_moves: _, // `reduce` only
+        pin: _,           // `reduce` only
+        score_weights: _, // `ranking`
+        max_axis_worsening: _,
+        allow_worsening: _,
+        cost: _,
+        admit,
+        same_tie_breaking,
+        congruence,
+        stand_ins: _, // `reduce` only
+    } = keep_args;
+    let crate::CongruenceArgs {
+        congruence,
+        shared_choice,
+    } = *congruence;
+    let crate::refactor_admission::ResolvedAdmission {
+        assume,
+        policy,
+        execution,
+        check_sql,
+        withheld,
+        contracts: _,
+    } = admission.resolve_with(Some(*admit))?;
     Ok(ReduceOptions {
-        admission: admission.policy,
-        admit_execution: admission.execution,
-        same_tie_breaking: admission.same_tie_breaking,
-        congruence: admission.congruence,
-        assume_assertions: admission.assume,
-        withheld_facts: admission.withheld,
-        fact_check_sql: admission.check_sql,
-        assertions: if args.keep_args.strict_assertions {
+        keep_assertions: false,
+        assertions: if *strict_assertions {
             AssertionMode::Strict
         } else {
             AssertionMode::Guarding
         },
+        migrate_assertions: *migrate_assertions,
+        strict: false,
+        rewrite: true,
+        factor: true,
+        new_table_type: "view".into(),
         source_columns: schema_to_sources_map(schema),
         max_seconds: max,
+        work_budget: None,
+        max_attempts: None,
+        max_sql_bytes: None,
+        resume: None,
+        proof_cache: None,
         timeout,
-        compiled_graph: args
-            .compiled
-            .as_deref()
-            .map(read_compiled_input)
-            .transpose()?,
+        progress: None,
+        admission: policy,
+        admit_execution: execution,
+        same_tie_breaking: *same_tie_breaking,
+        congruence,
+        shared_choice,
+        assume_assertions: assume,
+        withheld_facts: withheld,
+        fact_check_sql: check_sql,
+        compiled_graph: compiled.as_deref().map(read_compiled_input).transpose()?,
+        include_generated: false,
         generated_marker: crate::project_scan::configured_generated_marker(),
-        migrate_assertions: args.keep_args.migrate_assertions,
-        keep_policy: args.keep_args.policy()?,
-        ranking: args.keep_args.ranking()?,
+        generated_header_lines: crate::project_scan::configured_generated_header_lines(),
+        keep_policy: keep_args.policy()?,
+        exclude_moves: Vec::new(),
+        pin: Vec::new(),
+        ranking: keep_args.ranking()?,
+        stand_ins: Vec::new(),
         deadline,
-        ..ReduceOptions::default()
     })
 }
 

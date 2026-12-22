@@ -138,6 +138,9 @@ use serde::{Deserialize, Serialize};
 use crate::malloy_timeframe::{ExtractUnit, Offset, TimeUnit};
 use crate::table_profile::{profile_query, DeclaredGrains};
 
+mod for_cube;
+pub(crate) use for_cube::{CubeFilter, CubeQuery, CubeTranslator};
+
 /// Files read at most (the run file and its imports).
 pub const MAX_FILES: usize = 200;
 /// How deep field references may expand.
@@ -1234,83 +1237,6 @@ impl<'t> Parser<'t> {
             || t.word_is("is")
     }
 
-    fn parse_paren_value_alts(&mut self) -> Option<Vec<MExpr>> {
-        if !self.peek().is_some_and(|t| t.is("(")) {
-            return None;
-        }
-        let saved = self.pos;
-        let saved_depth = self.depth;
-        self.bump();
-        let mut items = Vec::new();
-        loop {
-            if self.peek().is_some_and(|t| t.word_is("not")) {
-                self.pos = saved;
-                self.depth = saved_depth;
-                return None;
-            }
-            let Ok(item) = self.expr(5) else {
-                self.pos = saved;
-                self.depth = saved_depth;
-                return None;
-            };
-            if self.is_comparison_start() {
-                self.pos = saved;
-                self.depth = saved_depth;
-                return None;
-            }
-            items.push(item);
-            if self.peek().is_some_and(|t| t.is("|")) {
-                self.bump();
-                continue;
-            }
-            break;
-        }
-        if items.len() < 2 || !self.peek().is_some_and(|t| t.is(")")) {
-            self.pos = saved;
-            self.depth = saved_depth;
-            return None;
-        }
-        self.bump();
-        // Keep normal parenthesized parsing if an arithmetic/cast operator continues it.
-        if self.peek().is_some_and(|t| {
-            t.kind == K::Punct && matches!(t.text.as_str(), "+" | "-" | "*" | "/" | "%" | "::")
-        }) {
-            self.pos = saved;
-            self.depth = saved_depth;
-            return None;
-        }
-        Some(items)
-    }
-
-    fn parse_value_alts(&mut self) -> PResult<Vec<MExpr>> {
-        let mut alts = match self.parse_paren_value_alts() {
-            Some(items) => items,
-            None => vec![self.expr(5)?],
-        };
-        while self.peek().is_some_and(|t| t.is("|")) {
-            let saved = self.pos;
-            let saved_depth = self.depth;
-            self.bump();
-            if self.peek().is_some_and(|t| t.word_is("not")) {
-                self.pos = saved;
-                self.depth = saved_depth;
-                break;
-            }
-            if let Some(items) = self.parse_paren_value_alts() {
-                alts.extend(items);
-                continue;
-            }
-            let next = self.expr(5)?;
-            if self.is_comparison_start() {
-                self.pos = saved;
-                self.depth = saved_depth;
-                break;
-            }
-            alts.push(next);
-        }
-        Ok(alts)
-    }
-
     fn parse_one_pattern(&mut self) -> PResult<MPattern> {
         if self.peek().is_some_and(|t| t.word_is("f"))
             && self.peek_at(1).is_some_and(|t| t.kind == K::Str)
@@ -1329,80 +1255,70 @@ impl<'t> Parser<'t> {
         Ok(MPattern::Like(self.expr(5)?))
     }
 
-    fn parse_paren_pattern_alts(&mut self) -> Option<Vec<MPattern>> {
+    /// `(a | b | ...)` as alternatives of one comparison; `None`, with nothing consumed, when
+    /// the parentheses group an ordinary expression.
+    fn paren_alts<T>(&mut self, item: fn(&mut Self) -> PResult<T>) -> Option<Vec<T>> {
         if !self.peek().is_some_and(|t| t.is("(")) {
             return None;
         }
-        let saved = self.pos;
-        let saved_depth = self.depth;
+        let (saved, saved_depth) = (self.pos, self.depth);
         self.bump();
         let mut items = Vec::new();
-        loop {
+        let read = loop {
             if self.peek().is_some_and(|t| t.word_is("not")) {
-                self.pos = saved;
-                self.depth = saved_depth;
-                return None;
+                break false;
             }
-            let Ok(item) = self.parse_one_pattern() else {
-                self.pos = saved;
-                self.depth = saved_depth;
-                return None;
+            let Ok(next) = item(self) else {
+                break false;
             };
             if self.is_comparison_start() {
-                self.pos = saved;
-                self.depth = saved_depth;
-                return None;
+                break false;
             }
-            items.push(item);
+            items.push(next);
             if self.peek().is_some_and(|t| t.is("|")) {
                 self.bump();
                 continue;
             }
-            break;
+            break items.len() >= 2 && self.peek().is_some_and(|t| t.is(")"));
+        };
+        if read {
+            self.bump();
+            // Keep normal parenthesized parsing if an arithmetic/cast operator continues it.
+            if !self.peek().is_some_and(|t| {
+                t.kind == K::Punct && matches!(t.text.as_str(), "+" | "-" | "*" | "/" | "%" | "::")
+            }) {
+                return Some(items);
+            }
         }
-        if items.len() < 2 || !self.peek().is_some_and(|t| t.is(")")) {
-            self.pos = saved;
-            self.depth = saved_depth;
-            return None;
-        }
-        self.bump();
-        if self.peek().is_some_and(|t| {
-            t.kind == K::Punct && matches!(t.text.as_str(), "+" | "-" | "*" | "/" | "%" | "::")
-        }) {
-            self.pos = saved;
-            self.depth = saved_depth;
-            return None;
-        }
-        Some(items)
+        (self.pos, self.depth) = (saved, saved_depth);
+        None
     }
 
-    fn parse_pattern_alts(&mut self) -> PResult<Vec<MPattern>> {
-        let mut patterns = match self.parse_paren_pattern_alts() {
+    /// The `|`-joined alternatives after a comparison, each read by `item`.
+    fn alts<T>(&mut self, item: fn(&mut Self) -> PResult<T>) -> PResult<Vec<T>> {
+        let mut alts = match self.paren_alts(item) {
             Some(items) => items,
-            None => vec![self.parse_one_pattern()?],
+            None => vec![item(self)?],
         };
         while self.peek().is_some_and(|t| t.is("|")) {
-            let saved = self.pos;
-            let saved_depth = self.depth;
+            let (saved, saved_depth) = (self.pos, self.depth);
             self.bump();
             if self.peek().is_some_and(|t| t.word_is("not")) {
-                self.pos = saved;
-                self.depth = saved_depth;
+                (self.pos, self.depth) = (saved, saved_depth);
                 break;
             }
-            if let Some(items) = self.parse_paren_pattern_alts() {
-                patterns.extend(items);
+            if let Some(items) = self.paren_alts(item) {
+                alts.extend(items);
                 continue;
             }
-            let next = self.parse_one_pattern()?;
+            let next = item(self)?;
             if self.is_comparison_start() {
-                self.pos = saved;
-                self.depth = saved_depth;
+                (self.pos, self.depth) = (saved, saved_depth);
                 break;
             }
-            patterns.push(next);
+            alts.push(next);
         }
-        Ok(patterns)
+        Ok(alts)
     }
 
     fn parse_at_literal(&mut self, tok: &Tok) -> PResult<MExpr> {
@@ -1592,7 +1508,7 @@ impl<'t> Parser<'t> {
                 }
                 let negated = t.is("!~");
                 self.bump();
-                let patterns = self.parse_pattern_alts()?;
+                let patterns = self.alts(Parser::parse_one_pattern)?;
                 left = MExpr::Match {
                     expr: Box::new(left),
                     patterns,
@@ -1606,7 +1522,7 @@ impl<'t> Parser<'t> {
                 }
                 let op = if t.text == "=" { "=" } else { "!=" };
                 self.bump();
-                let alts = self.parse_value_alts()?;
+                let alts = self.alts(|p| p.expr(5))?;
                 if alts.len() == 1 {
                     let right = alts.into_iter().next().expect("checked");
                     left = MExpr::Bin(op.into(), Box::new(left), Box::new(right));
@@ -1835,59 +1751,58 @@ impl<'t> Parser<'t> {
     }
 
     fn pick(&mut self) -> PResult<MExpr> {
-        let mut arms = Vec::new();
-        loop {
-            let value = self.expr(0)?;
-            match self.bump() {
-                Some(t) if t.word_is("when") => {}
-                _ => {
-                    return Err("a `pick` without `when` (the applied form) is not compiled".into())
-                }
-            }
-            let cond = self.expr(0)?;
-            arms.push((value, cond));
-            match self.peek() {
-                Some(t) if t.word_is("pick") => {
-                    self.bump();
-                }
-                Some(t) if t.word_is("else") => {
-                    self.bump();
-                    let e = self.expr(0)?;
-                    return Ok(MExpr::Pick(arms, Some(Box::new(e))));
-                }
-                // without `else`, a value no arm picks is NULL
-                _ => return Ok(MExpr::Pick(arms, None)),
-            }
-        }
+        let (arms, otherwise) = self.pick_arms(
+            "a `pick` without `when` (the applied form) is not compiled",
+            |p| p.expr(0),
+            |p| p.expr(0),
+        )?;
+        // without `else`, a value no arm picks is NULL
+        Ok(MExpr::Pick(arms, otherwise))
     }
 
     /// `pick v when partial [pick ...] [else e]` after `value ?` (the `pick` already read).
     fn applied_pick(&mut self, input: MExpr) -> PResult<MExpr> {
+        let (arms, otherwise) = self.pick_arms(
+            "an applied `pick` without `when`",
+            // `pick when ...` picks the applied value itself
+            |p| {
+                if p.peek().is_some_and(|t| t.word_is("when")) {
+                    Ok(input.clone())
+                } else {
+                    p.expr(0)
+                }
+            },
+            Parser::partial_or,
+        )?;
+        // without `else`, a value no arm picks stays itself
+        Ok(MExpr::ApplyPick(Box::new(input), arms, otherwise))
+    }
+
+    /// The arms of a `pick` (the first `pick` already read) and its `else`.
+    #[allow(clippy::type_complexity)]
+    fn pick_arms<C>(
+        &mut self,
+        no_when: &str,
+        value: impl Fn(&mut Self) -> PResult<MExpr>,
+        cond: impl Fn(&mut Self) -> PResult<C>,
+    ) -> PResult<(Vec<(MExpr, C)>, Option<Box<MExpr>>)> {
         let mut arms = Vec::new();
         loop {
-            // `pick when ...` picks the applied value itself
-            let value = if self.peek().is_some_and(|t| t.word_is("when")) {
-                input.clone()
-            } else {
-                self.expr(0)?
-            };
+            let picked = value(self)?;
             match self.bump() {
                 Some(t) if t.word_is("when") => {}
-                _ => return Err("an applied `pick` without `when`".into()),
+                _ => return Err(no_when.into()),
             }
-            let cond = self.partial_or()?;
-            arms.push((value, cond));
+            arms.push((picked, cond(self)?));
             match self.peek() {
                 Some(t) if t.word_is("pick") => {
                     self.bump();
                 }
                 Some(t) if t.word_is("else") => {
                     self.bump();
-                    let e = self.expr(0)?;
-                    return Ok(MExpr::ApplyPick(Box::new(input), arms, Some(Box::new(e))));
+                    return Ok((arms, Some(Box::new(self.expr(0)?))));
                 }
-                // without `else`, a value no arm picks stays itself
-                _ => return Ok(MExpr::ApplyPick(Box::new(input), arms, None)),
+                _ => return Ok((arms, None)),
             }
         }
     }
@@ -2324,20 +2239,47 @@ fn quote_table(path: &str) -> String {
 }
 
 impl Ir {
-    fn has_agg(&self) -> bool {
+    /// The direct operands; an aggregate's are its argument and filter, not its grain.
+    fn kids(&self) -> Vec<&Ir> {
         match self {
-            Ir::Agg { .. } => true,
-            Ir::Col { .. } | Ir::Lit(..) | Ir::Null => false,
-            Ir::Neg(e) | Ir::Not(e) | Ir::IsNull(e, _) | Ir::Cast(e, _) => e.has_agg(),
-            Ir::Bin(_, a, b) | Ir::Like(a, b, _) => a.has_agg() || b.has_agg(),
-            Ir::In(e, items, _) => e.has_agg() || items.iter().any(Ir::has_agg),
-            Ir::Func(_, args) => args.iter().any(Ir::has_agg),
-            Ir::Case(arms, e) => {
-                arms.iter().any(|(a, b)| a.has_agg() || b.has_agg())
-                    || e.as_ref().is_some_and(|e| e.has_agg())
-            }
-            Ir::Time(t) => t.kids().into_iter().any(Ir::has_agg),
+            Ir::Col { .. } | Ir::Lit(..) | Ir::Null => Vec::new(),
+            Ir::Neg(e) | Ir::Not(e) | Ir::IsNull(e, _) | Ir::Cast(e, _) => vec![e],
+            Ir::Bin(_, a, b) | Ir::Like(a, b, _) => vec![a, b],
+            Ir::In(e, items, _) => std::iter::once(&**e).chain(items).collect(),
+            Ir::Agg { arg, filter, .. } => arg.iter().chain(filter.iter()).map(|b| &**b).collect(),
+            Ir::Func(_, args) => args.iter().collect(),
+            Ir::Case(arms, other) => arms
+                .iter()
+                .flat_map(|(c, v)| [c, v])
+                .chain(other.iter().map(|b| &**b))
+                .collect(),
+            Ir::Time(t) => t.kids(),
         }
+    }
+
+    fn kids_mut(&mut self) -> Vec<&mut Ir> {
+        match self {
+            Ir::Col { .. } | Ir::Lit(..) | Ir::Null => Vec::new(),
+            Ir::Neg(e) | Ir::Not(e) | Ir::IsNull(e, _) | Ir::Cast(e, _) => vec![e],
+            Ir::Bin(_, a, b) | Ir::Like(a, b, _) => vec![a, b],
+            Ir::In(e, items, _) => std::iter::once(&mut **e).chain(items).collect(),
+            Ir::Agg { arg, filter, .. } => arg
+                .iter_mut()
+                .chain(filter.iter_mut())
+                .map(|b| &mut **b)
+                .collect(),
+            Ir::Func(_, args) => args.iter_mut().collect(),
+            Ir::Case(arms, other) => arms
+                .iter_mut()
+                .flat_map(|(c, v)| [c, v])
+                .chain(other.iter_mut().map(|b| &mut **b))
+                .collect(),
+            Ir::Time(t) => t.kids_mut(),
+        }
+    }
+
+    fn has_agg(&self) -> bool {
+        matches!(self, Ir::Agg { .. }) || self.kids().into_iter().any(Ir::has_agg)
     }
 
     /// The timeframe of a truncated time (`x.month`, and `x.month + 1 month`): Malloy reads such
@@ -2361,41 +2303,13 @@ impl Ir {
             Ir::Col { alias, .. } => {
                 out.insert(alias.clone());
             }
-            Ir::Lit(..) | Ir::Null => {}
-            Ir::Neg(e) | Ir::Not(e) | Ir::IsNull(e, _) | Ir::Cast(e, _) => e.aliases(out),
-            Ir::Bin(_, a, b) | Ir::Like(a, b, _) => {
-                a.aliases(out);
-                b.aliases(out);
-            }
-            Ir::In(e, items, _) => {
-                e.aliases(out);
-                items.iter().for_each(|i| i.aliases(out));
-            }
             Ir::Agg {
-                arg, filter, grain, ..
-            } => {
-                if let Some(a) = arg {
-                    a.aliases(out);
-                }
-                if let Some(f) = filter {
-                    f.aliases(out);
-                }
-                if let Some(k) = grain.as_ref().and_then(|g| g.key.as_ref()) {
-                    k.aliases(out);
-                }
-            }
-            Ir::Func(_, args) => args.iter().for_each(|a| a.aliases(out)),
-            Ir::Case(arms, e) => {
-                for (a, b) in arms {
-                    a.aliases(out);
-                    b.aliases(out);
-                }
-                if let Some(e) = e {
-                    e.aliases(out);
-                }
-            }
-            Ir::Time(t) => t.kids().into_iter().for_each(|k| k.aliases(out)),
+                grain: Some(Grain { key: Some(key), .. }),
+                ..
+            } => key.aliases(out),
+            _ => {}
         }
+        self.kids().into_iter().for_each(|k| k.aliases(out));
     }
 
     fn is_simple(&self) -> bool {
@@ -2645,40 +2559,16 @@ impl Ir {
 
     /// AND `cond` into every aggregate's filter.
     fn filter_aggregates(&mut self, cond: &Ir) {
-        match self {
-            Ir::Agg { filter, .. } => {
-                *filter = Some(Box::new(match filter.take() {
-                    Some(f) => Ir::Bin("AND".into(), f, Box::new(cond.clone())),
-                    None => cond.clone(),
-                }));
-            }
-            Ir::Col { .. } | Ir::Lit(..) | Ir::Null => {}
-            Ir::Neg(e) | Ir::Not(e) | Ir::IsNull(e, _) | Ir::Cast(e, _) => {
-                e.filter_aggregates(cond)
-            }
-            Ir::Bin(_, a, b) | Ir::Like(a, b, _) => {
-                a.filter_aggregates(cond);
-                b.filter_aggregates(cond);
-            }
-            Ir::In(e, items, _) => {
-                e.filter_aggregates(cond);
-                items.iter_mut().for_each(|i| i.filter_aggregates(cond));
-            }
-            Ir::Func(_, args) => args.iter_mut().for_each(|a| a.filter_aggregates(cond)),
-            Ir::Case(arms, e) => {
-                for (a, b) in arms {
-                    a.filter_aggregates(cond);
-                    b.filter_aggregates(cond);
-                }
-                if let Some(e) = e {
-                    e.filter_aggregates(cond);
-                }
-            }
-            Ir::Time(t) => t
-                .kids_mut()
-                .into_iter()
-                .for_each(|k| k.filter_aggregates(cond)),
+        if let Ir::Agg { filter, .. } = self {
+            *filter = Some(Box::new(match filter.take() {
+                Some(f) => Ir::Bin("AND".into(), f, Box::new(cond.clone())),
+                None => cond.clone(),
+            }));
+            return;
         }
+        self.kids_mut()
+            .into_iter()
+            .for_each(|k| k.filter_aggregates(cond));
     }
 }
 
@@ -2751,6 +2641,8 @@ struct JoinLink {
     parent: String,
     /// `one`, `many` or `cross`.
     kind: String,
+    /// The join condition, compiled.
+    on: Ir,
 }
 
 /// Column types of tables, from the schema snapshot or the project's declared sources.
@@ -3082,6 +2974,7 @@ impl<'m> Compiler<'m> {
             JoinLink {
                 parent: parent.alias.clone(),
                 kind: join.kind.clone(),
+                on: on.clone(),
             },
         );
         self.joins.push(JoinUse {
@@ -3387,28 +3280,10 @@ impl<'m> Compiler<'m> {
                 });
                 Ok(())
             }
-            Ir::Col { .. } | Ir::Lit(..) | Ir::Null => Ok(()),
-            Ir::Neg(e) | Ir::Not(e) | Ir::IsNull(e, _) | Ir::Cast(e, _) => self.settle(e),
-            Ir::Bin(_, a, b) | Ir::Like(a, b, _) => {
-                self.settle(a)?;
-                self.settle(b)
-            }
-            Ir::In(e, items, _) => {
-                self.settle(e)?;
-                items.iter_mut().try_for_each(|i| self.settle(i))
-            }
-            Ir::Func(_, args) => args.iter_mut().try_for_each(|a| self.settle(a)),
-            Ir::Case(arms, e) => {
-                for (a, b) in arms {
-                    self.settle(a)?;
-                    self.settle(b)?;
-                }
-                match e {
-                    Some(e) => self.settle(e),
-                    None => Ok(()),
-                }
-            }
-            Ir::Time(t) => t.kids_mut().into_iter().try_for_each(|k| self.settle(k)),
+            other => other
+                .kids_mut()
+                .into_iter()
+                .try_for_each(|k| self.settle(k)),
         }
     }
 
@@ -4371,6 +4246,19 @@ fn compile_run(
     line: usize,
     tokens: &[Tok],
 ) -> RunOutcome {
+    compile_run_with(model, catalog, index, line, tokens, None)
+}
+
+/// [`compile_run`], for a measure `cube-plan` reads from the base tables: `cube` holds that
+/// output's structured filters, and turns on the checks a cube spec needs.
+fn compile_run_with(
+    model: &Model,
+    catalog: &Catalog<'_>,
+    index: usize,
+    line: usize,
+    tokens: &[Tok],
+    cube: Option<&[CubeFilter<'_>]>,
+) -> RunOutcome {
     let mut report = RunReport {
         index,
         source: None,
@@ -4614,6 +4502,15 @@ fn compile_run(
     }
     if limit.is_some() && order_by.is_empty() {
         problems.push("limit without order_by: Malloy's default ordering is not modelled".into());
+    }
+    if let Some(extra) = cube {
+        for f in extra {
+            match compiler.path(&base, &f.path, 0) {
+                Ok(ir) => filters.push(Ir::Lit((f.condition)(&ir.sql()), Some("BOOL".into()))),
+                Err(e) => problems.push(format!("a filter of the output: {e}")),
+            }
+        }
+        problems.extend(compiler.cube_problems(&outputs));
     }
     // Every join is known now: settle plain or keyed (symmetric) aggregate forms.
     for o in outputs.iter_mut() {

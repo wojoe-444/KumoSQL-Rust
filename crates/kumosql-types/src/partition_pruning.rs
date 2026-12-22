@@ -1713,16 +1713,6 @@ enum Op {
     Between,
 }
 
-fn flip(op: BinaryOperator) -> BinaryOperator {
-    match op {
-        BinaryOperator::Lt => BinaryOperator::Gt,
-        BinaryOperator::LtEq => BinaryOperator::GtEq,
-        BinaryOperator::Gt => BinaryOperator::Lt,
-        BinaryOperator::GtEq => BinaryOperator::LtEq,
-        other => other,
-    }
-}
-
 fn contains(root: &Expr, target: &Expr) -> bool {
     path_to(root, target).is_some()
 }
@@ -1736,7 +1726,7 @@ fn parts<'q>(node: &'q Expr, side: &Side<'_>) -> Option<(Op, Vec<&'q Expr>)> {
             if contains(left, column) {
                 Some((Op::Cmp(*op), vec![&**right]))
             } else {
-                Some((Op::Cmp(flip(*op)), vec![&**left]))
+                Some((Op::Cmp(op.flipped()), vec![&**left]))
             }
         }
         Expr::InList {

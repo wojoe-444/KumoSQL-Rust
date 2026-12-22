@@ -19,6 +19,7 @@
 //! original with the override, so a patch is accepted only when the file changed exactly as
 //! intended (see [`super::patch`]).
 
+pub use kumosql_core::text::py_repr;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::OnceLock;
 
@@ -941,15 +942,6 @@ impl<'a> Model<'a> {
             }
         }
         seen
-    }
-}
-
-/// Python's `repr()` of a string, as the original messages quote names.
-pub fn py_repr(text: &str) -> String {
-    if text.contains('\'') && !text.contains('"') {
-        format!("\"{text}\"")
-    } else {
-        format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
     }
 }
 

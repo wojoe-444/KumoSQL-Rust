@@ -226,38 +226,6 @@ fn function_name(expr: &Expr) -> Option<(String, &kumosql_sql::ast::Function)> {
     }
 }
 
-const AGGREGATES: &[&str] = &[
-    "SUM",
-    "COUNT",
-    "AVG",
-    "MIN",
-    "MAX",
-    "ANY_VALUE",
-    "ARRAY_AGG",
-    "STRING_AGG",
-    "COUNTIF",
-    "LOGICAL_AND",
-    "LOGICAL_OR",
-    "APPROX_COUNT_DISTINCT",
-    "BIT_AND",
-    "BIT_OR",
-    "BIT_XOR",
-    "STDDEV",
-    "STDDEV_POP",
-    "STDDEV_SAMP",
-    "VARIANCE",
-    "VAR_POP",
-    "VAR_SAMP",
-    "CORR",
-    "COVAR_POP",
-    "COVAR_SAMP",
-    "MAX_BY",
-    "MIN_BY",
-    "ARRAY_CONCAT_AGG",
-    "APPROX_QUANTILES",
-    "APPROX_TOP_COUNT",
-];
-
 fn has_aggregate(expr: &Expr) -> bool {
     let mut found = false;
     let mut window = false;
@@ -265,7 +233,7 @@ fn has_aggregate(expr: &Expr) -> bool {
         if let Expr::Function(f) = e {
             if f.over.is_some() {
                 window = true;
-            } else if AGGREGATES.contains(&f.name.base_name().to_uppercase().as_str()) {
+            } else if kumosql_sql::catalog::is_aggregate_name(&f.upper_name()) {
                 found = true;
             }
         }
@@ -290,18 +258,6 @@ pub fn walk(expr: &Expr, f: &mut dyn FnMut(&Expr)) {
     });
 }
 
-fn is_comparison(op: BinaryOperator) -> bool {
-    matches!(
-        op,
-        BinaryOperator::Eq
-            | BinaryOperator::NotEq
-            | BinaryOperator::Lt
-            | BinaryOperator::LtEq
-            | BinaryOperator::Gt
-            | BinaryOperator::GtEq
-    )
-}
-
 /// The column texts a WHERE conjunct rejects the NULLs of.
 fn null_rejected(conjunct: &Expr, out: &mut Vec<Vec<String>>) {
     match conjunct.unnested() {
@@ -313,7 +269,7 @@ fn null_rejected(conjunct: &Expr, out: &mut Vec<Vec<String>>) {
                 out.push(parts);
             }
         }
-        Expr::BinaryOp { left, op, right } if is_comparison(*op) => {
+        Expr::BinaryOp { left, op, right } if op.is_comparison() => {
             for side in [left, right] {
                 if let Some(parts) = column_parts(side) {
                     out.push(parts);

@@ -1,6 +1,5 @@
 //! Local assertion mining, contract admission, query comparison and check rendering.
 
-use std::io::Read;
 use std::path::Path;
 
 use kumosql_analysis::assertion_facts::{mine_pipeline, MiningReport};
@@ -21,7 +20,8 @@ use kumosql_prover::{
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::{load_project, load_schema, require_file, CliError, Command, Envelope, ErrorKind};
+use crate::input::read_text_file;
+use crate::{load_project, load_schema, CliError, Command, Envelope, ErrorKind};
 
 /// The manifest entries correspond to the mined claims in order, including disabled claims.
 #[derive(Debug, Serialize)]
@@ -72,26 +72,6 @@ pub(crate) fn facts_with_schema(
     ))
 }
 
-pub(crate) fn read_text(path: &Path, role: &str, limit: u64) -> Result<String, CliError> {
-    require_file(path, role)?;
-    let mut text = String::new();
-    kumosql_pipeline::fs_paths::open_file(path)
-        .and_then(|file| file.take(limit + 1).read_to_string(&mut text))
-        .map_err(|_| {
-            CliError::new(
-                ErrorKind::NotReadable,
-                format!("cannot read the {role} as UTF-8"),
-            )
-        })?;
-    if text.len() as u64 > limit {
-        return Err(CliError::new(
-            ErrorKind::BadInput,
-            format!("the {role} exceeds {limit} bytes"),
-        ));
-    }
-    Ok(text)
-}
-
 /// A saved facts report is only a container. Only its strict manifest supplies evidence.
 pub(crate) fn load_contracts(path: &Path) -> Result<ContractSet, CliError> {
     let invalid = || {
@@ -100,7 +80,12 @@ pub(crate) fn load_contracts(path: &Path) -> Result<ContractSet, CliError> {
             "expected a valid kumosql/contracts/v1 manifest or facts report",
         )
     };
-    let text = read_text(path, "contracts file", (MAX_MANIFEST_BYTES * 4) as u64)?;
+    let text = read_text_file(
+        path,
+        "contracts file",
+        (MAX_MANIFEST_BYTES * 4) as u64,
+        ErrorKind::NotReadable,
+    )?;
     if let Ok(mut doc) = serde_json::from_str::<Value>(&text) {
         if doc["schema"] == Command::Facts.schema_id() {
             let manifest = doc
@@ -540,10 +525,32 @@ fn prove_core(
         SelectionPolicy::contractual(),
         &AdmissionContext::new(),
     );
+    // every prover option is listed: a new one does not compile until it is placed
+    let ProveOptions {
+        ignore_row_order,
+        compare_names,
+        schema: _,
+        counterexamples,
+        conditional,
+        search,
+        oracle,
+        oracle_seeds,
+        extended_syntax,
+        timeout,
+        same_tie_breaking: _,
+    } = ProveOptions::default();
     let options = ProveOptions {
-        same_tie_breaking,
+        ignore_row_order,
+        compare_names,
         schema: (!tables.is_empty()).then_some(tables),
-        ..ProveOptions::default()
+        counterexamples,
+        conditional,
+        search,
+        oracle,
+        oracle_seeds,
+        extended_syntax,
+        timeout,
+        same_tie_breaking,
     };
     let bridged = prove_equivalent_with_bridge(&l, &r, &bridge, &options);
     let mut applied_facts: Vec<FactId> = bridged
@@ -840,7 +847,12 @@ pub(crate) fn replay_with_schema(
     contracts: Option<&Path>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<ReplayOutput>, CliError> {
-    let text = read_text(record, "proof record", MAX_RECORD_BYTES)?;
+    let text = read_text_file(
+        record,
+        "proof record",
+        MAX_RECORD_BYTES,
+        ErrorKind::NotReadable,
+    )?;
     let recorded =
         ProofRecord::from_json(&text).map_err(|e| CliError::new(ErrorKind::BadInput, e))?;
     let inputs = recorded.inputs.clone().ok_or_else(|| {

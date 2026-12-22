@@ -295,10 +295,6 @@ const PSEUDO_COLUMNS: &[&str] = &[
     "_CHANGE_TIMESTAMP",
 ];
 
-fn is_aggregate(function: &Function) -> bool {
-    kumosql_sql::catalog::is_aggregate_name(&function.upper_name())
-}
-
 pub(crate) fn is_template_token(name: &str) -> bool {
     name.starts_with("__sqlx_token_") && name.ends_with("__")
 }
@@ -989,7 +985,9 @@ impl<'c> Tracer<'c> {
         match &select.group_by {
             Some(GroupBy::Items(items)) => {
                 for item in items {
-                    self.group_item(&scope, item)?;
+                    for expr in item.exprs() {
+                        self.condition_reads(&scope, expr)?;
+                    }
                 }
             }
             Some(GroupBy::All) | None => {}
@@ -1035,29 +1033,6 @@ impl<'c> Tracer<'c> {
             },
             node: Some(node),
         })
-    }
-
-    fn group_item(&mut self, scope: &Scope, item: &GroupByItem) -> R<()> {
-        match item {
-            GroupByItem::Expr(expr) => {
-                if matches!(expr.unnested(), Expr::Literal(Literal::Int(_))) {
-                    return Ok(()); // GROUP BY 1: a select-list column, already read
-                }
-                self.condition_reads(scope, expr)?;
-            }
-            GroupByItem::Rollup(exprs) | GroupByItem::Cube(exprs) => {
-                for expr in exprs {
-                    self.condition_reads(scope, expr)?;
-                }
-            }
-            GroupByItem::GroupingSets(items) => {
-                for inner in items {
-                    self.group_item(scope, inner)?;
-                }
-            }
-            GroupByItem::Empty => {}
-        }
-        Ok(())
     }
 
     fn window_reads(&mut self, scope: &Scope, spec: &WindowSpec) -> R<()> {
@@ -2784,7 +2759,7 @@ impl<'c> Tracer<'c> {
             }
             Some(WindowType::Named(_)) => info.window = true,
             None => {
-                if is_aggregate(function) {
+                if kumosql_sql::catalog::is_aggregate_name(&function.upper_name()) {
                     info.agg = true;
                 }
             }

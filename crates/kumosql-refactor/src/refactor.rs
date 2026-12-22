@@ -535,19 +535,29 @@ pub fn check_observable_admitting(
         let hit = match hit {
             Some(hit) => hit,
             None => {
+                let Authority {
+                    policy,
+                    stable_selection,
+                    congruence,
+                    shared_choice,
+                    conditional,
+                    admit_execution,
+                    same_tie_breaking,
+                } = authority;
                 let options = ProveModelsOptions {
                     declared: declared.to_vec(),
                     schema: schema.cloned(),
                     edited_copy: true,
+                    conditional,
+                    bounded_check: None,
                     timeout,
-                    admission: authority.policy,
-                    stable_selection: authority.stable_selection,
-                    congruence: authority.congruence,
-                    shared_choice: authority.shared_choice,
-                    conditional: authority.conditional,
-                    admit_execution: authority.admit_execution,
-                    same_tie_breaking: authority.same_tie_breaking,
-                    ..ProveModelsOptions::default()
+                    contracts: None,
+                    admission: policy,
+                    stable_selection,
+                    congruence,
+                    shared_choice,
+                    admit_execution,
+                    same_tie_breaking,
                 };
                 let outcome = match prove_models(&combined, key, after, &options) {
                     Ok(result) => {

@@ -624,7 +624,7 @@ fn single_malloy(
         (f, distinct, _) => {
             return Err(format!(
                 "Malloy has no {}{} of this form",
-                matching::function_name(f),
+                f.sql_name(),
                 if distinct { " DISTINCT" } else { "" }
             ))
         }
@@ -697,7 +697,7 @@ fn sql_of(definition: &MetricDefinition, table: Option<&str>, more: &[String]) -
         .collect();
     conditions.extend(more.iter().map(|c| canon::to_sql(c, table)));
     let condition = conditions.join(" AND ");
-    let name = matching::function_name(&aggregate.function);
+    let name = aggregate.function.sql_name();
     let distinct = if aggregate.distinct { "DISTINCT " } else { "" };
     let value = match (value.as_str(), condition.is_empty()) {
         ("*", true) => format!("{name}(*)"),

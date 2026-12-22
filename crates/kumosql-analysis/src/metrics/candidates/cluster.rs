@@ -1,5 +1,6 @@
 //! Pass-through exclusion, blocking, pair scoring and clustering.
 
+use kumosql_core::num::round_half_away;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,9 +9,9 @@ use sha2::{Digest, Sha256};
 use super::names::{self, merged_abbreviations};
 use super::signals::{prepare, score_pair, Prepared};
 use super::{
-    round4, CandidateLabel, CandidatePair, CandidateStats, ExcludedPassthrough,
-    MetricCandidateInput, MetricCandidateOptions, MetricCandidates, MetricCluster, MetricId,
-    OversizedBlock, SignalWeights, DEFAULT_PAIR_THRESHOLD, DEFAULT_SPLIT_THRESHOLD,
+    CandidateLabel, CandidatePair, CandidateStats, ExcludedPassthrough, MetricCandidateInput,
+    MetricCandidateOptions, MetricCandidates, MetricCluster, MetricId, OversizedBlock,
+    SignalWeights, DEFAULT_PAIR_THRESHOLD, DEFAULT_SPLIT_THRESHOLD,
 };
 
 /// One candidate pair between two compared metrics.
@@ -220,7 +221,7 @@ pub(super) fn run(
             members: ids,
             pairs: cluster_pairs,
             label,
-            score: round4(mean),
+            score: round_half_away(mean, 4),
             oversized,
         });
     }

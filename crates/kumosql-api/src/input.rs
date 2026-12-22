@@ -1,11 +1,12 @@
 //! Shared bounded input reading, duration parsing, and contract policy.
 
 use std::io::Read;
+use std::path::Path;
 
 use kumosql_facts::SelectionPolicy;
 use serde::{Deserialize, Serialize};
 
-use crate::{CliError, ErrorKind};
+use crate::{display_name, require_file, CliError, ErrorKind};
 
 /// Check that `bytes` does not exceed `limit`, returning `Err(CliError::new(kind, too_large_msg()))`.
 pub(crate) fn check_byte_limit(
@@ -56,6 +57,32 @@ pub(crate) fn read_bounded_utf8(
         ErrorKind::BadInput,
         too_large_msg,
     )
+}
+
+/// Read a UTF-8 file of at most `limit` bytes. `not_utf8` is the error kind the command reports
+/// for a file that is not UTF-8. Messages name the file, never its contents.
+pub(crate) fn read_text_file(
+    path: &Path,
+    role: &str,
+    limit: u64,
+    not_utf8: ErrorKind,
+) -> Result<String, CliError> {
+    require_file(path, role)?;
+    let name = display_name(path);
+    let mut bytes = Vec::new();
+    crate::fs_paths::open_file(path)
+        .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
+        .map_err(|_| {
+            CliError::new(
+                ErrorKind::NotReadable,
+                format!("the {role} {name} could not be read"),
+            )
+        })?;
+    check_byte_limit(bytes.len() as u64, limit, ErrorKind::BadInput, || {
+        format!("the {role} {name} exceeds the {limit}-byte limit")
+    })?;
+    String::from_utf8(bytes)
+        .map_err(|_| CliError::new(not_utf8, format!("the {role} {name} is not UTF-8 text")))
 }
 
 /// Contract admission policy shared by `cube-plan`, `contracts-admit`, and `facts-propagate`.

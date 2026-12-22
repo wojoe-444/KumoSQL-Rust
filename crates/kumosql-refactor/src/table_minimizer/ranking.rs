@@ -27,6 +27,7 @@
 //! changes or removes. *Usage appearances*: tables the move touches that a usage export names.
 //! *Assumption categories*: distinct assumptions the move's proof rested on.
 
+use kumosql_core::num::round_half_away;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -116,10 +117,6 @@ const COUNTERS: [&str; 4] = [
     "scan_bytes",
 ];
 
-fn round4(x: f64) -> f64 {
-    (x * 10_000.0).round() / 10_000.0
-}
-
 /// Measures states, remembering what it measured.
 pub(super) struct Measurer {
     cost: Option<Arc<CostContext>>,
@@ -172,8 +169,8 @@ impl Measurer {
         });
         let measure = Measure {
             complexity,
-            duplication: round4(axis("duplication")),
-            depth: round4(axis("depth")),
+            duplication: round_half_away(axis("duplication"), 4),
+            depth: round_half_away(axis("depth"), 4),
             duplicate_groups: groups,
             duplicate_sites: sites,
             max_depth: report.models.iter().map(|m| m.dag_depth).max().unwrap_or(0),
@@ -202,14 +199,14 @@ pub(super) fn evaluate(config: &RankingConfig, before: &Measure, after: &Measure
             let entry = if COUNTERS.contains(&name) {
                 json!({"before": b as u64, "after": a as u64, "delta": (a - b) as i64})
             } else {
-                json!({"before": round4(b), "after": round4(a), "delta": round4(a - b)})
+                json!({"before": round_half_away(b, 4), "after": round_half_away(a, 4), "delta": round_half_away(a - b, 4)})
             };
             axes.insert(name.to_string(), entry);
         }
     }
     let weighted = |axis: &str| {
         let delta = after.value(axis).unwrap_or(0.0) - before.value(axis).unwrap_or(0.0);
-        (delta, round4(delta * config.weight(axis)))
+        (delta, round_half_away(delta * config.weight(axis), 4))
     };
     let total: f64 = OBJECTIVE_AXES.iter().map(|a| weighted(a).1).sum();
     let mut flags = Vec::new();
@@ -226,10 +223,10 @@ pub(super) fn evaluate(config: &RankingConfig, before: &Measure, after: &Measure
         flags.push("increases_scan_cost");
     }
     let mut refusal = None;
-    if !config.weights.is_empty() && round4(total) >= 0.0 {
+    if !config.weights.is_empty() && round_half_away(total, 4) >= 0.0 {
         refusal = Some(format!(
             "the weighted change of the axes is {} (not below 0)",
-            round4(total)
+            round_half_away(total, 4)
         ));
     }
     if refusal.is_none() && !config.allow_worsening {
@@ -250,7 +247,7 @@ pub(super) fn evaluate(config: &RankingConfig, before: &Measure, after: &Measure
     Evaluation {
         axes,
         flags,
-        benefit: round4(-total),
+        benefit: round_half_away(-total, 4),
         refusal,
     }
 }
@@ -346,7 +343,7 @@ pub(super) fn build(
         let usage = usage_hits(config, &touched);
         let assumptions: BTreeSet<&String> = step.assumptions.iter().collect();
         let risk = readers + usage + assumptions.len();
-        let score = round4(evaluation.benefit / (1.0 + risk as f64));
+        let score = round_half_away(evaluation.benefit / (1.0 + risk as f64), 4);
         let id = move_id(&step.text);
         moves.push((
             score,

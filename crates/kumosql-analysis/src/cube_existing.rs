@@ -643,6 +643,13 @@ fn read_filter(
     let bad = || not_a_filter("a WHERE condition is not a comparison of a column with literals");
     match expr.unnested() {
         Expr::BinaryOp { left, op, right } => {
+            let (column, op, value) = match (shape.column(left), literal(right)) {
+                (Ok(column), Some(value)) => (column, *op, value),
+                _ => match (literal(left), shape.column(right)) {
+                    (Some(value), Ok(column)) => (column, op.flipped(), value),
+                    _ => return Err(bad()),
+                },
+            };
             let op = match op {
                 BinaryOperator::Eq => FilterOp::Eq,
                 BinaryOperator::NotEq => FilterOp::Ne,
@@ -652,20 +659,7 @@ fn read_filter(
                 BinaryOperator::GtEq => FilterOp::Ge,
                 _ => return Err(bad()),
             };
-            if let (Ok(column), Some(value)) = (shape.column(left), literal(right)) {
-                out.push(filter(column, op, value));
-            } else if let (Some(value), Ok(column)) = (literal(left), shape.column(right)) {
-                let flipped = match op {
-                    FilterOp::Lt => FilterOp::Gt,
-                    FilterOp::Le => FilterOp::Ge,
-                    FilterOp::Gt => FilterOp::Lt,
-                    FilterOp::Ge => FilterOp::Le,
-                    other => other,
-                };
-                out.push(filter(column, flipped, value));
-            } else {
-                return Err(bad());
-            }
+            out.push(filter(column, op, value));
         }
         Expr::IsNull { expr, negated } => {
             let column = shape.column(expr).map_err(|_| bad())?;
@@ -969,7 +963,7 @@ fn contains_aggregate(expr: &Expr) -> bool {
     let mut found = false;
     expr.walk_shallow(&mut |e| {
         if let Expr::Function(f) = e {
-            if is_aggregate_name(f) {
+            if kumosql_sql::catalog::is_aggregate_name(&f.upper_name()) {
                 found = true;
             }
         }
@@ -1014,6 +1008,8 @@ fn read_measure(f: &Function, name: &str, shape: &Shape) -> Result<Measure, &'st
         name: name.to_string(),
         agg,
         column,
+        expr: None,
         filters: Vec::new(),
+        empty_as_zero: false,
     })
 }

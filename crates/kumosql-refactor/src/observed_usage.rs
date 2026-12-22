@@ -412,12 +412,20 @@ fn examine(pipeline: Option<&Pipeline>, fields: &UsageRecord) -> Result<Outcome,
         Some(_) => parse_text(text),
         None => parse_text(&query_body(text)?),
     };
+    scan_statements(pipeline, &statements)
+}
+
+/// What the selects of `statements` read, or why nothing could be read from them.
+fn scan_statements(
+    pipeline: Option<&Pipeline>,
+    statements: &[Statement],
+) -> Result<Outcome, &'static str> {
     if statements.is_empty() {
         return Err("parse_error");
     }
-    let temp_names = temporary_tables(&statements);
+    let temp_names = temporary_tables(statements);
     let mut outcome = Outcome::default();
-    for statement in &statements {
+    for statement in statements {
         let mut ctes = CteCollector(BTreeSet::new());
         walk_statement(statement, &mut ctes);
         statement.walk_selects(|select| {
@@ -440,22 +448,7 @@ pub fn columns_read_sql(sql: &str) -> Result<BTreeMap<String, BTreeSet<String>>,
     if sql.trim().is_empty() {
         return Err("no_query_text");
     }
-    let statements = parse_text(sql);
-    if statements.is_empty() {
-        return Err("parse_error");
-    }
-    let temp_names = temporary_tables(&statements);
-    let mut outcome = Outcome::default();
-    for statement in &statements {
-        let mut ctes = CteCollector(BTreeSet::new());
-        walk_statement(statement, &mut ctes);
-        statement
-            .walk_selects(|select| scan_select(None, select, &mut outcome, &temp_names, &ctes.0));
-    }
-    if outcome.joined.is_empty() {
-        return Err("no_known_tables");
-    }
-    Ok(outcome.read)
+    Ok(scan_statements(None, &parse_text(sql))?.read)
 }
 
 fn own_factors(select: &Select) -> Vec<(&TableFactor, Option<JoinKind>, bool)> {
@@ -750,23 +743,7 @@ fn scan_select(
                 .filter(|e| !kumosql_analysis::sqlutil::has_aggregate(e)),
         ),
         Some(GroupBy::Items(items)) => {
-            fn flatten<'a>(item: &'a GroupByItem, out: &mut Vec<&'a Expr>) {
-                match item {
-                    GroupByItem::Expr(e) => out.push(e),
-                    GroupByItem::Rollup(es) | GroupByItem::Cube(es) => out.extend(es.iter()),
-                    GroupByItem::GroupingSets(items) => {
-                        for i in items {
-                            flatten(i, out);
-                        }
-                    }
-                    GroupByItem::Empty => {}
-                }
-            }
-            let mut raw = Vec::new();
-            for item in items {
-                flatten(item, &mut raw);
-            }
-            for e in raw {
+            for e in items.iter().flat_map(GroupByItem::exprs) {
                 match e {
                     Expr::Literal(Literal::Int(n)) => {
                         if let Some(Some(target)) = n

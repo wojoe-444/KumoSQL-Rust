@@ -1963,3 +1963,58 @@ fn table_profile_does_not_compare_rows_filtered_by_a_volatile_call() {
         assert!(out.contains("non_deterministic_filter"), "{call}: {out}");
     }
 }
+
+#[test]
+fn advisor_reports_that_storing_a_tie_dependent_view_changes_results() {
+    let dir = std::env::temp_dir().join(format!("kumosql_cli_advisor_ties_{}", std::process::id()));
+    let definitions = dir.join("definitions");
+    std::fs::create_dir_all(&definitions).unwrap();
+    std::fs::write(
+        dir.join("workflow_settings.yaml"),
+        "defaultProject: proj\ndefaultDataset: core\ndefaultLocation: US\n",
+    )
+    .unwrap();
+    std::fs::write(
+        definitions.join("latest.sqlx"),
+        "config { type: \"view\" }\nSELECT customer_id, ANY_VALUE(status) AS status FROM `proj.raw.orders` GROUP BY customer_id\n",
+    )
+    .unwrap();
+    let jobs = dir.join("jobs.json");
+    std::fs::write(
+        &jobs,
+        r#"[{"job_id": "j", "referenced_tables": ["proj.core.latest"], "total_bytes_billed": 25000000}]"#,
+    )
+    .unwrap();
+    let (out, err, code) = cli(&[
+        "advisor",
+        dir.to_str().unwrap(),
+        "--jobs",
+        jobs.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc = assert_valid(Command::Advisor, &out);
+    let labels = serde_json::to_string(&doc).unwrap();
+    assert!(labels.contains("changes_results"), "{out}");
+    assert!(labels.contains("ANY_VALUE"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every command reads files through one bounded reader and keeps its own error kind.
+#[test]
+fn a_file_that_is_not_utf8_keeps_each_commands_error_kind() {
+    let path = std::env::temp_dir().join(format!("kumosql-not-utf8-{}.json", std::process::id()));
+    std::fs::write(&path, [0xff, 0xfe]).unwrap();
+    let file = path.to_str().unwrap();
+    for (args, kind) in [
+        (&["view-candidates", "--workload", file], "bad_input"),
+        (&["replay", file, "--offline"], "not_readable"),
+    ] {
+        let (out, err, code) = cli(args);
+        assert_eq!(code, Some(2), "{args:?}: {out}\n{err}");
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(doc["error"]["kind"], kind, "{doc:#}");
+        let message = doc["error"]["message"].as_str().unwrap();
+        assert!(message.ends_with("is not UTF-8 text"), "{message}");
+    }
+    let _ = std::fs::remove_file(path);
+}

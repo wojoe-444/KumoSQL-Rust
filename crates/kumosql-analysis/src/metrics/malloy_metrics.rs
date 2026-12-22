@@ -29,8 +29,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kumosql_pipeline::malloy::{MalloyField, MalloySource, MalloySources};
-use kumosql_pipeline::malloy_model::{MalloyModel, MalloySourceRecord};
+use kumosql_pipeline::definition_conflicts::split_filter;
+use kumosql_pipeline::malloy::{
+    self, brace_depths, find_closing, lex_malloy_spans, MalloySources, MalloyToken, MalloyTokenKind,
+};
+use kumosql_pipeline::malloy_model::{MalloyFieldRecord, MalloyModel};
 use kumosql_pipeline::table_profile::meaning_text;
 use kumosql_pipeline::Pipeline;
 use kumosql_sql::ast::{BinaryOperator, Expr, Literal, UnaryOperator};
@@ -111,42 +114,37 @@ pub fn lower_malloy_measures_for_pipeline(
 
 /// Lower every `measure:` across a multi-file [`MalloyModel`], optionally resolving source table
 /// names against `pipeline`.
-pub fn lower_malloy_model_measures(
-    model: &MalloyModel,
+pub fn lower_malloy_model_measures<'a>(
+    model: &'a MalloyModel,
     pipeline: Option<&Pipeline>,
     asset: &str,
 ) -> Vec<MalloyMetric> {
     let mut out = Vec::new();
     for record in &model.sources {
-        let resolved_table = record
-            .table
-            .as_deref()
-            .map(|t| resolve_table_name(t, pipeline));
-        let sibling_measures: BTreeMap<String, String> = record
-            .measures
-            .iter()
-            .map(|f| (f.name.to_ascii_lowercase(), f.expression.clone()))
-            .collect();
-        let sibling_dims: BTreeMap<String, String> = record
-            .dimensions
-            .iter()
-            .map(|f| (f.name.to_ascii_lowercase(), f.expression.clone()))
-            .collect();
-        let source_asset = if record.file.is_empty() {
-            asset.to_string()
-        } else {
-            record.file.clone()
+        let fields = |fields: &'a [MalloyFieldRecord]| {
+            fields
+                .iter()
+                .map(|f| (f.name.as_str(), f.expression.as_str(), f.line))
         };
-        for measure in &record.measures {
-            out.push(lower_one_record_measure(
-                record,
-                measure,
-                resolved_table.as_deref(),
-                &source_asset,
-                &sibling_measures,
-                &sibling_dims,
-            ));
-        }
+        lower_source(
+            &mut out,
+            SourceInput {
+                name: &record.name,
+                table: record.table.as_deref(),
+                filters: &record.filters,
+                joins: record.joins.iter().map(|j| j.alias.as_str()).collect(),
+                asset: if record.file.is_empty() {
+                    asset
+                } else {
+                    &record.file
+                },
+                // a model record does not say what its file exports
+                canonical: true,
+            },
+            fields(&record.measures),
+            fields(&record.dimensions),
+            pipeline,
+        );
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     out
@@ -195,133 +193,91 @@ fn lower_malloy_measures_inner(
         .iter()
         .map(|s| s.to_ascii_lowercase())
         .collect();
-    let has_exports = !exported.is_empty();
 
     let mut out = Vec::new();
     for source in &sources.sources {
-        let canonical_source = if has_exports {
-            exported.contains(&source.name.to_ascii_lowercase())
-        } else {
-            true
+        let fields = |kind: &'static str| {
+            source
+                .fields
+                .iter()
+                .filter(move |f| f.kind == kind)
+                .map(|f| (f.name.as_str(), f.expression.as_str(), f.line))
         };
-        let resolved_table = source
-            .table
-            .as_deref()
-            .map(|t| resolve_table_name(t, pipeline));
-        let sibling_measures: BTreeMap<String, String> = source
-            .fields
-            .iter()
-            .filter(|f| f.kind == "measure")
-            .map(|f| (f.name.to_ascii_lowercase(), f.expression.clone()))
-            .collect();
-        let sibling_dims: BTreeMap<String, String> = source
-            .fields
-            .iter()
-            .filter(|f| f.kind == "dimension")
-            .map(|f| (f.name.to_ascii_lowercase(), f.expression.clone()))
-            .collect();
-
-        for field in &source.fields {
-            if field.kind != "measure" {
-                continue;
-            }
-            out.push(lower_one_field(
-                source,
-                field,
-                resolved_table.as_deref(),
+        lower_source(
+            &mut out,
+            SourceInput {
+                name: &source.name,
+                table: source.table.as_deref(),
+                filters: &source.filters,
+                joins: source.joins.iter().map(|j| j.name.as_str()).collect(),
                 asset,
-                canonical_source,
-                &sibling_measures,
-                &sibling_dims,
-            ));
-        }
+                canonical: exported.is_empty()
+                    || exported.contains(&source.name.to_ascii_lowercase()),
+            },
+            fields("measure"),
+            fields("dimension"),
+            pipeline,
+        );
     }
     out.sort_by(|a, b| a.id.cmp(&b.id));
     out
 }
 
-fn lower_one_field(
-    source: &MalloySource,
-    field: &MalloyField,
-    resolved_table: Option<&str>,
-    asset: &str,
-    canonical_source: bool,
-    sibling_measures: &BTreeMap<String, String>,
-    sibling_dims: &BTreeMap<String, String>,
-) -> MalloyMetric {
-    let joins: BTreeSet<String> = source
-        .joins
-        .iter()
-        .map(|j| j.name.to_ascii_lowercase())
-        .collect();
-    let ctx = LowerCtx {
-        source_name: &source.name,
-        table: resolved_table,
-        file: asset,
-        line: u32::try_from(field.line).ok().filter(|&n| n > 0),
-        filters: &source.filters,
-        sibling_measures,
-        sibling_dims,
-        joins: &joins,
-    };
-    let mut visited = BTreeSet::new();
-    visited.insert(field.name.to_ascii_lowercase());
-    let definition = lower_measure_expr(&ctx, &field.name, &field.expression, &mut visited, 0);
-    MalloyMetric {
-        id: MetricId::External {
-            asset: asset.to_string(),
-            container: source.name.clone(),
-            field: field.name.clone(),
-        },
-        name: field.name.clone(),
-        origin: MALLOY_ORIGIN.to_string(),
-        source_name: source.name.clone(),
-        source_table: resolved_table.map(str::to_string),
-        canonical_source,
-        definition,
-        consumers: Vec::new(),
-    }
+/// What one source gives its measures, from a parsed file or a model record.
+struct SourceInput<'a> {
+    name: &'a str,
+    table: Option<&'a str>,
+    filters: &'a [String],
+    joins: Vec<&'a str>,
+    asset: &'a str,
+    canonical: bool,
 }
 
-fn lower_one_record_measure(
-    source: &MalloySourceRecord,
-    measure: &kumosql_pipeline::malloy_model::MalloyFieldRecord,
-    resolved_table: Option<&str>,
-    asset: &str,
-    sibling_measures: &BTreeMap<String, String>,
-    sibling_dims: &BTreeMap<String, String>,
-) -> MalloyMetric {
+/// The measures of one source, lowered; `measures` and `dimensions` as `(name, expression, line)`.
+fn lower_source<'a>(
+    out: &mut Vec<MalloyMetric>,
+    source: SourceInput<'_>,
+    measures: impl Iterator<Item = (&'a str, &'a str, usize)> + Clone,
+    dimensions: impl Iterator<Item = (&'a str, &'a str, usize)>,
+    pipeline: Option<&Pipeline>,
+) {
+    let table = source.table.map(|t| resolve_table_name(t, pipeline));
+    let by_name = |(name, expression, _): (&str, &str, usize)| {
+        (name.to_ascii_lowercase(), expression.to_string())
+    };
+    let sibling_measures: BTreeMap<String, String> = measures.clone().map(by_name).collect();
+    let sibling_dims: BTreeMap<String, String> = dimensions.map(by_name).collect();
     let joins: BTreeSet<String> = source
         .joins
         .iter()
-        .map(|j| j.alias.to_ascii_lowercase())
+        .map(|j| j.to_ascii_lowercase())
         .collect();
-    let ctx = LowerCtx {
-        source_name: &source.name,
-        table: resolved_table,
-        file: asset,
-        line: u32::try_from(measure.line).ok().filter(|&n| n > 0),
-        filters: &source.filters,
-        sibling_measures,
-        sibling_dims,
-        joins: &joins,
-    };
-    let mut visited = BTreeSet::new();
-    visited.insert(measure.name.to_ascii_lowercase());
-    let definition = lower_measure_expr(&ctx, &measure.name, &measure.expression, &mut visited, 0);
-    MalloyMetric {
-        id: MetricId::External {
-            asset: asset.to_string(),
-            container: source.name.clone(),
-            field: measure.name.clone(),
-        },
-        name: measure.name.clone(),
-        origin: MALLOY_ORIGIN.to_string(),
-        source_name: source.name.clone(),
-        source_table: resolved_table.map(str::to_string),
-        canonical_source: true,
-        definition,
-        consumers: Vec::new(),
+    for (name, expression, line) in measures {
+        let ctx = LowerCtx {
+            source_name: source.name,
+            table: table.as_deref(),
+            file: source.asset,
+            line: u32::try_from(line).ok().filter(|&n| n > 0),
+            filters: source.filters,
+            sibling_measures: &sibling_measures,
+            sibling_dims: &sibling_dims,
+            joins: &joins,
+        };
+        let mut visited = BTreeSet::from([name.to_ascii_lowercase()]);
+        out.push(MalloyMetric {
+            id: MetricId::External {
+                asset: source.asset.to_string(),
+                container: source.name.to_string(),
+                field: name.to_string(),
+            },
+            name: name.to_string(),
+            origin: MALLOY_ORIGIN.to_string(),
+            source_name: source.name.to_string(),
+            source_table: table.clone(),
+            canonical_source: source.canonical,
+            definition: lower_measure_expr(&ctx, name, expression, &mut visited, 0),
+            consumers: Vec::new(),
+        });
     }
 }
 
@@ -631,7 +587,7 @@ fn lower_measure_expr(
     }
 
     // Check for trailing `{ where: ... }` filter block.
-    let (body, filter_pred) = split_trailing_where_block(trimmed);
+    let (body, filter_pred) = split_filter(trimmed);
     if let Some(pred) = filter_pred {
         let normalized = ctx.normalize_predicate(&pred);
         if normalized.starts_with("opaque:") {
@@ -822,26 +778,7 @@ fn parse_method_aggregate(text: &str) -> Option<(AggregateFunction, bool, Option
 }
 
 fn parse_call_aggregate(text: &str) -> Option<(AggregateFunction, bool, Option<String>)> {
-    let open = text.find('(')?;
-    if !text.ends_with(')') {
-        return None;
-    }
-    // Make sure the opening paren matches the final closing paren.
-    let mut depth = 0usize;
-    for (i, ch) in text.char_indices() {
-        match ch {
-            '(' => depth += 1,
-            ')' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 && i != text.len() - 1 {
-                    return None;
-                }
-            }
-            _ => {}
-        }
-    }
-    let fname = text[..open].trim().to_ascii_lowercase();
-    let raw_arg = text[open + 1..text.len() - 1].trim();
+    let (fname, raw_arg) = call(text)?;
     match fname.as_str() {
         "count" => {
             if raw_arg.is_empty() || raw_arg == "*" {
@@ -893,40 +830,8 @@ fn map_method_name(name: &str) -> Option<(AggregateFunction, bool)> {
     }
 }
 
-fn split_trailing_where_block(text: &str) -> (&str, Option<String>) {
-    let trimmed = text.trim();
-    if !trimmed.ends_with('}') {
-        return (trimmed, None);
-    }
-    let mut depth = 0usize;
-    let mut open = None;
-    for (i, ch) in trimmed.char_indices().rev() {
-        match ch {
-            '}' => depth += 1,
-            '{' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    open = Some(i);
-                    break;
-                }
-            }
-            _ => {}
-        }
-    }
-    let Some(open) = open else {
-        return (trimmed, None);
-    };
-    let inside = trimmed[open + 1..trimmed.len() - 1].trim();
-    let lower = inside.to_ascii_lowercase();
-    if let Some(idx) = lower.find("where:") {
-        let pred = inside[idx + "where:".len()..].trim().to_string();
-        return (trimmed[..open].trim(), (!pred.is_empty()).then_some(pred));
-    }
-    (trimmed, None)
-}
-
 fn peel_scale_multiplier(text: &str) -> (&str, Option<String>) {
-    if let Some((lhs, rhs)) = split_top_level_op(text, '*') {
+    if let Some((lhs, rhs)) = split_top_level_op(text, "*") {
         let l = lhs.trim();
         let r = rhs.trim();
         if is_number_literal(r) {
@@ -941,96 +846,83 @@ fn peel_scale_multiplier(text: &str) -> (&str, Option<String>) {
 
 fn split_ratio(text: &str) -> Option<(String, String, ZeroDenominator)> {
     // Handle `SAFE_DIVIDE(a, b)`.
-    let lower = text.to_ascii_lowercase();
-    if lower.starts_with("safe_divide(") && text.ends_with(')') {
-        let inner = &text["safe_divide(".len()..text.len() - 1];
-        if let Some((a, b)) = split_top_level_op(inner, ',') {
-            return Some((
-                a.trim().to_string(),
-                b.trim().to_string(),
-                ZeroDenominator::Null,
-            ));
+    if let Some((name, inner)) = call(text) {
+        if name == "safe_divide" {
+            let (a, b) = split_top_level_op(inner, ",")?;
+            return Some((a.into(), b.into(), ZeroDenominator::Null));
         }
     }
-    // Plain `num / den`.
-    let (num, den) = split_top_level_op(text, '/')?;
-    let den_trimmed = den.trim();
-    let (den_clean, zero_den) = if let Some(inner) = strip_nullif_zero(den_trimmed) {
-        (inner, ZeroDenominator::Null)
-    } else {
-        (den_trimmed.to_string(), ZeroDenominator::Null)
+    // Plain `num / den`, the denominator possibly `NULLIF(den, 0)`.
+    let (num, den) = split_top_level_op(text, "/")?;
+    let den = match call(den) {
+        Some((name, inner)) if name == "nullif" => split_top_level_op(inner, ",")
+            .filter(|(_, zero)| *zero == "0" || *zero == "0.0")
+            .map_or(den, |(value, _)| value),
+        _ => den,
     };
-    Some((num.trim().to_string(), den_clean, zero_den))
+    Some((num.into(), den.into(), ZeroDenominator::Null))
 }
 
-fn strip_nullif_zero(text: &str) -> Option<String> {
-    let lower = text.to_ascii_lowercase();
-    if lower.starts_with("nullif(") && text.ends_with(')') {
-        let inner = &text["nullif(".len()..text.len() - 1];
-        let (a, b) = split_top_level_op(inner, ',')?;
-        if b.trim() == "0" || b.trim() == "0.0" {
-            return Some(a.trim().to_string());
-        }
+/// A measure expression with its Malloy tokens, so that a split never falls inside a string or a
+/// backticked name.
+struct Code<'a> {
+    text: &'a str,
+    tokens: Vec<MalloyToken>,
+    spans: Vec<std::ops::Range<usize>>,
+}
+
+impl<'a> Code<'a> {
+    /// `None` for text the lexer cannot read, which nothing splits.
+    fn lex(text: &'a str) -> Option<Self> {
+        let (tokens, spans) = lex_malloy_spans(text).ok()?;
+        Some(Code {
+            text,
+            tokens,
+            spans,
+        })
     }
-    None
-}
 
-fn split_top_level_op(text: &str, op: char) -> Option<(&str, &str)> {
-    let mut paren = 0usize;
-    let mut brace = 0usize;
-    let mut in_quote: Option<char> = None;
-    let mut escape = false;
-    let mut last = None;
-    for (i, ch) in text.char_indices() {
-        if let Some(q) = in_quote {
-            if escape {
-                escape = false;
-            } else if ch == '\\' {
-                escape = true;
-            } else if ch == q {
-                in_quote = None;
-            }
-            continue;
-        }
-        match ch {
-            '\'' | '"' => in_quote = Some(ch),
-            '(' => paren += 1,
-            ')' => paren = paren.saturating_sub(1),
-            '{' => brace += 1,
-            '}' => brace = brace.saturating_sub(1),
-            c if c == op && paren == 0 && brace == 0 => last = Some(i),
-            _ => {}
-        }
+    /// The text between the tokens at `open` and `close`.
+    fn between(&self, open: usize, close: usize) -> &'a str {
+        self.text[self.spans[open].end..self.spans[close].start].trim()
     }
-    let idx = last?;
-    Some((&text[..idx], &text[idx + op.len_utf8()..]))
 }
 
+/// `(name, inside)` of `name(inside)`, the name lowercased, when its bracket closes at the end.
+fn call(text: &str) -> Option<(String, &str)> {
+    let code = Code::lex(text)?;
+    let last = code.tokens.len().checked_sub(1)?;
+    let name = code.tokens.first()?;
+    (name.kind == MalloyTokenKind::Word
+        && code.tokens.get(1)?.is("(")
+        && find_closing(&code.tokens, 1) == Some(last))
+    .then(|| (name.text.to_ascii_lowercase(), code.between(1, last)))
+}
+
+/// The two sides of the last `op` outside every bracket.
+fn split_top_level_op<'a>(text: &'a str, op: &str) -> Option<(&'a str, &'a str)> {
+    let code = Code::lex(text)?;
+    let depth = brace_depths(&code.tokens)?;
+    let at = (0..code.tokens.len())
+        .rev()
+        .find(|&i| depth[i] == 0 && code.tokens[i].is(op))?;
+    Some((
+        text[..code.spans[at].start].trim(),
+        text[code.spans[at].end..].trim(),
+    ))
+}
+
+/// `text` without the parentheses that wrap all of it.
 fn strip_outer_parens(text: &str) -> &str {
-    let mut cur = text.trim();
-    while cur.starts_with('(') && cur.ends_with(')') {
-        let mut depth = 0usize;
-        let mut wraps_all = true;
-        for (i, ch) in cur.char_indices() {
-            match ch {
-                '(' => depth += 1,
-                ')' => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 && i != cur.len() - 1 {
-                        wraps_all = false;
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-        if wraps_all {
-            cur = cur[1..cur.len() - 1].trim();
-        } else {
-            break;
-        }
+    let text = text.trim();
+    let Some(code) = Code::lex(text) else {
+        return text;
+    };
+    let len = code.tokens.len();
+    match (len - malloy::strip_outer_parens(&code.tokens).len()) / 2 {
+        0 => text,
+        wraps => code.between(wraps - 1, len - wraps),
     }
-    cur
 }
 
 fn strip_leading_keyword<'a>(text: &'a str, kw: &str) -> Option<&'a str> {
@@ -1083,5 +975,48 @@ pub(crate) fn resolve_table_name(raw: &str, pipeline: Option<&Pipeline>) -> Stri
     match (matches.next(), matches.next()) {
         (Some(found), None) => found.to_ascii_lowercase(),
         _ => cleaned,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lower(expression: &str) -> MetricDefinition {
+        let text = format!(
+            "source: orders is duckdb.table('raw.orders') extend {{\n  measure: m is {expression}\n}}\n"
+        );
+        let sources = kumosql_pipeline::malloy::read_malloy(&text, &BTreeMap::new());
+        lower_malloy_measures(&sources).remove(0).definition
+    }
+
+    #[test]
+    fn brackets_in_strings_do_not_split_a_measure() {
+        for expression in [
+            "amount.sum() { where: note = '}' }",
+            "(amount.sum() { where: note = ')' })",
+        ] {
+            let def = lower(expression);
+            assert!(def.unresolved.is_empty(), "{expression}: {def:?}");
+            assert!(def.conditional.is_some(), "{expression}");
+        }
+    }
+
+    #[test]
+    fn only_a_call_that_closes_at_the_end_or_an_operator_outside_quotes_is_a_ratio() {
+        for expression in [
+            "safe_divide(a.sum(), b.sum()) + safe_divide(c.sum(), d.sum())",
+            "`net/gross`.sum()",
+        ] {
+            let def = lower(expression);
+            assert!(def.ratio.is_none(), "{expression}: {def:?}");
+            assert!(!def.unresolved.is_empty(), "{expression}");
+        }
+    }
+
+    #[test]
+    fn a_block_with_more_than_a_filter_is_not_read_as_one() {
+        let def = lower("amount.sum() { partition_by: region, where: paid }");
+        assert!(def.conditional.is_none() && !def.unresolved.is_empty());
     }
 }

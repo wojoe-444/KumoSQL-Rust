@@ -394,6 +394,85 @@ fn outputs_over_a_model_match_the_api_and_both_schemas() {
 }
 
 #[test]
+fn measures_the_serve_translator_reads_are_rolled_up_or_read_from_the_base_tables() {
+    let dir = temp_dir("translator");
+    let model = dir.join("model");
+    std::fs::create_dir_all(&model).unwrap();
+    std::fs::write(
+        model.join("shop.malloy"),
+        "source: regions is bigquery.table('shop.regions') extend {
+  primary_key: id
+}
+source: orders is bigquery.table('shop.orders') extend {
+  primary_key: id
+  join_one: stores is regions on region_id = stores.id and stores.kind = 'store'
+}
+",
+    )
+    .unwrap();
+    let spec = dir.join("outputs.yaml");
+    std::fs::write(
+        &spec,
+        "spec: kumosql/output-spec/v1
+tables:
+  - { source: orders, rows: 1000000, distinct: { channel: 4 } }
+outputs:
+  - id: by_channel
+    source: orders
+    group_by: [channel]
+    measures:
+      - { name: value, expression: \"sum(amount * qty)\" }
+  - id: by_store
+    source: orders
+    group_by: [stores.name]
+    measures:
+      - { name: total, expression: \"amount.sum()\" }
+",
+    )
+    .unwrap();
+    let (from_cli, code) = cli(
+        &[
+            "cube-plan",
+            "--outputs",
+            spec.to_str().unwrap(),
+            "--model",
+            model.to_str().unwrap(),
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{from_cli}");
+    let doc: Value = serde_json::from_str(&from_cli).unwrap();
+    let errors: Vec<String> = validator(Command::CubePlan.json_schema())
+        .iter_errors(&doc)
+        .map(|e| e.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    let semantic = &doc["semantic"];
+    assert_eq!(semantic["measures_covered"], 2, "{doc:#}");
+    assert_eq!(semantic["measures_rolled_up"], 1, "{doc:#}");
+    assert_eq!(semantic["measures_from_base_table"], 1, "{doc:#}");
+    let measures = semantic["measures"].as_array().unwrap();
+    let find = |name: &str| measures.iter().find(|m| m["name"] == name).unwrap();
+    assert!(find("value").get("base_table").is_none(), "{doc:#}");
+    let base = &find("total")["base_table"];
+    assert!(base["sql"].as_str().unwrap().contains("'store'"), "{base}");
+    assert!(base["sql"].as_str().unwrap().contains("COALESCE"), "{base}");
+    assert!(base["reason"]["code"].is_string(), "{base}");
+    // an empty sum is 0 in the planned SQL too
+    let by_channel = doc["outputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == "by_channel")
+        .unwrap();
+    assert!(
+        by_channel["sql"].as_str().unwrap().contains("COALESCE"),
+        "{doc:#}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn outputs_and_model_go_together_and_a_missing_spec_is_refused() {
     let spec = docs_path("cube-plan-output-spec.yaml");
     let (out, code) = cli(&["cube-plan", "--outputs", spec.to_str().unwrap()], b"");

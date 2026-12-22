@@ -91,6 +91,7 @@ pub use kumosql_sql::{validate_generated_readonly_query, validate_readonly_query
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
+use crate::input::read_text_file;
 use crate::{
     display_name, load_project, load_project_with, load_schema, require_file, CliError, Command,
     Envelope, ErrorKind,
@@ -125,34 +126,6 @@ pub(crate) fn bad_input(message: impl Into<String>) -> CliError {
     CliError::new(ErrorKind::BadInput, message)
 }
 
-fn read_utf8_file(path: &Path, role: &str) -> Result<String, CliError> {
-    require_file(path, role)?;
-    let meta = kumosql_pipeline::fs_paths::metadata(path).map_err(|_| {
-        CliError::new(
-            ErrorKind::NotReadable,
-            format!("the {role} {} could not be read", display_name(path)),
-        )
-    })?;
-    if meta.len() > MAX_PARITY_INPUT_BYTES as u64 {
-        return Err(bad_input(format!(
-            "the {role} {} exceeds the {MAX_PARITY_INPUT_BYTES}-byte limit",
-            display_name(path)
-        )));
-    }
-    let bytes = kumosql_pipeline::fs_paths::read(path).map_err(|_| {
-        CliError::new(
-            ErrorKind::NotReadable,
-            format!("the {role} {} could not be read", display_name(path)),
-        )
-    })?;
-    String::from_utf8(bytes).map_err(|_| {
-        bad_input(format!(
-            "the {role} {} is not UTF-8 text",
-            display_name(path)
-        ))
-    })
-}
-
 fn check_bounded_text(text: &str, role: &str) -> Result<(), CliError> {
     if text.len() > MAX_PARITY_INPUT_BYTES {
         return Err(bad_input(format!(
@@ -162,16 +135,20 @@ fn check_bounded_text(text: &str, role: &str) -> Result<(), CliError> {
     Ok(())
 }
 
+fn read_parity_file(path: &Path, role: &str) -> Result<String, CliError> {
+    let limit = MAX_PARITY_INPUT_BYTES as u64;
+    read_text_file(path, role, limit, ErrorKind::BadInput)
+}
+
 /// Read bounded UTF-8 JSON/SQL text from a reader (used by CLI stdin).
 pub fn read_parity_text(reader: impl std::io::Read, role: &str) -> Result<String, CliError> {
-    use std::io::Read;
-    let mut text = String::new();
-    reader
-        .take(MAX_PARITY_INPUT_BYTES as u64 + 1)
-        .read_to_string(&mut text)
-        .map_err(|_| bad_input(format!("expected UTF-8 text for {role}")))?;
-    check_bounded_text(&text, role)?;
-    Ok(text)
+    crate::input::read_bounded_utf8(
+        reader,
+        MAX_PARITY_INPUT_BYTES as u64,
+        ErrorKind::BadInput,
+        || format!("expected UTF-8 text for {role}"),
+        || format!("{role} exceeds the {MAX_PARITY_INPUT_BYTES}-byte limit"),
+    )
 }
 
 pub(crate) fn parse_timeout(
@@ -1202,7 +1179,7 @@ pub(crate) fn view_candidates_with_schema(
         }
         // a workload has no project, so no compiled graph
         (None, Some(path), None) => {
-            let text = read_utf8_file(path, "workload file")?;
+            let text = read_parity_file(path, "workload file")?;
             (parse_workload_json(&text)?, Vec::new(), None)
         }
         (None, None, Some(text)) => (parse_workload_json(text)?, Vec::new(), None),
@@ -2315,6 +2292,7 @@ pub fn consolidate_with(
         timeout,
         load_schema(schema)?.as_ref(),
         admission,
+        false,
         follow_up,
     )
 }
@@ -2340,6 +2318,7 @@ pub fn consolidate_admitting(
         timeout,
         load_schema(schema)?.as_ref(),
         admission,
+        false,
         &ConsolidateFollowUpArgs::default(),
     )
 }
@@ -2355,21 +2334,34 @@ pub(crate) fn consolidate_with_schema(
     timeout_seconds: Option<FloatArg>,
     schema: Option<&SchemaFile>,
     admission: &crate::RefactorAdmission,
+    same_tie_breaking: bool,
     follow_up: &ConsolidateFollowUpArgs,
 ) -> Result<Envelope<ConsolidateOutput>, CliError> {
+    let ConsolidateFollowUpArgs {
+        migrate_assertions,
+        usage: usage_files,
+        allow_delete,
+    } = follow_up;
     if tables.is_empty() {
         return Err(bad_args("give at least one --table to fold"));
     }
     if target.trim().is_empty() {
         return Err(bad_args("--target must not be empty"));
     }
-    if follow_up.allow_delete.iter().any(|t| t.trim().is_empty()) {
+    if allow_delete.iter().any(|t| t.trim().is_empty()) {
         return Err(bad_args("--allow-delete must not be empty"));
     }
     let timeout = parse_timeout(timeout_seconds, "--timeout-seconds")?;
-    let admission = admission.resolve_admitting_execution()?;
+    let crate::refactor_admission::ResolvedAdmission {
+        assume,
+        policy,
+        execution,
+        check_sql,
+        withheld,
+        contracts: _,
+    } = admission.resolve_admitting_execution()?;
     let mut usage = Vec::new();
-    for path in &follow_up.usage {
+    for path in usage_files {
         usage.extend(crate::reduce_keep::usage_refs(path)?);
     }
     let pipeline = load_project_with(project_dir, schema, compiled)?;
@@ -2382,14 +2374,9 @@ pub(crate) fn consolidate_with_schema(
         .filter(|k| Some(k) != target_key.as_ref())
         .collect();
     let mut assumed = kumosql_refactor::assumed_facts::assume_active_assertions(
-        &pipeline,
-        &mut facts,
-        &gone,
-        &admission.withheld,
-        admission.assume,
-        admission.policy,
+        &pipeline, &mut facts, &gone, &withheld, assume, policy,
     );
-    if admission.check_sql && !assumed.admission.authorized_facts {
+    if check_sql && !assumed.admission.authorized_facts {
         assumed.attach_checks();
     }
     let options = ConsolidateOptions {
@@ -2398,12 +2385,11 @@ pub(crate) fn consolidate_with_schema(
         include_generated,
         timeout,
         admission: assumed.admission,
-        admit_execution: admission.execution,
-        same_tie_breaking: admission.same_tie_breaking,
-        congruence: admission.congruence,
-        migrate_assertions: follow_up.migrate_assertions,
+        admit_execution: execution,
+        same_tie_breaking,
+        migrate_assertions: *migrate_assertions,
         usage,
-        allow_delete: follow_up.allow_delete.clone(),
+        allow_delete: allow_delete.clone(),
     };
     let result = consolidate_tables(&pipeline, tables, target, &options).map_err(|error| {
         if error.generated {
@@ -2785,10 +2771,10 @@ pub struct MinimizeLimits {
     /// The assumption categories a kept step may rest on (`--admit`, see
     /// [`crate::project_edit_admission`]). The default admits none.
     pub admit: crate::CategorySet,
-    /// `--same-tie-breaking` (see [`crate::RefactorAdmission::same_tie_breaking`]).
+    /// `--same-tie-breaking`: assume tied rows are broken alike before and after.
     pub same_tie_breaking: bool,
-    /// `--congruence` (see [`crate::RefactorAdmission::congruence`]).
-    pub congruence: bool,
+    /// `--congruence` and `--shared-choice`: prove a step by congruence too.
+    pub congruence: crate::CongruenceArgs,
 }
 
 fn open_proof_cache(dir: &Path) -> Result<std::sync::Arc<kumosql_prover::ProofCache>, CliError> {
@@ -2917,7 +2903,7 @@ pub(crate) fn minimize_with_schema(
     }
     let max_sql_bytes = check_max_sql_bytes(max_sql_bytes)?;
     let map = match (tables, tables_json) {
-        (Some(path), None) => parse_tables_map(&read_utf8_file(path, "tables file")?)?,
+        (Some(path), None) => parse_tables_map(&read_parity_file(path, "tables file")?)?,
         (None, Some(text)) => parse_tables_map(text)?,
         _ => return Err(bad_args("give exactly one of tables file and JSON text")),
     };
@@ -2951,25 +2937,44 @@ pub(crate) fn minimize_with_schema(
         &schema_to_sources_map(schema),
         &known,
     );
+    // every field of each struct is listed: a new one does not compile until it is placed
+    let MinimizeLimits {
+        work_budget,
+        proof_cache,
+        admit,
+        same_tie_breaking,
+        congruence,
+    } = limits;
+    let crate::CongruenceArgs {
+        congruence,
+        shared_choice,
+    } = *congruence;
+    let (admission, admit_execution) = crate::edit_policy(*admit);
     let options = MinimizeOptions {
         sources,
+        dialect: None,
         max_seconds: max_secs,
         max_steps,
-        work_budget: limits.work_budget,
-        proof_cache: limits
-            .proof_cache
-            .as_deref()
-            .map(open_proof_cache)
-            .transpose()?,
+        work_budget: *work_budget,
+        max_attempts: None,
+        max_sql_bytes,
+        resume: None,
+        proof_cache: proof_cache.as_deref().map(open_proof_cache).transpose()?,
+        fixed: BTreeMap::new(),
+        incremental: Vec::new(),
+        checked: Vec::new(),
+        keep_columns: BTreeMap::new(),
         factor,
         lower_score_only,
         timeout,
-        max_sql_bytes,
-        admission: crate::edit_policy(limits.admit).0,
-        admit_execution: crate::edit_policy(limits.admit).1,
-        same_tie_breaking: limits.same_tie_breaking,
-        congruence: limits.congruence,
-        ..MinimizeOptions::default()
+        progress: None,
+        admission,
+        congruence,
+        shared_choice,
+        admit_execution,
+        same_tie_breaking: *same_tie_breaking,
+        exclude_moves: Vec::new(),
+        ranking: None,
     };
     let cache_before = options.proof_cache.as_ref().map(|cache| cache.stats());
     let result = minimize_tables(&table_pairs, protect, &options)
@@ -3288,50 +3293,87 @@ pub(crate) fn reduce_with_schema(
         }
         None => 300.0,
     };
-    let admission = limits
-        .admission
-        .resolve_with(Some(limits.keep_args.admit))?;
+    // every field of each struct is listed: a new one does not compile until it is placed
+    let ReduceLimits {
+        work_budget,
+        max_attempts,
+        max_sql_bytes,
+        resume,
+        proof_cache,
+        include_generated,
+        keep_args,
+        admission,
+    } = limits;
+    let crate::ReduceKeepArgs {
+        usage: _, // `policy`
+        keep_file: _,
+        allow_delete: _,
+        protect_schemas: _,
+        protect_names: _,
+        preview: _,
+        strict_assertions,
+        migrate_assertions,
+        exclude_moves,
+        pin,
+        score_weights: _, // `ranking`
+        max_axis_worsening: _,
+        allow_worsening: _,
+        cost: _,
+        admit,
+        same_tie_breaking,
+        congruence,
+        stand_ins: _, // `stand_in_contracts`
+    } = keep_args;
+    let crate::CongruenceArgs {
+        congruence,
+        shared_choice,
+    } = *congruence;
+    let crate::refactor_admission::ResolvedAdmission {
+        assume,
+        policy,
+        execution,
+        check_sql,
+        withheld,
+        contracts: _,
+    } = admission.resolve_with(Some(*admit))?;
     let options = ReduceOptions {
         keep_assertions,
-        assertions: if limits.keep_args.strict_assertions {
+        assertions: if *strict_assertions {
             kumosql_refactor::project_reduction::AssertionMode::Strict
         } else {
             kumosql_refactor::project_reduction::AssertionMode::Guarding
         },
-        migrate_assertions: limits.keep_args.migrate_assertions,
+        migrate_assertions: *migrate_assertions,
         strict,
         rewrite: !no_rewrite,
         factor: !no_factor,
         new_table_type: new_table_type.to_string(),
         source_columns: schema_to_sources_map(schema),
         max_seconds: max_secs,
-        work_budget: limits.work_budget,
-        max_attempts: limits.max_attempts,
-        max_sql_bytes: check_max_sql_bytes(limits.max_sql_bytes)?,
-        resume: limits.resume.clone(),
-        proof_cache: limits
-            .proof_cache
-            .as_deref()
-            .map(open_proof_cache)
-            .transpose()?,
+        work_budget: *work_budget,
+        max_attempts: *max_attempts,
+        max_sql_bytes: check_max_sql_bytes(*max_sql_bytes)?,
+        resume: resume.clone(),
+        proof_cache: proof_cache.as_deref().map(open_proof_cache).transpose()?,
         timeout,
         progress: None,
-        admission: admission.policy,
-        admit_execution: admission.execution,
-        same_tie_breaking: admission.same_tie_breaking,
-        congruence: admission.congruence,
-        assume_assertions: admission.assume,
-        withheld_facts: admission.withheld.clone(),
-        fact_check_sql: admission.check_sql,
+        admission: policy,
+        admit_execution: execution,
+        same_tie_breaking: *same_tie_breaking,
+        congruence,
+        shared_choice,
+        assume_assertions: assume,
+        withheld_facts: withheld,
+        fact_check_sql: check_sql,
         compiled_graph: compiled.map(crate::read_compiled_input).transpose()?,
-        include_generated: limits.include_generated,
+        include_generated: *include_generated,
         generated_marker: crate::project_scan::configured_generated_marker(),
         generated_header_lines: crate::project_scan::configured_generated_header_lines(),
-        keep_policy: limits.keep_args.policy()?,
-        exclude_moves: limits.keep_args.exclude_moves.clone(),
-        pin: limits.keep_args.pin.clone(),
-        ranking: limits.keep_args.ranking()?,
-        stand_ins: limits.keep_args.stand_in_contracts()?,
+        keep_policy: keep_args.policy()?,
+        exclude_moves: exclude_moves.clone(),
+        pin: pin.clone(),
+        ranking: keep_args.ranking()?,
+        stand_ins: keep_args.stand_in_contracts()?,
         // `reduce` keeps its per-search budget (`max_seconds`); no overall deadline
         deadline: None,
     };
@@ -4235,7 +4277,7 @@ fn validate_fail_on(params: &MetricConsistencyParams) -> Result<bool, CliError> 
 }
 
 fn read_baseline(path: &Path) -> Result<std::collections::BTreeSet<DivergenceKey>, CliError> {
-    let text = read_utf8_file(path, "baseline file")?;
+    let text = read_parity_file(path, "baseline file")?;
     let document: Value = serde_json::from_str(&text)
         .map_err(|_| bad_input("the baseline file is not a JSON document"))?;
     baseline_keys(&document).map_err(bad_input)

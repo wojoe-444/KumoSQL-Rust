@@ -211,6 +211,19 @@ fn queries_that_are_not_a_cube_are_refused_with_a_code() {
 }
 
 #[test]
+fn group_by_all_does_not_group_by_an_aggregate() {
+    let cube = existing_cube_from_sql(
+        "m",
+        "m",
+        "SELECT f.channel, SUM(f.amount) AS net, COUNTIF(f.amount > 1) AS big FROM sales AS f GROUP BY ALL",
+        &NameContext::default(),
+    )
+    .unwrap();
+    assert_eq!(cube.spec.group_by.len(), 1);
+    assert_eq!(cube.skipped_measures.len(), 1);
+}
+
+#[test]
 fn unreadable_measures_are_skipped_not_guessed() {
     let names = NameContext::default();
     let cube = existing_cube_from_sql(

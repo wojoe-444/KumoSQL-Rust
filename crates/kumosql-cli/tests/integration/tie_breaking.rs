@@ -122,14 +122,23 @@ fn verify(base: &Path, head: &Path, flags: &[&str]) -> Value {
     doc["outputs"][0].clone()
 }
 
-fn base() -> PathBuf {
-    ranked("base", STG_BASE, &report("updated_at DESC", "amount > 0"))
+/// The base project; tests run in parallel, so each names its own folder.
+fn base(test: &str) -> PathBuf {
+    ranked(
+        &format!("base-{test}"),
+        STG_BASE,
+        &report("updated_at DESC", "amount > 0"),
+    )
 }
 
 #[test]
 fn verify_without_the_flag_is_unknown_and_gives_the_tie_check() {
     let head = ranked("alias", STG_SAME, &report("updated_at DESC", "amount > 0"));
-    let out = verify(&base(), &head, &["--admit", "universal,data"]);
+    let out = verify(
+        &base("verify_without_the_flag_is_unknown_and_gives_the_tie_check"),
+        &head,
+        &["--admit", "universal,data"],
+    );
     assert_eq!(out["label"], "unknown", "{out}");
     assert!(
         out["reason"]
@@ -146,7 +155,7 @@ fn verify_without_the_flag_is_unknown_and_gives_the_tie_check() {
 fn verify_proves_an_edit_beside_an_untouched_window_and_states_the_premise() {
     let upstream = ranked("alias2", STG_SAME, &report("updated_at DESC", "amount > 0"));
     let local = ranked("local", STG_BASE, &report("updated_at DESC", "0 < amount"));
-    let base = base();
+    let base = base("verify_proves_an_edit_beside_an_untouched_window_and_states_the_premise");
     for flags in [
         &["--admit", "universal", "--same-tie-breaking"][..],
         &["--admit", "universal,execution"],
@@ -193,7 +202,7 @@ fn the_tie_premise_never_admits_a_changed_window_or_changed_ties() {
         ranked("distinct", &distinct, &same),
         ranked("union", &union, &same),
     ];
-    let base = base();
+    let base = base("the_tie_premise_never_admits_a_changed_window_or_changed_ties");
     for head in &heads {
         let out = verify(
             &base,
@@ -256,7 +265,7 @@ fn a_choice_with_no_ordering_is_not_a_tie() {
 
 #[test]
 fn consolidate_takes_the_tie_premise() {
-    let base = base();
+    let base = base("consolidate_takes_the_tie_premise");
     let fold = |flags: &[&str]| {
         run(
             &[
@@ -275,7 +284,7 @@ fn consolidate_takes_the_tie_premise() {
     assert_tie_check(&doc["tie_check_sql"], "stg_orders");
     for flags in [
         &["--admit", "universal", "--same-tie-breaking"][..],
-        &["--admit", "universal,execution", "--congruence"],
+        &["--admit", "universal,execution"],
     ] {
         let doc = fold(flags);
         assert_eq!(doc["status"], "equivalent", "{flags:?}: {doc}");
@@ -382,7 +391,7 @@ fn minimize_takes_the_tie_premise() {
 
 #[test]
 fn apply_plan_takes_the_tie_premise() {
-    let dir = base();
+    let dir = base("apply_plan_takes_the_tie_premise");
     let plan = project("plan", &[]).join("plan.json");
     let steps = json!({
         "keep": ["report"],

@@ -239,6 +239,10 @@ pub(crate) fn overlay(raw: Pipeline, graph: &Value, options: &LoadOptions) -> Pi
         }
     }
     compiled.vars = raw.vars;
+    // the graph lists every action, so none of what the files hide stays unknown, but the files
+    // are still what two snapshots are compared by
+    compiled.input_digest = raw.input_digest;
+    compiled.reads_unlisted_files = raw.reads_unlisted_files;
     // what the folder scan found besides the actions: the generated files and the definitions a
     // later file of the same table replaced
     compiled.generated_files = raw.generated_files;
@@ -312,6 +316,14 @@ pub fn adopt_structure(
         }
     }
     let mut adopted: BTreeSet<String> = of_raw.values().cloned().collect();
+    // the graph holds the SQL and the reads of the actions it lists, and lists every action
+    for raw_key in &adopted {
+        if let Some(model) = raw.models.get_mut(raw_key) {
+            model.unread.clear();
+        }
+    }
+    raw.unread_definitions.clear();
+    raw.unread_tables.clear();
     for (raw_key, targets) in found {
         if let Some(model) = raw.models.get_mut(&raw_key) {
             for target in targets {

@@ -40,8 +40,10 @@ fn the_example_plans_and_reports_coverage_with_typed_reasons() {
     let total = semantic["measures_total"].as_u64().unwrap();
     let covered = semantic["measures_covered"].as_u64().unwrap();
     assert_eq!(total, 9);
-    assert_eq!(covered, 7);
-    assert_eq!(semantic["share_covered"].as_f64().unwrap(), 0.7778);
+    assert_eq!(covered, 8);
+    assert_eq!(semantic["measures_rolled_up"], 7);
+    assert_eq!(semantic["measures_from_base_table"], 1);
+    assert_eq!(semantic["share_covered"].as_f64().unwrap(), 0.8889);
     let measures = semantic["measures"].as_array().unwrap();
     assert_eq!(measures.len() as u64, total);
     let uncovered: Vec<(&str, &str)> = measures
@@ -54,15 +56,22 @@ fn the_example_plans_and_reports_coverage_with_typed_reasons() {
             )
         })
         .collect();
-    assert_eq!(
-        uncovered,
-        [
-            ("revenue", "join_fans_out"),
-            ("avg_of_avg", "average_of_ratio")
-        ]
-    );
-    // every covered measure names its cube, base fact, grain and additivity
-    for m in measures.iter().filter(|m| m["covered"] == true) {
+    assert_eq!(uncovered, [("avg_of_avg", "average_of_ratio")]);
+    // no cube holds a revenue its own group-by fans out: it is read from the base tables
+    let base: Vec<_> = measures
+        .iter()
+        .filter(|m| m["base_table"].is_object())
+        .collect();
+    assert_eq!(base.len(), 1);
+    assert_eq!(base[0]["name"], "revenue");
+    assert_eq!(base[0]["base_table"]["reason"]["code"], "join_fans_out");
+    let sql = base[0]["base_table"]["sql"].as_str().unwrap();
+    assert!(sql.contains("SUM(DISTINCT"), "{sql}");
+    // every rolled-up measure names its cube, base fact, grain and additivity
+    for m in measures
+        .iter()
+        .filter(|m| m["covered"] == true && m["base_table"].is_null())
+    {
         assert!(m.get("reason").is_none());
         assert!(m["additivity"].is_string(), "{m}");
         assert!(!m["base_fact"].as_array().unwrap().is_empty());

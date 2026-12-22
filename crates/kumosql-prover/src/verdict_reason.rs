@@ -959,27 +959,12 @@ fn lowercase_select_item_idents(item: &mut SelectItem) {
     }
 }
 
-fn lowercase_group_by_item_idents(item: &mut GroupByItem) {
-    match item {
-        GroupByItem::Expr(e) => lowercase_expr_idents(e),
-        GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-            for e in es {
-                lowercase_expr_idents(e);
-            }
-        }
-        GroupByItem::GroupingSets(sets) => {
-            for s in sets {
-                lowercase_group_by_item_idents(s);
-            }
-        }
-        GroupByItem::Empty => {}
-    }
-}
-
 fn lowercase_group_by_idents(g: &mut GroupBy) {
     if let GroupBy::Items(items) = g {
         for item in items {
-            lowercase_group_by_item_idents(item);
+            for e in item.exprs_mut() {
+                lowercase_expr_idents(e);
+            }
         }
     }
 }
@@ -1046,111 +1031,15 @@ fn lowercase_query_idents(q: &mut Query) {
     }
 }
 
-fn same_query(l: &Query, r: &Query, ci: bool) -> bool {
+/// `l == r`, ignoring identifier case when `ci`: copies of both are lowered by `lower` first.
+fn same<T: Clone + PartialEq>(l: &T, r: &T, ci: bool, lower: fn(&mut T)) -> bool {
     if !ci {
         return l == r;
     }
     let (mut a, mut b) = (l.clone(), r.clone());
-    lowercase_query_idents(&mut a);
-    lowercase_query_idents(&mut b);
+    lower(&mut a);
+    lower(&mut b);
     a == b
-}
-
-fn same_body(l: &SetExpr, r: &SetExpr, ci: bool) -> bool {
-    if !ci {
-        return l == r;
-    }
-    let (mut a, mut b) = (l.clone(), r.clone());
-    lowercase_body_idents(&mut a);
-    lowercase_body_idents(&mut b);
-    a == b
-}
-
-fn same_item(l: &SelectItem, r: &SelectItem, ci: bool) -> bool {
-    if !ci {
-        return l == r;
-    }
-    let (mut a, mut b) = (l.clone(), r.clone());
-    lowercase_select_item_idents(&mut a);
-    lowercase_select_item_idents(&mut b);
-    a == b
-}
-
-fn same_twj(l: &TableWithJoins, r: &TableWithJoins, ci: bool) -> bool {
-    if !ci {
-        return l == r;
-    }
-    let (mut a, mut b) = (l.clone(), r.clone());
-    lowercase_table_with_joins_idents(&mut a);
-    lowercase_table_with_joins_idents(&mut b);
-    a == b
-}
-
-fn same_factor(l: &TableFactor, r: &TableFactor, ci: bool) -> bool {
-    if !ci {
-        return l == r;
-    }
-    let (mut a, mut b) = (l.clone(), r.clone());
-    lowercase_table_factor_idents(&mut a);
-    lowercase_table_factor_idents(&mut b);
-    a == b
-}
-
-fn same_join(l: &Join, r: &Join, ci: bool) -> bool {
-    if !ci {
-        return l == r;
-    }
-    let (mut a, mut b) = (l.clone(), r.clone());
-    lowercase_join_idents(&mut a);
-    lowercase_join_idents(&mut b);
-    a == b
-}
-
-fn same_opt_expr(l: &Option<Expr>, r: &Option<Expr>, ci: bool) -> bool {
-    if !ci {
-        return l == r;
-    }
-    match (l, r) {
-        (None, None) => true,
-        (Some(x), Some(y)) => {
-            let (mut a, mut b) = (x.clone(), y.clone());
-            lowercase_expr_idents(&mut a);
-            lowercase_expr_idents(&mut b);
-            a == b
-        }
-        _ => false,
-    }
-}
-
-fn same_group_by(l: &Option<GroupBy>, r: &Option<GroupBy>, ci: bool) -> bool {
-    if !ci {
-        return l == r;
-    }
-    match (l, r) {
-        (None, None) => true,
-        (Some(x), Some(y)) => {
-            let (mut a, mut b) = (x.clone(), y.clone());
-            lowercase_group_by_idents(&mut a);
-            lowercase_group_by_idents(&mut b);
-            a == b
-        }
-        _ => false,
-    }
-}
-
-fn same_order_by(l: &[OrderByExpr], r: &[OrderByExpr], ci: bool) -> bool {
-    if !ci {
-        return l == r;
-    }
-    if l.len() != r.len() {
-        return false;
-    }
-    l.iter().zip(r).all(|(x, y)| {
-        let (mut a, mut b) = (x.clone(), y.clone());
-        lowercase_expr_idents(&mut a.expr);
-        lowercase_expr_idents(&mut b.expr);
-        a == b
-    })
 }
 
 fn diff_query(l: &Query, r: &Query, path: &mut Vec<String>, ci: bool) -> Option<Difference> {
@@ -1171,7 +1060,7 @@ fn diff_query(l: &Query, r: &Query, path: &mut Vec<String>, ci: bool) -> Option<
                         Some(format!("CTE {}", y.name.value)),
                     ));
                 }
-                if !same_query(&x.query, &y.query, ci) {
+                if !same::<Query>(&x.query, &y.query, ci, lowercase_query_idents) {
                     path.push(format!("CTE `{}`", x.name.value));
                     let d = diff_query(&x.query, &y.query, path, ci);
                     path.pop();
@@ -1189,12 +1078,15 @@ fn diff_query(l: &Query, r: &Query, path: &mut Vec<String>, ci: bool) -> Option<
             return Some(found(path, "WITH", Some(count(a)), Some(count(b))));
         }
     }
-    if !same_body(&l.body, &r.body, ci) {
+    if !same(&l.body, &r.body, ci, lowercase_body_idents) {
         if let Some(d) = diff_body(&l.body, &r.body, path, ci) {
             return Some(d);
         }
     }
-    if !same_order_by(&l.order_by, &r.order_by, ci) {
+    if !same(&l.order_by, &r.order_by, ci, |o| {
+        o.iter_mut()
+            .for_each(|x| lowercase_expr_idents(&mut x.expr))
+    }) {
         let text = |q: &Query| {
             Some(clip(
                 q.order_by
@@ -1243,7 +1135,7 @@ fn diff_body(l: &SetExpr, r: &SetExpr, path: &mut Vec<String>, ci: bool) -> Opti
                 };
                 return Some(found(path, "set operation", text(o1, q1), text(o2, q2)));
             }
-            if !same_body(l1, l2, ci) {
+            if !same::<SetExpr>(l1, l2, ci, lowercase_body_idents) {
                 path.push("left branch".to_string());
                 let d = diff_body(l1, l2, path, ci);
                 path.pop();
@@ -1309,7 +1201,7 @@ fn diff_select(l: &Select, r: &Select, path: &mut Vec<String>, ci: bool) -> Opti
         return Some(found(path, "SELECT list", text(l), text(r)));
     }
     for (i, (a, b)) in l.projection.iter().zip(&r.projection).enumerate() {
-        if !same_item(a, b, ci) {
+        if !same(a, b, ci, lowercase_select_item_idents) {
             return Some(found(
                 path,
                 &format!("output column {}", i + 1),
@@ -1323,10 +1215,10 @@ fn diff_select(l: &Select, r: &Select, path: &mut Vec<String>, ci: bool) -> Opti
         return Some(found(path, "FROM", text(l), text(r)));
     }
     for (a, b) in l.from.iter().zip(&r.from) {
-        if same_twj(a, b, ci) {
+        if same(a, b, ci, lowercase_table_with_joins_idents) {
             continue;
         }
-        if !same_factor(&a.relation, &b.relation, ci) {
+        if !same(&a.relation, &b.relation, ci, lowercase_table_factor_idents) {
             if let (
                 TableFactor::Derived {
                     subquery: x,
@@ -1358,16 +1250,20 @@ fn diff_select(l: &Select, r: &Select, path: &mut Vec<String>, ci: bool) -> Opti
             return Some(found(path, "JOIN", text(a), text(b)));
         }
         for (x, y) in a.joins.iter().zip(&b.joins) {
-            if !same_join(x, y, ci) {
+            if !same(x, y, ci, lowercase_join_idents) {
                 return Some(found(path, "JOIN", Some(join_text(x)), Some(join_text(y))));
             }
         }
     }
-    if !same_opt_expr(&l.where_clause, &r.where_clause, ci) {
+    if !same(&l.where_clause, &r.where_clause, ci, |e| {
+        e.iter_mut().for_each(lowercase_expr_idents)
+    }) {
         let text = |s: &Select| s.where_clause.as_ref().map(expr_text);
         return Some(found(path, "WHERE", text(l), text(r)));
     }
-    if !same_group_by(&l.group_by, &r.group_by, ci) {
+    if !same(&l.group_by, &r.group_by, ci, |g| {
+        g.iter_mut().for_each(lowercase_group_by_idents)
+    }) {
         return Some(found(
             path,
             "GROUP BY",
@@ -1375,11 +1271,15 @@ fn diff_select(l: &Select, r: &Select, path: &mut Vec<String>, ci: bool) -> Opti
             group_text(&r.group_by),
         ));
     }
-    if !same_opt_expr(&l.having, &r.having, ci) {
+    if !same(&l.having, &r.having, ci, |e| {
+        e.iter_mut().for_each(lowercase_expr_idents)
+    }) {
         let text = |s: &Select| s.having.as_ref().map(expr_text);
         return Some(found(path, "HAVING", text(l), text(r)));
     }
-    if !same_opt_expr(&l.qualify, &r.qualify, ci) {
+    if !same(&l.qualify, &r.qualify, ci, |e| {
+        e.iter_mut().for_each(lowercase_expr_idents)
+    }) {
         let text = |s: &Select| s.qualify.as_ref().map(expr_text);
         return Some(found(path, "QUALIFY", text(l), text(r)));
     }

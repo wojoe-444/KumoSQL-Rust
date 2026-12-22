@@ -2,7 +2,6 @@
 //! schemas, and contracts locally, then delegates analysis to `kumosql_analysis::semantic_parity`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
 use std::path::Path;
 
 use kumosql_analysis::known_differences::{check_with_known_differences, KnownSet};
@@ -17,6 +16,7 @@ use kumosql_pipeline::SchemaFile;
 use kumosql_prover::{Assumption, AssumptionCategory, AssumptionPolicy, ProverSchema};
 use serde::Deserialize;
 
+use crate::input::read_text_file;
 use crate::parity_models::ModelSelection;
 use crate::{
     display_name, proofs::load_contracts, require_file, CliError, Command, Envelope, ErrorKind,
@@ -128,28 +128,13 @@ enum JsonWorkbookColumns {
     Object { columns: Vec<String> },
 }
 
-fn read_bounded_utf8(path: &Path, role: &str, limit: u64) -> Result<String, CliError> {
-    require_file(path, role)?;
-    let mut text = String::new();
-    kumosql_pipeline::fs_paths::open_file(path)
-        .and_then(|file| file.take(limit + 1).read_to_string(&mut text))
-        .map_err(|_| {
-            CliError::new(
-                ErrorKind::NotReadable,
-                format!("cannot read the {role} {} as UTF-8", display_name(path)),
-            )
-        })?;
-    if text.len() as u64 > limit {
-        return Err(CliError::new(
-            ErrorKind::BadInput,
-            format!("the {role} {} exceeds {limit} bytes", display_name(path)),
-        ));
-    }
-    Ok(text)
-}
-
 fn load_star(path: &Path) -> Result<ParityTarget, CliError> {
-    let text = read_bounded_utf8(path, "star specification file", MAX_STAR_BYTES)?;
+    let text = read_text_file(
+        path,
+        "star specification file",
+        MAX_STAR_BYTES,
+        ErrorKind::NotReadable,
+    )?;
     let spec: StarSpec = serde_json::from_str(&text).map_err(|_| {
         CliError::new(
             ErrorKind::BadInput,
@@ -291,8 +276,13 @@ pub fn extract_workbook_columns(path: &Path) -> Result<Vec<String>, String> {
             Ok(collect_tableau_columns(&book.view()))
         }
         "json" => {
-            let text =
-                read_bounded_utf8(path, "workbook file", MAX_STAR_BYTES).map_err(|e| e.message)?;
+            let text = read_text_file(
+                path,
+                "workbook file",
+                MAX_STAR_BYTES,
+                ErrorKind::NotReadable,
+            )
+            .map_err(|e| e.message)?;
             let parsed: JsonWorkbookColumns = serde_json::from_str(&text).map_err(|_| {
                 format!(
                     "the workbook {} is not valid JSON column list",

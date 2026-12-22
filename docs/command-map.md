@@ -119,9 +119,25 @@ schema` name is the first column.
 | `rules-check` | `kumosql rules-check` | `kumosql_api::rules_check` | `kumosql_analysis::reconcile` | `kumosql/rules-check/v1` |
 | `compare-outputs` | `kumosql compare-outputs` | `kumosql_api::compare_outputs` | `kumosql_analysis::fingerprint` | `kumosql/compare-outputs/v1` |
 | `audit-columns` | `kumosql audit-columns` | `kumosql_api::audit_columns` | `kumosql_analysis::audit_columns` | `kumosql/audit-columns/v1` |
+| `workbook-view` | `kumosql workbook view` | `kumosql_api::workbook_view` | `kumosql_assets::bi_workbook` | `kumosql/workbook-view/v1` |
+| `workbook-find` | `kumosql workbook find` | `kumosql_api::workbook_find` | `kumosql_assets::bi_workbook` | `kumosql/workbook-find/v1` |
+| `workbook-tables` | `kumosql workbook tables` | `kumosql_api::workbook_tables` | `kumosql_assets::bi_workbook` | `kumosql/workbook-tables/v1` |
+| `workbook-patch` | `kumosql workbook patch` | `kumosql_api::workbook_patch` | `kumosql_assets::bi_workbook` | `kumosql/workbook-patch/v1` |
+| `notebook-timeline` | `kumosql notebook timeline` | `kumosql_api::notebook_timeline` | `kumosql_assets::notebook_text` | `kumosql/notebook-timeline/v1` |
+| `asset-index-add` | `kumosql asset-index add` | `kumosql_api::asset_index_add` | `kumosql_assets::asset_index` | `kumosql/asset-index-add/v1` |
+| `asset-index-refresh` | `kumosql asset-index refresh` | `kumosql_api::asset_index_refresh` | `kumosql_assets::asset_index` | `kumosql/asset-index-refresh/v1` |
+| `asset-index-show` | `kumosql asset-index show` | `kumosql_api::asset_index_show` | `kumosql_assets::asset_index` | `kumosql/asset-index-show/v1` |
+| `asset-index-ask` | `kumosql asset-index ask` | `kumosql_api::asset_index_ask` | `kumosql_assets::asset_index` | `kumosql/asset-index-ask/v1` |
+| `rename-asset` | `kumosql rename-asset` | `kumosql_api::rename_asset` | `kumosql_assets::asset_index` | `kumosql/rename-asset/v1` |
 | `replay` | `kumosql replay` | `kumosql_api::replay` | `kumosql_prover::record` | `kumosql/replay/v1` |
 | `cache-clear` | `kumosql cache clear` | `kumosql_api::cache_clear` | `kumosql_pipeline::analysis_cache` | `kumosql/cache-clear/v1` |
+| `sqlx-config-show` | `kumosql sqlx-config show` | `kumosql_api::sqlx_config_show` | `kumosql_pipeline::sqlx_config` | `kumosql/sqlx-config-show/v1` |
+| `sqlx-config-edit` | `kumosql sqlx-config edit` | `kumosql_api::sqlx_config_edit` | `kumosql_pipeline::sqlx_config` | `kumosql/sqlx-config-edit/v1` |
+| `schedules` | `kumosql schedules` | `kumosql_api::schedules` | `kumosql_pipeline::workflow_configs` | `kumosql/schedules/v1` |
+| `script-lineage` | `kumosql script-lineage` | `kumosql_api::script_lineage` | `kumosql_lineage` | `kumosql/script-lineage/v1` |
 | `catalog-import` | `kumosql catalog import` | `kumosql_api::catalog_import` | `kumosql_assets::openmetadata_import` | `kumosql/catalog-import/v1` |
+| `catalog-check` | `kumosql catalog check` | `kumosql_api::catalog_check` | `kumosql_assets::semantic_catalog` | `kumosql/catalog-check/v1` |
+| `catalog-export` | `kumosql catalog export` | `kumosql_api::catalog_export` | `kumosql_assets::openmetadata_export` | `kumosql/catalog-export/v1` |
 | `capabilities` | `kumosql capabilities` | `kumosql_api::capabilities` | `kumosql_api` | `kumosql/capabilities/v1` |
 
 The request documents of `business-checks` and `cube-plan`, the `output-spec` document `cube-plan --outputs` reads, and the plan file of `apply-plan` have their own schemas in
@@ -166,6 +182,14 @@ schema (`kumosql schema error`) but no command line of its own.
 | `crosswalk` | The saved crosswalk: equivalences.json (equal) and crosswalk.json (differs, missing) in the KumoSQL data folder or the folder given with --data-dir |
 | `data-file` | Rows in a local file: CSV or TSV with a header line, a JSON array of objects, or JSON lines (at most 256 MB) |
 | `duckdb-database` | A local DuckDB database file, read by the DuckDB program the user installed |
+| `asset-index` | A saved asset index (kumosql asset-index add): one local JSON file of who reads, writes, defines and names each table |
+| `report-dependencies` | Tables that reports read, declared in version 1 JSON |
+| `rename-plan` | A rename plan saved with kumosql rename-asset --output, or OLD NEW pairs (text, YAML or JSON) |
+| `semantic-catalog` | A semantic catalog (kumosql/catalog/v1, YAML or JSON): domains, glossaries, data products, metrics and annotations |
+| `sqlx-config-plan` | A plan saved with kumosql sqlx-config edit --output (JSON) |
+| `dataform-schedules` | Workflow or release configurations as the Dataform API lists them (workflowConfigs, releaseConfigs), or the same lists in YAML or JSON |
+| `sql-definitions` | CREATE VIEW, FUNCTION and PROCEDURE statements (.sql files or folders), or an INFORMATION_SCHEMA.VIEWS or ROUTINES export (JSON, JSON lines or CSV) |
+| `file-columns` | The columns of loaded files: a JSON object of file URIs, each with a list of columns |
 | `reconcile-rules` | Named known-difference rules (YAML or JSON): each a name, a predicate over the joined rows l and r, the date it was verified, and optionally how many rows it explained |
 
 ## Library modules and their commands
@@ -254,9 +278,9 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::js_project` | | Support module: reads Dataform JavaScript without running it, for the loader. |
 | `kumosql_pipeline::js_tokens` | | Support module: tokenizer for Dataform config blocks. |
 | `kumosql_pipeline::lineage` | `lineage` | |
-| `kumosql_pipeline::lineage_filters` | | Detail view of column lineage; `lineage` reports the row conditions. |
-| `kumosql_pipeline::lineage_logic` | | Detail view of column lineage; `lineage` reports the sources of each column. |
-| `kumosql_pipeline::lineage_status` | | Detail view of column lineage; `lineage` reports gaps. |
+| `kumosql_pipeline::lineage_filters` | `lineage` | |
+| `kumosql_pipeline::lineage_logic` | `lineage` | |
+| `kumosql_pipeline::lineage_status` | `lineage` | |
 | `kumosql_pipeline::lineage_table` | `warehouse-lineage` | |
 | `kumosql_pipeline::loader` | | Support module: loads a project for every project command. |
 | `kumosql_pipeline::malloy` | `table-profile` | |
@@ -273,7 +297,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::schema_infer` | `infer-schema` | |
 | `kumosql_pipeline::session` | | Application project session; see `project-session.md`. |
 | `kumosql_pipeline::sqlutil` | | Support module: SQL helpers. |
-| `kumosql_pipeline::sqlx_config` | | Support module: SQLX config block reader. |
+| `kumosql_pipeline::sqlx_config` | `sqlx-config-show`, `sqlx-config-edit` | |
 | `kumosql_pipeline::table_profile` | `table-profile` | |
 | `kumosql_pipeline::targeted` | `lineage`, `impact` | |
 | `kumosql_pipeline::templates` | | Support module: Dataform template expansion. |
@@ -283,8 +307,8 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::udf_model` | | Support module: user-defined function model for the loader. |
 | `kumosql_pipeline::view_definitions` | | Support module: view definitions loaded for lineage. |
 | `kumosql_pipeline::warehouse_schema` | | Support module: warehouse schema snapshot type; `--schema` reads schemas. |
-| `kumosql_pipeline::workflow_configs` | | Support module: workflow configuration reader for the loader. |
-| `kumosql_pipeline::writers` | | Library-only: the job statements that write each table, a part of `lineage --jobs`. |
+| `kumosql_pipeline::workflow_configs` | `schedules` | |
+| `kumosql_pipeline::writers` | `lineage` | |
 | `kumosql_refactor::advisor` | `advisor` | |
 | `kumosql_refactor::assumed_facts` | `reduce`, `verify`, `apply-plan`, `consolidate`, `model-reuse` | |
 | `kumosql_refactor::backtest` | | Compares predicted with measured savings from a ledger an application keeps. |
@@ -353,7 +377,7 @@ here, or that have no analysis to expose.
 | `kumosql-eval` | no | In-memory evaluator behind `eval` and the checks on local rows. |
 | `kumosql-facts` | no | Fact graph behind `facts`, `facts-propagate` and `contracts-admit`. |
 | `kumosql-googlesql-fixtures` | no | Test fixtures. |
-| `kumosql-lineage` | no | Library-only: complete column lineage of BigQuery scripts for language bindings. `lineage` reports lineage from `kumosql_pipeline`. |
+| `kumosql-lineage` | no | Script interpreter behind `script-lineage`. `lineage` reports the lineage of a project from `kumosql_pipeline`. |
 | `kumosql-mcp` | no | The server and tools behind `mcp serve`, `mcp tools` and `mcp call`. |
 | `kumosql-pipeline` | yes | |
 | `kumosql-protocol` | no | Wire types for the inline protocol. |

@@ -33,7 +33,7 @@ Most clients take the command in a configuration file:
 | `--malloy DIR` | Malloy models for `find_existing` and `check_malloy`; repeatable |
 | `--boundary FILE` | Producers and consumers outside the project |
 | `--job-sql PATH` | Scheduled job SQL or a job-history export, loaded as models; repeatable |
-| `--asset-index FILE`, `--principals show\|redact\|hide` | A saved asset index for `writers`, `readers`, `freshness`, `owner`, `where_defined` and `references`, and how it shows people (default `redact`) |
+| `--asset-index FILE`, `--principals show\|redact\|hide` | A saved asset index ([`kumosql asset-index add`](cli.md#the-asset-index-and-renames) makes one) for `writers`, `readers`, `freshness`, `owner`, `where_defined` and `references`, and how it shows people (default `redact`) |
 | `--rules PATH`, `--reconcile-results PATH` | Known-difference rules and saved results for `rules_list` and `reconcile_summary`; repeatable |
 | `--data-dir DIR`, `--profiles DIR` | The KumoSQL data folder and the folder of saved data profiles |
 | `--profiles-only` | Only the saved data profiles, as resources, with no tools |
@@ -160,7 +160,7 @@ refused. Answers name files by their last path part. Nothing is written.
 
 **`cube_plan`** plans shared cubes for the outputs of the output specs over the Malloy models, as
 `kumosql cube-plan --outputs` does, and answers with the cubes, outputs, costs, the share of spec
-measures covered, the uncovered measures with their typed reasons and refused roll-ups (no SQL
+measures covered (and how many are read from the base tables rather than a cube), the uncovered measures with their typed reasons and next steps, and refused roll-ups (no SQL
 sketches; the CLI document has them). `policy` is `strict`, `analysis`, `contractual` (default) or
 `exploratory`. The planner lives in `kumosql_api`: set `Inputs::cube_planner` to
 `kumosql_api::mcp_cube_planner` (or build the inputs with `kumosql_api::mcp_semantic_inputs`);

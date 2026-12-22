@@ -1,14 +1,18 @@
 //! `kumosql`: parse the arguments, run the command from the `kumosql_cli` library, print its one
 //! JSON document. Nothing else happens here.
 
+mod asset_index_args;
 mod config_args;
 mod cost_args;
+mod dataform_args;
 mod equivalence_args;
 mod existing_args;
 mod format_args;
 mod local_data_args;
 mod malloy_args;
 mod mcp_serve_args;
+mod shared_args;
+mod workbook_args;
 
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
@@ -23,6 +27,11 @@ use kumosql_cli::{
     SqlInput, UntangleOptions,
 };
 use malloy_args::{bad_args, TextArgs};
+use parity_core_args::read_sql;
+use shared_args::{
+    AdmissionArgs, CompiledArg, ConfigSchemaArg, CongruenceArgs, EditTieArgs, RewriteAdmitArgs,
+    RewriteCongruenceArg, SchemaArg, TieArgs,
+};
 
 mod baseline_args;
 mod local_args;
@@ -30,6 +39,7 @@ mod metrics_args;
 mod parity_analysis_args;
 mod parity_core_args;
 mod project_report_args;
+mod script_lineage_args;
 
 const ABOUT: &str =
     "Offline, deterministic JSON reports on SQL, SQLX, Dataform projects, Malloy models, \
@@ -90,77 +100,6 @@ struct Cli {
     cache_dir: Option<PathBuf>,
     #[command(subcommand)]
     command: Cmd,
-}
-
-/// The compiled Dataform graph of a project command.
-#[derive(Args, Debug, Clone, Default)]
-pub(crate) struct CompiledArg {
-    /// Local JSON output of `dataform compile --json` (also --compiled-graph). Its SQL, targets,
-    /// dependencies and declarations are the source of truth; PROJECT_DIR still supplies the
-    /// `.sqlx` paths and any action the graph does not list. The output reports how many actions
-    /// came from each (`resolution`).
-    #[arg(long, visible_alias = "compiled-graph", value_name = "FILE")]
-    pub(crate) compiled: Option<PathBuf>,
-}
-
-/// What a project refactor (`reduce`, `verify`, `apply-plan`, `consolidate`, `model-reuse`) lets
-/// its proofs rest on. By default the enabled, retained assertions are assumed to pass.
-#[derive(Args, Debug, Clone, Default)]
-pub(crate) struct RefactorAdmissionArgs {
-    /// Declared facts: refuse (assume nothing), authorize (every declared fact) or
-    /// require_check_sql (assume nothing and give the read-only check of each fact a proof would
-    /// need). Default: assume the enabled assertions pass and admit the facts they state.
-    #[arg(long, value_name = "RULE")]
-    pub(crate) data: Option<String>,
-    /// A local contract manifest (kumosql/contracts/v1) or saved `kumosql facts` report: a fact
-    /// it records a failed check of is never used. For model-reuse its enabled assertion
-    /// contracts are also the assertions assumed to pass.
-    #[arg(long, value_name = "FILE")]
-    pub(crate) contracts: Option<PathBuf>,
-    /// Assume nothing: accept only unconditional proofs (also `refactor_admission: strict` in
-    /// kumosql.yaml).
-    #[arg(
-        long = "strict-admission",
-        visible_alias = "no-assume-assertions",
-        conflicts_with = "assume_assertions"
-    )]
-    pub(crate) strict_admission: bool,
-    /// Assume the enabled, retained assertions pass (the default; overrides
-    /// `refactor_admission: strict` in kumosql.yaml).
-    #[arg(long = "assume-assertions")]
-    pub(crate) assume_assertions: bool,
-}
-
-impl RefactorAdmissionArgs {
-    /// The policy; `admit` is the `--admit` of consolidate (universal, data, execution) and
-    /// model-reuse (universal, data); reduce, verify and apply-plan pass theirs through their
-    /// keep arguments.
-    pub(crate) fn admission(self, admit: Option<String>) -> kumosql_cli::RefactorAdmission {
-        kumosql_cli::RefactorAdmission {
-            assume_assertions: self.assume_assertions || !self.strict_admission,
-            admit,
-            data: self.data,
-            contracts: self.contracts,
-            same_tie_breaking: false,
-            congruence: false,
-        }
-    }
-}
-
-/// Opt-in proof modes of the commands that prove an edit (`rewrite`, `minimize`, `reduce`,
-/// `verify`, `apply-plan`, `plan-refactor`, `consolidate`).
-#[derive(Args, Debug, Clone, Copy, Default)]
-pub(crate) struct ProofModeArgs {
-    /// Assume rows that tie on an ordering are broken the same way before and after (also
-    /// implied by --admit execution). An edit that leaves every tie-dependent window and LIMIT as
-    /// it was may then be proven, and lists the assumption; one that changes such a clause is
-    /// not.
-    #[arg(long = "same-tie-breaking")]
-    pub(crate) same_tie_breaking: bool,
-    /// When the whole-query proof fails, prove each changed subtree (a CTE body, derived table or
-    /// set operation branch) and require the rest to be identical.
-    #[arg(long)]
-    pub(crate) congruence: bool,
 }
 
 /// Flags for commands that accept a table schema.
@@ -370,10 +309,8 @@ enum Cmd {
         /// Rule name. Repeat for a sequence of rules.
         #[arg(long)]
         rule: Vec<String>,
-        /// Table schema file (column names and types) the proofs may use, or - for stdin. Same
-        /// formats as `prove --schema`. Defaults to `schema` of kumosql.yaml.
-        #[arg(long, value_name = "FILE")]
-        schema: Option<PathBuf>,
+        #[command(flatten)]
+        schema: ConfigSchemaArg,
         /// JSON file mapping table names to {unique_keys, not_null, functional_dependencies}
         /// (the format of `ties --facts`). Declaring facts authorizes the proofs that rest on them.
         #[arg(long, value_name = "FILE")]
@@ -382,15 +319,12 @@ enum Cmd {
         /// --contracts`). Its facts authorize the proofs that rest on them.
         #[arg(long, value_name = "FILE")]
         contracts: Option<PathBuf>,
-        /// Assumption categories a kept step may rest on, comma-separated, as for `minimize`:
-        /// universal (runtime errors are not modeled), data (declared keys, NOT NULL and foreign
-        /// keys of --schema) and execution (deterministic routines, float aggregation order, same
-        /// tie-breaking, exact arithmetic, stable_query). user is refused. Default: none. A
-        /// rewrite that is found but not admitted is reported under `unadmitted`, never as `sql`.
-        #[arg(long, value_name = "CATEGORIES")]
-        admit: Option<String>,
         #[command(flatten)]
-        modes: ProofModeArgs,
+        admit: RewriteAdmitArgs,
+        #[command(flatten)]
+        ties: EditTieArgs,
+        #[command(flatten)]
+        congruence: RewriteCongruenceArg,
     },
     /// Prove equivalence of two queries.
     Prove {
@@ -399,9 +333,8 @@ enum Cmd {
         /// Contract manifest (JSON or YAML) or saved facts report to assume under the contractual policy.
         #[arg(long, value_name = "FILE")]
         contracts: Option<PathBuf>,
-        /// Local table schema with column names and types.
-        #[arg(long, value_name = "FILE")]
-        schema: Option<PathBuf>,
+        #[command(flatten)]
+        schema: SchemaArg,
         #[command(flatten)]
         admission: AdmissionArgs,
         /// Write a replayable proof record to FILE (JSON). It holds both queries and the
@@ -435,11 +368,21 @@ enum Cmd {
     },
     /// Run static BigQuery checks and identify tie-dependent results.
     Check(Query),
-    /// Trace output columns in a query or a compiled Dataform graph.
+    /// Trace output columns in a query, a Dataform project or a compiled Dataform graph.
+    #[command(group(
+        clap::ArgGroup::new("graph")
+            .args(["project", "compiled_graph"])
+            .multiple(true)
+    ))]
     Lineage {
-        /// SQL or SQLX text. Omit or pass - for stdin unless using --compiled-graph.
-        #[arg(conflicts_with = "compiled_graph")]
+        /// SQL or SQLX text. Omit or pass - for stdin unless using --project or
+        /// --compiled-graph.
+        #[arg(conflicts_with = "graph")]
         sql: Option<String>,
+        /// The Dataform project folder. With --compiled, the compiled SQL is read in place of the raw
+        /// SQLX files.
+        #[arg(long, value_name = "DIR")]
+        project: Option<PathBuf>,
         /// Local JSON output of dataform compile --json (also --compiled-graph).
         #[arg(
             long = "compiled",
@@ -448,14 +391,14 @@ enum Cmd {
         )]
         compiled_graph: Option<PathBuf>,
         /// Local job history export, job manifest, or folder containing a manifest.
-        #[arg(long, requires = "compiled_graph", value_name = "PATH")]
+        #[arg(long, requires = "graph", value_name = "PATH")]
         jobs: Option<PathBuf>,
-        /// Source table schema for expanding stars in the compiled graph.
-        #[arg(long, requires = "compiled_graph", value_name = "FILE")]
+        /// Source table schema for expanding stars.
+        #[arg(long, requires = "graph", value_name = "FILE")]
         schema: Option<PathBuf>,
         /// Report only this model (or declared source) and the columns above and below it; models
         /// that are neither its ancestors nor its descendants are not column-traced.
-        #[arg(long, requires = "compiled_graph", value_name = "MODEL")]
+        #[arg(long, requires = "graph", value_name = "MODEL")]
         model: Option<String>,
         /// Limit --model to one output column (a.b is field b of struct column a).
         #[arg(long, requires = "model", value_name = "COLUMN")]
@@ -464,11 +407,22 @@ enum Cmd {
         #[arg(long, requires = "model", value_name = "N")]
         depth: Option<usize>,
         /// Counts of edges only, no rows or edges.
-        #[arg(long, requires = "compiled_graph", conflicts_with = "format")]
+        #[arg(long, requires = "graph", conflicts_with = "format")]
         summary: bool,
         /// json (one document) or ndjson (one record per edge, one JSON object per line).
-        #[arg(long, value_enum, requires = "compiled_graph", value_name = "FORMAT")]
+        #[arg(long, value_enum, requires = "graph", value_name = "FORMAT")]
         format: Option<RecordFormat>,
+        /// A table that a trace is meant to end at, or a pattern such as 'proj.raw.*'; repeatable. A
+        /// row is then complete only when every trace ends at a root, a declared source or a
+        /// constant.
+        #[arg(long = "root", requires = "graph", value_name = "TABLE")]
+        roots: Vec<String>,
+        /// Also list what produces each table, or why nothing loaded does.
+        #[arg(long, requires = "graph")]
+        table_statuses: bool,
+        /// Also list every job statement that writes this table, each with its own lineage.
+        #[arg(long, requires = "jobs", value_name = "TABLE")]
+        writers: Option<String>,
         #[command(flatten)]
         output: SqlOutput,
     },
@@ -479,6 +433,8 @@ enum Cmd {
         /// Ignore duplicate rows.
         #[arg(long)]
         set: bool,
+        #[command(flatten)]
+        schema: SchemaArg,
     },
     #[command(flatten)]
     Local(local_args::Local),
@@ -616,20 +572,12 @@ enum Cmd {
         /// Contract manifest or saved facts report to apply to the prover schema.
         #[arg(long, value_name = "FILE")]
         contracts: Option<PathBuf>,
-        /// Local table schema file or - for stdin.
-        #[arg(long, value_name = "FILE")]
-        schema: Option<PathBuf>,
-        /// Assume ties are broken identically in both queries.
-        #[arg(long)]
-        same_tie_breaking: bool,
-        /// Prove by congruence: each changed subtree (a CTE body, derived table or set-operation
-        /// branch) with an identical context. Falls back to the whole-query proof and says why.
-        #[arg(long)]
-        congruence: bool,
-        /// With --congruence: state that the engine makes the same arbitrary choice for identical
-        /// inputs, so an unchanged tie-dependent clause does not block the proof.
-        #[arg(long, requires = "congruence")]
-        shared_choice: bool,
+        #[command(flatten)]
+        schema: SchemaArg,
+        #[command(flatten)]
+        ties: TieArgs,
+        #[command(flatten)]
+        congruence: CongruenceArgs,
         #[command(flatten)]
         admission: AdmissionArgs,
         #[command(flatten)]
@@ -696,6 +644,28 @@ enum Cmd {
     Equivalence(equivalence_args::Equivalence),
     #[command(flatten)]
     LocalData(local_data_args::LocalData),
+    /// Read or change the config blocks of a Dataform project's .sqlx files.
+    #[command(subcommand)]
+    SqlxConfig(dataform_args::SqlxConfigCmd),
+    /// Which models each production schedule of a Dataform project runs, and which none runs.
+    Schedules(dataform_args::Schedules),
+    /// Where every column that BigQuery scripts write comes from, through loops, branches, CALL and
+    /// EXECUTE IMMEDIATE.
+    ScriptLineage(script_lineage_args::ScriptLineage),
+    /// Read one Tableau workbook, or change its field names, tables, colors or formats.
+    #[command(subcommand)]
+    Workbook(workbook_args::WorkbookCmd),
+    /// Read one Jupyter notebook.
+    #[command(subcommand)]
+    Notebook(workbook_args::NotebookCmd),
+    /// A saved index of who reads, writes, defines and names each table.
+    #[command(subcommand)]
+    AssetIndex(asset_index_args::AssetIndexCmd),
+    /// Rename tables in code, configs, docs and workbooks. Only shows the plan without --apply.
+    ///
+    /// It reads the references from the asset index (kumosql asset-index add) and searches its
+    /// folders again. The tables in the warehouse are not renamed.
+    RenameAsset(asset_index_args::RenameAsset),
     /// Print the settings of kumosql.yaml after flags are applied; --explain shows each origin.
     Config {
         /// The project folder, overriding project_dir.
@@ -823,27 +793,10 @@ struct Pair {
     left: String,
     /// Second SQL or SQLX query.
     right: String,
-    /// Assume ties are broken the same way in both queries.
-    #[arg(long)]
-    same_tie_breaking: bool,
+    #[command(flatten)]
+    ties: TieArgs,
     #[command(flatten)]
     output: SqlOutput,
-}
-
-/// Which assumptions a proof may rest on for admission (`admission_permitted`).
-#[derive(Args, Debug, Default)]
-struct AdmissionArgs {
-    /// Assumption categories to admit, comma-separated: universal (runtime errors are not
-    /// modeled), execution (deterministic functions, same tie-breaking, exact arithmetic),
-    /// data (declared columns, keys, NOT NULL, foreign keys) and user (anything unclassified).
-    /// Default: none.
-    #[arg(long, value_name = "CATEGORIES")]
-    admit: Option<String>,
-    /// What to do with data assumptions when data is not admitted: refuse (default), authorize or
-    /// require_check_sql (refuse until the generated check SQL has been run, then re-run with
-    /// --admit data).
-    #[arg(long, value_name = "RULE")]
-    data: Option<String>,
 }
 
 /// Options for `reconciliation_sql`: one snapshot, a business key, a numeric tolerance. Without
@@ -969,12 +922,6 @@ impl ReconcileArgs {
     }
 }
 
-impl AdmissionArgs {
-    fn policy(&self) -> Result<kumosql_api::AssumptionPolicy, CliError> {
-        kumosql_api::admission_policy(self.admit.as_deref(), self.data.as_deref())
-    }
-}
-
 #[derive(Subcommand, Debug)]
 enum CacheAction {
     /// Empty the analysis cache folder: remove the entries the cache wrote and nothing else.
@@ -997,14 +944,6 @@ struct SqlOutput {
     pretty: bool,
 }
 
-fn input(value: String) -> Result<String, CliError> {
-    if value != "-" {
-        return Ok(value);
-    }
-    std::io::read_to_string(std::io::stdin().lock())
-        .map_err(|_| CliError::new(ErrorKind::NotReadable, "cannot read stdin as UTF-8"))
-}
-
 fn inputs(left: String, right: String) -> Result<(String, String), CliError> {
     if left == "-" && right == "-" {
         return Err(CliError::new(
@@ -1012,12 +951,12 @@ fn inputs(left: String, right: String) -> Result<(String, String), CliError> {
             "only one query can use stdin",
         ));
     }
-    Ok((input(left)?, input(right)?))
+    Ok((read_sql(left)?, read_sql(right)?))
 }
 
 fn sql_or_file(value: String, role: &str) -> Result<String, CliError> {
     if value == "-" {
-        return input(value);
+        return read_sql(value);
     }
     if !value.contains('\n') && !value.contains('\0') {
         let path = std::path::Path::new(&value);
@@ -1081,9 +1020,16 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
             query.output.pretty,
             query.sql == "-" && files.path.is_empty(),
         ),
-        Cmd::Rewrite { query, schema, .. } => (schema, query.output.pretty, query.sql == "-"),
+        Cmd::Rewrite { query, schema, .. } => {
+            (&mut schema.schema, query.output.pretty, query.sql == "-")
+        }
+        Cmd::QueryContainment { pair, schema, .. } => (
+            &mut schema.schema,
+            pair.output.pretty,
+            pair.left == "-" || pair.right == "-",
+        ),
         Cmd::Prove { pair, schema, .. } => (
-            schema,
+            &mut schema.schema,
             pair.output.pretty,
             pair.left == "-" || pair.right == "-",
         ),
@@ -1094,7 +1040,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
             output,
             ..
         } => (
-            schema,
+            &mut schema.schema,
             output.pretty,
             legacy_sql.as_deref() == Some("-") || replacement_sql.as_deref() == Some("-"),
         ),
@@ -1119,7 +1065,14 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
             let common = cmd.common_mut();
             (&mut common.schema, common.pretty, in_use)
         }
-        Cmd::LocalData(_) => return Ok(None),
+        Cmd::LocalData(_)
+        | Cmd::SqlxConfig(_)
+        | Cmd::Schedules(_)
+        | Cmd::ScriptLineage(_)
+        | Cmd::Workbook(_)
+        | Cmd::Notebook(_)
+        | Cmd::AssetIndex(_)
+        | Cmd::RenameAsset(_) => return Ok(None),
         Cmd::Equivalence(cmd) => match cmd.common_mut() {
             Some(common) => (&mut common.schema, common.pretty, false),
             None => return Ok(None),
@@ -1136,7 +1089,6 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
         Cmd::Lsp => return Ok(None),
         Cmd::Format { .. }
         | Cmd::Check(_)
-        | Cmd::QueryContainment { .. }
         | Cmd::ToSqlx { .. }
         | Cmd::BusinessChecks { .. }
         | Cmd::CubePlan { .. }
@@ -1489,7 +1441,7 @@ fn request(
                     unique_keys,
                 },
                 None => Request::Fix {
-                    sql: input(query.sql)?,
+                    sql: read_sql(query.sql)?,
                     rules: rule,
                     schema,
                     unique_keys,
@@ -1501,7 +1453,7 @@ fn request(
             let request = match files.resolve(&query.sql)? {
                 Some(files) => Request::FormatFiles { files },
                 None => Request::Format {
-                    sql: input(query.sql)?,
+                    sql: read_sql(query.sql)?,
                 },
             };
             (request, query.output.pretty)
@@ -1513,23 +1465,21 @@ fn request(
             facts,
             contracts,
             admit,
-            modes,
-        } => {
-            let admit = kumosql_api::project_edit_admission(admit.as_deref())?;
-            (
-                Request::Rewrite {
-                    sql: input(query.sql)?,
-                    rules: rule,
-                    schema,
-                    facts: facts.map(kumosql_api::JsonInput::File),
-                    contracts,
-                    admit,
-                    same_tie_breaking: modes.same_tie_breaking,
-                    congruence: modes.congruence,
-                },
-                query.output.pretty,
-            )
-        }
+            ties,
+            congruence,
+        } => (
+            Request::Rewrite {
+                sql: read_sql(query.sql)?,
+                rules: rule,
+                schema: schema.schema,
+                facts: facts.map(kumosql_api::JsonInput::File),
+                contracts,
+                admit: admit.categories()?,
+                same_tie_breaking: ties.same_tie_breaking,
+                congruence: congruence.congruence,
+            },
+            query.output.pretty,
+        ),
         Cmd::Prove {
             pair,
             contracts,
@@ -1544,10 +1494,10 @@ fn request(
             (
                 Request::ProveWithContracts {
                     contracts,
-                    schema,
+                    schema: schema.schema,
                     left,
                     right,
-                    same_tie_breaking: pair.same_tie_breaking,
+                    same_tie_breaking: pair.ties.same_tie_breaking,
                     record,
                     admission,
                     as_of,
@@ -1568,9 +1518,15 @@ fn request(
             },
             common.pretty,
         ),
-        Cmd::Check(q) => (Request::Check { sql: input(q.sql)? }, q.output.pretty),
+        Cmd::Check(q) => (
+            Request::Check {
+                sql: read_sql(q.sql)?,
+            },
+            q.output.pretty,
+        ),
         Cmd::Lineage {
             sql,
+            project,
             compiled_graph,
             jobs,
             schema,
@@ -1579,41 +1535,62 @@ fn request(
             depth,
             summary,
             format,
+            roots,
+            table_statuses,
+            writers,
             output,
         } => {
-            let request = match compiled_graph {
-                Some(compiled_graph) => Request::CompiledLineage {
+            let graph_only = model.is_some()
+                || summary
+                || format.is_some()
+                || !roots.is_empty()
+                || table_statuses
+                || writers.is_some();
+            let view = LineageView {
+                model,
+                column,
+                depth,
+                summary,
+                format: format.unwrap_or_default(),
+                roots,
+                table_statuses,
+                writers,
+            };
+            let request = match (project, compiled_graph) {
+                (Some(project_dir), compiled_graph) => Request::ProjectLineage {
+                    project_dir,
                     compiled_graph,
                     jobs,
                     schema,
-                    view: LineageView {
-                        model,
-                        column,
-                        depth,
-                        summary,
-                        format: format.unwrap_or_default(),
-                    },
+                    view,
                 },
-                None if model.is_some() || summary || format.is_some() => {
+                (None, Some(compiled_graph)) => Request::CompiledLineage {
+                    compiled_graph,
+                    jobs,
+                    schema,
+                    view,
+                },
+                (None, None) if graph_only => {
                     return Err(CliError::new(
                         ErrorKind::BadArguments,
-                        "--model, --summary and --format need --compiled-graph",
+                        "options about a graph, such as --model and --summary, need --project or --compiled-graph",
                     ));
                 }
-                None => Request::Lineage {
-                    sql: input(sql.unwrap_or_else(|| "-".into()))?,
+                (None, None) => Request::Lineage {
+                    sql: read_sql(sql.unwrap_or_else(|| "-".into()))?,
                 },
             };
             (request, output.pretty)
         }
-        Cmd::QueryContainment { pair, set } => {
+        Cmd::QueryContainment { pair, set, schema } => {
             let (narrow, broad) = inputs(pair.left, pair.right)?;
             (
                 Request::QueryContainment {
                     narrow,
                     broad,
                     set,
-                    same_tie_breaking: pair.same_tie_breaking,
+                    same_tie_breaking: pair.ties.same_tie_breaking,
+                    schema: schema.schema,
                 },
                 pair.output.pretty,
             )
@@ -1782,14 +1759,18 @@ fn request(
             workbook,
             contracts,
             schema,
-            same_tie_breaking,
+            ties,
             congruence,
-            shared_choice,
             admission,
             reconcile,
             output,
         } => {
             let admission = admission.policy()?;
+            let TieArgs { same_tie_breaking } = ties;
+            let kumosql_api::CongruenceArgs {
+                congruence,
+                shared_choice,
+            } = congruence.options();
             if legacy_sql.as_deref() == Some("-") && replacement_sql.as_deref() == Some("-") {
                 return Err(CliError::new(
                     ErrorKind::BadArguments,
@@ -1813,7 +1794,7 @@ fn request(
                     star,
                     workbook,
                     contracts,
-                    schema,
+                    schema: schema.schema,
                     same_tie_breaking,
                     congruence,
                     shared_choice,
@@ -1866,6 +1847,13 @@ fn request(
         Cmd::ProjectReports(inner) => inner.request()?,
         Cmd::Equivalence(inner) => inner.request()?,
         Cmd::LocalData(inner) => inner.request()?,
+        Cmd::SqlxConfig(inner) => inner.request(),
+        Cmd::Schedules(inner) => inner.request(),
+        Cmd::ScriptLineage(inner) => inner.request()?,
+        Cmd::Workbook(inner) => inner.request(),
+        Cmd::Notebook(inner) => inner.request(),
+        Cmd::AssetIndex(inner) => inner.request(),
+        Cmd::RenameAsset(inner) => inner.request(),
         Cmd::Config {
             project_dir,
             schema,

@@ -430,25 +430,10 @@ impl ReplaceWalker {
         }
         if let Some(GroupBy::Items(items)) = &mut s.group_by {
             for item in items {
-                self.group_item(item);
-            }
-        }
-    }
-
-    fn group_item(&mut self, item: &mut GroupByItem) {
-        match item {
-            GroupByItem::Expr(e) => self.expr(e),
-            GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-                for e in es {
+                for e in item.exprs_mut() {
                     self.expr(e);
                 }
             }
-            GroupByItem::GroupingSets(items) => {
-                for i in items {
-                    self.group_item(i);
-                }
-            }
-            GroupByItem::Empty => {}
         }
     }
 

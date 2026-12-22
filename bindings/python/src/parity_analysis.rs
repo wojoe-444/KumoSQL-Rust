@@ -39,8 +39,6 @@ fn refactor_admission(
         admit,
         data,
         contracts,
-        same_tie_breaking: false,
-        congruence: false,
     }
 }
 
@@ -459,6 +457,7 @@ fn consolidate(
     run(
         py,
         Request::Consolidate {
+            same_tie_breaking: false,
             project_dir,
             compiled,
             tables,
@@ -561,7 +560,7 @@ fn minimize(
             max_sql_bytes,
             admit,
             same_tie_breaking: false,
-            congruence: false,
+            congruence: Default::default(),
             schema,
         },
         schema_text,

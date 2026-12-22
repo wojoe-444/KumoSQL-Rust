@@ -224,22 +224,11 @@ fn probe_options(
     after_keys: &BTreeSet<String>,
     timeout: Option<Duration>,
 ) -> MinimizeOptions {
-    MinimizeOptions {
-        sources: plan.sources.clone(),
-        fixed: plan
-            .fixed
-            .iter()
-            .filter(|(k, _)| after_keys.contains(*k))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect(),
-        timeout,
-        admission: plan.admission,
-        same_tie_breaking: plan.same_tie_breaking,
-        congruence: plan.congruence,
-        proof_cache: plan.cache.clone(),
-        max_sql_bytes: Some(plan.max_sql_bytes),
-        ..MinimizeOptions::default()
-    }
+    let mut options = plan.check_options(after_keys, timeout);
+    // a probe proves one moved check, not a kept table, and admits no execution assumption
+    options.checked = Vec::new();
+    options.admit_execution = false;
+    options
 }
 
 /// Prove every probe against the patched tables `after` in one call: the probe's original reads

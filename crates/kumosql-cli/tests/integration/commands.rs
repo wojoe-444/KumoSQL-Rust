@@ -1242,6 +1242,10 @@ fn every_top_level_subcommand_maps_to_command_enum() {
                 | "cache"
                 | "catalog"
                 | "equivalence"
+                | "workbook"
+                | "notebook"
+                | "asset-index"
+                | "sqlx-config"
         ) {
             continue;
         }

@@ -2740,9 +2740,24 @@ pub(crate) fn near_duplicate_supersets_from_clusters(
     let schema = crate::pipeline_equivalence::prover_schema(pipeline);
     let prove_options =
         crate::pipeline_equivalence::pair_options(&schema, options.conditional, None);
+    // every field of both structs is listed: a new one does not compile until it is placed
+    let &NearSupersetOptions {
+        min_nodes: _,
+        threshold: _,
+        admission,
+        admit_execution,
+        // asked of the prover above (`pair_options`), never of the admission
+        conditional: _,
+    } = options;
     let authority = Authority {
-        admit_execution: options.admit_execution,
-        ..Authority::from(options.admission)
+        policy: admission,
+        stable_selection: false,
+        congruence: false,
+        shared_choice: false,
+        conditional: false,
+        admit_execution,
+        // the superset is not an edit of one model: there are no unchanged windows to speak of
+        same_tie_breaking: false,
     };
     let run_cluster =
         |cluster: &kumosql_analysis::duplicates::NearDuplicateCluster| -> Option<NearDuplicateSuperset> {

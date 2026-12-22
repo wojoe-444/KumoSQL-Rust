@@ -1,0 +1,235 @@
+//! Flags that sibling commands share, declared once and flattened into each. Every conversion to
+//! the API destructures its struct, so a new field does not compile until it is passed on.
+//!
+//! A command takes one of these only when its engine reads the option.
+
+use std::path::PathBuf;
+
+use clap::Args;
+use kumosql_cli::{CliError, RefactorAdmission};
+
+/// Declares a `--compiled` (also `--compiled-graph`) flag with the help of one kind of command:
+/// what a compiled graph is used for differs between them.
+macro_rules! compiled_args {
+    ($(#[$($help:tt)*])+ $name:ident) => {
+        #[derive(Args, Debug, Clone, Default)]
+        pub(crate) struct $name {
+            $(#[$($help)*])+
+            #[arg(long, visible_alias = "compiled-graph", value_name = "FILE")]
+            pub(crate) compiled: Option<PathBuf>,
+        }
+    };
+}
+
+compiled_args!(
+    /// Local JSON output of `dataform compile --json` (also --compiled-graph). Its SQL, targets,
+    /// dependencies and declarations are the source of truth; PROJECT_DIR still supplies the
+    /// `.sqlx` paths and any action the graph does not list. The output reports how many actions
+    /// came from each (`resolution`).
+    CompiledArg
+);
+compiled_args!(
+    /// Compiled Dataform graph (dataform compile --json) of the project.
+    ProjectGraphArg
+);
+compiled_args!(
+    /// Compiled Dataform graph (dataform compile --json, also --compiled-graph): its
+    /// dependencies and declarations complete what the raw files name. The patch still edits
+    /// the original `.sqlx` text.
+    PatchGraphArg
+);
+compiled_args!(
+    /// Local JSON output of `dataform compile --json` (also --compiled-graph): the columns it
+    /// resolves for the tables the given tables read, when --schema does not list them
+    /// (names only: never a key or NOT NULL column). The output counts the origin of each
+    /// table's columns in `column_sources`.
+    ColumnGraphArg
+);
+
+/// `--schema` of the commands that prove a pair of queries.
+#[derive(Args, Debug, Clone, Default)]
+pub(crate) struct SchemaArg {
+    /// Table schema file (column names and types) the proofs may use, or - for stdin.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) schema: Option<PathBuf>,
+}
+
+/// `--schema` of `rewrite`, which `schema` of kumosql.yaml fills in (`config_args`).
+#[derive(Args, Debug, Clone, Default)]
+pub(crate) struct ConfigSchemaArg {
+    /// Table schema file (column names and types) the proofs may use, or - for stdin. Same
+    /// formats as `prove --schema`. Defaults to `schema` of kumosql.yaml.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) schema: Option<PathBuf>,
+}
+
+/// `--same-tie-breaking`, for the commands that compare two queries.
+#[derive(Args, Debug, Clone, Copy, Default)]
+pub(crate) struct TieArgs {
+    /// Assume ties are broken the same way in both queries.
+    #[arg(long)]
+    pub(crate) same_tie_breaking: bool,
+}
+
+/// `--same-tie-breaking` of the commands that prove an edit: `rewrite`, `minimize`, `reduce`,
+/// `verify`, `apply-plan`, `plan-refactor` and `consolidate`.
+#[derive(Args, Debug, Clone, Copy, Default)]
+pub(crate) struct EditTieArgs {
+    /// Assume rows that tie on an ordering are broken the same way before and after (also
+    /// implied by --admit execution). An edit that leaves every tie-dependent window and LIMIT as
+    /// it was may then be proven, and lists the assumption; one that changes such a clause is
+    /// not.
+    #[arg(long = "same-tie-breaking")]
+    pub(crate) same_tie_breaking: bool,
+}
+
+/// `--congruence` of `rewrite`.
+#[derive(Args, Debug, Clone, Copy, Default)]
+pub(crate) struct RewriteCongruenceArg {
+    /// When the whole-query proof of a rule step fails, prove each changed subtree (a CTE body,
+    /// derived table or set-operation branch) and require the rest to be identical.
+    #[arg(long)]
+    pub(crate) congruence: bool,
+}
+
+/// `--congruence` and `--shared-choice`.
+#[derive(Args, Debug, Clone, Copy, Default)]
+pub(crate) struct CongruenceArgs {
+    /// Prove by congruence too: each changed subtree (a CTE body, derived table or
+    /// set-operation branch) with an identical context.
+    #[arg(long)]
+    pub(crate) congruence: bool,
+    /// With --congruence: state that the engine makes the same arbitrary choice for identical
+    /// inputs, so an unchanged tie-dependent clause does not block the proof. No --admit
+    /// category authorizes this: a proof that rests on it is reported and never admitted.
+    #[arg(long, requires = "congruence")]
+    pub(crate) shared_choice: bool,
+}
+
+impl CongruenceArgs {
+    pub(crate) fn options(self) -> kumosql_api::CongruenceArgs {
+        let Self {
+            congruence,
+            shared_choice,
+        } = self;
+        kumosql_api::CongruenceArgs {
+            congruence,
+            shared_choice,
+        }
+    }
+}
+
+/// `--admit` of the commands that edit or re-prove a project: `minimize`, `reduce`, `verify`,
+/// `apply-plan` and `plan-refactor`.
+#[derive(Args, Debug, Clone, Default)]
+pub(crate) struct EditAdmitArgs {
+    /// Assumption categories a kept step may rest on, comma-separated: universal (runtime
+    /// errors are not modeled), data (declared keys, NOT NULL and foreign keys of --schema,
+    /// and stand-in contracts where the command takes them) and execution (deterministic
+    /// routines, float aggregation order, same tie-breaking, exact arithmetic, and
+    /// stable_query). With execution, tables whose only nondeterminism is stable-per-query
+    /// calls (CURRENT_DATE, CURRENT_DATETIME, CURRENT_TIME, CURRENT_TIMESTAMP, SESSION_USER,
+    /// CURRENT_USER) may be rewritten, and every proof that relies on them lists the
+    /// stable_query assumption (one value per run, shared by both sides). RAND, GENERATE_UUID,
+    /// TABLESAMPLE, ANY_VALUE, unordered ARRAY_AGG/STRING_AGG, APPROX_* and LIMIT stay
+    /// refused. user is refused. Default: none.
+    #[arg(long, value_name = "CATEGORIES")]
+    pub(crate) admit: Option<String>,
+}
+
+impl EditAdmitArgs {
+    pub(crate) fn categories(&self) -> Result<kumosql_api::CategorySet, CliError> {
+        let Self { admit } = self;
+        kumosql_api::project_edit_admission(admit.as_deref())
+    }
+}
+
+/// `--admit` of `rewrite`.
+#[derive(Args, Debug, Clone, Default)]
+pub(crate) struct RewriteAdmitArgs {
+    /// Assumption categories a kept step may rest on, comma-separated, as for `minimize`:
+    /// universal (runtime errors are not modeled), data (declared keys, NOT NULL and foreign
+    /// keys of --schema) and execution (deterministic routines, float aggregation order, same
+    /// tie-breaking, exact arithmetic, stable_query). user is refused. Default: none. A
+    /// rewrite that is found but not admitted is reported under `unadmitted`, never as `sql`.
+    #[arg(long, value_name = "CATEGORIES")]
+    admit: Option<String>,
+}
+
+impl RewriteAdmitArgs {
+    pub(crate) fn categories(&self) -> Result<kumosql_api::CategorySet, CliError> {
+        let Self { admit } = self;
+        kumosql_api::project_edit_admission(admit.as_deref())
+    }
+}
+
+/// Which assumptions a proof may rest on for admission (`admission_permitted`).
+#[derive(Args, Debug, Default)]
+pub(crate) struct AdmissionArgs {
+    /// Assumption categories to admit, comma-separated: universal (runtime errors are not
+    /// modeled), execution (deterministic functions, same tie-breaking, exact arithmetic),
+    /// data (declared columns, keys, NOT NULL, foreign keys) and user (anything unclassified).
+    /// Default: none.
+    #[arg(long, value_name = "CATEGORIES")]
+    admit: Option<String>,
+    /// What to do with data assumptions when data is not admitted: refuse (default), authorize or
+    /// require_check_sql (refuse until the generated check SQL has been run, then re-run with
+    /// --admit data).
+    #[arg(long, value_name = "RULE")]
+    data: Option<String>,
+}
+
+impl AdmissionArgs {
+    pub(crate) fn policy(&self) -> Result<kumosql_api::AssumptionPolicy, CliError> {
+        let Self { admit, data } = self;
+        kumosql_api::admission_policy(admit.as_deref(), data.as_deref())
+    }
+}
+
+/// What a project refactor (`reduce`, `verify`, `apply-plan`, `consolidate`, `model-reuse`) lets
+/// its proofs rest on. By default the enabled, retained assertions are assumed to pass.
+#[derive(Args, Debug, Clone, Default)]
+pub(crate) struct RefactorAdmissionArgs {
+    /// Declared facts: refuse (assume nothing), authorize (every declared fact) or
+    /// require_check_sql (assume nothing and give the read-only check of each fact a proof would
+    /// need). Default: assume the enabled assertions pass and admit the facts they state.
+    #[arg(long, value_name = "RULE")]
+    pub(crate) data: Option<String>,
+    /// A local contract manifest (kumosql/contracts/v1) or saved `kumosql facts` report: a fact
+    /// it records a failed check of is never used. For model-reuse its enabled assertion
+    /// contracts are also the assertions assumed to pass.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) contracts: Option<PathBuf>,
+    /// Assume nothing: accept only unconditional proofs (also `refactor_admission: strict` in
+    /// kumosql.yaml).
+    #[arg(
+        long = "strict-admission",
+        visible_alias = "no-assume-assertions",
+        conflicts_with = "assume_assertions"
+    )]
+    pub(crate) strict_admission: bool,
+    /// Assume the enabled, retained assertions pass (the default; overrides
+    /// `refactor_admission: strict` in kumosql.yaml).
+    #[arg(long = "assume-assertions")]
+    pub(crate) assume_assertions: bool,
+}
+
+impl RefactorAdmissionArgs {
+    /// The policy; `admit` is the `--admit` of consolidate (universal, data, execution) and
+    /// model-reuse (universal, data); reduce, verify and apply-plan pass theirs through their
+    /// keep arguments.
+    pub(crate) fn admission(self, admit: Option<String>) -> RefactorAdmission {
+        let Self {
+            data,
+            contracts,
+            strict_admission,
+            assume_assertions,
+        } = self;
+        RefactorAdmission {
+            assume_assertions: assume_assertions || !strict_admission,
+            admit,
+            data,
+            contracts,
+        }
+    }
+}

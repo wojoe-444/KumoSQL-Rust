@@ -888,6 +888,7 @@ fn query_containment(
             broad,
             set,
             same_tie_breaking,
+            schema: None,
         },
         None,
     )

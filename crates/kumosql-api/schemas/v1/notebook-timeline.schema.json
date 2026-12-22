@@ -1,0 +1,262 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/notebook-timeline.schema.json",
+  "title": "kumosql notebook-timeline",
+  "description": "The cells of one Jupyter notebook in order, with outputs and errors cut to a few lines each.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "file",
+    "nbformat",
+    "kernel",
+    "language",
+    "cells",
+    "cell_types",
+    "code_cells_run",
+    "code_cells_not_run",
+    "run_in_order",
+    "run_order",
+    "ran_after_a_later_cell",
+    "errors",
+    "selected",
+    "entries"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/notebook-timeline/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "file": {
+      "type": "string"
+    },
+    "nbformat": {
+      "type": "string"
+    },
+    "kernel": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "language": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cells": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "cell_types": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "code_cells_run": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "code_cells_not_run": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "run_in_order": {
+      "type": "boolean"
+    },
+    "run_order": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "ran_after_a_later_cell": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "errors": {
+      "description": "Every error, whichever cells are shown.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "cell",
+          "ename",
+          "evalue"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "cell": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ename": {
+            "type": "string"
+          },
+          "evalue": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "selected": {
+      "description": "The cells shown, when only some were asked for.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/entry"
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "cut": {
+      "type": "object",
+      "required": [
+        "lines",
+        "characters"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "lines": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "characters": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "where": {
+          "description": "Where the lines were cut from; absent for the end.",
+          "enum": [
+            "start",
+            "middle"
+          ]
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "ename": {
+          "type": "string"
+        },
+        "evalue": {
+          "type": "string"
+        },
+        "traceback": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "text": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "not_shown": {
+          "description": "Images, HTML and other forms, named with their size.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "cut": {
+          "$ref": "#/$defs/cut"
+        }
+      }
+    },
+    "entry": {
+      "type": "object",
+      "required": [
+        "cell",
+        "type",
+        "source"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "cell": {
+          "description": "The cell's position, from 1.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "type": {
+          "type": "string"
+        },
+        "source": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "source_cut": {
+          "$ref": "#/$defs/cut"
+        },
+        "execution_count": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/output"
+          }
+        }
+      }
+    }
+  }
+}

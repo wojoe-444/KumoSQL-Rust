@@ -28,13 +28,13 @@
 //! `settings_differ`. The difference surface is the output column names only: which names are
 //! in one query and not the other. Nothing is run and nothing is written.
 
+use kumosql_core::sha256_hex;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 use kumosql_pipeline::{Model, ModelKind, Pipeline};
 use kumosql_sql::scripts::{lex, TokKind};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use similar::TextDiff;
 
 use crate::pipeline_equivalence::{
@@ -163,10 +163,6 @@ pub struct DriftReport {
     pub rule_text: &'static str,
     pub summary: DriftSummary,
     pub groups: Vec<DriftGroup>,
-}
-
-fn sha(text: &str) -> String {
-    hex::encode(Sha256::digest(text.as_bytes()))
 }
 
 const KEYWORDS: &[&str] = &[
@@ -524,7 +520,7 @@ pub fn duplicate_drift(pipeline: &Pipeline, options: &DriftOptions) -> DriftRepo
                 file: file_of(m),
                 role,
                 order: i + 1,
-                sha256: sha(&m.raw_text),
+                sha256: sha256_hex(&m.raw_text),
             })
             .collect();
         let pairs: Vec<DriftPair> = replaced

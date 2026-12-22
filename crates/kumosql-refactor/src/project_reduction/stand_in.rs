@@ -694,6 +694,40 @@ struct Ctx<'a> {
     preconditions: Vec<Expr>,
 }
 
+/// The stand-in columns a contract spells the same on both sides: keys and unrenamed mappings.
+fn same_name_columns(contract: &StandInContract) -> BTreeSet<String> {
+    contract
+        .keys
+        .iter()
+        .map(|k| k.stand_in().to_lowercase())
+        .chain(
+            contract
+                .column_map
+                .iter()
+                .filter(|m| m.stand_in.eq_ignore_ascii_case(&m.canonical))
+                .map(|m| m.stand_in.to_lowercase()),
+        )
+        .collect()
+}
+
+/// The reader's query and its `WITH` names, refused when one of them hides either table.
+fn reader_query(
+    sql: &str,
+    stand_in: &str,
+    canonical: &str,
+) -> Result<(Query, BTreeSet<String>), Refusal> {
+    let query = crate::sqltools::query_or_error(sql)
+        .map_err(|_| Refusal::unsupported("the reader is not one query the rewrite can read"))?;
+    let ctes = cte_names(&query);
+    let last = |key: &str| key.rsplit('.').next().unwrap_or(key).to_lowercase();
+    if ctes.contains(&last(stand_in)) || ctes.contains(&last(canonical)) {
+        return Err(Refusal::unsupported(
+            "a WITH table of the reader has the name of the stand-in or canonical table",
+        ));
+    }
+    Ok((query, ctes))
+}
+
 /// `sql` (a reader's query) reading `canonical` wherever it read `stand_in`, mapped columns
 /// renamed. Refused (with the reason) when the query has a shape the rewrite does not handle or
 /// a precondition of the contract is not shown to hold for a block that reads the stand-in.
@@ -704,50 +738,29 @@ fn rewrite_sql(
     contract: &StandInContract,
     resolve: &dyn Fn(&str) -> Option<String>,
 ) -> Result<String, Refusal> {
-    let mut query = crate::sqltools::query_or_error(sql)
-        .map_err(|_| Refusal::unsupported("the reader is not one query the rewrite can read"))?;
-    let ctes = cte_names(&query);
-    let last = |key: &str| key.rsplit('.').next().unwrap_or(key).to_lowercase();
-    if ctes.contains(&last(stand_in)) || ctes.contains(&last(canonical)) {
-        return Err(Refusal::unsupported(
-            "a WITH table of the reader has the name of the stand-in or canonical table",
-        ));
-    }
+    let (query, ctes) = reader_query(sql, stand_in, canonical)?;
     let mut renamed = BTreeMap::new();
     for m in &contract.column_map {
         if !m.stand_in.eq_ignore_ascii_case(&m.canonical) {
             renamed.insert(m.stand_in.to_lowercase(), m.canonical.clone());
         }
     }
+    let same_name = same_name_columns(contract);
     let mut preconditions = Vec::new();
-    if !contract.preconditions.is_empty() {
-        let same_name: BTreeSet<String> = contract
-            .keys
-            .iter()
-            .map(|k| k.stand_in().to_lowercase())
-            .chain(
-                contract
-                    .column_map
-                    .iter()
-                    .filter(|m| m.stand_in.eq_ignore_ascii_case(&m.canonical))
-                    .map(|m| m.stand_in.to_lowercase()),
+    for text in &contract.preconditions {
+        let parsed = kumosql_sql::parse_expr(text).map_err(|_| {
+            Refusal::unverified(
+                codes::PRECONDITIONS_UNVERIFIED,
+                "a precondition could not be read",
             )
-            .collect();
-        for text in &contract.preconditions {
-            let parsed = kumosql_sql::parse_expr(text).map_err(|_| {
-                Refusal::unverified(
-                    codes::PRECONDITIONS_UNVERIFIED,
-                    "a precondition could not be read",
-                )
-            })?;
-            let normal = normalize_precondition(&parsed, &same_name).ok_or_else(|| {
-                Refusal::unverified(
-                    codes::PRECONDITIONS_UNVERIFIED,
-                    "a precondition reads a column that is not a key or a column of the same name on both sides, so it cannot be checked on the reader",
-                )
-            })?;
-            preconditions.push(normal);
-        }
+        })?;
+        let normal = normalize_precondition(&parsed, &same_name).ok_or_else(|| {
+            Refusal::unverified(
+                codes::PRECONDITIONS_UNVERIFIED,
+                "a precondition reads a column that is not a key or a column of the same name on both sides, so it cannot be checked on the reader",
+            )
+        })?;
+        preconditions.push(normal);
     }
     let ctx = Ctx {
         stand_in,
@@ -757,17 +770,28 @@ fn rewrite_sql(
         ctes,
         preconditions,
     };
+    rewrite_reads(query, &ctx, &|select, order_by| {
+        rewrite_select(select, order_by, &ctx)
+    })
+}
+
+/// How one `SELECT` is rewritten: how many reads of the stand-in were replaced in it.
+type SelectRewrite<'a> =
+    dyn Fn(&mut Select, Option<&mut Vec<OrderByExpr>>) -> Result<usize, Refusal> + 'a;
+
+/// `query` with `rewrite` applied to every `SELECT`, refused when it reads the stand-in nowhere
+/// or still reads it afterwards.
+fn rewrite_reads(mut query: Query, ctx: &Ctx, rewrite: &SelectRewrite) -> Result<String, Refusal> {
     let mut reads = 0usize;
-    let flow = visit_queries_mut_cf(
-        &mut query,
-        &mut |q: &mut Query| match rewrite_block(q, &ctx) {
-            Ok(n) => {
-                reads += n;
-                ControlFlow::Continue(())
-            }
-            Err(refusal) => ControlFlow::Break(refusal),
-        },
-    );
+    let flow = visit_queries_mut_cf(&mut query, &mut |q: &mut Query| match rewrite_block(
+        q, ctx, rewrite,
+    ) {
+        Ok(n) => {
+            reads += n;
+            ControlFlow::Continue(())
+        }
+        Err(refusal) => ControlFlow::Break(refusal),
+    });
     if let ControlFlow::Break(refusal) = flow {
         return Err(refusal);
     }
@@ -778,7 +802,7 @@ fn rewrite_sql(
     }
     let left = crate::sqltools::physical_reads(&query)
         .iter()
-        .any(|t| resolve(t).as_deref() == Some(stand_in));
+        .any(|t| (ctx.resolve)(t).as_deref() == Some(ctx.stand_in));
     if left {
         return Err(Refusal::unsupported(
             "a read of the stand-in table is in a part of the query the rewrite does not reach",
@@ -787,41 +811,51 @@ fn rewrite_sql(
     Ok(print(&query))
 }
 
+/// `expr` with each column renamed to what `column` calls it, or `None` when it calls one nothing
+/// or `expr` reads a subquery.
+fn normalize_columns(expr: &Expr, column: &dyn Fn(&[Ident]) -> Option<String>) -> Option<Expr> {
+    let mut out = expr.clone();
+    let flow = visit_expr_mut_top_down(&mut out, false, &mut |e| {
+        let name = match e {
+            Expr::Identifier(id) => column(std::slice::from_ref(id)),
+            Expr::CompoundIdentifier(parts) => column(parts),
+            Expr::Subquery(_)
+            | Expr::Exists(_)
+            | Expr::ArraySubquery(_)
+            | Expr::InSubquery { .. }
+            | Expr::LikeQuantified {
+                patterns: LikePatterns::Subquery(_),
+                ..
+            } => None,
+            _ => return TopDown::Descend,
+        };
+        match name {
+            Some(name) => {
+                *e = Expr::Identifier(Ident::new(name));
+                TopDown::Skip
+            }
+            None => TopDown::Break(()),
+        }
+    });
+    flow.is_continue().then_some(out)
+}
+
 /// A precondition with every column unqualified and lower case, or `None` when it reads a column
 /// outside `allowed` or a qualified one.
 fn normalize_precondition(expr: &Expr, allowed: &BTreeSet<String>) -> Option<Expr> {
-    let mut out = expr.clone();
-    let mut ok = true;
-    let _ = visit_expr_mut_top_down(&mut out, true, &mut |e| match e {
-        Expr::Identifier(id) => {
-            let lower = id.value.to_lowercase();
-            if !allowed.contains(&lower) {
-                ok = false;
-                return TopDown::Break(());
-            }
-            *id = Ident::new(lower);
-            TopDown::Skip
-        }
-        Expr::CompoundIdentifier(_)
-        | Expr::Subquery(_)
-        | Expr::Exists(_)
-        | Expr::ArraySubquery(_)
-        | Expr::InSubquery { .. } => {
-            ok = false;
-            TopDown::Break(())
-        }
-        _ => TopDown::Descend,
-    });
-    ok.then_some(out)
+    normalize_columns(expr, &|parts| match parts {
+        [id] => Some(id.value.to_lowercase()).filter(|c| allowed.contains(c)),
+        _ => None,
+    })
 }
 
 /// Rewrite the selects of one query level. Returns how many reads of the stand-in it replaced.
-fn rewrite_block(query: &mut Query, ctx: &Ctx) -> Result<usize, Refusal> {
+fn rewrite_block(query: &mut Query, ctx: &Ctx, rewrite: &SelectRewrite) -> Result<usize, Refusal> {
     let pipes = !query.pipes.is_empty();
     let Query { body, order_by, .. } = query;
     let n = match body {
-        SetExpr::Select(select) => rewrite_select(select, Some(order_by), ctx)?,
-        other => rewrite_set_expr(other, ctx)?,
+        SetExpr::Select(select) => rewrite(select, Some(order_by))?,
+        other => rewrite_set_expr(other, ctx, rewrite)?,
     };
     if n > 0 && pipes {
         return Err(Refusal::unsupported(
@@ -831,20 +865,20 @@ fn rewrite_block(query: &mut Query, ctx: &Ctx) -> Result<usize, Refusal> {
     Ok(n)
 }
 
-fn rewrite_set_expr(body: &mut SetExpr, ctx: &Ctx) -> Result<usize, Refusal> {
+fn rewrite_set_expr(
+    body: &mut SetExpr,
+    ctx: &Ctx,
+    rewrite: &SelectRewrite,
+) -> Result<usize, Refusal> {
     match body {
-        SetExpr::Select(select) => rewrite_select(select, None, ctx),
+        SetExpr::Select(select) => rewrite(select, None),
         SetExpr::SetOperation { left, right, .. } => {
-            Ok(rewrite_set_expr(left, ctx)? + rewrite_set_expr(right, ctx)?)
+            Ok(rewrite_set_expr(left, ctx, rewrite)? + rewrite_set_expr(right, ctx, rewrite)?)
         }
         // a parenthesized query is visited as a query of its own
         SetExpr::Query(_) => Ok(0),
         SetExpr::From(from) => {
-            let mut found = false;
-            for twj in from.iter() {
-                found |= twj_reads(twj, ctx);
-            }
-            if found {
+            if from.iter().any(|twj| twj_reads(twj, ctx)) {
                 Err(Refusal::unsupported(
                     "the reader reads the stand-in table in pipe syntax",
                 ))
@@ -1066,17 +1100,11 @@ fn fix_expr(
                     ));
                     return TopDown::Break(());
                 }
-            } else if parts.len() >= 3 && !scope.others.contains(&first) {
-                let path: Vec<String> = parts[..parts.len() - 1]
-                    .iter()
-                    .map(|p| p.value.clone())
-                    .collect();
-                if (ctx.resolve)(&path.join(".")).as_deref() == Some(ctx.stand_in) {
-                    error = Some(Refusal::unsupported(
-                        "the reader qualifies a stand-in column with the table's full path",
-                    ));
-                    return TopDown::Break(());
-                }
+            } else if !scope.others.contains(&first) && full_path_of_stand_in(parts, ctx) {
+                error = Some(Refusal::unsupported(
+                    "the reader qualifies a stand-in column with the table's full path",
+                ));
+                return TopDown::Break(());
             }
             TopDown::Skip
         }
@@ -1103,46 +1131,113 @@ fn fix_expr(
 /// The `WHERE` of a block that reads the stand-in, every stand-in column unqualified and lower
 /// case, keeping only the conjuncts that read nothing else.
 fn stand_in_filter(where_clause: Option<&Expr>, scope: &Scope) -> Option<Expr> {
-    let conjuncts = where_clause?.split_conjuncts();
-    let mut kept = Vec::new();
-    for c in conjuncts {
-        let mut e = c.clone();
-        let mut ok = true;
-        let _ = visit_expr_mut_top_down::<()>(&mut e, false, &mut |x| match x {
-            Expr::Identifier(id) => {
-                if scope.single {
-                    *id = Ident::new(id.value.to_lowercase());
-                } else {
-                    ok = false;
+    let column = |parts: &[Ident]| match parts {
+        [id] if scope.single => Some(id.value.to_lowercase()),
+        [table, id] if scope.qualifiers.contains_key(&table.value.to_lowercase()) => {
+            Some(id.value.to_lowercase())
+        }
+        _ => None,
+    };
+    let kept = where_clause?.split_conjuncts();
+    Expr::and_all(
+        kept.into_iter()
+            .filter_map(|c| normalize_columns(c, &column)),
+    )
+}
+
+/// The scope of a select that reads the stand-in, before its reads are swapped, and whether it
+/// has an outer join.
+fn block_scope(select: &Select, ctx: &Ctx) -> (Scope, bool) {
+    let single = select.from.len() == 1
+        && select.from[0].joins.is_empty()
+        && matches!(&select.from[0].relation, TableFactor::Table { name, .. } if is_stand_in(name, ctx));
+    let outer = select.from.iter().any(|twj| {
+        twj.joins
+            .iter()
+            .any(|j| !matches!(j.kind, JoinKind::Inner | JoinKind::Cross))
+    });
+    let scope = Scope {
+        qualifiers: BTreeMap::new(),
+        others: BTreeSet::new(),
+        single,
+        aliases: BTreeSet::new(),
+    };
+    (scope, outer)
+}
+
+/// Refuse a block whose `SELECT *` would show the columns of the table swapped in.
+fn refuse_wildcards(select: &Select, scope: &Scope) -> Result<(), Refusal> {
+    for item in &select.projection {
+        match item {
+            SelectItem::Wildcard(_) => {
+                return Err(Refusal::unsupported(
+                    "the reader selects * from a query block that reads the stand-in table",
+                ))
+            }
+            SelectItem::QualifiedWildcard { qualifier, .. } => {
+                let q = kumosql_sql::printer::expr_to_sql(qualifier)
+                    .replace('`', "")
+                    .to_lowercase();
+                if scope.qualifiers.contains_key(&q) {
+                    return Err(Refusal::unsupported(
+                        "the reader selects every column of the stand-in table",
+                    ));
                 }
-                TopDown::Skip
             }
-            Expr::CompoundIdentifier(parts) => {
-                if parts.len() == 2
-                    && scope
-                        .qualifiers
-                        .contains_key(&parts[0].value.to_lowercase())
-                {
-                    *x = Expr::Identifier(Ident::new(parts[1].value.to_lowercase()));
-                } else {
-                    ok = false;
-                }
-                TopDown::Skip
-            }
-            Expr::Subquery(_)
-            | Expr::Exists(_)
-            | Expr::ArraySubquery(_)
-            | Expr::InSubquery { .. } => {
-                ok = false;
-                TopDown::Skip
-            }
-            _ => TopDown::Descend,
-        });
-        if ok {
-            kept.push(e);
+            SelectItem::Expr { .. } => {}
         }
     }
-    Expr::and_all(kept)
+    Ok(())
+}
+
+/// Require the block's filter to imply every predicate of `required`: the first `preconditions`
+/// of them are the contract's preconditions, the rest its stand-in scope.
+fn require_filter(
+    select: &Select,
+    scope: &Scope,
+    outer: bool,
+    required: &[Expr],
+    preconditions: usize,
+    bounds: &str,
+) -> Result<(), Refusal> {
+    if required.is_empty() {
+        return Ok(());
+    }
+    let refuse = |why: String| Refusal::unverified(codes::PRECONDITIONS_UNVERIFIED, why);
+    if outer {
+        return Err(refuse(format!(
+            "a query block that reads the stand-in table has an outer join, so its filter cannot be shown to keep only rows within {bounds}"
+        )));
+    }
+    let Some(filter) = stand_in_filter(select.where_clause.as_ref(), scope) else {
+        return Err(refuse(format!(
+            "a query block that reads the stand-in table does not filter it to {bounds}"
+        )));
+    };
+    for (i, predicate) in required.iter().enumerate() {
+        if !implies(&filter, predicate, &PredicateFacts::default()).holds() {
+            let which = if i < preconditions {
+                format!("preconditions[{i}]")
+            } else {
+                format!("stand_in_scope[{}]", i - preconditions)
+            };
+            return Err(refuse(format!(
+                "the filter of a query block that reads the stand-in table is not shown to imply {which}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `parts` is a column written with the stand-in's full path.
+fn full_path_of_stand_in(parts: &[Ident], ctx: &Ctx) -> bool {
+    parts.len() >= 3 && {
+        let path: Vec<&str> = parts[..parts.len() - 1]
+            .iter()
+            .map(|p| p.value.as_str())
+            .collect();
+        (ctx.resolve)(&path.join(".")).as_deref() == Some(ctx.stand_in)
+    }
 }
 
 fn rewrite_select(
@@ -1160,29 +1255,11 @@ fn rewrite_select(
             factor_qualifiers(&j.relation, &mut all);
         }
     }
-    let single = select.from.len() == 1
-        && select.from[0].joins.is_empty()
-        && matches!(&select.from[0].relation, TableFactor::Table { name, .. } if is_stand_in(name, ctx));
-    let outer = select.from.iter().any(|twj| {
-        twj.joins
-            .iter()
-            .any(|j| !matches!(j.kind, JoinKind::Inner | JoinKind::Cross))
-    });
-    let mut scope = Scope {
-        qualifiers: BTreeMap::new(),
-        others: BTreeSet::new(),
-        single,
-        aliases: BTreeSet::new(),
-    };
+    let (mut scope, outer) = block_scope(select, ctx);
     // the qualifiers of the stand-in reads, and those of every other FROM item
     let mut count = 0usize;
     {
-        let mut probe = Scope {
-            qualifiers: BTreeMap::new(),
-            others: BTreeSet::new(),
-            single,
-            aliases: BTreeSet::new(),
-        };
+        let mut probe = block_scope(select, ctx).0;
         let mut from = select.from.clone();
         let mut n = 0;
         for twj in &mut from {
@@ -1215,58 +1292,27 @@ fn rewrite_select(
     if count == 0 {
         return Ok(0);
     }
-    if !ctx.preconditions.is_empty() {
-        if outer {
-            return Err(Refusal::unverified(
-                codes::PRECONDITIONS_UNVERIFIED,
-                "a query block that reads the stand-in table has an outer join, so its filter cannot be shown to keep only rows within the contract's preconditions",
-            ));
-        }
-        let Some(filter) = stand_in_filter(select.where_clause.as_ref(), &scope) else {
-            return Err(Refusal::unverified(
-                codes::PRECONDITIONS_UNVERIFIED,
-                "a query block that reads the stand-in table does not filter it to the contract's preconditions",
-            ));
-        };
-        for (i, precondition) in ctx.preconditions.iter().enumerate() {
-            if !implies(&filter, precondition, &PredicateFacts::default()).holds() {
-                return Err(Refusal::unverified(
-                    codes::PRECONDITIONS_UNVERIFIED,
-                    format!(
-                        "the filter of a query block that reads the stand-in table is not shown to imply preconditions[{i}]"
-                    ),
-                ));
-            }
-        }
-    }
+    let preconditions = ctx.preconditions.len();
+    require_filter(
+        select,
+        &scope,
+        outer,
+        &ctx.preconditions,
+        preconditions,
+        "the contract's preconditions",
+    )?;
+    refuse_wildcards(select, &scope)?;
     for item in &select.projection {
-        match item {
-            SelectItem::Wildcard(_) => {
-                return Err(Refusal::unsupported(
-                    "the reader selects * from a query block that reads the stand-in table",
-                ))
+        if let SelectItem::Expr {
+            expr,
+            alias: Some(alias),
+        } = item
+        {
+            let bare =
+                bare_column(expr, &scope).is_some_and(|c| c.eq_ignore_ascii_case(&alias.value));
+            if !bare {
+                scope.aliases.insert(alias.value.to_lowercase());
             }
-            SelectItem::QualifiedWildcard { qualifier, .. } => {
-                let q = kumosql_sql::printer::expr_to_sql(qualifier)
-                    .replace('`', "")
-                    .to_lowercase();
-                if scope.qualifiers.contains_key(&q) {
-                    return Err(Refusal::unsupported(
-                        "the reader selects every column of the stand-in table",
-                    ));
-                }
-            }
-            SelectItem::Expr {
-                expr,
-                alias: Some(alias),
-            } => {
-                let bare =
-                    bare_column(expr, &scope).is_some_and(|c| c.eq_ignore_ascii_case(&alias.value));
-                if !bare {
-                    scope.aliases.insert(alias.value.to_lowercase());
-                }
-            }
-            SelectItem::Expr { .. } => {}
         }
     }
     for item in &mut select.projection {
@@ -1295,7 +1341,9 @@ fn rewrite_select(
     }
     if let Some(GroupBy::Items(items)) = &mut select.group_by {
         for item in items {
-            fix_group(item, ctx, &scope)?;
+            for e in item.exprs_mut() {
+                fix_expr(e, ctx, &scope, true)?;
+            }
         }
     }
     if let Some(having) = &mut select.having {
@@ -1318,25 +1366,6 @@ fn rewrite_select(
         }
     }
     Ok(count)
-}
-
-fn fix_group(item: &mut GroupByItem, ctx: &Ctx, scope: &Scope) -> Result<(), Refusal> {
-    match item {
-        GroupByItem::Expr(e) => fix_expr(e, ctx, scope, true),
-        GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-            for e in es {
-                fix_expr(e, ctx, scope, true)?;
-            }
-            Ok(())
-        }
-        GroupByItem::GroupingSets(items) => {
-            for i in items {
-                fix_group(i, ctx, scope)?;
-            }
-            Ok(())
-        }
-        GroupByItem::Empty => Ok(()),
-    }
 }
 
 fn fix_factor(factor: &mut TableFactor, ctx: &Ctx, scope: &Scope) -> Result<(), Refusal> {
@@ -1368,18 +1397,7 @@ fn uses_rename_rewrite(contract: &StandInContract) -> bool {
     if !contract.is_basic() {
         return false;
     }
-    let same_name: BTreeSet<String> = contract
-        .keys
-        .iter()
-        .map(|k| k.stand_in().to_lowercase())
-        .chain(
-            contract
-                .column_map
-                .iter()
-                .filter(|m| m.stand_in.eq_ignore_ascii_case(&m.canonical))
-                .map(|m| m.stand_in.to_lowercase()),
-        )
-        .collect();
+    let same_name = same_name_columns(contract);
     contract.preconditions.iter().all(|text| {
         kumosql_sql::parse_expr(text)
             .ok()
@@ -1479,24 +1497,10 @@ fn derived_canonical(
 /// A predicate with every column unqualified and lower case, or `None` when it reads a qualified
 /// column or a subquery.
 fn normalize_any(expr: &Expr) -> Option<Expr> {
-    let mut out = expr.clone();
-    let mut ok = true;
-    let _ = visit_expr_mut_top_down(&mut out, true, &mut |e| match e {
-        Expr::Identifier(id) => {
-            *id = Ident::new(id.value.to_lowercase());
-            TopDown::Skip
-        }
-        Expr::CompoundIdentifier(_)
-        | Expr::Subquery(_)
-        | Expr::Exists(_)
-        | Expr::ArraySubquery(_)
-        | Expr::InSubquery { .. } => {
-            ok = false;
-            TopDown::Break(())
-        }
-        _ => TopDown::Descend,
-    });
-    ok.then_some(out)
+    normalize_columns(expr, &|parts| match parts {
+        [id] => Some(id.value.to_lowercase()),
+        _ => None,
+    })
 }
 
 /// The predicates every stand-in row a reader reads must meet: `preconditions` and
@@ -1547,15 +1551,7 @@ fn rewrite_sql_derived(
     contract: &StandInContract,
     resolve: &dyn Fn(&str) -> Option<String>,
 ) -> Result<String, Refusal> {
-    let mut query = crate::sqltools::query_or_error(sql)
-        .map_err(|_| Refusal::unsupported("the reader is not one query the rewrite can read"))?;
-    let ctes = cte_names(&query);
-    let last = |key: &str| key.rsplit('.').next().unwrap_or(key).to_lowercase();
-    if ctes.contains(&last(stand_in)) || ctes.contains(&last(canonical)) {
-        return Err(Refusal::unsupported(
-            "a WITH table of the reader has the name of the stand-in or canonical table",
-        ));
-    }
+    let (query, ctes) = reader_query(sql, stand_in, canonical)?;
     let (derived, provided) = derived_canonical(contract, canonical)?;
     let required = required_predicates(contract)?;
     let scope_only: BTreeSet<String> = contract
@@ -1578,68 +1574,9 @@ fn rewrite_sql_derived(
         required,
         scope_only,
     };
-    let mut reads = 0usize;
-    let flow = visit_queries_mut_cf(
-        &mut query,
-        &mut |q: &mut Query| match derived_block(q, &ctx) {
-            Ok(n) => {
-                reads += n;
-                ControlFlow::Continue(())
-            }
-            Err(refusal) => ControlFlow::Break(refusal),
-        },
-    );
-    if let ControlFlow::Break(refusal) = flow {
-        return Err(refusal);
-    }
-    if reads == 0 {
-        return Err(Refusal::unsupported(
-            "no read of the stand-in table was found in the reader's query",
-        ));
-    }
-    let left = crate::sqltools::physical_reads(&query)
-        .iter()
-        .any(|t| resolve(t).as_deref() == Some(stand_in));
-    if left {
-        return Err(Refusal::unsupported(
-            "a read of the stand-in table is in a part of the query the rewrite does not reach",
-        ));
-    }
-    Ok(print(&query))
-}
-
-fn derived_block(query: &mut Query, ctx: &DerivedCtx) -> Result<usize, Refusal> {
-    let pipes = !query.pipes.is_empty();
-    let Query { body, order_by, .. } = query;
-    let n = match body {
-        SetExpr::Select(select) => derived_select(select, Some(order_by), ctx)?,
-        other => derived_set_expr(other, ctx)?,
-    };
-    if n > 0 && pipes {
-        return Err(Refusal::unsupported(
-            "the reader uses pipe syntax after a read of the stand-in table",
-        ));
-    }
-    Ok(n)
-}
-
-fn derived_set_expr(body: &mut SetExpr, ctx: &DerivedCtx) -> Result<usize, Refusal> {
-    match body {
-        SetExpr::Select(select) => derived_select(select, None, ctx),
-        SetExpr::SetOperation { left, right, .. } => {
-            Ok(derived_set_expr(left, ctx)? + derived_set_expr(right, ctx)?)
-        }
-        SetExpr::Query(_) => Ok(0),
-        SetExpr::From(from) => {
-            if from.iter().any(|twj| twj_reads(twj, &ctx.base)) {
-                Err(Refusal::unsupported(
-                    "the reader reads the stand-in table in pipe syntax",
-                ))
-            } else {
-                Ok(0)
-            }
-        }
-    }
+    rewrite_reads(query, &ctx.base, &|select, order_by| {
+        derived_select(select, order_by, &ctx)
+    })
 }
 
 /// Swap every read of the stand-in in the FROM tree for the derived canonical table, under the
@@ -1713,18 +1650,6 @@ fn select_any(
             _ => {}
         }
     }
-    fn group_exprs<'a>(item: &'a GroupByItem, out: &mut Vec<&'a Expr>) {
-        match item {
-            GroupByItem::Expr(e) => out.push(e),
-            GroupByItem::Rollup(es) | GroupByItem::Cube(es) => out.extend(es.iter()),
-            GroupByItem::GroupingSets(items) => {
-                for i in items {
-                    group_exprs(i, out);
-                }
-            }
-            GroupByItem::Empty => {}
-        }
-    }
     let mut exprs: Vec<&Expr> = Vec::new();
     for item in &select.projection {
         if let SelectItem::Expr { expr, .. } = item {
@@ -1742,9 +1667,7 @@ fn select_any(
         }
     }
     if let Some(GroupBy::Items(items)) = &select.group_by {
-        for item in items {
-            group_exprs(item, &mut exprs);
-        }
+        exprs.extend(items.iter().flat_map(GroupByItem::exprs));
     }
     exprs.extend(select.having.iter());
     exprs.extend(select.qualify.iter());
@@ -1784,33 +1707,13 @@ fn derived_select(
     if !select.from.iter().any(|twj| twj_reads(twj, base)) {
         return Ok(0);
     }
-    let single = select.from.len() == 1
-        && select.from[0].joins.is_empty()
-        && matches!(&select.from[0].relation, TableFactor::Table { name, .. } if is_stand_in(name, base));
-    let outer = select.from.iter().any(|twj| {
-        twj.joins
-            .iter()
-            .any(|j| !matches!(j.kind, JoinKind::Inner | JoinKind::Cross))
-    });
-    let mut scope = Scope {
-        qualifiers: BTreeMap::new(),
-        others: BTreeSet::new(),
-        single,
-        aliases: BTreeSet::new(),
-    };
+    let (mut scope, outer) = block_scope(select, base);
     // a column written with the stand-in's full path cannot follow it into a derived table
-    let full_path = select_any(select, order_by.as_deref(), &mut |e| {
-        if let Expr::CompoundIdentifier(parts) = e {
-            if parts.len() >= 3 {
-                let path: Vec<String> = parts[..parts.len() - 1]
-                    .iter()
-                    .map(|p| p.value.clone())
-                    .collect();
-                return (base.resolve)(&path.join(".")).as_deref() == Some(base.stand_in);
-            }
-        }
-        false
-    });
+    let full_path = select_any(
+        select,
+        order_by.as_deref(),
+        &mut |e| matches!(e, Expr::CompoundIdentifier(parts) if full_path_of_stand_in(parts, base)),
+    );
     if full_path {
         return Err(Refusal::unsupported(
             "the reader qualifies a stand-in column with the table's full path",
@@ -1837,56 +1740,15 @@ fn derived_select(
     if count == 0 {
         return Ok(0);
     }
-    for item in &select.projection {
-        match item {
-            SelectItem::Wildcard(_) => {
-                return Err(Refusal::unsupported(
-                    "the reader selects * from a query block that reads the stand-in table",
-                ))
-            }
-            SelectItem::QualifiedWildcard { qualifier, .. } => {
-                let q = kumosql_sql::printer::expr_to_sql(qualifier)
-                    .replace('`', "")
-                    .to_lowercase();
-                if scope.qualifiers.contains_key(&q) {
-                    return Err(Refusal::unsupported(
-                        "the reader selects every column of the stand-in table",
-                    ));
-                }
-            }
-            SelectItem::Expr { .. } => {}
-        }
-    }
-    if !ctx.required.is_empty() {
-        if outer {
-            return Err(Refusal::unverified(
-                codes::PRECONDITIONS_UNVERIFIED,
-                "a query block that reads the stand-in table has an outer join, so its filter cannot be shown to keep only rows within the contract's preconditions and stand-in scope",
-            ));
-        }
-        let Some(filter) = stand_in_filter(select.where_clause.as_ref(), &scope) else {
-            return Err(Refusal::unverified(
-                codes::PRECONDITIONS_UNVERIFIED,
-                "a query block that reads the stand-in table does not filter it to the contract's preconditions and stand-in scope",
-            ));
-        };
-        let preconditions = ctx.preconditions_len;
-        for (i, required) in ctx.required.iter().enumerate() {
-            if !implies(&filter, required, &PredicateFacts::default()).holds() {
-                let which = if i < preconditions {
-                    format!("preconditions[{i}]")
-                } else {
-                    format!("stand_in_scope[{}]", i - preconditions)
-                };
-                return Err(Refusal::unverified(
-                    codes::PRECONDITIONS_UNVERIFIED,
-                    format!(
-                        "the filter of a query block that reads the stand-in table is not shown to imply {which}"
-                    ),
-                ));
-            }
-        }
-    }
+    refuse_wildcards(select, &scope)?;
+    require_filter(
+        select,
+        &scope,
+        outer,
+        &ctx.required,
+        ctx.preconditions_len,
+        "the contract's preconditions and stand-in scope",
+    )?;
     if !ctx.scope_only.is_empty() {
         // a conjunct on a column only the scope names holds on every row the contract covers:
         // drop it when the scope implies it, refuse otherwise
@@ -2462,6 +2324,14 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.starts_with(codes::PRECONDITIONS_UNVERIFIED), "{err}");
+    }
+
+    #[test]
+    fn a_scope_with_a_subquery_cannot_be_checked_on_a_reader() {
+        let mut c = extended();
+        c.stand_in_scope = vec!["status LIKE ANY (SELECT s FROM d.other)".into()];
+        let err = rewrite_derived("SELECT region FROM d.legacy_orders_mart", &c).unwrap_err();
+        assert!(err.contains("a subquery"), "{err}");
     }
 
     #[test]

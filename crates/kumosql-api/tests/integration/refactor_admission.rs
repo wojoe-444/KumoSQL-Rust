@@ -386,6 +386,7 @@ fn shop(s: &Scratch, disabled: bool) -> PathBuf {
 
 fn consolidate(project: PathBuf, admission: RefactorAdmission) -> Value {
     document(&Request::Consolidate {
+        same_tie_breaking: false,
         project_dir: project.clone(),
         compiled: None,
         tables: vec!["customers_view".into()],
@@ -488,6 +489,7 @@ fn contradictory_refactor_flags_are_bad_arguments() {
     let s = Scratch::new();
     let project = shop(&s, false);
     let request = Request::Consolidate {
+        same_tie_breaking: false,
         project_dir: project.clone(),
         compiled: None,
         tables: vec!["customers_view".into()],
@@ -553,6 +555,7 @@ fn fold_request(
     allow_delete: Vec<String>,
 ) -> Request {
     Request::Consolidate {
+        same_tie_breaking: false,
         project_dir: project.to_path_buf(),
         compiled: None,
         tables: vec![table.into()],

@@ -1,17 +1,14 @@
 //! Single-source-of-truth AST traversal, mutation, and predicate-shape primitives.
 //!
-//! These helpers live alongside the pinned walkers in [`crate::ast`] so callers across the
-//! workspace can traverse and transform expressions, queries, and table references without
-//! cloning ASTs, re-implementing 30-arm `Expr` matches, or missing newer clauses such as
-//! `ORDER BY ... COLLATE`, window frame bounds, `LIMIT`, `WINDOW`, or pipe operators.
+//! The children of every node are listed once here (`Part`, `PartMut`), and the walkers, here and
+//! in [`crate::ast`], are rules over that list, so callers across the workspace can traverse and
+//! transform expressions, queries, and table references without cloning ASTs, re-implementing
+//! 30-arm `Expr` matches, or missing newer clauses such as `ORDER BY ... COLLATE`, window frame
+//! bounds, `LIMIT`, `WINDOW`, or pipe operators.
 
 use std::ops::ControlFlow;
 
-use crate::ast::{
-    BinaryOperator, Expr, FrameBound, Function, FunctionArg, GroupBy, GroupByItem, InsertSource,
-    JoinConstraint, LikePatterns, Literal, OrderByExpr, PipeOperator, Query, Select, SelectItem,
-    SetExpr, Statement, TableFactor, TableWithJoins, UnaryOperator, WindowSpec, WindowType,
-};
+use crate::ast::*;
 
 /// Action returned by a top-down mutable visitor ([`visit_expr_mut_top_down`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,270 +21,720 @@ pub enum TopDown<B = ()> {
     Break(B),
 }
 
-fn visit_order_by_cf<'a, B>(
-    order: &'a OrderByExpr,
-    f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    f(&order.expr)?;
-    if let Some(collate) = &order.collate {
-        f(collate)?;
-    }
-    ControlFlow::Continue(())
+// ------------------------------------------------------------------------- the children of a node
+
+/// One direct child of a syntax node. `visit_parts`, generated for shared and mutable borrows by
+/// one macro, is the only place that knows which children a node has: the walks in this crate are
+/// rules over it, so a new node is added in one place.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Part<'a> {
+    Statement(&'a Statement),
+    Query(&'a Query),
+    /// The `WITH` of a query, before the query's other parts.
+    With(&'a With),
+    Select(&'a Select),
+    Factor(&'a TableFactor),
+    Expr(&'a Expr),
+    /// The table of a `TABLE t` function argument.
+    TableArg(&'a ObjectName),
+    /// An `UNPIVOT` row label (`IN (a AS 'x')`). [`Visitor`](crate::ast::Visitor) walks do not
+    /// enter it: the parser records no span for it.
+    Label(&'a Expr),
 }
 
-fn visit_order_by_mut_cf<'a, B>(
-    order: &'a mut OrderByExpr,
-    f: &mut impl FnMut(&'a mut Expr) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    f(&mut order.expr)?;
-    if let Some(collate) = &mut order.collate {
-        f(collate)?;
-    }
-    ControlFlow::Continue(())
+/// Mutable counterpart of [`Part`].
+pub(crate) enum PartMut<'a> {
+    Statement(&'a mut Statement),
+    Query(&'a mut Query),
+    With(&'a mut With),
+    Select(&'a mut Select),
+    Factor(&'a mut TableFactor),
+    Expr(&'a mut Expr),
+    TableArg(&'a mut ObjectName),
+    Label(&'a mut Expr),
 }
 
-fn visit_frame_bound_cf<'a, B>(
-    bound: &'a FrameBound,
-    f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    match bound {
-        FrameBound::Preceding(e) | FrameBound::Following(e) => f(e),
-        FrameBound::UnboundedPreceding
-        | FrameBound::CurrentRow
-        | FrameBound::UnboundedFollowing => ControlFlow::Continue(()),
-    }
-}
+macro_rules! part_walkers {
+    ($module:ident, $part:ident, $iter:ident, $exprs:ident, $($m:tt)?) => {
+        /// The children of each node, in the order every walk visits them.
+        pub(crate) mod $module {
+            use super::*;
 
-fn visit_frame_bound_mut_cf<'a, B>(
-    bound: &'a mut FrameBound,
-    f: &mut impl FnMut(&'a mut Expr) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    match bound {
-        FrameBound::Preceding(e) | FrameBound::Following(e) => f(e),
-        FrameBound::UnboundedPreceding
-        | FrameBound::CurrentRow
-        | FrameBound::UnboundedFollowing => ControlFlow::Continue(()),
-    }
-}
-
-fn visit_window_spec_exprs_cf<'a, B>(
-    spec: &'a WindowSpec,
-    f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    for e in &spec.partition_by {
-        f(e)?;
-    }
-    for o in &spec.order_by {
-        visit_order_by_cf(o, f)?;
-    }
-    if let Some(frame) = &spec.frame {
-        visit_frame_bound_cf(&frame.start, f)?;
-        if let Some(end) = &frame.end {
-            visit_frame_bound_cf(end, f)?;
-        }
-    }
-    ControlFlow::Continue(())
-}
-
-fn visit_window_spec_exprs_mut_cf<'a, B>(
-    spec: &'a mut WindowSpec,
-    f: &mut impl FnMut(&'a mut Expr) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    for e in &mut spec.partition_by {
-        f(e)?;
-    }
-    for o in &mut spec.order_by {
-        visit_order_by_mut_cf(o, f)?;
-    }
-    if let Some(frame) = &mut spec.frame {
-        visit_frame_bound_mut_cf(&mut frame.start, f)?;
-        if let Some(end) = &mut frame.end {
-            visit_frame_bound_mut_cf(end, f)?;
-        }
-    }
-    ControlFlow::Continue(())
-}
-
-fn visit_function_exprs_cf<'a, B>(
-    func: &'a Function,
-    f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    for arg in &func.args {
-        if let FunctionArg::Expr(e) = arg {
-            f(e)?;
-        }
-    }
-    if let Some(h) = &func.having {
-        f(&h.expr)?;
-    }
-    for o in &func.order_by {
-        visit_order_by_cf(o, f)?;
-    }
-    if let Some(l) = &func.limit {
-        f(l)?;
-    }
-    if let Some(WindowType::Spec(spec)) = &func.over {
-        visit_window_spec_exprs_cf(spec, f)?;
-    }
-    ControlFlow::Continue(())
-}
-
-fn visit_function_exprs_mut_cf<'a, B>(
-    func: &'a mut Function,
-    f: &mut impl FnMut(&'a mut Expr) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    for arg in &mut func.args {
-        if let FunctionArg::Expr(e) = arg {
-            f(e)?;
-        }
-    }
-    if let Some(h) = &mut func.having {
-        f(&mut h.expr)?;
-    }
-    for o in &mut func.order_by {
-        visit_order_by_mut_cf(o, f)?;
-    }
-    if let Some(l) = &mut func.limit {
-        f(l)?;
-    }
-    if let Some(WindowType::Spec(spec)) = &mut func.over {
-        visit_window_spec_exprs_mut_cf(spec, f)?;
-    }
-    ControlFlow::Continue(())
-}
-
-macro_rules! visit_expr_children_body {
-    ($self:expr, $f:expr, $visit_fn:ident, $($mut_kw:tt)?) => {
-        match $self {
-            Expr::Identifier(_)
-            | Expr::CompoundIdentifier(_)
-            | Expr::Parameter(_)
-            | Expr::Default
-            | Expr::Subquery(_)
-            | Expr::Exists(_)
-            | Expr::ArraySubquery(_) => ControlFlow::Continue(()),
-            Expr::Literal(Literal::Interval(i)) => $f(& $($mut_kw)? i.value),
-            Expr::Literal(_) => ControlFlow::Continue(()),
-            Expr::UnaryOp { expr, .. }
-            | Expr::IsNull { expr, .. }
-            | Expr::IsBool { expr, .. }
-            | Expr::Nested(expr)
-            | Expr::FieldAccess { expr, .. }
-            | Expr::InSubquery { expr, .. } => $f(expr),
-            Expr::NamedArg { value, .. } => $f(value),
-            Expr::BinaryOp { left, right, .. } | Expr::IsDistinctFrom { left, right, .. } => {
-                $f(left)?;
-                $f(right)
+            fn options<'a, B>(
+                options: &'a $($m)? [SqlOption],
+                f: &mut impl FnMut($part<'a>) -> ControlFlow<B>,
+            ) -> ControlFlow<B> {
+                options
+                    .$iter()
+                    .try_for_each(|o| f($part::Expr(& $($m)? o.value)))
             }
-            Expr::InList { expr, list, .. } => {
-                $f(expr)?;
-                for item in list {
-                    $f(item)?;
+
+            fn column_def<'a, B>(
+                column: &'a $($m)? ColumnDef,
+                f: &mut impl FnMut($part<'a>) -> ControlFlow<B>,
+            ) -> ControlFlow<B> {
+                column
+                    .default
+                    .$iter()
+                    .chain(column.collate.$iter())
+                    .try_for_each(|e| f($part::Expr(e)))?;
+                options(& $($m)? column.options, f)
+            }
+
+            fn order_by<'a, B>(
+                orders: &'a $($m)? [OrderByExpr],
+                f: &mut impl FnMut($part<'a>) -> ControlFlow<B>,
+            ) -> ControlFlow<B> {
+                for o in orders {
+                    f($part::Expr(& $($m)? o.expr))?;
+                    if let Some(collate) = & $($m)? o.collate {
+                        f($part::Expr(collate))?;
+                    }
                 }
                 ControlFlow::Continue(())
             }
-            Expr::InUnnest { expr, array, .. } => {
-                $f(expr)?;
-                $f(array)
+
+            fn limit<'a, B>(
+                limit: &'a $($m)? Limit,
+                f: &mut impl FnMut($part<'a>) -> ControlFlow<B>,
+            ) -> ControlFlow<B> {
+                f($part::Expr(& $($m)? limit.count))?;
+                match & $($m)? limit.offset {
+                    Some(offset) => f($part::Expr(offset)),
+                    None => ControlFlow::Continue(()),
+                }
             }
-            Expr::Between {
-                expr, low, high, ..
-            } => {
-                $f(expr)?;
-                $f(low)?;
-                $f(high)
+
+            fn window<'a, B>(
+                spec: &'a $($m)? WindowSpec,
+                f: &mut impl FnMut($part<'a>) -> ControlFlow<B>,
+            ) -> ControlFlow<B> {
+                for e in & $($m)? spec.partition_by {
+                    f($part::Expr(e))?;
+                }
+                order_by(& $($m)? spec.order_by, f)?;
+                if let Some(frame) = & $($m)? spec.frame {
+                    for bound in std::iter::once(& $($m)? frame.start).chain(frame.end.$iter()) {
+                        if let FrameBound::Preceding(e) | FrameBound::Following(e) = bound {
+                            f($part::Expr(e))?;
+                        }
+                    }
+                }
+                ControlFlow::Continue(())
             }
-            Expr::Like { expr, pattern, .. } => {
-                $f(expr)?;
-                $f(pattern)
+
+            pub(crate) fn function<'a, B>(
+                call: &'a $($m)? Function,
+                f: &mut impl FnMut($part<'a>) -> ControlFlow<B>,
+            ) -> ControlFlow<B> {
+                for arg in & $($m)? call.args {
+                    match arg {
+                        FunctionArg::Expr(e) => f($part::Expr(e))?,
+                        FunctionArg::Table(name) => f($part::TableArg(name))?,
+                        FunctionArg::Wildcard | FunctionArg::Model(_) => {}
+                    }
+                }
+                if let Some(h) = & $($m)? call.having {
+                    f($part::Expr(& $($m)? h.expr))?;
+                }
+                order_by(& $($m)? call.order_by, f)?;
+                if let Some(l) = & $($m)? call.limit {
+                    f($part::Expr(l))?;
+                }
+                match & $($m)? call.over {
+                    Some(WindowType::Spec(spec)) => window(spec, f),
+                    _ => ControlFlow::Continue(()),
+                }
             }
-            Expr::LikeQuantified { expr, patterns, .. } => {
-                $f(expr)?;
-                match patterns {
-                    LikePatterns::List(list) => {
-                        for item in list {
-                            $f(item)?;
+
+            fn items<'a, B>(
+                items: &'a $($m)? [SelectItem],
+                f: &mut impl FnMut($part<'a>) -> ControlFlow<B>,
+            ) -> ControlFlow<B> {
+                for item in items {
+                    let options = match item {
+                        SelectItem::Expr { expr, .. } => {
+                            f($part::Expr(expr))?;
+                            continue;
+                        }
+                        SelectItem::Wildcard(options) => options,
+                        SelectItem::QualifiedWildcard { qualifier, options } => {
+                            f($part::Expr(qualifier))?;
+                            options
+                        }
+                    };
+                    for r in & $($m)? options.replace {
+                        f($part::Expr(& $($m)? r.expr))?;
+                    }
+                }
+                ControlFlow::Continue(())
+            }
+
+            /// Through `ROLLUP`, `CUBE` and `GROUPING SETS`.
+            pub(crate) fn group_item<'a, B>(
+                item: &'a $($m)? GroupByItem,
+                f: &mut impl FnMut($part<'a>) -> ControlFlow<B>,
+            ) -> ControlFlow<B> {
+                match item {
+                    GroupByItem::Expr(e) => f($part::Expr(e)),
+                    GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
+                        es.$iter().try_for_each(|e| f($part::Expr(e)))
+                    }
+                    GroupByItem::GroupingSets(sets) => {
+                        sets.$iter().try_for_each(|i| group_item(i, f))
+                    }
+                    GroupByItem::Empty => ControlFlow::Continue(()),
+                }
+            }
+
+            fn group_by<'a, B>(
+                group_by: &'a $($m)? Option<GroupBy>,
+                f: &mut impl FnMut($part<'a>) -> ControlFlow<B>,
+            ) -> ControlFlow<B> {
+                match group_by {
+                    Some(GroupBy::Items(items)) => {
+                        items.$iter().try_for_each(|i| group_item(i, f))
+                    }
+                    Some(GroupBy::All) | None => ControlFlow::Continue(()),
+                }
+            }
+
+            fn join<'a, B>(
+                join: &'a $($m)? Join,
+                f: &mut impl FnMut($part<'a>) -> ControlFlow<B>,
+            ) -> ControlFlow<B> {
+                f($part::Factor(& $($m)? join.relation))?;
+                match & $($m)? join.constraint {
+                    JoinConstraint::On(e) => f($part::Expr(e)),
+                    JoinConstraint::Using(_) | JoinConstraint::None => ControlFlow::Continue(()),
+                }
+            }
+
+            pub(crate) fn table_with_joins<'a, B>(
+                t: &'a $($m)? TableWithJoins,
+                f: &mut impl FnMut($part<'a>) -> ControlFlow<B>,
+            ) -> ControlFlow<B> {
+                f($part::Factor(& $($m)? t.relation))?;
+                t.joins.$iter().try_for_each(|j| join(j, f))
+            }
+
+            fn pivot<'a, B>(
+                aggregates: &'a $($m)? [ExprWithAlias],
+                values: &'a $($m)? [ExprWithAlias],
+                value_column: &'a $($m)? Expr,
+                f: &mut impl FnMut($part<'a>) -> ControlFlow<B>,
+            ) -> ControlFlow<B> {
+                for a in aggregates.$iter().chain(values.$iter()) {
+                    f($part::Expr(& $($m)? a.expr))?;
+                }
+                f($part::Expr(value_column))
+            }
+
+            fn unpivot<'a, B>(
+                columns: &'a $($m)? [UnpivotColumns],
+                f: &mut impl FnMut($part<'a>) -> ControlFlow<B>,
+            ) -> ControlFlow<B> {
+                columns
+                    .$iter()
+                    .flat_map(|c| c.alias.$iter())
+                    .try_for_each(|e| f($part::Label(e)))
+            }
+
+            pub(crate) fn factor<'a, B>(
+                factor: &'a $($m)? TableFactor,
+                f: &mut impl FnMut($part<'a>) -> ControlFlow<B>,
+            ) -> ControlFlow<B> {
+                match factor {
+                    TableFactor::Table { system_time, sample, .. } => {
+                        if let Some(e) = system_time {
+                            f($part::Expr(e))?;
+                        }
+                        if let Some(s) = sample {
+                            f($part::Expr(& $($m)? s.size))?;
+                        }
+                    }
+                    TableFactor::Derived { subquery, sample, .. } => {
+                        f($part::Query(subquery))?;
+                        if let Some(s) = sample {
+                            f($part::Expr(& $($m)? s.size))?;
+                        }
+                    }
+                    TableFactor::Unnest { array, .. } => f($part::Expr(array))?,
+                    TableFactor::TableFunction { function: call, .. } => function(call, f)?,
+                    TableFactor::NestedJoin { table, .. } => table_with_joins(table, f)?,
+                    TableFactor::Pivot { table, aggregates, value_column, values, .. } => {
+                        f($part::Factor(table))?;
+                        pivot(aggregates, values, value_column, f)?;
+                    }
+                    TableFactor::Unpivot { table, columns, .. } => {
+                        f($part::Factor(table))?;
+                        unpivot(columns, f)?;
+                    }
+                    TableFactor::MatchRecognize { table, spec, .. } => {
+                        f($part::Factor(table))?;
+                        spec.$exprs().into_iter().try_for_each(|e| f($part::Expr(e)))?;
+                    }
+                    TableFactor::Align { table, spec, .. } => {
+                        f($part::Factor(table))?;
+                        spec.$exprs().into_iter().try_for_each(|e| f($part::Expr(e)))?;
+                    }
+                }
+                ControlFlow::Continue(())
+            }
+
+            /// `written_order` puts `GROUP BY` before `HAVING` and `QUALIFY`, as it is written and as
+            /// `Visitor` walks report it; the other walks have always read it after them.
+            pub(crate) fn select<'a, B>(
+                s: &'a $($m)? Select,
+                written_order: bool,
+                f: &mut impl FnMut($part<'a>) -> ControlFlow<B>,
+            ) -> ControlFlow<B> {
+                items(& $($m)? s.projection, f)?;
+                for t in & $($m)? s.from {
+                    table_with_joins(t, f)?;
+                }
+                if let Some(e) = & $($m)? s.where_clause {
+                    f($part::Expr(e))?;
+                }
+                // one of the two, so that `GROUP BY` is borrowed once
+                let (written, deferred) = if written_order {
+                    (Some(& $($m)? s.group_by), None)
+                } else {
+                    (None, Some(& $($m)? s.group_by))
+                };
+                if let Some(g) = written {
+                    group_by(g, f)?;
+                }
+                for e in s.having.$iter().chain(s.qualify.$iter()) {
+                    f($part::Expr(e))?;
+                }
+                if let Some(g) = deferred {
+                    group_by(g, f)?;
+                }
+                s.window
+                    .$iter()
+                    .try_for_each(|w| window(& $($m)? w.spec, f))
+            }
+
+            fn set_expr<'a, B>(
+                body: &'a $($m)? SetExpr,
+                f: &mut impl FnMut($part<'a>) -> ControlFlow<B>,
+            ) -> ControlFlow<B> {
+                match body {
+                    SetExpr::Select(s) => f($part::Select(s)),
+                    SetExpr::Query(q) => f($part::Query(q)),
+                    SetExpr::SetOperation { left, right, .. } => {
+                        set_expr(left, f)?;
+                        set_expr(right, f)
+                    }
+                    SetExpr::From(from) => {
+                        from.$iter().try_for_each(|t| table_with_joins(t, f))
+                    }
+                }
+            }
+
+            fn pipe<'a, B>(
+                pipe: &'a $($m)? PipeOperator,
+                f: &mut impl FnMut($part<'a>) -> ControlFlow<B>,
+            ) -> ControlFlow<B> {
+                match pipe {
+                    PipeOperator::Where(e) => f($part::Expr(e)),
+                    PipeOperator::Select { items: list, .. }
+                    | PipeOperator::Extend(list)
+                    | PipeOperator::Window(list) => items(list, f),
+                    PipeOperator::Set(assignments) => assignments
+                        .$iter()
+                        .try_for_each(|a| f($part::Expr(& $($m)? a.value))),
+                    PipeOperator::Aggregate { items, group_by, .. } => items
+                        .$iter()
+                        .chain(group_by.$iter())
+                        .try_for_each(|i| f($part::Expr(& $($m)? i.expr))),
+                    PipeOperator::Join(j) => join(j, f),
+                    PipeOperator::OrderBy(orders) => order_by(orders, f),
+                    PipeOperator::Limit(l) => limit(l, f),
+                    PipeOperator::SetOperation { queries, .. } => {
+                        queries.$iter().try_for_each(|q| f($part::Query(q)))
+                    }
+                    PipeOperator::Call { function: call, .. } => function(call, f),
+                    PipeOperator::TableSample(s) => f($part::Expr(& $($m)? s.size)),
+                    PipeOperator::Pivot { aggregates, value_column, values, .. } => {
+                        pivot(aggregates, values, value_column, f)
+                    }
+                    PipeOperator::Unpivot { columns, .. } => unpivot(columns, f),
+                    PipeOperator::Assert { condition, payload } => {
+                        f($part::Expr(condition))?;
+                        payload.$iter().try_for_each(|e| f($part::Expr(e)))
+                    }
+                    PipeOperator::MatchRecognize { spec, .. } => {
+                        spec.$exprs().into_iter().try_for_each(|e| f($part::Expr(e)))
+                    }
+                    PipeOperator::Align { spec, .. } => {
+                        spec.$exprs().into_iter().try_for_each(|e| f($part::Expr(e)))
+                    }
+                    PipeOperator::Drop(_)
+                    | PipeOperator::Rename(_)
+                    | PipeOperator::As(_)
+                    | PipeOperator::Distinct => ControlFlow::Continue(()),
+                }
+            }
+
+            pub(crate) fn query<'a, B>(
+                q: &'a $($m)? Query,
+                f: &mut impl FnMut($part<'a>) -> ControlFlow<B>,
+            ) -> ControlFlow<B> {
+                if let Some(with) = & $($m)? q.with {
+                    f($part::With(with))?;
+                }
+                set_expr(& $($m)? q.body, f)?;
+                order_by(& $($m)? q.order_by, f)?;
+                if let Some(l) = & $($m)? q.limit {
+                    limit(l, f)?;
+                }
+                q.pipes.$iter().try_for_each(|p| pipe(p, f))
+            }
+
+            // the hints keep a level of nesting cheap on the stack: the parser does not limit depth
+            #[inline]
+            pub(crate) fn expr<'a, B>(
+                e: &'a $($m)? Expr,
+                f: &mut impl FnMut($part<'a>) -> ControlFlow<B>,
+            ) -> ControlFlow<B> {
+                match e {
+                    Expr::Identifier(_)
+                    | Expr::CompoundIdentifier(_)
+                    | Expr::Parameter(_)
+                    | Expr::Default => ControlFlow::Continue(()),
+                    Expr::Literal(Literal::Interval(i)) => f($part::Expr(& $($m)? i.value)),
+                    Expr::Literal(_) => ControlFlow::Continue(()),
+                    Expr::Subquery(q) | Expr::Exists(q) | Expr::ArraySubquery(q) => {
+                        f($part::Query(q))
+                    }
+                    Expr::InSubquery { expr, subquery, .. } => {
+                        f($part::Expr(expr))?;
+                        f($part::Query(subquery))
+                    }
+                    Expr::UnaryOp { expr, .. }
+                    | Expr::IsNull { expr, .. }
+                    | Expr::IsBool { expr, .. }
+                    | Expr::Nested(expr)
+                    | Expr::FieldAccess { expr, .. }
+                    | Expr::NamedArg { value: expr, .. }
+                    | Expr::Lambda { body: expr, .. } => f($part::Expr(expr)),
+                    Expr::BinaryOp { left: a, right: b, .. }
+                    | Expr::IsDistinctFrom { left: a, right: b, .. }
+                    | Expr::InUnnest { expr: a, array: b, .. }
+                    | Expr::Like { expr: a, pattern: b, .. }
+                    | Expr::Subscript { expr: a, index: b, .. } => {
+                        f($part::Expr(a))?;
+                        f($part::Expr(b))
+                    }
+                    Expr::InList { expr, list, .. } => {
+                        f($part::Expr(expr))?;
+                        list.$iter().try_for_each(|e| f($part::Expr(e)))
+                    }
+                    Expr::Between { expr, low, high, .. } => {
+                        [expr, low, high].into_iter().try_for_each(|e| f($part::Expr(e)))
+                    }
+                    Expr::LikeQuantified { expr, patterns, .. } => {
+                        f($part::Expr(expr))?;
+                        match patterns {
+                            LikePatterns::List(list) => {
+                                list.$iter().try_for_each(|e| f($part::Expr(e)))
+                            }
+                            LikePatterns::Unnest(e) => f($part::Expr(e)),
+                            LikePatterns::Subquery(q) => f($part::Query(q)),
+                        }
+                    }
+                    Expr::Case { operand, branches, else_result } => {
+                        if let Some(e) = operand {
+                            f($part::Expr(e))?;
+                        }
+                        for b in branches {
+                            f($part::Expr(& $($m)? b.condition))?;
+                            f($part::Expr(& $($m)? b.result))?;
+                        }
+                        else_result.$iter().try_for_each(|e| f($part::Expr(e)))
+                    }
+                    Expr::Cast { expr, format, time_zone, .. } => {
+                        f($part::Expr(expr))?;
+                        format
+                            .$iter()
+                            .chain(time_zone.$iter())
+                            .try_for_each(|e| f($part::Expr(e)))
+                    }
+                    Expr::Extract { part, expr, time_zone } => {
+                        f($part::Expr(part))?;
+                        f($part::Expr(expr))?;
+                        time_zone.$iter().try_for_each(|e| f($part::Expr(e)))
+                    }
+                    Expr::Struct { fields, .. } => fields
+                        .$iter()
+                        .try_for_each(|x| f($part::Expr(& $($m)? x.expr))),
+                    Expr::Tuple(items) | Expr::Array { elements: items, .. } => {
+                        items.$iter().try_for_each(|e| f($part::Expr(e)))
+                    }
+                    Expr::Function(call) => function(call, f),
+                    Expr::ScalarWith { bindings, body } => {
+                        bindings.$iter().try_for_each(|(_, e)| f($part::Expr(e)))?;
+                        f($part::Expr(body))
+                    }
+                }
+            }
+
+            fn conditional<'a, B>(
+                branches: &'a $($m)? [ConditionalBlock],
+                else_branch: &'a $($m)? Option<Vec<Statement>>,
+                f: &mut impl FnMut($part<'a>) -> ControlFlow<B>,
+            ) -> ControlFlow<B> {
+                for b in branches {
+                    f($part::Expr(& $($m)? b.condition))?;
+                    for s in & $($m)? b.body {
+                        f($part::Statement(s))?;
+                    }
+                }
+                for s in else_branch.$iter().flatten() {
+                    f($part::Statement(s))?;
+                }
+                ControlFlow::Continue(())
+            }
+
+            /// Written targets (`INSERT INTO t`, `MERGE t`) are names, not parts. `data_only` keeps
+            /// to the queries and values a data statement runs: no DDL clause, `EXPORT` option,
+            /// `SET` target or script body.
+            pub(crate) fn statement<'a, B>(
+                s: &'a $($m)? Statement,
+                data_only: bool,
+                f: &mut impl FnMut($part<'a>) -> ControlFlow<B>,
+            ) -> ControlFlow<B> {
+                match s {
+                    Statement::Query(q) => f($part::Query(q)),
+                    Statement::CreateTable(c) => {
+                        if !data_only {
+                            for column in & $($m)? c.columns {
+                                column_def(column, f)?;
+                            }
+                            if let Some(copy) = & $($m)? c.copy {
+                                if let Some(e) = & $($m)? copy.system_time {
+                                    f($part::Expr(e))?;
+                                }
+                            }
+                            c.default_collate
+                                .$iter()
+                                .chain(c.partition_by.$iter())
+                                .chain(c.cluster_by.$iter())
+                                .try_for_each(|e| f($part::Expr(e)))?;
+                            options(& $($m)? c.options, f)?;
+                        }
+                        c.query.$iter().try_for_each(|q| f($part::Query(q)))
+                    }
+                    Statement::CreateView(c) => {
+                        if !data_only {
+                            c.partition_by
+                                .$iter()
+                                .chain(c.cluster_by.$iter())
+                                .try_for_each(|e| f($part::Expr(e)))?;
+                            for column in & $($m)? c.columns {
+                                options(& $($m)? column.options, f)?;
+                            }
+                            options(& $($m)? c.options, f)?;
+                        }
+                        f($part::Query(& $($m)? c.query))
+                    }
+                    Statement::CreateTableFunction(c) => {
+                        if !data_only {
+                            options(& $($m)? c.options, f)?;
+                        }
+                        f($part::Query(& $($m)? c.query))
+                    }
+                    Statement::Insert(i) => match & $($m)? i.source {
+                        InsertSource::Query(q) => f($part::Query(q)),
+                        InsertSource::Values(rows) => rows
+                            .$iter()
+                            .flatten()
+                            .try_for_each(|e| f($part::Expr(e))),
+                    },
+                    Statement::Update(u) => {
+                        for a in & $($m)? u.assignments {
+                            f($part::Expr(& $($m)? a.value))?;
+                        }
+                        for t in & $($m)? u.from {
+                            table_with_joins(t, f)?;
+                        }
+                        u.selection.$iter().try_for_each(|e| f($part::Expr(e)))
+                    }
+                    Statement::Delete(d) => {
+                        d.selection.$iter().try_for_each(|e| f($part::Expr(e)))
+                    }
+                    Statement::Merge(m) => {
+                        f($part::Factor(& $($m)? m.source))?;
+                        f($part::Expr(& $($m)? m.on))?;
+                        for clause in & $($m)? m.clauses {
+                            if let Some(e) = & $($m)? clause.condition {
+                                f($part::Expr(e))?;
+                            }
+                            match & $($m)? clause.action {
+                                MergeAction::Update(assignments) => {
+                                    for a in assignments {
+                                        f($part::Expr(& $($m)? a.value))?;
+                                    }
+                                }
+                                MergeAction::Insert { values, .. } => {
+                                    for e in values {
+                                        f($part::Expr(e))?;
+                                    }
+                                }
+                                MergeAction::Delete => {}
+                            }
                         }
                         ControlFlow::Continue(())
                     }
-                    LikePatterns::Unnest(e) => $f(e),
-                    LikePatterns::Subquery(_) => ControlFlow::Continue(()),
+                    Statement::Declare { default, .. } => {
+                        default.$iter().try_for_each(|e| f($part::Expr(e)))
+                    }
+                    Statement::Set { targets, value } => {
+                        if !data_only {
+                            for e in targets {
+                                f($part::Expr(e))?;
+                            }
+                        }
+                        f($part::Expr(value))
+                    }
+                    Statement::ForIn { query, body, .. } => {
+                        f($part::Query(query))?;
+                        if data_only {
+                            return ControlFlow::Continue(());
+                        }
+                        body.$iter().try_for_each(|s| f($part::Statement(s)))
+                    }
+                    Statement::ExportData(e) => {
+                        if !data_only {
+                            options(& $($m)? e.options, f)?;
+                        }
+                        f($part::Query(& $($m)? e.query))
+                    }
+                    _ if data_only => ControlFlow::Continue(()),
+                    Statement::CreateFunction(c) => {
+                        options(& $($m)? c.options, f)?;
+                        match & $($m)? c.body {
+                            FunctionBody::Expr(e) => f($part::Expr(e)),
+                            FunctionBody::Code(_)
+                            | FunctionBody::Remote(_)
+                            | FunctionBody::None => ControlFlow::Continue(()),
+                        }
+                    }
+                    Statement::CreateProcedure(p) => {
+                        options(& $($m)? p.options, f)?;
+                        p.body
+                            .$iter()
+                            .chain(p.exception.$iter().flatten())
+                            .try_for_each(|s| f($part::Statement(s)))
+                    }
+                    Statement::CreateSchema(c) => {
+                        c.default_collate
+                            .$iter()
+                            .try_for_each(|e| f($part::Expr(e)))?;
+                        options(& $($m)? c.options, f)
+                    }
+                    Statement::AlterTable(a) => {
+                        for action in & $($m)? a.actions {
+                            match action {
+                                AlterAction::AddColumn { column, .. } => column_def(column, f)?,
+                                AlterAction::SetOptions(o) => options(o, f)?,
+                                AlterAction::SetDefaultCollate(e) => f($part::Expr(e))?,
+                                AlterAction::AlterColumn { action, .. } => match action {
+                                    AlterColumnAction::SetOptions(o) => options(o, f)?,
+                                    AlterColumnAction::SetDefault(e) => f($part::Expr(e))?,
+                                    AlterColumnAction::DropNotNull
+                                    | AlterColumnAction::SetDataType(_)
+                                    | AlterColumnAction::DropDefault => {}
+                                },
+                                AlterAction::DropColumn { .. }
+                                | AlterAction::RenameTo(_)
+                                | AlterAction::RenameColumn { .. } => {}
+                            }
+                        }
+                        ControlFlow::Continue(())
+                    }
+                    Statement::BeginEnd { body, exception, .. } => body
+                        .$iter()
+                        .chain(exception.$iter().flatten())
+                        .try_for_each(|s| f($part::Statement(s))),
+                    Statement::If { branches, else_branch } => {
+                        conditional(branches, else_branch, f)
+                    }
+                    Statement::Case { operand, branches, else_branch } => {
+                        if let Some(e) = operand {
+                            f($part::Expr(e))?;
+                        }
+                        conditional(branches, else_branch, f)
+                    }
+                    Statement::Loop { body, .. } => {
+                        body.$iter().try_for_each(|s| f($part::Statement(s)))
+                    }
+                    Statement::While { condition, body, .. } => {
+                        f($part::Expr(condition))?;
+                        body.$iter().try_for_each(|s| f($part::Statement(s)))
+                    }
+                    Statement::Repeat { body, until, .. } => {
+                        for s in body {
+                            f($part::Statement(s))?;
+                        }
+                        f($part::Expr(until))
+                    }
+                    Statement::Raise { message } => {
+                        message.$iter().try_for_each(|e| f($part::Expr(e)))
+                    }
+                    Statement::Call { args, .. } => {
+                        args.$iter().try_for_each(|e| f($part::Expr(e)))
+                    }
+                    Statement::ExecuteImmediate { sql, using, .. } => {
+                        f($part::Expr(sql))?;
+                        using
+                            .$iter()
+                            .try_for_each(|u| f($part::Expr(& $($m)? u.expr)))
+                    }
+                    Statement::Assert { condition, description } => {
+                        f($part::Expr(condition))?;
+                        description.$iter().try_for_each(|e| f($part::Expr(e)))
+                    }
+                    Statement::Truncate { .. }
+                    | Statement::Drop(_)
+                    | Statement::Control { .. }
+                    | Statement::Return
+                    | Statement::Transaction(_)
+                    | Statement::LoadData(_)
+                    | Statement::Raw(_) => ControlFlow::Continue(()),
                 }
             }
-            Expr::Case {
-                operand,
-                branches,
-                else_result,
-            } => {
-                if let Some(e) = operand {
-                    $f(e)?;
+        }
+
+        impl<'a> $part<'a> {
+            /// Visit every direct child of this node.
+            #[inline]
+            pub(crate) fn visit_parts<B>(
+                self,
+                f: &mut impl FnMut($part<'a>) -> ControlFlow<B>,
+            ) -> ControlFlow<B> {
+                match self {
+                    $part::Statement(s) => $module::statement(s, false, f),
+                    $part::Query(q) => $module::query(q, f),
+                    $part::With(w) => w
+                        .ctes
+                        .$iter()
+                        .try_for_each(|c| f($part::Query(& $($m)? c.query))),
+                    $part::Select(s) => $module::select(s, false, f),
+                    $part::Factor(t) => $module::factor(t, f),
+                    $part::Expr(e) => $module::expr(e, f),
+                    $part::TableArg(_) => ControlFlow::Continue(()),
+                    $part::Label(e) => f($part::Expr(e)),
                 }
-                for b in branches {
-                    $f(& $($mut_kw)? b.condition)?;
-                    $f(& $($mut_kw)? b.result)?;
-                }
-                if let Some(e) = else_result {
-                    $f(e)?;
-                }
-                ControlFlow::Continue(())
             }
-            Expr::Cast {
-                expr,
-                format,
-                time_zone,
-                ..
-            } => {
-                $f(expr)?;
-                if let Some(e) = format {
-                    $f(e)?;
-                }
-                if let Some(e) = time_zone {
-                    $f(e)?;
-                }
-                ControlFlow::Continue(())
-            }
-            Expr::Extract {
-                part,
-                expr,
-                time_zone,
-            } => {
-                $f(part)?;
-                $f(expr)?;
-                if let Some(e) = time_zone {
-                    $f(e)?;
-                }
-                ControlFlow::Continue(())
-            }
-            Expr::Struct { fields, .. } => {
-                for field in fields {
-                    $f(& $($mut_kw)? field.expr)?;
-                }
-                ControlFlow::Continue(())
-            }
-            Expr::Tuple(items)
-            | Expr::Array {
-                elements: items, ..
-            } => {
-                for item in items {
-                    $f(item)?;
-                }
-                ControlFlow::Continue(())
-            }
-            Expr::Subscript { expr, index, .. } => {
-                $f(expr)?;
-                $f(index)
-            }
-            Expr::Function(func) => $visit_fn(func, $f),
-            Expr::ScalarWith { bindings, body } => {
-                for (_, e) in bindings {
-                    $f(e)?;
-                }
-                $f(body)
-            }
-            Expr::Lambda { body, .. } => $f(body),
         }
     };
 }
+
+part_walkers!(parts, Part, iter, exprs,);
+part_walkers!(parts_mut, PartMut, iter_mut, exprs_mut, mut);
 
 impl Function {
     /// Visit every direct same-query-level child expression of this function call
@@ -296,7 +743,10 @@ impl Function {
         &'a self,
         f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
-        visit_function_exprs_cf(self, f)
+        parts::function(self, &mut |p| match p {
+            Part::Expr(e) => f(e),
+            _ => ControlFlow::Continue(()),
+        })
     }
 }
 
@@ -308,7 +758,10 @@ impl Expr {
         &'a self,
         f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
-        visit_expr_children_body!(self, f, visit_function_exprs_cf,)
+        Part::Expr(self).visit_parts(&mut |p| match p {
+            Part::Expr(e) => f(e),
+            _ => ControlFlow::Continue(()),
+        })
     }
 
     /// Mutable counterpart to [`Expr::visit_children_cf`]: visits every direct child expression
@@ -318,7 +771,10 @@ impl Expr {
         &'a mut self,
         f: &mut impl FnMut(&'a mut Expr) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
-        visit_expr_children_body!(self, f, visit_function_exprs_mut_cf, mut)
+        PartMut::Expr(self).visit_parts(&mut |p| match p {
+            PartMut::Expr(e) => f(e),
+            _ => ControlFlow::Continue(()),
+        })
     }
 
     /// Collect references to every direct same-query-level child expression
@@ -458,22 +914,21 @@ pub fn walk_expr_cf<'a, B>(
     descend_subqueries: bool,
     f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
-    f(expr)?;
-    expr.visit_children_cf(&mut |child| walk_expr_cf(child, descend_subqueries, f))?;
-    if descend_subqueries {
-        match expr {
-            Expr::Subquery(q)
-            | Expr::Exists(q)
-            | Expr::ArraySubquery(q)
-            | Expr::InSubquery { subquery: q, .. } => visit_query_exprs_cf(q, f)?,
-            Expr::LikeQuantified {
-                patterns: LikePatterns::Subquery(q),
-                ..
-            } => visit_query_exprs_cf(q, f)?,
-            _ => {}
-        }
+    exprs_in(Part::Expr(expr), descend_subqueries, f)
+}
+
+/// Every expression at or under `part`, each before its children.
+fn exprs_in<'a, B>(
+    part: Part<'a>,
+    descend_subqueries: bool,
+    f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
+) -> ControlFlow<B> {
+    match part {
+        Part::Expr(e) => f(e)?,
+        Part::Query(_) if !descend_subqueries => return ControlFlow::Continue(()),
+        _ => {}
     }
-    ControlFlow::Continue(())
+    part.visit_parts(&mut |p| exprs_in(p, descend_subqueries, f))
 }
 
 /// Read-only predicate helper: returns `true` if any expression in `expr` satisfies `pred`,
@@ -503,26 +958,25 @@ pub fn visit_expr_mut_top_down<B>(
     descend_subqueries: bool,
     f: &mut impl FnMut(&mut Expr) -> TopDown<B>,
 ) -> ControlFlow<B> {
-    match f(expr) {
-        TopDown::Descend => {}
-        TopDown::Skip => return ControlFlow::Continue(()),
-        TopDown::Break(b) => return ControlFlow::Break(b),
+    top_down_in(PartMut::Expr(expr), descend_subqueries, f)
+}
+
+fn top_down_in<B>(
+    part: PartMut<'_>,
+    descend_subqueries: bool,
+    f: &mut impl FnMut(&mut Expr) -> TopDown<B>,
+) -> ControlFlow<B> {
+    match part {
+        PartMut::Expr(e) => match f(e) {
+            TopDown::Descend => {
+                PartMut::Expr(e).visit_parts(&mut |p| top_down_in(p, descend_subqueries, f))
+            }
+            TopDown::Skip => ControlFlow::Continue(()),
+            TopDown::Break(b) => ControlFlow::Break(b),
+        },
+        PartMut::Query(_) if !descend_subqueries => ControlFlow::Continue(()),
+        other => other.visit_parts(&mut |p| top_down_in(p, descend_subqueries, f)),
     }
-    expr.visit_children_mut_cf(&mut |child| visit_expr_mut_top_down(child, descend_subqueries, f))?;
-    if descend_subqueries {
-        match expr {
-            Expr::Subquery(q)
-            | Expr::Exists(q)
-            | Expr::ArraySubquery(q)
-            | Expr::InSubquery { subquery: q, .. } => visit_query_exprs_mut_top_down(q, f)?,
-            Expr::LikeQuantified {
-                patterns: LikePatterns::Subquery(q),
-                ..
-            } => visit_query_exprs_mut_top_down(q, f)?,
-            _ => {}
-        }
-    }
-    ControlFlow::Continue(())
 }
 
 // ------------------------------------------------------------------------- query / statement access
@@ -563,179 +1017,7 @@ impl Statement {
     }
 }
 
-// ------------------------------------------------------------------------- read-only & mutable query walks
-
-fn visit_group_item_exprs_cf<'a, B>(
-    item: &'a GroupByItem,
-    f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    match item {
-        GroupByItem::Expr(e) => walk_expr_cf(e, true, f),
-        GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-            for e in es {
-                walk_expr_cf(e, true, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-        GroupByItem::GroupingSets(items) => {
-            for i in items {
-                visit_group_item_exprs_cf(i, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-        GroupByItem::Empty => ControlFlow::Continue(()),
-    }
-}
-
-fn visit_select_items_exprs_cf<'a, B>(
-    items: &'a [SelectItem],
-    f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    for item in items {
-        match item {
-            SelectItem::Expr { expr, .. } => walk_expr_cf(expr, true, f)?,
-            SelectItem::Wildcard(o) => {
-                for r in &o.replace {
-                    walk_expr_cf(&r.expr, true, f)?;
-                }
-            }
-            SelectItem::QualifiedWildcard { qualifier, options } => {
-                walk_expr_cf(qualifier, true, f)?;
-                for r in &options.replace {
-                    walk_expr_cf(&r.expr, true, f)?;
-                }
-            }
-        }
-    }
-    ControlFlow::Continue(())
-}
-
-fn visit_factor_exprs_cf<'a, B>(
-    factor: &'a TableFactor,
-    f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    match factor {
-        TableFactor::Table {
-            system_time,
-            sample,
-            ..
-        } => {
-            if let Some(e) = system_time {
-                walk_expr_cf(e, true, f)?;
-            }
-            if let Some(s) = sample {
-                walk_expr_cf(&s.size, true, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-        TableFactor::Derived {
-            subquery, sample, ..
-        } => {
-            visit_query_exprs_cf(subquery, f)?;
-            if let Some(s) = sample {
-                walk_expr_cf(&s.size, true, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-        TableFactor::Unnest { array, .. } => walk_expr_cf(array, true, f),
-        TableFactor::TableFunction { function, .. } => {
-            visit_function_exprs_cf(function, &mut |e| walk_expr_cf(e, true, f))
-        }
-        TableFactor::NestedJoin { table, .. } => visit_twj_exprs_cf(table, f),
-        TableFactor::Pivot {
-            table,
-            aggregates,
-            value_column,
-            values,
-            ..
-        } => {
-            visit_factor_exprs_cf(table, f)?;
-            for a in aggregates.iter().chain(values.iter()) {
-                walk_expr_cf(&a.expr, true, f)?;
-            }
-            walk_expr_cf(value_column, true, f)
-        }
-        TableFactor::Unpivot { table, columns, .. } => {
-            visit_factor_exprs_cf(table, f)?;
-            for col in columns {
-                if let Some(alias) = &col.alias {
-                    walk_expr_cf(alias, true, f)?;
-                }
-            }
-            ControlFlow::Continue(())
-        }
-        TableFactor::MatchRecognize { table, spec, .. } => {
-            visit_factor_exprs_cf(table, f)?;
-            for e in spec.exprs() {
-                walk_expr_cf(e, true, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-        TableFactor::Align { table, spec, .. } => {
-            visit_factor_exprs_cf(table, f)?;
-            for e in spec.exprs() {
-                walk_expr_cf(e, true, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-    }
-}
-
-fn visit_twj_exprs_cf<'a, B>(
-    twj: &'a TableWithJoins,
-    f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    visit_factor_exprs_cf(&twj.relation, f)?;
-    for join in &twj.joins {
-        visit_factor_exprs_cf(&join.relation, f)?;
-        if let JoinConstraint::On(e) = &join.constraint {
-            walk_expr_cf(e, true, f)?;
-        }
-    }
-    ControlFlow::Continue(())
-}
-
-fn visit_set_expr_exprs_cf<'a, B>(
-    body: &'a SetExpr,
-    f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    match body {
-        SetExpr::Select(s) => {
-            visit_select_items_exprs_cf(&s.projection, f)?;
-            for t in &s.from {
-                visit_twj_exprs_cf(t, f)?;
-            }
-            for e in s
-                .where_clause
-                .iter()
-                .chain(s.having.iter())
-                .chain(s.qualify.iter())
-            {
-                walk_expr_cf(e, true, f)?;
-            }
-            if let Some(GroupBy::Items(items)) = &s.group_by {
-                for item in items {
-                    visit_group_item_exprs_cf(item, f)?;
-                }
-            }
-            for w in &s.window {
-                visit_window_spec_exprs_cf(&w.spec, &mut |e| walk_expr_cf(e, true, f))?;
-            }
-            ControlFlow::Continue(())
-        }
-        SetExpr::Query(q) => visit_query_exprs_cf(q, f),
-        SetExpr::SetOperation { left, right, .. } => {
-            visit_set_expr_exprs_cf(left, f)?;
-            visit_set_expr_exprs_cf(right, f)
-        }
-        SetExpr::From(from) => {
-            for t in from {
-                visit_twj_exprs_cf(t, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-    }
-}
+// ------------------------------------------------------------------------- query walks
 
 /// Visit every expression inside `query` (including CTEs, subqueries, `LIMIT`, `WINDOW`,
 /// `ORDER BY ... COLLATE`, `Unpivot` alias expressions, and all pipe operators), with early exit.
@@ -743,398 +1025,7 @@ pub fn visit_query_exprs_cf<'a, B>(
     query: &'a Query,
     f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
-    if let Some(with) = &query.with {
-        for cte in &with.ctes {
-            visit_query_exprs_cf(&cte.query, f)?;
-        }
-    }
-    visit_set_expr_exprs_cf(&query.body, f)?;
-    for o in &query.order_by {
-        visit_order_by_cf(o, &mut |e| walk_expr_cf(e, true, f))?;
-    }
-    if let Some(limit) = &query.limit {
-        walk_expr_cf(&limit.count, true, f)?;
-        if let Some(offset) = &limit.offset {
-            walk_expr_cf(offset, true, f)?;
-        }
-    }
-    for pipe in &query.pipes {
-        match pipe {
-            PipeOperator::Where(e) => walk_expr_cf(e, true, f)?,
-            PipeOperator::Select { items, .. }
-            | PipeOperator::Extend(items)
-            | PipeOperator::Window(items) => visit_select_items_exprs_cf(items, f)?,
-            PipeOperator::Set(assignments) => {
-                for a in assignments {
-                    walk_expr_cf(&a.value, true, f)?;
-                }
-            }
-            PipeOperator::Aggregate {
-                items, group_by, ..
-            } => {
-                for item in items.iter().chain(group_by.iter()) {
-                    walk_expr_cf(&item.expr, true, f)?;
-                }
-            }
-            PipeOperator::Join(join) => {
-                visit_factor_exprs_cf(&join.relation, f)?;
-                if let JoinConstraint::On(e) = &join.constraint {
-                    walk_expr_cf(e, true, f)?;
-                }
-            }
-            PipeOperator::OrderBy(items) => {
-                for o in items {
-                    visit_order_by_cf(o, &mut |e| walk_expr_cf(e, true, f))?;
-                }
-            }
-            PipeOperator::Limit(limit) => {
-                walk_expr_cf(&limit.count, true, f)?;
-                if let Some(offset) = &limit.offset {
-                    walk_expr_cf(offset, true, f)?;
-                }
-            }
-            PipeOperator::SetOperation { queries, .. } => {
-                for q in queries {
-                    visit_query_exprs_cf(q, f)?;
-                }
-            }
-            PipeOperator::Call { function, .. } => {
-                visit_function_exprs_cf(function, &mut |e| walk_expr_cf(e, true, f))?;
-            }
-            PipeOperator::TableSample(sample) => walk_expr_cf(&sample.size, true, f)?,
-            PipeOperator::Pivot {
-                aggregates,
-                value_column,
-                values,
-                ..
-            } => {
-                for a in aggregates.iter().chain(values.iter()) {
-                    walk_expr_cf(&a.expr, true, f)?;
-                }
-                walk_expr_cf(value_column, true, f)?;
-            }
-            PipeOperator::Unpivot { columns, .. } => {
-                for col in columns {
-                    if let Some(alias) = &col.alias {
-                        walk_expr_cf(alias, true, f)?;
-                    }
-                }
-            }
-            PipeOperator::Assert { condition, payload } => {
-                walk_expr_cf(condition, true, f)?;
-                for e in payload {
-                    walk_expr_cf(e, true, f)?;
-                }
-            }
-            PipeOperator::MatchRecognize { spec, .. } => {
-                for e in spec.exprs() {
-                    walk_expr_cf(e, true, f)?;
-                }
-            }
-            PipeOperator::Align { spec, .. } => {
-                for e in spec.exprs() {
-                    walk_expr_cf(e, true, f)?;
-                }
-            }
-            PipeOperator::Drop(_)
-            | PipeOperator::Rename(_)
-            | PipeOperator::As(_)
-            | PipeOperator::Distinct => {}
-        }
-    }
-    ControlFlow::Continue(())
-}
-
-fn visit_query_exprs_mut_top_down<B>(
-    query: &mut Query,
-    f: &mut impl FnMut(&mut Expr) -> TopDown<B>,
-) -> ControlFlow<B> {
-    if let Some(with) = &mut query.with {
-        for cte in &mut with.ctes {
-            visit_query_exprs_mut_top_down(&mut cte.query, f)?;
-        }
-    }
-    visit_set_expr_mut_top_down(&mut query.body, f)?;
-    for o in &mut query.order_by {
-        visit_order_by_mut_cf(o, &mut |e| visit_expr_mut_top_down(e, true, f))?;
-    }
-    if let Some(limit) = &mut query.limit {
-        visit_expr_mut_top_down(&mut limit.count, true, f)?;
-        if let Some(offset) = &mut limit.offset {
-            visit_expr_mut_top_down(offset, true, f)?;
-        }
-    }
-    for pipe in &mut query.pipes {
-        match pipe {
-            PipeOperator::Where(e) => visit_expr_mut_top_down(e, true, f)?,
-            PipeOperator::Select { items, .. }
-            | PipeOperator::Extend(items)
-            | PipeOperator::Window(items) => {
-                for item in items {
-                    match item {
-                        SelectItem::Expr { expr, .. } => visit_expr_mut_top_down(expr, true, f)?,
-                        SelectItem::Wildcard(o) => {
-                            for r in &mut o.replace {
-                                visit_expr_mut_top_down(&mut r.expr, true, f)?;
-                            }
-                        }
-                        SelectItem::QualifiedWildcard { qualifier, options } => {
-                            visit_expr_mut_top_down(qualifier, true, f)?;
-                            for r in &mut options.replace {
-                                visit_expr_mut_top_down(&mut r.expr, true, f)?;
-                            }
-                        }
-                    }
-                }
-            }
-            PipeOperator::Set(assignments) => {
-                for a in assignments {
-                    visit_expr_mut_top_down(&mut a.value, true, f)?;
-                }
-            }
-            PipeOperator::Aggregate {
-                items, group_by, ..
-            } => {
-                for item in items.iter_mut().chain(group_by.iter_mut()) {
-                    visit_expr_mut_top_down(&mut item.expr, true, f)?;
-                }
-            }
-            PipeOperator::Join(join) => {
-                visit_factor_mut_top_down(&mut join.relation, f)?;
-                if let JoinConstraint::On(e) = &mut join.constraint {
-                    visit_expr_mut_top_down(e, true, f)?;
-                }
-            }
-            PipeOperator::OrderBy(items) => {
-                for o in items {
-                    visit_order_by_mut_cf(o, &mut |e| visit_expr_mut_top_down(e, true, f))?;
-                }
-            }
-            PipeOperator::Limit(limit) => {
-                visit_expr_mut_top_down(&mut limit.count, true, f)?;
-                if let Some(offset) = &mut limit.offset {
-                    visit_expr_mut_top_down(offset, true, f)?;
-                }
-            }
-            PipeOperator::SetOperation { queries, .. } => {
-                for q in queries {
-                    visit_query_exprs_mut_top_down(q, f)?;
-                }
-            }
-            PipeOperator::Call { function, .. } => {
-                visit_function_exprs_mut_cf(function, &mut |e| {
-                    visit_expr_mut_top_down(e, true, f)
-                })?;
-            }
-            PipeOperator::TableSample(sample) => {
-                visit_expr_mut_top_down(&mut sample.size, true, f)?;
-            }
-            PipeOperator::Pivot {
-                aggregates,
-                value_column,
-                values,
-                ..
-            } => {
-                for a in aggregates.iter_mut().chain(values.iter_mut()) {
-                    visit_expr_mut_top_down(&mut a.expr, true, f)?;
-                }
-                visit_expr_mut_top_down(value_column, true, f)?;
-            }
-            PipeOperator::Unpivot { columns, .. } => {
-                for col in columns {
-                    if let Some(alias) = &mut col.alias {
-                        visit_expr_mut_top_down(alias, true, f)?;
-                    }
-                }
-            }
-            PipeOperator::Assert { condition, payload } => {
-                visit_expr_mut_top_down(condition, true, f)?;
-                for e in payload {
-                    visit_expr_mut_top_down(e, true, f)?;
-                }
-            }
-            PipeOperator::MatchRecognize { spec, .. } => {
-                for e in spec.exprs_mut() {
-                    visit_expr_mut_top_down(e, true, f)?;
-                }
-            }
-            PipeOperator::Align { spec, .. } => {
-                for e in spec.exprs_mut() {
-                    visit_expr_mut_top_down(e, true, f)?;
-                }
-            }
-            PipeOperator::Drop(_)
-            | PipeOperator::Rename(_)
-            | PipeOperator::As(_)
-            | PipeOperator::Distinct => {}
-        }
-    }
-    ControlFlow::Continue(())
-}
-
-fn visit_set_expr_mut_top_down<B>(
-    body: &mut SetExpr,
-    f: &mut impl FnMut(&mut Expr) -> TopDown<B>,
-) -> ControlFlow<B> {
-    match body {
-        SetExpr::Select(s) => {
-            for item in &mut s.projection {
-                match item {
-                    SelectItem::Expr { expr, .. } => visit_expr_mut_top_down(expr, true, f)?,
-                    SelectItem::Wildcard(o) => {
-                        for r in &mut o.replace {
-                            visit_expr_mut_top_down(&mut r.expr, true, f)?;
-                        }
-                    }
-                    SelectItem::QualifiedWildcard { qualifier, options } => {
-                        visit_expr_mut_top_down(qualifier, true, f)?;
-                        for r in &mut options.replace {
-                            visit_expr_mut_top_down(&mut r.expr, true, f)?;
-                        }
-                    }
-                }
-            }
-            for t in &mut s.from {
-                visit_twj_mut_top_down(t, f)?;
-            }
-            for e in s
-                .where_clause
-                .iter_mut()
-                .chain(s.having.iter_mut())
-                .chain(s.qualify.iter_mut())
-            {
-                visit_expr_mut_top_down(e, true, f)?;
-            }
-            if let Some(GroupBy::Items(items)) = &mut s.group_by {
-                fn group<B>(
-                    item: &mut GroupByItem,
-                    f: &mut impl FnMut(&mut Expr) -> TopDown<B>,
-                ) -> ControlFlow<B> {
-                    match item {
-                        GroupByItem::Expr(e) => visit_expr_mut_top_down(e, true, f),
-                        GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-                            for e in es {
-                                visit_expr_mut_top_down(e, true, f)?;
-                            }
-                            ControlFlow::Continue(())
-                        }
-                        GroupByItem::GroupingSets(items) => {
-                            for i in items {
-                                group(i, f)?;
-                            }
-                            ControlFlow::Continue(())
-                        }
-                        GroupByItem::Empty => ControlFlow::Continue(()),
-                    }
-                }
-                for item in items {
-                    group(item, f)?;
-                }
-            }
-            for w in &mut s.window {
-                visit_window_spec_exprs_mut_cf(&mut w.spec, &mut |e| {
-                    visit_expr_mut_top_down(e, true, f)
-                })?;
-            }
-            ControlFlow::Continue(())
-        }
-        SetExpr::Query(q) => visit_query_exprs_mut_top_down(q, f),
-        SetExpr::SetOperation { left, right, .. } => {
-            visit_set_expr_mut_top_down(left, f)?;
-            visit_set_expr_mut_top_down(right, f)
-        }
-        SetExpr::From(from) => {
-            for t in from {
-                visit_twj_mut_top_down(t, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-    }
-}
-
-fn visit_twj_mut_top_down<B>(
-    twj: &mut TableWithJoins,
-    f: &mut impl FnMut(&mut Expr) -> TopDown<B>,
-) -> ControlFlow<B> {
-    visit_factor_mut_top_down(&mut twj.relation, f)?;
-    for join in &mut twj.joins {
-        visit_factor_mut_top_down(&mut join.relation, f)?;
-        if let JoinConstraint::On(e) = &mut join.constraint {
-            visit_expr_mut_top_down(e, true, f)?;
-        }
-    }
-    ControlFlow::Continue(())
-}
-
-fn visit_factor_mut_top_down<B>(
-    factor: &mut TableFactor,
-    f: &mut impl FnMut(&mut Expr) -> TopDown<B>,
-) -> ControlFlow<B> {
-    match factor {
-        TableFactor::Table {
-            system_time,
-            sample,
-            ..
-        } => {
-            if let Some(e) = system_time {
-                visit_expr_mut_top_down(e, true, f)?;
-            }
-            if let Some(s) = sample {
-                visit_expr_mut_top_down(&mut s.size, true, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-        TableFactor::Derived {
-            subquery, sample, ..
-        } => {
-            visit_query_exprs_mut_top_down(subquery, f)?;
-            if let Some(s) = sample {
-                visit_expr_mut_top_down(&mut s.size, true, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-        TableFactor::Unnest { array, .. } => visit_expr_mut_top_down(array, true, f),
-        TableFactor::TableFunction { function, .. } => {
-            visit_function_exprs_mut_cf(function, &mut |e| visit_expr_mut_top_down(e, true, f))
-        }
-        TableFactor::NestedJoin { table, .. } => visit_twj_mut_top_down(table, f),
-        TableFactor::Pivot {
-            table,
-            aggregates,
-            value_column,
-            values,
-            ..
-        } => {
-            visit_factor_mut_top_down(table, f)?;
-            for a in aggregates.iter_mut().chain(values.iter_mut()) {
-                visit_expr_mut_top_down(&mut a.expr, true, f)?;
-            }
-            visit_expr_mut_top_down(value_column, true, f)
-        }
-        TableFactor::Unpivot { table, columns, .. } => {
-            visit_factor_mut_top_down(table, f)?;
-            for col in columns {
-                if let Some(alias) = &mut col.alias {
-                    visit_expr_mut_top_down(alias, true, f)?;
-                }
-            }
-            ControlFlow::Continue(())
-        }
-        TableFactor::MatchRecognize { table, spec, .. } => {
-            visit_factor_mut_top_down(table, f)?;
-            for e in spec.exprs_mut() {
-                visit_expr_mut_top_down(e, true, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-        TableFactor::Align { table, spec, .. } => {
-            visit_factor_mut_top_down(table, f)?;
-            for e in spec.exprs_mut() {
-                visit_expr_mut_top_down(e, true, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-    }
+    exprs_in(Part::Query(query), true, f)
 }
 
 // ------------------------------------------------------------------------- visit_queries / visit_selects
@@ -1146,300 +1037,17 @@ pub fn visit_queries_cf<'a, B>(
     query: &'a Query,
     f: &mut impl FnMut(&'a Query) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
-    f(query)?;
-    visit_child_queries_cf(query, f)
+    queries_in(Part::Query(query), f)
 }
 
-fn visit_expr_subqueries_cf<'a, B>(
-    expr: &'a Expr,
+fn queries_in<'a, B>(
+    part: Part<'a>,
     f: &mut impl FnMut(&'a Query) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
-    walk_expr_cf(expr, false, &mut |e| match e {
-        Expr::Subquery(q)
-        | Expr::Exists(q)
-        | Expr::ArraySubquery(q)
-        | Expr::InSubquery { subquery: q, .. } => visit_queries_cf(q, f),
-        Expr::LikeQuantified {
-            patterns: LikePatterns::Subquery(q),
-            ..
-        } => visit_queries_cf(q, f),
-        _ => ControlFlow::Continue(()),
-    })
-}
-
-fn visit_factor_queries_cf<'a, B>(
-    factor: &'a TableFactor,
-    f: &mut impl FnMut(&'a Query) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    match factor {
-        TableFactor::Table {
-            system_time,
-            sample,
-            ..
-        } => {
-            if let Some(e) = system_time {
-                visit_expr_subqueries_cf(e, f)?;
-            }
-            if let Some(s) = sample {
-                visit_expr_subqueries_cf(&s.size, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-        TableFactor::Derived {
-            subquery, sample, ..
-        } => {
-            visit_queries_cf(subquery, f)?;
-            if let Some(s) = sample {
-                visit_expr_subqueries_cf(&s.size, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-        TableFactor::Unnest { array, .. } => visit_expr_subqueries_cf(array, f),
-        TableFactor::TableFunction { function, .. } => {
-            visit_function_exprs_cf(function, &mut |e| visit_expr_subqueries_cf(e, f))
-        }
-        TableFactor::NestedJoin { table, .. } => visit_twj_queries_cf(table, f),
-        TableFactor::Pivot {
-            table,
-            aggregates,
-            value_column,
-            values,
-            ..
-        } => {
-            visit_factor_queries_cf(table, f)?;
-            for a in aggregates.iter().chain(values.iter()) {
-                visit_expr_subqueries_cf(&a.expr, f)?;
-            }
-            visit_expr_subqueries_cf(value_column, f)
-        }
-        TableFactor::Unpivot { table, columns, .. } => {
-            visit_factor_queries_cf(table, f)?;
-            for col in columns {
-                if let Some(alias) = &col.alias {
-                    visit_expr_subqueries_cf(alias, f)?;
-                }
-            }
-            ControlFlow::Continue(())
-        }
-        TableFactor::MatchRecognize { table, spec, .. } => {
-            visit_factor_queries_cf(table, f)?;
-            for e in spec.exprs() {
-                visit_expr_subqueries_cf(e, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-        TableFactor::Align { table, spec, .. } => {
-            visit_factor_queries_cf(table, f)?;
-            for e in spec.exprs() {
-                visit_expr_subqueries_cf(e, f)?;
-            }
-            ControlFlow::Continue(())
-        }
+    if let Part::Query(q) = part {
+        f(q)?;
     }
-}
-
-fn visit_twj_queries_cf<'a, B>(
-    twj: &'a TableWithJoins,
-    f: &mut impl FnMut(&'a Query) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    visit_factor_queries_cf(&twj.relation, f)?;
-    for join in &twj.joins {
-        visit_factor_queries_cf(&join.relation, f)?;
-        if let JoinConstraint::On(e) = &join.constraint {
-            visit_expr_subqueries_cf(e, f)?;
-        }
-    }
-    ControlFlow::Continue(())
-}
-
-fn visit_set_expr_queries_cf<'a, B>(
-    body: &'a SetExpr,
-    f: &mut impl FnMut(&'a Query) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    match body {
-        SetExpr::Select(s) => {
-            for item in &s.projection {
-                match item {
-                    SelectItem::Expr { expr, .. } => visit_expr_subqueries_cf(expr, f)?,
-                    SelectItem::Wildcard(o) => {
-                        for r in &o.replace {
-                            visit_expr_subqueries_cf(&r.expr, f)?;
-                        }
-                    }
-                    SelectItem::QualifiedWildcard { qualifier, options } => {
-                        visit_expr_subqueries_cf(qualifier, f)?;
-                        for r in &options.replace {
-                            visit_expr_subqueries_cf(&r.expr, f)?;
-                        }
-                    }
-                }
-            }
-            for t in &s.from {
-                visit_twj_queries_cf(t, f)?;
-            }
-            for e in s
-                .where_clause
-                .iter()
-                .chain(s.having.iter())
-                .chain(s.qualify.iter())
-            {
-                visit_expr_subqueries_cf(e, f)?;
-            }
-            if let Some(GroupBy::Items(items)) = &s.group_by {
-                for item in items {
-                    visit_group_item_exprs_cf(item, &mut |e| match e {
-                        Expr::Subquery(q)
-                        | Expr::Exists(q)
-                        | Expr::ArraySubquery(q)
-                        | Expr::InSubquery { subquery: q, .. } => visit_queries_cf(q, f),
-                        Expr::LikeQuantified {
-                            patterns: LikePatterns::Subquery(q),
-                            ..
-                        } => visit_queries_cf(q, f),
-                        _ => ControlFlow::Continue(()),
-                    })?;
-                }
-            }
-            for w in &s.window {
-                visit_window_spec_exprs_cf(&w.spec, &mut |e| visit_expr_subqueries_cf(e, f))?;
-            }
-            ControlFlow::Continue(())
-        }
-        SetExpr::Query(q) => visit_queries_cf(q, f),
-        SetExpr::SetOperation { left, right, .. } => {
-            visit_set_expr_queries_cf(left, f)?;
-            visit_set_expr_queries_cf(right, f)
-        }
-        SetExpr::From(from) => {
-            for t in from {
-                visit_twj_queries_cf(t, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-    }
-}
-
-fn visit_child_queries_cf<'a, B>(
-    query: &'a Query,
-    f: &mut impl FnMut(&'a Query) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    if let Some(with) = &query.with {
-        for cte in &with.ctes {
-            visit_queries_cf(&cte.query, f)?;
-        }
-    }
-    visit_set_expr_queries_cf(&query.body, f)?;
-    for o in &query.order_by {
-        visit_order_by_cf(o, &mut |e| visit_expr_subqueries_cf(e, f))?;
-    }
-    if let Some(limit) = &query.limit {
-        visit_expr_subqueries_cf(&limit.count, f)?;
-        if let Some(offset) = &limit.offset {
-            visit_expr_subqueries_cf(offset, f)?;
-        }
-    }
-    for pipe in &query.pipes {
-        match pipe {
-            PipeOperator::Where(e) => visit_expr_subqueries_cf(e, f)?,
-            PipeOperator::Select { items, .. }
-            | PipeOperator::Extend(items)
-            | PipeOperator::Window(items) => {
-                for item in items {
-                    match item {
-                        SelectItem::Expr { expr, .. } => visit_expr_subqueries_cf(expr, f)?,
-                        SelectItem::Wildcard(o) => {
-                            for r in &o.replace {
-                                visit_expr_subqueries_cf(&r.expr, f)?;
-                            }
-                        }
-                        SelectItem::QualifiedWildcard { qualifier, options } => {
-                            visit_expr_subqueries_cf(qualifier, f)?;
-                            for r in &options.replace {
-                                visit_expr_subqueries_cf(&r.expr, f)?;
-                            }
-                        }
-                    }
-                }
-            }
-            PipeOperator::Set(assignments) => {
-                for a in assignments {
-                    visit_expr_subqueries_cf(&a.value, f)?;
-                }
-            }
-            PipeOperator::Aggregate {
-                items, group_by, ..
-            } => {
-                for item in items.iter().chain(group_by.iter()) {
-                    visit_expr_subqueries_cf(&item.expr, f)?;
-                }
-            }
-            PipeOperator::Join(join) => {
-                visit_factor_queries_cf(&join.relation, f)?;
-                if let JoinConstraint::On(e) = &join.constraint {
-                    visit_expr_subqueries_cf(e, f)?;
-                }
-            }
-            PipeOperator::OrderBy(items) => {
-                for o in items {
-                    visit_order_by_cf(o, &mut |e| visit_expr_subqueries_cf(e, f))?;
-                }
-            }
-            PipeOperator::Limit(limit) => {
-                visit_expr_subqueries_cf(&limit.count, f)?;
-                if let Some(offset) = &limit.offset {
-                    visit_expr_subqueries_cf(offset, f)?;
-                }
-            }
-            PipeOperator::SetOperation { queries, .. } => {
-                for q in queries {
-                    visit_queries_cf(q, f)?;
-                }
-            }
-            PipeOperator::Call { function, .. } => {
-                visit_function_exprs_cf(function, &mut |e| visit_expr_subqueries_cf(e, f))?;
-            }
-            PipeOperator::TableSample(sample) => visit_expr_subqueries_cf(&sample.size, f)?,
-            PipeOperator::Pivot {
-                aggregates,
-                value_column,
-                values,
-                ..
-            } => {
-                for a in aggregates.iter().chain(values.iter()) {
-                    visit_expr_subqueries_cf(&a.expr, f)?;
-                }
-                visit_expr_subqueries_cf(value_column, f)?;
-            }
-            PipeOperator::Unpivot { columns, .. } => {
-                for col in columns {
-                    if let Some(alias) = &col.alias {
-                        visit_expr_subqueries_cf(alias, f)?;
-                    }
-                }
-            }
-            PipeOperator::Assert { condition, payload } => {
-                visit_expr_subqueries_cf(condition, f)?;
-                for e in payload {
-                    visit_expr_subqueries_cf(e, f)?;
-                }
-            }
-            PipeOperator::MatchRecognize { spec, .. } => {
-                for e in spec.exprs() {
-                    visit_expr_subqueries_cf(e, f)?;
-                }
-            }
-            PipeOperator::Align { spec, .. } => {
-                for e in spec.exprs() {
-                    visit_expr_subqueries_cf(e, f)?;
-                }
-            }
-            PipeOperator::Drop(_)
-            | PipeOperator::Rename(_)
-            | PipeOperator::As(_)
-            | PipeOperator::Distinct => {}
-        }
-    }
-    ControlFlow::Continue(())
+    part.visit_parts(&mut |p| queries_in(p, f))
 }
 
 /// Visit every [`Select`] inside `query` (including inside set operations, CTEs, subqueries, and
@@ -1471,662 +1079,95 @@ pub fn visit_queries_mut_cf<B>(
     query: &mut Query,
     f: &mut impl FnMut(&mut Query) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
-    visit_child_queries_mut_cf(query, f)?;
-    f(query)
+    queries_mut_in(PartMut::Query(query), f)
 }
 
-fn visit_expr_subqueries_mut_cf<B>(
-    expr: &mut Expr,
+fn queries_mut_in<B>(
+    part: PartMut<'_>,
     f: &mut impl FnMut(&mut Query) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
-    visit_expr_mut_top_down(expr, false, &mut |e| {
-        let cf = match e {
-            Expr::Subquery(q)
-            | Expr::Exists(q)
-            | Expr::ArraySubquery(q)
-            | Expr::InSubquery { subquery: q, .. } => visit_queries_mut_cf(q, f),
-            Expr::LikeQuantified {
-                patterns: LikePatterns::Subquery(q),
-                ..
-            } => visit_queries_mut_cf(q, f),
-            _ => ControlFlow::Continue(()),
-        };
-        match cf {
-            ControlFlow::Continue(()) => TopDown::Descend,
-            ControlFlow::Break(b) => TopDown::Break(b),
+    match part {
+        PartMut::Query(q) => {
+            PartMut::Query(&mut *q).visit_parts(&mut |p| queries_mut_in(p, f))?;
+            f(q)
         }
-    })
-}
-
-fn visit_factor_queries_mut_cf<B>(
-    factor: &mut TableFactor,
-    f: &mut impl FnMut(&mut Query) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    match factor {
-        TableFactor::Table {
-            system_time,
-            sample,
-            ..
-        } => {
-            if let Some(e) = system_time {
-                visit_expr_subqueries_mut_cf(e, f)?;
-            }
-            if let Some(s) = sample {
-                visit_expr_subqueries_mut_cf(&mut s.size, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-        TableFactor::Derived {
-            subquery, sample, ..
-        } => {
-            visit_queries_mut_cf(subquery, f)?;
-            if let Some(s) = sample {
-                visit_expr_subqueries_mut_cf(&mut s.size, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-        TableFactor::Unnest { array, .. } => visit_expr_subqueries_mut_cf(array, f),
-        TableFactor::TableFunction { function, .. } => {
-            visit_function_exprs_mut_cf(function, &mut |e| visit_expr_subqueries_mut_cf(e, f))
-        }
-        TableFactor::NestedJoin { table, .. } => visit_twj_queries_mut_cf(table, f),
-        TableFactor::Pivot {
-            table,
-            aggregates,
-            value_column,
-            values,
-            ..
-        } => {
-            visit_factor_queries_mut_cf(table, f)?;
-            for a in aggregates.iter_mut().chain(values.iter_mut()) {
-                visit_expr_subqueries_mut_cf(&mut a.expr, f)?;
-            }
-            visit_expr_subqueries_mut_cf(value_column, f)
-        }
-        TableFactor::Unpivot { table, columns, .. } => {
-            visit_factor_queries_mut_cf(table, f)?;
-            for col in columns {
-                if let Some(alias) = &mut col.alias {
-                    visit_expr_subqueries_mut_cf(alias, f)?;
-                }
-            }
-            ControlFlow::Continue(())
-        }
-        TableFactor::MatchRecognize { table, spec, .. } => {
-            visit_factor_queries_mut_cf(table, f)?;
-            for e in spec.exprs_mut() {
-                visit_expr_subqueries_mut_cf(e, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-        TableFactor::Align { table, spec, .. } => {
-            visit_factor_queries_mut_cf(table, f)?;
-            for e in spec.exprs_mut() {
-                visit_expr_subqueries_mut_cf(e, f)?;
-            }
-            ControlFlow::Continue(())
-        }
+        other => other.visit_parts(&mut |p| queries_mut_in(p, f)),
     }
-}
-
-fn visit_twj_queries_mut_cf<B>(
-    twj: &mut TableWithJoins,
-    f: &mut impl FnMut(&mut Query) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    visit_factor_queries_mut_cf(&mut twj.relation, f)?;
-    for join in &mut twj.joins {
-        visit_factor_queries_mut_cf(&mut join.relation, f)?;
-        if let JoinConstraint::On(e) = &mut join.constraint {
-            visit_expr_subqueries_mut_cf(e, f)?;
-        }
-    }
-    ControlFlow::Continue(())
-}
-
-fn visit_set_expr_queries_mut_cf<B>(
-    body: &mut SetExpr,
-    f: &mut impl FnMut(&mut Query) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    match body {
-        SetExpr::Select(s) => {
-            for item in &mut s.projection {
-                match item {
-                    SelectItem::Expr { expr, .. } => visit_expr_subqueries_mut_cf(expr, f)?,
-                    SelectItem::Wildcard(o) => {
-                        for r in &mut o.replace {
-                            visit_expr_subqueries_mut_cf(&mut r.expr, f)?;
-                        }
-                    }
-                    SelectItem::QualifiedWildcard { qualifier, options } => {
-                        visit_expr_subqueries_mut_cf(qualifier, f)?;
-                        for r in &mut options.replace {
-                            visit_expr_subqueries_mut_cf(&mut r.expr, f)?;
-                        }
-                    }
-                }
-            }
-            for t in &mut s.from {
-                visit_twj_queries_mut_cf(t, f)?;
-            }
-            for e in s
-                .where_clause
-                .iter_mut()
-                .chain(s.having.iter_mut())
-                .chain(s.qualify.iter_mut())
-            {
-                visit_expr_subqueries_mut_cf(e, f)?;
-            }
-            if let Some(GroupBy::Items(items)) = &mut s.group_by {
-                fn group<B>(
-                    item: &mut GroupByItem,
-                    f: &mut impl FnMut(&mut Query) -> ControlFlow<B>,
-                ) -> ControlFlow<B> {
-                    match item {
-                        GroupByItem::Expr(e) => visit_expr_subqueries_mut_cf(e, f),
-                        GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-                            for e in es {
-                                visit_expr_subqueries_mut_cf(e, f)?;
-                            }
-                            ControlFlow::Continue(())
-                        }
-                        GroupByItem::GroupingSets(items) => {
-                            for i in items {
-                                group(i, f)?;
-                            }
-                            ControlFlow::Continue(())
-                        }
-                        GroupByItem::Empty => ControlFlow::Continue(()),
-                    }
-                }
-                for item in items {
-                    group(item, f)?;
-                }
-            }
-            for w in &mut s.window {
-                visit_window_spec_exprs_mut_cf(&mut w.spec, &mut |e| {
-                    visit_expr_subqueries_mut_cf(e, f)
-                })?;
-            }
-            ControlFlow::Continue(())
-        }
-        SetExpr::Query(q) => visit_queries_mut_cf(q, f),
-        SetExpr::SetOperation { left, right, .. } => {
-            visit_set_expr_queries_mut_cf(left, f)?;
-            visit_set_expr_queries_mut_cf(right, f)
-        }
-        SetExpr::From(from) => {
-            for t in from {
-                visit_twj_queries_mut_cf(t, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-    }
-}
-
-fn visit_child_queries_mut_cf<B>(
-    query: &mut Query,
-    f: &mut impl FnMut(&mut Query) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    if let Some(with) = &mut query.with {
-        for cte in &mut with.ctes {
-            visit_queries_mut_cf(&mut cte.query, f)?;
-        }
-    }
-    visit_set_expr_queries_mut_cf(&mut query.body, f)?;
-    for o in &mut query.order_by {
-        visit_order_by_mut_cf(o, &mut |e| visit_expr_subqueries_mut_cf(e, f))?;
-    }
-    if let Some(limit) = &mut query.limit {
-        visit_expr_subqueries_mut_cf(&mut limit.count, f)?;
-        if let Some(offset) = &mut limit.offset {
-            visit_expr_subqueries_mut_cf(offset, f)?;
-        }
-    }
-    for pipe in &mut query.pipes {
-        match pipe {
-            PipeOperator::Where(e) => visit_expr_subqueries_mut_cf(e, f)?,
-            PipeOperator::Select { items, .. }
-            | PipeOperator::Extend(items)
-            | PipeOperator::Window(items) => {
-                for item in items {
-                    match item {
-                        SelectItem::Expr { expr, .. } => visit_expr_subqueries_mut_cf(expr, f)?,
-                        SelectItem::Wildcard(o) => {
-                            for r in &mut o.replace {
-                                visit_expr_subqueries_mut_cf(&mut r.expr, f)?;
-                            }
-                        }
-                        SelectItem::QualifiedWildcard { qualifier, options } => {
-                            visit_expr_subqueries_mut_cf(qualifier, f)?;
-                            for r in &mut options.replace {
-                                visit_expr_subqueries_mut_cf(&mut r.expr, f)?;
-                            }
-                        }
-                    }
-                }
-            }
-            PipeOperator::Set(assignments) => {
-                for a in assignments {
-                    visit_expr_subqueries_mut_cf(&mut a.value, f)?;
-                }
-            }
-            PipeOperator::Aggregate {
-                items, group_by, ..
-            } => {
-                for item in items.iter_mut().chain(group_by.iter_mut()) {
-                    visit_expr_subqueries_mut_cf(&mut item.expr, f)?;
-                }
-            }
-            PipeOperator::Join(join) => {
-                visit_factor_queries_mut_cf(&mut join.relation, f)?;
-                if let JoinConstraint::On(e) = &mut join.constraint {
-                    visit_expr_subqueries_mut_cf(e, f)?;
-                }
-            }
-            PipeOperator::OrderBy(items) => {
-                for o in items {
-                    visit_order_by_mut_cf(o, &mut |e| visit_expr_subqueries_mut_cf(e, f))?;
-                }
-            }
-            PipeOperator::Limit(limit) => {
-                visit_expr_subqueries_mut_cf(&mut limit.count, f)?;
-                if let Some(offset) = &mut limit.offset {
-                    visit_expr_subqueries_mut_cf(offset, f)?;
-                }
-            }
-            PipeOperator::SetOperation { queries, .. } => {
-                for q in queries {
-                    visit_queries_mut_cf(q, f)?;
-                }
-            }
-            PipeOperator::Call { function, .. } => {
-                visit_function_exprs_mut_cf(function, &mut |e| visit_expr_subqueries_mut_cf(e, f))?;
-            }
-            PipeOperator::TableSample(sample) => visit_expr_subqueries_mut_cf(&mut sample.size, f)?,
-            PipeOperator::Pivot {
-                aggregates,
-                value_column,
-                values,
-                ..
-            } => {
-                for a in aggregates.iter_mut().chain(values.iter_mut()) {
-                    visit_expr_subqueries_mut_cf(&mut a.expr, f)?;
-                }
-                visit_expr_subqueries_mut_cf(value_column, f)?;
-            }
-            PipeOperator::Unpivot { columns, .. } => {
-                for col in columns {
-                    if let Some(alias) = &mut col.alias {
-                        visit_expr_subqueries_mut_cf(alias, f)?;
-                    }
-                }
-            }
-            PipeOperator::Assert { condition, payload } => {
-                visit_expr_subqueries_mut_cf(condition, f)?;
-                for e in payload {
-                    visit_expr_subqueries_mut_cf(e, f)?;
-                }
-            }
-            PipeOperator::MatchRecognize { spec, .. } => {
-                for e in spec.exprs_mut() {
-                    visit_expr_subqueries_mut_cf(e, f)?;
-                }
-            }
-            PipeOperator::Align { spec, .. } => {
-                for e in spec.exprs_mut() {
-                    visit_expr_subqueries_mut_cf(e, f)?;
-                }
-            }
-            PipeOperator::Drop(_)
-            | PipeOperator::Rename(_)
-            | PipeOperator::As(_)
-            | PipeOperator::Distinct => {}
-        }
-    }
-    ControlFlow::Continue(())
 }
 
 // ------------------------------------------------------------------------- read-only CTE-scoped table walk
 
+/// The CTE names visible at a point of a walk, one scope per `WITH` level.
+pub(crate) type CteScopes = Vec<Vec<String>>;
+
+/// The CTE names the `index`th CTE of `with` can read: those before it, and every one of them
+/// when the `WITH` is recursive.
+pub(crate) fn visible_ctes(with: &With, index: usize) -> Vec<String> {
+    let end = if with.recursive {
+        with.ctes.len()
+    } else {
+        index
+    };
+    with.ctes[..end]
+        .iter()
+        .map(|c| c.name.value.clone())
+        .collect()
+}
+
+/// Whether a CTE in scope binds `name`: only a bare name can.
+pub(crate) fn cte_bound(scopes: &CteScopes, name: &TableName) -> bool {
+    name.project.is_none()
+        && name.dataset.is_none()
+        && scopes
+            .iter()
+            .flatten()
+            .any(|n| n.eq_ignore_ascii_case(&name.name))
+}
+
 /// Read-only traversal of every [`TableFactor`] in `query`, passing `is_cte` (whether a CTE in
-/// lexical scope binds a bare table reference's name) without cloning the AST.
+/// lexical scope binds a bare table reference's name) without cloning the AST. The `TABLE t`
+/// argument of a table function is passed as a table factor of its own.
 pub fn visit_tables_cf<B>(
     query: &Query,
     f: &mut impl FnMut(&TableFactor, bool) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
-    let mut scopes: Vec<Vec<String>> = Vec::new();
-    visit_query_tables_ro(query, &mut scopes, f)
+    tables_in(Part::Query(query), &mut Vec::new(), f)
 }
 
-fn cte_bound(scopes: &[Vec<String>], factor: &TableFactor) -> bool {
-    let TableFactor::Table { name, .. } = factor else {
-        return false;
-    };
-    if name.0.len() != 1 {
-        return false;
-    }
-    let key = name.0[0].value.to_ascii_lowercase();
-    scopes.iter().any(|s| s.iter().any(|c| c == &key))
-}
-
-fn visit_query_tables_ro<B>(
-    query: &Query,
-    scopes: &mut Vec<Vec<String>>,
+fn tables_in<B>(
+    part: Part<'_>,
+    scopes: &mut CteScopes,
     f: &mut impl FnMut(&TableFactor, bool) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
-    let pushed = query.with.is_some();
-    if let Some(with) = &query.with {
-        scopes.push(Vec::new());
-        for cte in &with.ctes {
-            if with.recursive {
-                scopes
-                    .last_mut()
-                    .unwrap()
-                    .push(cte.name.value.to_ascii_lowercase());
-            }
-            let res = visit_query_tables_ro(&cte.query, scopes, f);
-            if res.is_break() {
+    match part {
+        // the scope a `WITH` adds lasts to the end of its query
+        Part::Query(_) => {
+            let depth = scopes.len();
+            let flow = part.visit_parts(&mut |p| tables_in(p, scopes, f));
+            scopes.truncate(depth);
+            return flow;
+        }
+        Part::With(with) => {
+            for (index, cte) in with.ctes.iter().enumerate() {
+                scopes.push(visible_ctes(with, index));
+                tables_in(Part::Query(&cte.query), scopes, f)?;
                 scopes.pop();
-                return res;
             }
-            if !with.recursive {
-                scopes
-                    .last_mut()
-                    .unwrap()
-                    .push(cte.name.value.to_ascii_lowercase());
-            }
+            scopes.push(with.ctes.iter().map(|c| c.name.value.clone()).collect());
+            return ControlFlow::Continue(());
         }
+        Part::Factor(factor) => {
+            let is_cte = matches!(factor, TableFactor::Table { name, .. }
+                if cte_bound(scopes, &name.table_name()));
+            f(factor, is_cte)?;
+        }
+        Part::TableArg(name) => {
+            let factor = TableFactor::table(name.clone(), None);
+            f(&factor, cte_bound(scopes, &name.table_name()))?;
+        }
+        _ => {}
     }
-    let res = (|| -> ControlFlow<B> {
-        visit_set_expr_tables_ro(&query.body, scopes, f)?;
-        for o in &query.order_by {
-            visit_order_by_cf(o, &mut |e| visit_expr_tables_ro(e, scopes, f))?;
-        }
-        if let Some(limit) = &query.limit {
-            visit_expr_tables_ro(&limit.count, scopes, f)?;
-            if let Some(offset) = &limit.offset {
-                visit_expr_tables_ro(offset, scopes, f)?;
-            }
-        }
-        for pipe in &query.pipes {
-            match pipe {
-                PipeOperator::Where(e) => visit_expr_tables_ro(e, scopes, f)?,
-                PipeOperator::Select { items, .. }
-                | PipeOperator::Extend(items)
-                | PipeOperator::Window(items) => {
-                    visit_select_items_tables_ro(items, scopes, f)?;
-                }
-                PipeOperator::Set(assignments) => {
-                    for a in assignments {
-                        visit_expr_tables_ro(&a.value, scopes, f)?;
-                    }
-                }
-                PipeOperator::Aggregate {
-                    items, group_by, ..
-                } => {
-                    for item in items.iter().chain(group_by.iter()) {
-                        visit_expr_tables_ro(&item.expr, scopes, f)?;
-                    }
-                }
-                PipeOperator::Join(join) => {
-                    visit_factor_tables_ro(&join.relation, scopes, f)?;
-                    if let JoinConstraint::On(e) = &join.constraint {
-                        visit_expr_tables_ro(e, scopes, f)?;
-                    }
-                }
-                PipeOperator::OrderBy(items) => {
-                    for o in items {
-                        visit_order_by_cf(o, &mut |e| visit_expr_tables_ro(e, scopes, f))?;
-                    }
-                }
-                PipeOperator::Limit(limit) => {
-                    visit_expr_tables_ro(&limit.count, scopes, f)?;
-                    if let Some(offset) = &limit.offset {
-                        visit_expr_tables_ro(offset, scopes, f)?;
-                    }
-                }
-                PipeOperator::SetOperation { queries, .. } => {
-                    for q in queries {
-                        visit_query_tables_ro(q, scopes, f)?;
-                    }
-                }
-                PipeOperator::Call { function, .. } => {
-                    visit_function_exprs_cf(function, &mut |e| visit_expr_tables_ro(e, scopes, f))?;
-                }
-                PipeOperator::TableSample(sample) => {
-                    visit_expr_tables_ro(&sample.size, scopes, f)?;
-                }
-                PipeOperator::Pivot {
-                    aggregates,
-                    value_column,
-                    values,
-                    ..
-                } => {
-                    for a in aggregates.iter().chain(values.iter()) {
-                        visit_expr_tables_ro(&a.expr, scopes, f)?;
-                    }
-                    visit_expr_tables_ro(value_column, scopes, f)?;
-                }
-                PipeOperator::Unpivot { columns, .. } => {
-                    for col in columns {
-                        if let Some(alias) = &col.alias {
-                            visit_expr_tables_ro(alias, scopes, f)?;
-                        }
-                    }
-                }
-                PipeOperator::Assert { condition, payload } => {
-                    visit_expr_tables_ro(condition, scopes, f)?;
-                    for e in payload {
-                        visit_expr_tables_ro(e, scopes, f)?;
-                    }
-                }
-                PipeOperator::MatchRecognize { spec, .. } => {
-                    for e in spec.exprs() {
-                        visit_expr_tables_ro(e, scopes, f)?;
-                    }
-                }
-                PipeOperator::Align { spec, .. } => {
-                    for e in spec.exprs() {
-                        visit_expr_tables_ro(e, scopes, f)?;
-                    }
-                }
-                PipeOperator::Drop(_)
-                | PipeOperator::Rename(_)
-                | PipeOperator::As(_)
-                | PipeOperator::Distinct => {}
-            }
-        }
-        ControlFlow::Continue(())
-    })();
-    if pushed {
-        scopes.pop();
-    }
-    res
-}
-
-fn visit_select_items_tables_ro<B>(
-    items: &[SelectItem],
-    scopes: &mut Vec<Vec<String>>,
-    f: &mut impl FnMut(&TableFactor, bool) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    for item in items {
-        match item {
-            SelectItem::Expr { expr, .. } => visit_expr_tables_ro(expr, scopes, f)?,
-            SelectItem::Wildcard(o) => {
-                for r in &o.replace {
-                    visit_expr_tables_ro(&r.expr, scopes, f)?;
-                }
-            }
-            SelectItem::QualifiedWildcard { qualifier, options } => {
-                visit_expr_tables_ro(qualifier, scopes, f)?;
-                for r in &options.replace {
-                    visit_expr_tables_ro(&r.expr, scopes, f)?;
-                }
-            }
-        }
-    }
-    ControlFlow::Continue(())
-}
-
-fn visit_set_expr_tables_ro<B>(
-    body: &SetExpr,
-    scopes: &mut Vec<Vec<String>>,
-    f: &mut impl FnMut(&TableFactor, bool) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    match body {
-        SetExpr::Select(s) => {
-            visit_select_items_tables_ro(&s.projection, scopes, f)?;
-            for t in &s.from {
-                visit_twj_tables_ro(t, scopes, f)?;
-            }
-            for e in s
-                .where_clause
-                .iter()
-                .chain(s.having.iter())
-                .chain(s.qualify.iter())
-            {
-                visit_expr_tables_ro(e, scopes, f)?;
-            }
-            if let Some(GroupBy::Items(items)) = &s.group_by {
-                for item in items {
-                    visit_group_item_exprs_cf(item, &mut |e| match e {
-                        Expr::Subquery(q)
-                        | Expr::Exists(q)
-                        | Expr::ArraySubquery(q)
-                        | Expr::InSubquery { subquery: q, .. } => {
-                            visit_query_tables_ro(q, scopes, f)
-                        }
-                        Expr::LikeQuantified {
-                            patterns: LikePatterns::Subquery(q),
-                            ..
-                        } => visit_query_tables_ro(q, scopes, f),
-                        _ => ControlFlow::Continue(()),
-                    })?;
-                }
-            }
-            for w in &s.window {
-                visit_window_spec_exprs_cf(&w.spec, &mut |e| visit_expr_tables_ro(e, scopes, f))?;
-            }
-            ControlFlow::Continue(())
-        }
-        SetExpr::Query(q) => visit_query_tables_ro(q, scopes, f),
-        SetExpr::SetOperation { left, right, .. } => {
-            visit_set_expr_tables_ro(left, scopes, f)?;
-            visit_set_expr_tables_ro(right, scopes, f)
-        }
-        SetExpr::From(from) => {
-            for t in from {
-                visit_twj_tables_ro(t, scopes, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-    }
-}
-
-fn visit_twj_tables_ro<B>(
-    twj: &TableWithJoins,
-    scopes: &mut Vec<Vec<String>>,
-    f: &mut impl FnMut(&TableFactor, bool) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    visit_factor_tables_ro(&twj.relation, scopes, f)?;
-    for join in &twj.joins {
-        visit_factor_tables_ro(&join.relation, scopes, f)?;
-        if let JoinConstraint::On(e) = &join.constraint {
-            visit_expr_tables_ro(e, scopes, f)?;
-        }
-    }
-    ControlFlow::Continue(())
-}
-
-fn visit_factor_tables_ro<B>(
-    factor: &TableFactor,
-    scopes: &mut Vec<Vec<String>>,
-    f: &mut impl FnMut(&TableFactor, bool) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    f(factor, cte_bound(scopes, factor))?;
-    match factor {
-        TableFactor::Table {
-            system_time,
-            sample,
-            ..
-        } => {
-            if let Some(e) = system_time {
-                visit_expr_tables_ro(e, scopes, f)?;
-            }
-            if let Some(s) = sample {
-                visit_expr_tables_ro(&s.size, scopes, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-        TableFactor::Derived {
-            subquery, sample, ..
-        } => {
-            visit_query_tables_ro(subquery, scopes, f)?;
-            if let Some(s) = sample {
-                visit_expr_tables_ro(&s.size, scopes, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-        TableFactor::Unnest { array, .. } => visit_expr_tables_ro(array, scopes, f),
-        TableFactor::TableFunction { function, .. } => {
-            visit_function_exprs_cf(function, &mut |e| visit_expr_tables_ro(e, scopes, f))
-        }
-        TableFactor::NestedJoin { table, .. } => visit_twj_tables_ro(table, scopes, f),
-        TableFactor::Pivot {
-            table,
-            aggregates,
-            value_column,
-            values,
-            ..
-        } => {
-            visit_factor_tables_ro(table, scopes, f)?;
-            for a in aggregates.iter().chain(values.iter()) {
-                visit_expr_tables_ro(&a.expr, scopes, f)?;
-            }
-            visit_expr_tables_ro(value_column, scopes, f)
-        }
-        TableFactor::Unpivot { table, columns, .. } => {
-            visit_factor_tables_ro(table, scopes, f)?;
-            for col in columns {
-                if let Some(alias) = &col.alias {
-                    visit_expr_tables_ro(alias, scopes, f)?;
-                }
-            }
-            ControlFlow::Continue(())
-        }
-        TableFactor::MatchRecognize { table, spec, .. } => {
-            visit_factor_tables_ro(table, scopes, f)?;
-            for e in spec.exprs() {
-                visit_expr_tables_ro(e, scopes, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-        TableFactor::Align { table, spec, .. } => {
-            visit_factor_tables_ro(table, scopes, f)?;
-            for e in spec.exprs() {
-                visit_expr_tables_ro(e, scopes, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-    }
-}
-
-fn visit_expr_tables_ro<B>(
-    expr: &Expr,
-    scopes: &mut Vec<Vec<String>>,
-    f: &mut impl FnMut(&TableFactor, bool) -> ControlFlow<B>,
-) -> ControlFlow<B> {
-    walk_expr_cf(expr, false, &mut |e| match e {
-        Expr::Subquery(q)
-        | Expr::Exists(q)
-        | Expr::ArraySubquery(q)
-        | Expr::InSubquery { subquery: q, .. } => visit_query_tables_ro(q, scopes, f),
-        Expr::LikeQuantified {
-            patterns: LikePatterns::Subquery(q),
-            ..
-        } => visit_query_tables_ro(q, scopes, f),
-        _ => ControlFlow::Continue(()),
-    })
+    part.visit_parts(&mut |p| tables_in(p, scopes, f))
 }
 
 #[cfg(test)]
@@ -2198,5 +1239,34 @@ mod tests {
                 ("other_t".to_string(), false),
             ]
         );
+    }
+
+    #[test]
+    fn a_query_in_group_by_is_visited_once() {
+        let query = parse_query("SELECT 1 FROM t GROUP BY (SELECT (SELECT 1))").unwrap();
+        let mut queries = 0;
+        let _ = visit_queries_cf::<()>(&query, &mut |_| {
+            queries += 1;
+            ControlFlow::Continue(())
+        });
+        assert_eq!(queries, 3);
+    }
+
+    #[test]
+    fn visit_tables_cf_sees_table_arguments_and_recursive_forward_references() {
+        let query = parse_query(
+            "WITH RECURSIVE a AS (SELECT * FROM b), b AS (SELECT * FROM tvf(TABLE a, TABLE d.u)) \
+             SELECT * FROM a",
+        )
+        .unwrap();
+        let mut seen = Vec::new();
+        let _ = visit_tables_cf::<()>(&query, &mut |factor, is_cte| {
+            if let TableFactor::Table { name, .. } = factor {
+                seen.push((name.dotted(), is_cte));
+            }
+            ControlFlow::Continue(())
+        });
+        let expected = [("b", true), ("a", true), ("d.u", false), ("a", true)];
+        assert_eq!(seen, expected.map(|(n, c)| (n.to_string(), c)));
     }
 }
