@@ -644,7 +644,7 @@ fn unresolved_target(
                 }
             }
             other => {
-                for child in crate::util::children(other) {
+                for child in other.children() {
                     scan(child, columns, env, found);
                 }
             }
