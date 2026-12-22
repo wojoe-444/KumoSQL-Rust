@@ -17,6 +17,7 @@
 //! Ties break on the models a check alone settles, then the kind, then the id, so equal inputs
 //! give equal output.
 
+use kumosql_core::num::round_half_away;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -259,10 +260,6 @@ fn counts(targets: &[&UnlockTarget], graph: &GraphWeights<'_>) -> UnlockCounts {
     out
 }
 
-fn round3(x: f64) -> f64 {
-    (x * 1000.0).round() / 1000.0
-}
-
 /// The id of a check: `t-` and 16 hex digits of its kind and key; a discovered stand-in keeps
 /// its pair id; a model overlap candidate keeps its `mo-` pair id.
 pub fn recommendation_id(spec_key: &str, spec: &CheckSpec) -> String {
@@ -489,8 +486,9 @@ pub fn recommendations(
             } else {
                 0.0
             };
-        let score = round3(impact * spec.confidence / effort);
-        let mut breakdown = json!({"impact": round3(impact), "effort": round3(effort)});
+        let score = round_half_away(impact * spec.confidence / effort, 3);
+        let mut breakdown =
+            json!({"impact": round_half_away(impact, 3), "effort": round_half_away(effort, 3)});
         if graph.usage_weighted() {
             breakdown["usage_weighted"] = json!(true);
         }
@@ -502,7 +500,7 @@ pub fn recommendations(
             premise: spec.premise.clone(),
             title: spec.title.clone(),
             score,
-            confidence: round3(spec.confidence),
+            confidence: round_half_away(spec.confidence, 3),
             score_breakdown: breakdown,
             evidence: evidence(spec),
             unlocks: Unlocks {

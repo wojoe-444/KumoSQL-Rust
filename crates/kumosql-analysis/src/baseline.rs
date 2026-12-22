@@ -25,6 +25,7 @@
 //! [`GateResult`] that says whether it passed, what was measured against which threshold, and
 //! which axes, groups or findings are to blame.
 
+use kumosql_core::num::round_finite;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -45,18 +46,6 @@ const EPSILON: f64 = 1e-4;
 pub const GATE_REGRESSION: &str = "fail-on-regression";
 pub const GATE_MAX_SCORE_DELTA: &str = "max-score-delta";
 pub const GATE_NEW_FINDINGS: &str = "new-findings";
-
-fn round4(x: f64) -> f64 {
-    if !x.is_finite() {
-        return 0.0;
-    }
-    let v = (x * 10_000.0).round() / 10_000.0;
-    if v == 0.0 {
-        0.0
-    } else {
-        v
-    }
-}
 
 /// One group of one grouping.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -102,7 +91,7 @@ impl Baseline {
     pub fn from_report(report: &UntangleReport) -> Self {
         let mut axes: BTreeMap<String, f64> = AXES.iter().map(|a| (a.to_string(), 0.0)).collect();
         for axis in &report.axes {
-            axes.insert(axis.axis.clone(), round4(axis.weighted_total));
+            axes.insert(axis.axis.clone(), round_finite(axis.weighted_total, 4));
         }
         let mut group_by: Vec<String> = report.groups.iter().map(|g| g.by.clone()).collect();
         group_by.sort();
@@ -113,12 +102,12 @@ impl Baseline {
                 let mut per_axis: BTreeMap<String, f64> =
                     AXES.iter().map(|a| (a.to_string(), 0.0)).collect();
                 for (axis, value) in &entry.axes {
-                    per_axis.insert(axis.clone(), round4(*value));
+                    per_axis.insert(axis.clone(), round_finite(*value, 4));
                 }
                 groups.push(BaselineGroup {
                     by: grouping.by.clone(),
                     group: entry.group.clone(),
-                    score: round4(entry.score),
+                    score: round_finite(entry.score, 4),
                     axes: per_axis,
                 });
             }
@@ -139,7 +128,7 @@ impl Baseline {
         }
         Baseline {
             schema: BASELINE_SCHEMA.to_string(),
-            total_score: round4(report.total_score),
+            total_score: round_finite(report.total_score, 4),
             axes,
             group_by,
             groups,
@@ -235,7 +224,7 @@ pub struct GateResult {
 fn score_line(name: &str, baseline: f64, current: f64) -> String {
     format!(
         "{name} rose by {:.4} (baseline {baseline:.4}, now {current:.4})",
-        round4(current - baseline)
+        round_finite(current - baseline, 4)
     )
 }
 
@@ -260,7 +249,7 @@ pub fn evaluate(baseline: &Baseline, current: &Baseline, options: &GateOptions) 
         let mut offenders: Vec<Offender> = Vec::new();
         let mut worst = 0.0f64;
         let mut check = |subject: String, was: f64, now: f64| {
-            let delta = round4(now - was);
+            let delta = round_finite(now - was, 4);
             if delta > worst {
                 worst = delta;
             }
@@ -304,8 +293,8 @@ pub fn evaluate(baseline: &Baseline, current: &Baseline, options: &GateOptions) 
         results.push(GateResult {
             gate: GATE_REGRESSION.to_string(),
             passed,
-            measured: round4(worst),
-            threshold: round4(tolerance),
+            measured: round_finite(worst, 4),
+            threshold: round_finite(tolerance, 4),
             message: if passed {
                 format!("no axis or group rose by more than {tolerance} over the baseline")
             } else {
@@ -315,13 +304,13 @@ pub fn evaluate(baseline: &Baseline, current: &Baseline, options: &GateOptions) 
         });
     }
     if let Some(limit) = options.max_score_delta {
-        let delta = round4(current.total_score - baseline.total_score);
+        let delta = round_finite(current.total_score - baseline.total_score, 4);
         let passed = delta <= limit + EPSILON / 2.0;
         results.push(GateResult {
             gate: GATE_MAX_SCORE_DELTA.to_string(),
             passed,
             measured: delta,
-            threshold: round4(limit),
+            threshold: round_finite(limit, 4),
             offenders: if passed {
                 Vec::new()
             } else {
@@ -428,7 +417,7 @@ impl BaselineDiff {
 pub fn diff(old: &Baseline, new: &Baseline) -> BaselineDiff {
     let mut changes: Vec<ScoreChange> = Vec::new();
     let mut push = |subject: String, before: f64, after: f64| {
-        let delta = round4(after - before);
+        let delta = round_finite(after - before, 4);
         if delta.abs() >= EPSILON / 2.0 {
             changes.push(ScoreChange {
                 subject,

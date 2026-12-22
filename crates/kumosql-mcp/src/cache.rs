@@ -12,6 +12,7 @@
 //! file. The folder gets a `.gitignore` of `*`. A write goes to a private temporary file renamed
 //! over the saved one, so a reader sees the old file or the new one and never half of either.
 
+pub use kumosql_core::sha256_bytes_hex as sha;
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -115,10 +116,6 @@ pub fn choose_dir(requested: Option<&Path>, project: Option<&Path>) -> Option<Pa
         return None;
     }
     Some(fallback)
-}
-
-pub fn sha(text: &[u8]) -> String {
-    kumosql_core::sha256_bytes_hex(text)
 }
 
 /// The saved index file of a project: `<dir>/<hash of its path>.json`.

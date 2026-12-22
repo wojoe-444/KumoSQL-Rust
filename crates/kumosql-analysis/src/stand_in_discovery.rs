@@ -17,6 +17,7 @@
 //! unverified, and nothing here admits it into a proof or a plan. Nothing reads a file, runs a
 //! query or opens a connection; equal inputs give equal output.
 
+use kumosql_core::num::round_half_away;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Instant;
 
@@ -1284,7 +1285,7 @@ pub fn name_similarity(a: &str, b: &str) -> f64 {
     }
     let j = jaccard(&ta, &tb);
     if j > 0.0 {
-        return round3(0.8 * j);
+        return round_half_away(0.8 * j, 3);
     }
     let ca: String = ta.iter().cloned().collect::<Vec<_>>().join("_");
     let cb: String = tb.iter().cloned().collect::<Vec<_>>().join("_");
@@ -1294,7 +1295,7 @@ pub fn name_similarity(a: &str, b: &str) -> f64 {
     }
     let score = 0.7 * (1.0 - levenshtein(&ca, &cb) as f64 / longest as f64);
     if score >= 0.5 {
-        round3(score)
+        round_half_away(score, 3)
     } else {
         0.0
     }
@@ -1325,10 +1326,6 @@ fn compatible(a: Option<&str>, b: Option<&str>) -> bool {
         (Some(a), Some(b)) => type_family(a) == type_family(b),
         _ => true,
     }
-}
-
-pub(crate) fn round3(x: f64) -> f64 {
-    (x * 1000.0).round() / 1000.0
 }
 
 /// Column weights: a smoothed inverse document frequency over the roots, so a column every root
@@ -1437,7 +1434,12 @@ fn column_similarity(
         total_union
     };
     let score = if total > 0.0 { gained / total } else { 0.0 };
-    (round3(score.min(1.0)), matched, conflicts, inferred)
+    (
+        round_half_away(score.min(1.0), 3),
+        matched,
+        conflicts,
+        inferred,
+    )
 }
 
 // ---------------------------------------------------------------------------------- twins
@@ -1574,7 +1576,7 @@ fn twins_precomputed(
             canonical_model: b_model.to_string(),
             location,
             kind,
-            similarity: round3(sim),
+            similarity: round_half_away(sim, 3),
         });
     };
 
@@ -2130,8 +2132,10 @@ pub fn discover_stand_ins(pipeline: &Pipeline, options: &DiscoveryOptions<'_>) -
                 Some("wrapper_siblings") => 0.5,
                 _ => 0.0,
             };
-            let priority =
-                round3(s_name + s_cols + rel_boost + if has_shared_fp { 0.5 } else { 0.0 });
+            let priority = round_half_away(
+                s_name + s_cols + rel_boost + if has_shared_fp { 0.5 } else { 0.0 },
+                3,
+            );
             ScoredPair {
                 i,
                 j,
@@ -2233,8 +2237,9 @@ pub fn discover_stand_ins(pipeline: &Pipeline, options: &DiscoveryOptions<'_>) -
                 options.near_threshold,
             );
             let denominator = stand_in.readers.len().min(canonical.readers.len()).max(1);
-            let s_twin = round3(
+            let s_twin = round_half_away(
                 (twin_pairs.iter().map(twin_weight).sum::<f64>() / denominator as f64).min(1.0),
+                3,
             );
             let wrapper_evidence = match sp.relationship {
                 Some("wrapper_vs_root") => wrappers.get(&stand_in.key).map(|w| WrapperEvidence {
@@ -2272,11 +2277,12 @@ pub fn discover_stand_ins(pipeline: &Pipeline, options: &DiscoveryOptions<'_>) -
                             }
                         })
                         .unwrap_or(0.55);
-                    round3(
+                    round_half_away(
                         1.0 - (1.0 - 0.35 * sp.s_name)
                             * (1.0 - 0.5 * sp.s_cols)
                             * (1.0 - 0.7 * s_twin)
                             * (1.0 - s_wrap),
+                        3,
                     )
                 }
                 Some("wrapper_siblings") => {
@@ -2286,11 +2292,12 @@ pub fn discover_stand_ins(pipeline: &Pipeline, options: &DiscoveryOptions<'_>) -
                     if sp.inferred && sp.matched < 2 && sp.s_name <= 0.0 && s_twin <= 0.0 {
                         return PairOutcome::Skipped("weak_evidence");
                     }
-                    round3(
+                    round_half_away(
                         1.0 - (1.0 - 0.35 * sp.s_name)
                             * (1.0 - 0.5 * sp.s_cols)
                             * (1.0 - 0.7 * s_twin)
                             * (1.0 - 0.35),
+                        3,
                     )
                 }
                 _ => {
@@ -2303,10 +2310,11 @@ pub fn discover_stand_ins(pipeline: &Pipeline, options: &DiscoveryOptions<'_>) -
                     if sp.inferred && sp.matched < 2 && sp.s_name <= 0.0 && s_twin <= 0.0 {
                         return PairOutcome::Skipped("weak_evidence");
                     }
-                    round3(
+                    round_half_away(
                         1.0 - (1.0 - 0.35 * sp.s_name)
                             * (1.0 - 0.5 * sp.s_cols)
                             * (1.0 - 0.7 * s_twin),
+                        3,
                     )
                 }
             };
@@ -2691,7 +2699,7 @@ mod tests {
                 canonical_model: b.0,
                 location,
                 kind,
-                similarity: round3(sim),
+                similarity: round_half_away(sim, 3),
             });
         };
         for group in find_duplicates(&parsed, options.min_nodes, &BTreeMap::new()) {

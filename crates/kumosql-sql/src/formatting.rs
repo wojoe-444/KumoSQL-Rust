@@ -11,6 +11,7 @@
 //! [`complexity`] scores a query's structure from its syntax tree with the same weights and bands
 //! as the reference.
 
+use kumosql_core::num::round_half_away;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
@@ -2170,10 +2171,6 @@ impl Complexity {
     }
 }
 
-fn round1(x: f64) -> f64 {
-    (x * 10.0).round() / 10.0
-}
-
 #[derive(Default)]
 struct Counter {
     m: ComplexityMetrics,
@@ -2592,11 +2589,12 @@ pub fn complexity(sql: &str) -> Result<Complexity> {
     let mut metrics = counter.m;
     metrics.max_nesting = counter.max_depth.saturating_sub(1);
     metrics.lines = lines;
-    let score = round1(
+    let score = round_half_away(
         WEIGHTS
             .iter()
             .map(|(key, weight)| metrics.get(key) * weight)
             .sum(),
+        1,
     );
     Ok(Complexity {
         score,
@@ -2621,9 +2619,9 @@ pub fn pipeline_complexity(tables: &IndexMap<String, String>) -> Result<Pipeline
     for sql in tables.values() {
         structural += complexity(sql)?.score;
     }
-    let structural = round1(structural);
+    let structural = round_half_away(structural, 1);
     Ok(PipelineComplexity {
-        score: round1(structural + tables.len() as f64),
+        score: round_half_away(structural + tables.len() as f64, 1),
         structural,
         tables: tables.len(),
     })

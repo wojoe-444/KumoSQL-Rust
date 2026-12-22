@@ -8,17 +8,15 @@ use std::ops::ControlFlow;
 
 use kumosql_sql::ast::*;
 use kumosql_sql::printer::{expr_to_sql, query_to_sql_compact};
-use sha2::{Digest, Sha256};
 
 /// The first 16 hex characters of the SHA-256 of `text`: a short stable digest.
 pub fn digest16(text: &str) -> String {
-    hex::encode(Sha256::digest(text.as_bytes()))[..16].to_string()
+    digest(text, 16)
 }
 
 /// A digest of `text` with `len` hex characters (at most 64).
 pub fn digest(text: &str, len: usize) -> String {
-    let full = hex::encode(Sha256::digest(text.as_bytes()));
-    full[..len.min(full.len())].to_string()
+    kumosql_core::sha256_prefix(text.as_bytes(), len)
 }
 
 /// Date parts that GoogleSQL spells as bare words inside function calls.

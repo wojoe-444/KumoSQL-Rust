@@ -1,5 +1,6 @@
 //! Ranking the fields against one report column, and what each one shares with it.
 
+use kumosql_core::num::round_half_away;
 use std::collections::BTreeSet;
 
 use super::canon::{self, Types};
@@ -284,11 +285,7 @@ fn name_score(column: &str, field: &Field) -> f64 {
     let column = words(column);
     let full = overlap(&column, &words(&field.name.replace('.', "_")));
     let leaf = overlap(&column, &words(field.leaf()));
-    round(full.max(leaf))
-}
-
-fn round(x: f64) -> f64 {
-    (x * 1000.0).round() / 1000.0
+    round_half_away(full.max(leaf), 3)
 }
 
 // ------------------------------------------------------------------ measures
@@ -947,7 +944,7 @@ pub(super) fn map_column(
                 kind: field.kind,
                 file: field.file.clone(),
                 line: field.line,
-                score: round(score),
+                score: round_half_away(score, 3),
                 evidence: scored.evidence,
                 differences: scored.differences,
                 notes: scored.notes,
