@@ -677,7 +677,6 @@
       "reviewed_dispatch": [
         "sql/ast:Expr::implicit_name",
         "sql/ast:SelectItem::output_name",
-        "prover/util:children",
         "prover/util:visit_shallow::go",
         "prover/util:contains_aggregate",
         "prover/util:contains_window"
@@ -1166,23 +1165,16 @@
       "entry": [
         "prover/admission:query_has_no_float::<Check as Visitor>::visit_query",
         "sql/ast:walk_query",
-        "sql/ast:walk_order_by",
-        "sql/ast:walk_pipe",
-        "sql/ast:walk_set_expr",
-        "sql/ast:walk_select_item",
         "sql/ast:walk_select",
-        "sql/ast:walk_group_by_item",
-        "sql/ast:walk_window_spec",
         "sql/ast:walk_table_with_joins",
-        "sql/ast:walk_join",
         "sql/ast:walk_table_factor",
         "sql/ast:MatchRecognize::exprs",
         "sql/ast:Align::exprs",
-        "sql/ast:walk_function",
-        "sql/ast:walk_expr"
+        "sql/ast:walk_expr",
+        "sql/ast:walk_part"
       ],
       "rule": "On projected query trees the FLOAT64 check succeeds exactly when a schema is supplied, every supplied table passes and every reachable event passes. A hazardous path on either side blocks authorization for a differing projection or a containment report with the recognized NaN premise on distinct queries.",
-      "trust": "The translator matches visitor bodies and groups equivalent recursive fields. The query callback reorder is proved for the projected guard. Rust AST projection, expression tags, normalized names, schema lookup and completeness of referenced_tables remain trusted. This does not establish absence of NaN under implicit coercions or implementation correspondence. Mutable walks are outside the proof.",
+      "trust": "The translator matches visitor bodies and groups equivalent recursive fields. The query callback reorder is proved for the projected guard. Rust AST projection, expression tags, normalized names, schema lookup and completeness of referenced_tables remain trusted. This does not establish absence of NaN under implicit coercions or implementation correspondence. Mutable walks are outside the proof. Child enumeration comes from part_walkers! in expr_walk, which the inventory scanner does not list; the translator expands it and matches the functions it reads.",
       "requires": [
         "proof.float",
         "proof.registry"
@@ -1210,57 +1202,28 @@
       "translated": [
         "prover/admission:query_has_no_float::<Check as Visitor>::visit_query",
         "sql/ast:walk_query",
-        "sql/ast:walk_order_by",
-        "sql/ast:walk_pipe",
-        "sql/ast:walk_set_expr",
-        "sql/ast:walk_select_item",
-        "sql/ast:walk_select",
-        "sql/ast:walk_group_by_item",
-        "sql/ast:walk_window_spec",
-        "sql/ast:walk_table_with_joins",
-        "sql/ast:walk_join",
-        "sql/ast:walk_table_factor",
         "sql/ast:MatchRecognize::exprs",
         "sql/ast:Align::exprs",
-        "sql/ast:walk_function",
-        "sql/ast:walk_expr"
+        "sql/ast:walk_expr",
+        "sql/ast:walk_part"
       ],
       "reviewed_dispatch": [
         "prover/admission:query_has_no_float::<Check as Visitor>::visit_query",
-        "sql/ast:walk_pipe",
-        "sql/ast:walk_set_expr",
-        "sql/ast:walk_select_item",
-        "sql/ast:walk_select",
-        "sql/ast:walk_group_by_item",
-        "sql/ast:walk_window_spec",
-        "sql/ast:walk_join",
-        "sql/ast:walk_table_factor",
-        "sql/ast:walk_function",
-        "sql/ast:walk_expr"
+        "sql/ast:walk_part"
       ]
     },
     {
       "id": "sqlx.read_tree",
       "entry": [
-        "sql/ast:visit_query_tables_mut",
-        "sql/ast:visit_order_tables_mut",
-        "sql/ast:visit_limit_tables_mut",
-        "sql/ast:visit_items_tables_mut",
-        "sql/ast:visit_group_tables_mut",
-        "sql/ast:visit_window_tables_mut",
-        "sql/ast:visit_pivot_tables_mut",
-        "sql/ast:visit_unpivot_tables_mut",
-        "sql/ast:visit_set_expr_tables_mut",
-        "sql/ast:visit_twj_tables_mut",
-        "sql/ast:visit_factor_tables_mut",
-        "sql/ast:visit_function_tables_mut",
-        "sql/ast:visit_expr_tables_mut",
+        "sql/ast:Query::visit_tables_mut",
+        "sql/ast:tables_mut_in",
+        "sql/expr_walk:visible_ctes",
         "sql/ast:MatchRecognize::exprs_mut",
         "sql/ast:Align::exprs_mut",
         "prover/sqlx:concrete"
       ],
       "rule": "Derive ordered physical reads and multiplicities from projected trees by resolving nested and recursive WITH definitions. Every checked reference and every alias supporting an admitted restored premise has positive reads on both sides at the corresponding masked multiplicities. The final concrete guard excludes existing targets and requires exact positive counts after substitution.",
-      "trust": "Rust parsing, statement dispatch, grouping AST fields into trees, object name parts, ASCII folding, target generation, substitution and counter bounds remain open. The concrete proof starts with the binding list and two projected parse results. A missing parse contributes no reads. The SQLX pair certificate adds development-only checks. Mutable rewrites and compiled behavior are outside this proof.",
+      "trust": "Rust parsing, statement dispatch, grouping AST fields into trees, object name parts, ASCII folding, target generation, substitution and counter bounds remain open. The concrete proof starts with the binding list and two projected parse results. A missing parse contributes no reads. The SQLX pair certificate adds development-only checks. Mutable rewrites and compiled behavior are outside this proof. Child enumeration comes from part_walkers! in expr_walk, which the inventory scanner does not list; the translator expands it and matches the functions it reads.",
       "requires": [
         "sqlx.reads"
       ],
@@ -1286,31 +1249,12 @@
       "certificate": [],
       "implementation": [],
       "translated": [
-        "sql/ast:visit_query_tables_mut",
-        "sql/ast:visit_order_tables_mut",
-        "sql/ast:visit_limit_tables_mut",
-        "sql/ast:visit_items_tables_mut",
-        "sql/ast:visit_group_tables_mut",
-        "sql/ast:visit_window_tables_mut",
-        "sql/ast:visit_pivot_tables_mut",
-        "sql/ast:visit_unpivot_tables_mut",
-        "sql/ast:visit_set_expr_tables_mut",
-        "sql/ast:visit_twj_tables_mut",
-        "sql/ast:visit_factor_tables_mut",
-        "sql/ast:visit_function_tables_mut",
-        "sql/ast:visit_expr_tables_mut",
+        "sql/ast:Query::visit_tables_mut",
+        "sql/ast:tables_mut_in",
+        "sql/expr_walk:visible_ctes",
         "sql/ast:MatchRecognize::exprs_mut",
         "sql/ast:Align::exprs_mut",
         "prover/sqlx:concrete"
-      ],
-      "reviewed_dispatch": [
-        "sql/ast:visit_items_tables_mut",
-        "sql/ast:visit_group_tables_mut",
-        "sql/ast:visit_window_tables_mut",
-        "sql/ast:visit_twj_tables_mut",
-        "sql/ast:visit_set_expr_tables_mut",
-        "sql/ast:visit_function_tables_mut",
-        "sql/ast:visit_expr_tables_mut"
       ]
     },
     {
@@ -1818,9 +1762,9 @@
       "entry": [
         "prover/sqlx:new",
         "prover/sqlx:physical_reads",
-        "sql/ast:bound",
-        "sql/ast:visit_query_tables_mut",
-        "sql/ast:visit_factor_tables_mut",
+        "sql/expr_walk:cte_bound",
+        "sql/ast:tables_mut_in",
+        "sql/expr_walk:visible_ctes",
         "sql/ast:ObjectName::table_name",
         "sql/ast:ObjectName::dotted",
         "sql/ast:ObjectName::parts",
@@ -1854,16 +1798,15 @@
       "translated": [
         "prover/sqlx:new",
         "prover/sqlx:physical_reads",
-        "sql/ast:bound",
-        "sql/ast:visit_query_tables_mut",
-        "sql/ast:visit_factor_tables_mut",
+        "sql/expr_walk:cte_bound",
+        "sql/ast:tables_mut_in",
+        "sql/expr_walk:visible_ctes",
         "sql/ast:ObjectName::table_name",
         "sql/ast:ObjectName::dotted"
       ],
       "reviewed_dispatch": [
         "prover/sqlx:physical_reads",
-        "sql/ast:visit_query_tables_mut",
-        "sql/ast:visit_factor_tables_mut"
+        "sql/ast:tables_mut_in"
       ]
     },
     {
@@ -2715,7 +2658,9 @@
       ],
       "rule": "Each proposed source edit preserves bindings, output order and multiplicity under the supplied schemas and keys. Skip unresolved edits and restore surviving literal SQLX calls.",
       "trust": "The model proves that splicing refuses overlap and applies sorted edits back to front, that the rule loop keeps the query parseable and reports a sublist of the rules with no codes for an unchanged query, that a part's codes are reported only when its restored text differs and never for computed interpolations, that removing an unused LEFT JOIN on a unique key keeps left rows and multiplicity, and that ST09's comparison flip preserves three-valued results. The caller supplies complete ordered schemas and true unique keys. Of the edit rules only ST11's multiplicity step and ST09's comparison flip are modeled. The keys ST11 derives for CTEs and derived tables (DISTINCT, GROUP BY items and ordinals, LIMIT 0 or 1, set-operation DISTINCT, single-source passthrough), its ON key matching and its unused-source detection are trusted Rust: group_key matched GROUP BY 1 against a projected literal 1, took a constant column for a key and removed a LEFT JOIN that multiplies rows, until it read ordinals by position (reads_group_by_ordinals_by_position). Parsing, scope resolution, ordinal mapping, the rules' candidate texts and SQLX masking and restoration remain trusted. Applied codes report edits without issuing equivalence verdicts.",
-      "requires": ["rewrite.rules"],
+      "requires": [
+        "rewrite.rules"
+      ],
       "model": [
         "SqlfluffFix.chain_le",
         "SqlfluffFix.applyRev_eq",

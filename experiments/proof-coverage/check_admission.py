@@ -73,6 +73,11 @@ COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             FD_REWRITE: "--fd-rewrite", WRITES: "--writes", FACTS: "--facts",
             EXTERNAL: "--external", PROPAGATE: "--propagate"}
 AST = "crates/kumosql-sql/src/ast.rs"
+# One arm of `part_walkers!` lists both children of the two-operand expressions. The mutant adds an
+# arm before it that lists only the left operand of a binary operation.
+BINARY_ARM = "Expr::BinaryOp { left: a, right: b, .. }"
+BINARY_LEFT_ONLY = ("Expr::BinaryOp { left, .. } => f($part::Expr(left)),\n"
+                    "                    " + BINARY_ARM)
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
 WAREHOUSE = "crates/kumosql-bq/src/sql_validation.rs"
@@ -578,36 +583,31 @@ def challenge_substitution(lean, compiled):
 
 
 def challenge_read_tree(lean, compiled):
-    sources = {p: (ROOT / p).read_text(encoding="utf-8") for p in (AST, INPUT)}
+    sources = {p: (ROOT / p).read_text(encoding="utf-8") for p in (AST, INPUT, EXPR_WALK)}
     mutations = [
-        (AST, "visit_order_tables_mut(&mut query.order_by, scopes, f);",
-         "let _ = &mut query.order_by;", "lower_eq"),
-        (AST, "visit_limit_tables_mut(limit, scopes, f);",
-         "let _ = limit;", "lower_eq"),
-        (AST, "\n                for e in payload {",
-         "\n                for e in payload.iter_mut().take(0) {", "lower_eq"),
-        (AST, "visit_expr_tables_mut(collation, scopes, f);",
-         "let _ = collation;", "lower_eq"),
-        (AST, "visit_expr_tables_mut(offset, scopes, f);",
-         "let _ = offset;", "lower_eq"),
-        (AST, "visit_expr_tables_mut(&mut replacement.expr, scopes, f);",
-         "let _ = &mut replacement.expr;", "lower_eq"),
-        (AST, "\n                visit_group_tables_mut(item, scopes, f);",
-         "\n                let _ = item;", "lower_eq"),
-        (AST, "std::iter::once(&mut frame.start).chain(frame.end.iter_mut())",
-         "std::iter::once(&mut frame.start).chain(frame.end.iter_mut().take(0))", "lower_eq"),
-        (AST, "visit_expr_tables_mut(&mut v.expr, scopes, f);",
-         "let _ = &mut v.expr;", "lower_eq"),
-        (AST, "visit_expr_tables_mut(key, scopes, f);",
-         "let _ = key;", "lower_eq"),
-        (AST, "visit_window_tables_mut(&mut window.spec, scopes, f);",
-         "let _ = &mut window.spec;", "lower_eq"),
-        (AST, "visit_expr_tables_mut(time, scopes, f);",
-         "let _ = time;", "lower_eq"),
-        (AST, "visit_window_tables_mut(spec, scopes, f);",
-         "let _ = spec;", "lower_eq"),
-        (AST, "visit_expr_tables_mut(zone, scopes, f);",
-         "let _ = zone;", "lower_eq"),
+        (EXPR_WALK, "order_by(& $($m)? q.order_by, f)?;",
+         "let _ = & $($m)? q.order_by;", "lower_eq"),
+        (EXPR_WALK, "limit(l, f)?;", "let _ = l;", "lower_eq"),
+        (EXPR_WALK, "payload.$iter()", "payload.$iter().take(0)", "lower_eq"),
+        (EXPR_WALK, "f($part::Expr(collate))?;", "let _ = collate;", "lower_eq"),
+        (EXPR_WALK, "Some(offset) => f($part::Expr(offset)),",
+         "Some(offset) => { let _ = offset; ControlFlow::Continue(()) }", "lower_eq"),
+        (EXPR_WALK, "f($part::Expr(& $($m)? r.expr))?;",
+         "let _ = & $($m)? r.expr;", "lower_eq"),
+        (EXPR_WALK, "sets.$iter().try_for_each(|i| group_item(i, f))",
+         "sets.$iter().try_for_each(|i| { let _ = i; ControlFlow::Continue(()) })", "lower_eq"),
+        (EXPR_WALK, ".chain(frame.end.$iter())", ".chain(frame.end.$iter().take(0))", "lower_eq"),
+        (EXPR_WALK, ".chain(values.$iter())", ".chain(values.$iter().take(0))", "lower_eq"),
+        (EXPR_WALK, ".flat_map(|c| c.alias.$iter())",
+         ".flat_map(|c| c.alias.$iter().take(0))", "lower_eq"),
+        (EXPR_WALK, "s.window\n                    .$iter()",
+         "s.window\n                    .$iter().take(0)", "lower_eq"),
+        (EXPR_WALK, "if let Some(e) = system_time {\n                            f($part::Expr(e))?;",
+         "if let Some(e) = system_time {\n                            let _ = e;", "lower_eq"),
+        (EXPR_WALK, "Some(WindowType::Spec(spec)) => window(spec, f),",
+         "Some(WindowType::Spec(spec)) => { let _ = spec; ControlFlow::Continue(()) }", "lower_eq"),
+        (EXPR_WALK, "time_zone.$iter().try_for_each(",
+         "time_zone.$iter().take(0).try_for_each(", "lower_eq"),
         (INPUT, "original.contains_key(target)",
          "false", "binding_iff"),
         (INPUT, "reads.get(target) != Some(&count)",
@@ -616,20 +616,22 @@ def challenge_read_tree(lean, compiled):
     module = BEHAVIOR / "ReadTreeProof.lean"
     verify_mutations(lean, compiled, sources, mutations, module, READ_TREE)
     verify_mutations(lean, compiled, sources, [
-        (AST, "scopes.push(visible);", "scopes.push(vec![]);", None),
-        (AST, "visit_query_tables_mut(&mut with.ctes[index].query, scopes, f);", "", None),
-        (AST, "visit_set_expr_tables_mut(&mut query.body, scopes, f);", "", None),
-    ], module, READ_TREE, "unsupported Rust in read walker query")
+        (AST, "scopes.push(visible_ctes(with, index));", "scopes.push(vec![]);", None),
+        (AST, "tables_mut_in(PartMut::Query(&mut with.ctes[index].query), scopes, f)?;", "", None),
+    ], module, READ_TREE, "unsupported Rust in read walker tables")
+    verify_mutations(lean, compiled, sources, [
+        (EXPR_WALK, "set_expr(& $($m)? q.body, f)?;", "", None),
+    ], module, READ_TREE, "unsupported Rust in PartMut walker query")
     print(f"Read traversal rejected {len(mutations)} translated mutations and three scope bypasses")
 
 
 def challenge_reads(lean, compiled):
-    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (INPUT, AST)}
+    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (INPUT, AST, EXPR_WALK)}
     verify_mutations(lean, compiled, sources, [
-        (AST, "let visible = if with.recursive", "let visible = if !with.recursive", "visible_iff"),
-        (AST, "name.project.is_none()\n        && name.dataset.is_none()",
+        (EXPR_WALK, "let end = if with.recursive", "let end = if !with.recursive", "visible_iff"),
+        (EXPR_WALK, "name.project.is_none()\n        && name.dataset.is_none()",
          "name.project.is_none()", "local_iff"),
-        (AST, "n.eq_ignore_ascii_case(&name.name)", "n == &name.name", "local_iff"),
+        (EXPR_WALK, "n.eq_ignore_ascii_case(&name.name)", "n == &name.name", "local_iff"),
         (INPUT, "if !cte {", "if cte {", "read_count"),
         (INPUT, "*reads.entry(name.dotted()).or_default() += 1;",
          "*reads.entry(name.dotted()).or_default() += 2;", "read_count"),
@@ -695,28 +697,26 @@ def challenge_registry(lean, compiled):
 
 
 def challenge_float_walk(lean, compiled):
-    sources = {p: (ROOT / p).read_text(encoding="utf-8") for p in (ADMISSION, AST)}
+    sources = {p: (ROOT / p).read_text(encoding="utf-8") for p in (ADMISSION, AST, EXPR_WALK)}
     mutations = [
         (AST, "walk_query(&cte.query, v);",
          "let _ = &cte.query;", "walk_step"),
-        (AST, "walk_set_expr(right, v);",
-         "let _ = right;", "walk_step"),
-        (AST, "select.having.iter().chain(select.qualify.iter())",
-         "select.having.iter().chain(select.qualify.iter().take(0))", "walk_step"),
-        (AST, "walk_expr(qualifier, v);",
-         "let _ = qualifier;", "walk_step"),
-        (AST, "std::iter::once(&frame.start).chain(frame.end.iter())",
-         "std::iter::once(&frame.start).chain(frame.end.iter().take(0))", "walk_step"),
-        (AST, "walk_expr(&sample.size, v);",
-         "let _ = &sample.size;", "walk_step"),
+        (EXPR_WALK, "set_expr(left, f)?;\n                        set_expr(right, f)",
+         "set_expr(left, f)?;\n                        let _ = right;\n"
+         "                        ControlFlow::Continue(())", "walk_step"),
+        (EXPR_WALK, ".chain(s.qualify.$iter())", ".chain(s.qualify.$iter().take(0))", "walk_step"),
+        (EXPR_WALK, "f($part::Expr(qualifier))?;", "let _ = qualifier;", "walk_step"),
+        (EXPR_WALK, ".chain(frame.end.$iter())", ".chain(frame.end.$iter().take(0))", "walk_step"),
+        (EXPR_WALK, "f($part::Query(subquery))?;\n                        if let Some(s) = sample {\n"
+         "                            f($part::Expr(& $($m)? s.size))?;",
+         "f($part::Query(subquery))?;\n                        if let Some(s) = sample {\n"
+         "                            let _ = & $($m)? s.size;", "walk_step"),
         (AST, "out.extend(order.collate.iter());",
          "out.extend(order.collate.iter().take(0));", "walk_step"),
-        (AST, "walk_expr(right, v);",
-         "let _ = right;", "walk_step"),
-        (AST, "walk_expr(&b.result, v);",
-         "let _ = &b.result;", "walk_step"),
-        (AST, "format.iter().chain(time_zone.iter())",
-         "format.iter().chain(time_zone.iter().take(0))", "walk_step"),
+        (EXPR_WALK, BINARY_ARM, BINARY_LEFT_ONLY, "walk_step"),
+        (EXPR_WALK, "f($part::Expr(& $($m)? b.result))?;",
+         "let _ = & $($m)? b.result;", "walk_step"),
+        (EXPR_WALK, ".chain(time_zone.$iter())", ".chain(time_zone.$iter().take(0))", "walk_step"),
         (ADMISSION, "PipeOperator::Call { .. } => self.0 = false,",
          "PipeOperator::Call { .. } => {},", "walk_step"),
         (ADMISSION, "walk_expr(key, self);",
@@ -725,8 +725,8 @@ def challenge_float_walk(lean, compiled):
     verify_mutations(lean, compiled, sources, mutations, BEHAVIOR / "FloatWalkProof.lean",
                      FLOAT_WALK)
     verify_mutations(lean, compiled, sources, [
-        (AST, "v.visit_query(query);", "", None),
-    ], BEHAVIOR / "FloatWalkProof.lean", FLOAT_WALK, "unsupported Rust in float walk walk_query")
+        (AST, "Part::Query(q) => v.visit_query(q),", "Part::Query(_) => {}", None),
+    ], BEHAVIOR / "FloatWalkProof.lean", FLOAT_WALK, "unsupported Rust in float walk walk_part")
     print(f"Float traversal rejected {len(mutations)} translated mutations and a callback bypass")
 
 
@@ -985,10 +985,9 @@ def challenge_closed_syntax(lean, compiled):
         (AST, "inner.implicit_name()", "inner.implicit_name().and(None)", "implicit_eq"),
         (AST, "Some(alias.value.clone())", "Some(alias.value.to_uppercase())", "output_eq"),
         (evaluator, "    s.to_lowercase()\n", "    s.to_uppercase()\n", "lower_eq"),
-        (EXPR_WALK, "$f(left)?;\n                $f(right)\n",
-         "$f(left)?;\n                { let _ = right; ControlFlow::Continue(()) }\n", "trace_exact"),
-        (EXPR_WALK, "for e in &spec.partition_by {",
-         "for e in spec.partition_by.iter().take(0) {", "trace_exact"),
+        (EXPR_WALK, BINARY_ARM, BINARY_LEFT_ONLY, "trace_exact"),
+        (EXPR_WALK, "for e in & $($m)? spec.partition_by {",
+         "for e in spec.partition_by.$iter().take(0) {", "trace_exact"),
         (util, "        f(e);", "        let _ = &f;", "trace_exact"),
         (util, "go(expr, f),", "{ let _ = expr; },", "trace_exact"),
         (util, "if is_aggregate_call(f) {", "if !is_aggregate_call(f) {", "aggregate_eq"),
@@ -1000,13 +999,14 @@ def challenge_closed_syntax(lean, compiled):
                      CLOSED_SYNTAX)
     # children the Lean trace has no slot for: the translator must refuse a source that drops one
     bypasses = [
-        (EXPR_WALK, "if let Some(collate) = &order.collate {",
-         "if let Some(collate) = &None::<&Expr> {", None),
-        (EXPR_WALK, "visit_frame_bound_cf(&frame.start, f)?;", "", None),
-        (EXPR_WALK, "$f(low)?;", "", None),
+        (EXPR_WALK, "if let Some(collate) = & $($m)? o.collate {",
+         "if let Some(collate) = None::<&Expr> {", None),
+        (EXPR_WALK, "std::iter::once(& $($m)? frame.start).chain(frame.end.$iter())",
+         "frame.end.$iter()", None),
+        (EXPR_WALK, "[expr, low, high]", "[expr, high]", None),
     ]
     verify_mutations(lean, compiled, sources, bypasses, BEHAVIOR / "ClosedSyntaxProof.lean",
-                     CLOSED_SYNTAX, unsupported="unsupported Rust in syntax")
+                     CLOSED_SYNTAX, unsupported="unsupported Rust in Part walker")
     print(f"Closed syntax controls rejected {len(mutations)} translated mutations "
           f"and {len(bypasses)} unsupported bypasses")
 
@@ -1180,7 +1180,8 @@ def challenge_external(lean, compiled):
 
 
 def challenge_propagate(lean, compiled):
-    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (CANONICAL, UTIL, AST)}
+    sources = {name: (ROOT / name).read_text(encoding="utf-8")
+               for name in (CANONICAL, UTIL, AST, EXPR_WALK)}
     module = BEHAVIOR / "PropagateProof.lean"
     mutations = [
         (CANONICAL, "                    op: BinaryOperator::Eq,\n                    right,\n"
@@ -1214,10 +1215,10 @@ def challenge_propagate(lean, compiled):
          'Some(t @ ("INT64" | "NUMERIC" | "BIGNUMERIC" | "FLOAT64")) => {'),
         (CANONICAL, "            None => Expr::Literal(Literal::Int(v.to_string())),",
          "            None => Expr::Literal(Literal::Int(\"0\".to_string())),"),
-        (UTIL, "                op: BinaryOperator::And,\n                right,\n            } => {\n"
-         "                go(left, out);",
-         "                op: BinaryOperator::Or,\n                right,\n            } => {\n"
-         "                go(left, out);"),
+        (EXPR_WALK, "                    op: BinaryOperator::And,\n                    right,\n"
+         "                } => {\n                    go(left, out);",
+         "                    op: BinaryOperator::Or,\n                    right,\n"
+         "                } => {\n                    go(left, out);"),
     ):
         verify_mutations(lean, compiled, sources, [(path, old, new, None)], module, PROPAGATE,
                          "unsupported Rust in")
