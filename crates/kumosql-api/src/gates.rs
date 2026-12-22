@@ -48,6 +48,19 @@ pub(crate) fn gated<T: Serialize>(
     }
 }
 
+/// A gate that passes when nothing was found. The message counts and names nothing: it is written
+/// to stderr, and the report has the names.
+pub(crate) fn count_gate(gate: &str, count: usize, what: &str) -> GateResult {
+    GateResult {
+        gate: gate.into(),
+        passed: count == 0,
+        measured: count as f64,
+        threshold: 0.0,
+        offenders: Vec::new(),
+        message: format!("{count} {what}"),
+    }
+}
+
 /// The failed gates of a list of results as `(gate, message)` pairs.
 pub(crate) fn failures(results: &[GateResult]) -> Vec<(String, String)> {
     results

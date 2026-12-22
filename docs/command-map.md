@@ -148,6 +148,10 @@ schema` name is the first column.
 | `rewrite-rules` | `kumosql rewrite-rules` | `kumosql_api::rewrite_rules` | `kumosql_rewrite::engine` | `kumosql/rewrite-rules/v1` |
 | `types` | `kumosql types` | `kumosql_api::query_types` | `kumosql_types::infer` | `kumosql/types/v1` |
 | `snapshot-check` | `kumosql snapshot-check` | `kumosql_api::snapshot_check` | `kumosql_types::schema_snapshot` | `kumosql/snapshot-check/v1` |
+| `contracts-withdraw` | `kumosql contracts-withdraw` | `kumosql_api::contracts_withdraw` | `kumosql_contracts::withdrawal` | `kumosql/contracts-withdraw/v1` |
+| `fd-contracts` | `kumosql fd-contracts` | `kumosql_api::fd_contracts` | `kumosql_analysis::semantic_contracts` | `kumosql/fd-contracts/v1` |
+| `stand-ins` | `kumosql stand-ins` | `kumosql_api::stand_ins` | `kumosql_analysis::semantic_contracts` | `kumosql/stand-ins/v1` |
+| `semantic-coverage` | `kumosql semantic-coverage` | `kumosql_api::semantic_coverage` | `kumosql_analysis::semantic_coverage` | `kumosql/semantic-coverage/v1` |
 | `catalog-import` | `kumosql catalog import` | `kumosql_api::catalog_import` | `kumosql_assets::openmetadata_import` | `kumosql/catalog-import/v1` |
 | `catalog-check` | `kumosql catalog check` | `kumosql_api::catalog_check` | `kumosql_assets::semantic_catalog` | `kumosql/catalog-check/v1` |
 | `catalog-export` | `kumosql catalog export` | `kumosql_api::catalog_export` | `kumosql_assets::openmetadata_export` | `kumosql/catalog-export/v1` |
@@ -191,6 +195,7 @@ schema (`kumosql schema error`) but no command line of its own.
 | `reduction-plan` | A kumosql/plan/v1 JSON file: the outputs to keep and an ordered list of steps (reduce, extract_shared_model, edit, apply_cube_plan, replace_stand_in) to apply in memory (schema: kumosql schema apply-plan, `$defs.plan`) |
 | `openmetadata-entities` | OpenMetadata entity documents (JSON or YAML): one entity, a list, an API list response, a kumosql OpenMetadata export bundle, or a folder of them; read locally, never fetched |
 | `stand-in-contracts` | kumosql/stand-in/v1 contracts (YAML or JSON, one per file) or header-less equivalence files (version: 1 and a contracts list), as files or folders: a stand-in table, its canonical table, keys and mapped columns (names or expressions), with optional scopes, grouping, pivot or a stand-in function |
+| `fd-contracts` | kumosql/fd-contract/v1 contracts (YAML or JSON) or header-less functional dependency specs, as files or folders |
 | `boundary-file` | A YAML or JSON file naming the producers and consumers outside the repository, with the local files that hold their SQL, Malloy or other text (paths relative to the file) |
 | `crosswalk` | The saved crosswalk: equivalences.json (equal) and crosswalk.json (differs, missing) in the KumoSQL data folder or the folder given with --data-dir |
 | `data-file` | Rows in a local file: CSV or TSV with a header line, a JSON array of objects, or JSON lines (at most 256 MB) |
@@ -248,9 +253,9 @@ means adding a command or writing down why not.
 | `kumosql_analysis::repeated_work` | `repeated-work` | |
 | `kumosql_analysis::report_map` | `report-map` | |
 | `kumosql_analysis::rollups` | `rollups` | |
-| `kumosql_analysis::semantic_contracts` | | Exposed offline through MCP tools `check_fd_contracts` and `check_stand_ins` (via `kumosql mcp call` and `kumosql mcp serve`), with inline text, path arguments or the `semantic.contracts` of `kumosql.yaml`; `fd_contract_consumers` and `resolve_stand_in_tables` back their table resolution, check SQL and consumer lists. |
-| `kumosql_analysis::contract_tables` | | Contract table name resolution (exact key, Dataform naming settings, unique table name, logical names): used by `check_fd_contracts`, `check_stand_ins` (`logical_tables`, `logical_tables_text`, or `semantic.logical_tables`) and the stand-in rewrites of `reduce`, `verify`, `apply-plan` and `plan-refactor` (`--logical-tables` or `semantic.logical_tables`). |
-| `kumosql_analysis::semantic_coverage` | | Exposed offline through MCP tool `semantic_coverage` (via `kumosql mcp call` and `kumosql mcp serve`), with Malloy models, output specs, a catalog and BI dashboards inline, by path or from `semantic:` of `kumosql.yaml`. |
+| `kumosql_analysis::semantic_contracts` | `fd-contracts`, `stand-ins` | |
+| `kumosql_analysis::contract_tables` | | Contract table name resolution (exact key, Dataform naming settings, unique table name, logical names): used by `fd-contracts`, `stand-ins`, the MCP tools `check_fd_contracts` and `check_stand_ins` (`logical_tables`, `logical_tables_text`, or `semantic.logical_tables`) and the stand-in rewrites of `reduce`, `verify`, `apply-plan` and `plan-refactor` (`--logical-tables` or `semantic.logical_tables`). |
+| `kumosql_analysis::semantic_coverage` | `semantic-coverage` | |
 | `kumosql_analysis::semantic_parity` | `semantic-parity` | |
 | `kumosql_analysis::shared_core` | `shared-core` | |
 | `kumosql_analysis::shared_logic` | `shared-logic` | |
@@ -387,7 +392,7 @@ here, or that have no analysis to expose.
 | `kumosql-bq` | no | BigQuery client: an external connection the offline command line never makes. |
 | `kumosql-checks` | yes | |
 | `kumosql-cli` | no | Argument parser over `kumosql-api`. |
-| `kumosql-contracts` | no | Contract engine behind `contracts-admit`, `prove`, `facts-propagate` and `cube-plan`. |
+| `kumosql-contracts` | no | Contract engine behind `contracts-admit`, `contracts-withdraw`, `fd-contracts`, `stand-ins`, `prove`, `facts-propagate` and `cube-plan`. |
 | `kumosql-core` | no | Shared error, path and version helpers. |
 | `kumosql-duckdb` | no | Translator behind `translate-duckdb`, and the DuckDB backend behind `--duckdb`. |
 | `kumosql-eval` | no | In-memory evaluator behind `eval` and the checks on local rows. |

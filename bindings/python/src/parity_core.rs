@@ -173,6 +173,8 @@ fn contracts_admit(
             now,
             max_age_seconds,
             data,
+            nonempty: Vec::new(),
+            fail_on_conflicts: false,
             schema,
         }),
         schema_text,

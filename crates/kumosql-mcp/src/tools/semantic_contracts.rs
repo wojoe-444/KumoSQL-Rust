@@ -211,7 +211,11 @@ fn check_size(label: &str, text: &str) -> Result<(), ToolError> {
 /// Split inline text into individual contract documents:
 /// * JSON arrays become one JSON string per element.
 /// * YAML streams split on standalone `---` document separators.
-fn split_contract_docs(source: &str, text: &str, limit: usize) -> Result<Vec<String>, ToolError> {
+pub fn split_contract_docs(
+    source: &str,
+    text: &str,
+    limit: usize,
+) -> Result<Vec<String>, ToolError> {
     let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text).trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
@@ -445,11 +449,9 @@ fn pipeline_for<'a>(p: &'a Project, args: &Args) -> Result<Cow<'a, Pipeline>, To
         .map_err(|_| ToolError::new("project_dir could not be read as a Dataform project"))
 }
 
-fn build_tie_facts_from_project(
-    pipeline: &Pipeline,
-    facts_json: Option<&str>,
-) -> Result<(Option<ProverSchema>, TieFacts), ToolError> {
-    let mut extra = TieFacts::default();
+/// The unique keys the project's models declare or assert, by lower-case table name.
+pub fn project_tie_facts(pipeline: &Pipeline) -> TieFacts {
+    let mut facts = TieFacts::default();
     for (key, model) in &pipeline.models {
         let lower = key.to_ascii_lowercase();
         let mut keys = Vec::new();
@@ -464,10 +466,16 @@ fn build_tie_facts_from_project(
             }
         }
         if !keys.is_empty() {
-            extra.unique_keys.insert(lower, keys);
+            facts.unique_keys.insert(lower, keys);
         }
     }
+    facts
+}
 
+fn build_tie_facts_from_project(
+    pipeline: &Pipeline,
+    facts_json: Option<&str>,
+) -> Result<(Option<ProverSchema>, TieFacts), ToolError> {
     let schema = match facts_json {
         Some(raw) => {
             check_size("facts", raw)?;
@@ -482,13 +490,13 @@ fn build_tie_facts_from_project(
         None => None,
     };
 
-    Ok((schema, extra))
+    Ok((schema, project_tie_facts(pipeline)))
 }
 
 /// The project's unique keys with those of the table the pick reads (its `source_table`, else
 /// its `table`) also filed under the name the contract writes, so a table written as a logical
 /// name or before the Dataform naming settings keeps the keys of the model it resolves to.
-fn facts_for_written_table(
+pub fn facts_for_written_table(
     contract: &kumosql_contracts::fd::FdContract,
     resolver: &ContractTableResolver<'_>,
     facts: &TieFacts,
@@ -968,7 +976,8 @@ fn run_check_stand_ins(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     Ok(answer)
 }
 
-fn catalog_to_snapshot(catalog: &SemanticCatalog) -> SemanticCatalogSnapshot {
+/// The names of a catalog that coverage compares.
+pub fn catalog_to_snapshot(catalog: &SemanticCatalog) -> SemanticCatalogSnapshot {
     SemanticCatalogSnapshot {
         metric_source_refs: catalog
             .metrics
@@ -1025,17 +1034,24 @@ fn coverage_catalog(
             None => return Ok((None, None)),
         },
     };
-    let parsed = if path.is_dir() {
-        load_catalog_dir(&path)
-            .map_err(|_| ToolError::new("the catalog is not a valid kumosql/catalog/v1 document"))?
+    Ok((
+        Some(catalog_to_snapshot(&read_catalog(&path)?)),
+        Some(origin),
+    ))
+}
+
+/// The `kumosql/catalog/v1` catalog of a file or folder.
+pub fn read_catalog(path: &Path) -> Result<SemanticCatalog, ToolError> {
+    if path.is_dir() {
+        load_catalog_dir(path)
+            .map_err(|_| ToolError::new("the catalog is not a valid kumosql/catalog/v1 document"))
     } else {
-        parse_catalog_text(&files::read_text(&path)?, "the catalog")?
-    };
-    Ok((Some(catalog_to_snapshot(&parsed)), Some(origin)))
+        parse_catalog_text(&files::read_text(path)?, "the catalog")
+    }
 }
 
 /// Malloy sources of a models folder or file, in the shape coverage reads.
-fn malloy_sources_of(path: &Path, ignore: &[String]) -> MalloySources {
+pub fn malloy_sources_of(path: &Path, ignore: &[String]) -> MalloySources {
     let model = if path.is_dir() {
         kumosql_pipeline::malloy_model::read_malloy_dir_ignoring(path, ignore)
     } else {
@@ -1111,7 +1127,7 @@ fn coverage_malloy(
 }
 
 /// One output spec as the outputs, sources and measures coverage counts.
-fn spec_refs(spec: &OutputSpec) -> Vec<OutputSpecRef> {
+pub fn spec_refs(spec: &OutputSpec) -> Vec<OutputSpecRef> {
     let measure_name = |m: &SpecMeasure| match m {
         SpecMeasure::Name(name) => name.clone(),
         SpecMeasure::Defined(defined) => defined.name.clone(),
@@ -1207,7 +1223,7 @@ fn coverage_output_specs(p: &Project, args: &Args) -> Result<CoverageSpecs, Tool
 }
 
 /// BI dashboards: a JSON or YAML list of `{name, tables, metrics}`, or `{dashboards: [...]}`.
-fn parse_dashboards(text: &str, label: &str) -> Result<Vec<CatalogDashboardRef>, ToolError> {
+pub fn parse_dashboards(text: &str, label: &str) -> Result<Vec<CatalogDashboardRef>, ToolError> {
     let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text).trim_start();
     let value: Value = if trimmed.starts_with('{') || trimmed.starts_with('[') {
         serde_json::from_str(trimmed).ok()

@@ -1,0 +1,224 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/contracts-withdraw.schema.json",
+  "title": "kumosql contracts-withdraw",
+  "description": "Which verdicts change when one contract is withdrawn.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "policy",
+    "withdrawn"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/contracts-withdraw/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "policy": {
+      "enum": [
+        "strict",
+        "analysis",
+        "contractual",
+        "active_assertions",
+        "exploratory"
+      ]
+    },
+    "withdrawn": {
+      "description": "One entry per --contract.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "label",
+          "fact",
+          "use",
+          "still_supplied",
+          "other_contracts_changed",
+          "pairs"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "fact": {
+            "type": "string"
+          },
+          "use": {
+            "description": "applied, or why no proof uses the contract.",
+            "enum": [
+              "applied",
+              "not_admitted",
+              "not_authorized",
+              "carried",
+              "unresolved"
+            ]
+          },
+          "still_supplied": {
+            "description": "Another contract states the same fact.",
+            "type": "boolean"
+          },
+          "other_contracts_changed": {
+            "description": "Withdrawing it changed which other contracts are used, so every pair is inconclusive.",
+            "type": "boolean"
+          },
+          "pairs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "effect",
+                "detail",
+                "with",
+                "without"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "effect": {
+                  "enum": [
+                    "changed",
+                    "unchanged",
+                    "unsupported",
+                    "excluded",
+                    "inconclusive"
+                  ]
+                },
+                "detail": {
+                  "type": "string"
+                },
+                "with": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/run"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "without": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/run"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "gates": {
+      "description": "With --fail-on changed. A failed gate sets exit status 3.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/gateResult"
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "run": {
+      "description": "One proof.",
+      "type": "object",
+      "required": [
+        "status",
+        "timed_out",
+        "counterexample",
+        "premises",
+        "cites_contract"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "enum": [
+            "proven",
+            "not_equivalent",
+            "unknown"
+          ]
+        },
+        "timed_out": {
+          "type": "boolean"
+        },
+        "counterexample": {
+          "type": "boolean"
+        },
+        "premises": {
+          "description": "How many assumptions the result lists.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "cites_contract": {
+          "description": "Null when it cannot be traced.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "gateResult": {
+      "type": "object",
+      "required": [
+        "gate",
+        "passed",
+        "measured",
+        "threshold",
+        "offenders",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "gate": {
+          "const": "changed"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "measured": {
+          "type": "number"
+        },
+        "threshold": {
+          "type": "number"
+        },
+        "offenders": {"type": "array", "maxItems": 0},
+        "message": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

@@ -640,6 +640,12 @@ pub enum ProjectReport {
     Workload(crate::WorkloadArgs),
     /// [`crate::measured_savings`].
     MeasuredSavings(crate::MeasuredSavingsArgs),
+    /// [`crate::fd_contracts`].
+    FdContracts(crate::FdContractsArgs),
+    /// [`crate::stand_ins`].
+    StandIns(crate::StandInsArgs),
+    /// [`crate::semantic_coverage`].
+    SemanticCoverage(crate::SemanticCoverageArgs),
 }
 
 /// One report over one project folder.
@@ -702,6 +708,21 @@ impl ProjectReportRequest {
             }
             ProjectReport::MeasuredSavings(args) => crate::gates::gated(
                 crate::measured_savings(&project, args),
+                |r| &r.report.gates,
+                pretty,
+            ),
+            ProjectReport::FdContracts(args) => crate::gates::gated(
+                crate::fd_contracts(&project, args),
+                |r| &r.report.gates,
+                pretty,
+            ),
+            ProjectReport::StandIns(args) => crate::gates::gated(
+                crate::stand_ins(&project, args),
+                |r| &r.report.gates,
+                pretty,
+            ),
+            ProjectReport::SemanticCoverage(args) => crate::gates::gated(
+                crate::semantic_coverage(&project, args),
                 |r| &r.report.gates,
                 pretty,
             ),

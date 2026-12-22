@@ -66,6 +66,7 @@ mod project_lineage;
 mod proof_tiers;
 mod query_tools;
 mod script_lineage;
+mod semantic_contracts;
 mod shared_core;
 mod shared_core_acceptance;
 mod shared_core_existing;

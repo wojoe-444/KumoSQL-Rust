@@ -132,6 +132,9 @@ fn compiled_arg(command: &str) -> Option<&'static str> {
         | "table-usage"
         | "workload"
         | "measured-savings"
+        | "fd-contracts"
+        | "stand-ins"
+        | "semantic-coverage"
         | "suggest" => Some("compiled"),
         "verify" => Some("base_compiled"),
         "change-report" => Some("head_compiled"),
@@ -351,6 +354,7 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
                     | "plan-refactor"
                     | "suggest-tests"
                     | "shared-core"
+                    | "stand-ins"
             )
             && id == "stand_ins"
         {

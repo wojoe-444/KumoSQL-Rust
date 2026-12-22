@@ -117,7 +117,11 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql ties [SQL]` | Tie-dependent operations in a query |
 | `kumosql simplify-fd [SQL]` | A query simplified with functional dependencies and unique keys; wildcards expand from the schema first, see [wildcards in simplify-fd](functional-dependencies.md#wildcards-in-simplify-fd) |
 | `kumosql semantic-parity <legacy-sql> [replacement-sql]` | Whether a replacement query or star specification keeps the information of a legacy query, optionally masked to the columns consumers read |
-| `kumosql contracts-admit <contracts>` | A JSON or YAML contract manifest, or a saved facts report, admitted under a policy |
+| `kumosql contracts-admit <contracts> [--nonempty TABLE]...` | A JSON or YAML contract manifest, or a saved facts report, admitted under a policy, and the contracts that contradict each other |
+| `kumosql contracts-withdraw <contracts> --contract LABEL` | Which proofs are lost without one contract: see [checking contracts](#checking-contracts) |
+| `kumosql fd-contracts <project-dir> [--contracts PATH]...` | Functional dependency contracts: their tables, tie-breakers, readers and check SQL |
+| `kumosql stand-ins <project-dir> [--contracts PATH]...` | The readers of stand-in tables, and whether they could read the canonical table |
+| `kumosql semantic-coverage <project-dir>` | How much of the project its Malloy models, output specs and catalog cover |
 | `kumosql facts-propagate <project-dir>` | Admitted contract facts propagated through a Dataform pipeline |
 | `kumosql pipeline-graph <project-dir>` | The project DAG: nodes, edges, topological layers, roots, leaves and cycles |
 | `kumosql impact <project-dir> --table TABLE [--column C] [--usage FILE] [--jobs PATH]` (or `--target TABLE.COLUMN`) | The downstream blast radius of a table or column change, with the [readers outside the project](external-consumers.md) a usage export names. For a column, every [downstream column and reader](targeted-lineage.md) with the transform of each hop |
@@ -946,6 +950,26 @@ An as-of join (`p.valid_from <= o.ordered_at AND o.ordered_at < p.valid_to`) ret
 ```
 
 `check` repeats `overlap_check.check` of the report. With a passing run of the same rule, `matches` is `at_most_one`, and a `LEFT` as-of join keeps exactly one row per joined row. A run on live data counts for `--max-age-seconds` (a day by default); with `--snapshot ID` only runs on that snapshot count. A row can still match no period, so `coverage` is never established. `--fail-on unknown` exits with status 3 without a conclusion.
+
+### Checking contracts
+
+[Contracts](contracts.md) are files in your repository that state facts about your tables. These commands check the files against the project and say what each contract is worth. None of them reads a warehouse.
+
+```sh
+kumosql fd-contracts . --fail-on invalid --fail-on unresolved --fail-on ties
+kumosql stand-ins . --fail-on non-compliant
+kumosql semantic-coverage . --min-coverage sqlx_to_malloy=0.8 --fail-on catalog
+kumosql contracts-admit manifest.json --policy contractual --nonempty shop.orders --fail-on conflicts
+kumosql contracts-withdraw manifest.json --contract orders_key --schema schema.sql --pairs pairs.json
+```
+
+- `fd-contracts` finds the tables of each contract in the project and lists the models that read a column it covers. For a `pick` contract, `ties` says whether the tie-breaker always picks the same row, from the unique keys of the project and `--facts`. `check_sql` returns the rows that break the contract. KumoSQL prints the query and does not run it.
+- `stand-ins` lists every model that reads a stand-in table. A reader is `compliant` when the contract covers each column it reads, and `reduce --stand-ins` can then rewrite it.
+- `semantic-coverage` gives a covered share per layer, such as `sqlx_to_malloy`. `--min-coverage LAYER=RATIO` sets the least share of a layer, and `--fail-on catalog` fails when the catalog names a table or metric that does not exist.
+- `contracts-admit --nonempty TABLE` says that a table has rows. Contracts that no row can satisfy together are then `conflicts`. Without it they are `only_when_empty`, because an empty table satisfies them. The search covers common contradictions only, so an empty list does not prove that the contracts agree.
+- `contracts-withdraw` proves each pair of queries twice, with all contracts and without the named one. `changed` means that the verdict rests on the contract. `--pairs` takes a JSON list of `{"name", "left", "right"}`, at most 16. For one pair, use `--left` and `--right`.
+
+`fd-contracts`, `stand-ins` and `semantic-coverage` take their files from the `semantic` section of [`kumosql.yaml`](config.md) when you give none. A document of another kind in the same folder is skipped and counted.
 
 ### Checking a query against a schema
 
