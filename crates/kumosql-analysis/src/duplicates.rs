@@ -2297,6 +2297,9 @@ fn describe_cluster(
     } else if blocking == ["distinct"] {
         kind = "distinct_rows";
         reason = "the variants differ in DISTINCT".into();
+    } else if !blocking.is_empty() && blocking.iter().all(|c| matches!(*c, "having" | "distinct")) {
+        kind = "grouped_filters";
+        reason = format!("the variants differ in {}", clause_names(&blocking));
     } else if !blocking.is_empty() {
         reason = format!(
             "the variants differ in {}, which one shared model cannot absorb",

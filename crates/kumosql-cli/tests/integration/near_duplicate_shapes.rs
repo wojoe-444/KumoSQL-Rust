@@ -32,6 +32,11 @@ fn project(name: &str, models: &[(&str, String)]) -> PathBuf {
     );
     write(
         &root,
+        "schema.sql",
+        "CREATE TABLE p.shop.orders (id INT64, customer_id INT64, amount INT64, status STRING, region STRING, channel STRING, label_1 INT64, price FLOAT64);",
+    );
+    write(
+        &root,
         "definitions/orders.sqlx",
         "config { type: \"declaration\", database: \"p\", schema: \"shop\", name: \"orders\" }\n",
     );
@@ -69,12 +74,19 @@ fn run(dir: &Path, command: Command, args: &[&str]) -> Value {
 
 /// The only near-duplicate group of the project.
 fn group(name: &str, models: &[(&str, String)]) -> Value {
+    group_with(name, models, &[])
+}
+
+/// [`group`] with the column types of `shop.orders` given.
+fn typed_group(name: &str, models: &[(&str, String)]) -> Value {
+    group_with(name, models, &["--schema", "schema.sql"])
+}
+
+fn group_with(name: &str, models: &[(&str, String)], extra: &[&str]) -> Value {
     let root = project(name, models);
-    let doc = run(
-        &root,
-        Command::SharedModels,
-        &[".", "--near-duplicates", "--min-nodes", "6"],
-    );
+    let mut args = vec![".", "--near-duplicates", "--min-nodes", "6"];
+    args.extend(extra);
+    let doc = run(&root, Command::SharedModels, &args);
     let groups = doc["near_duplicate_groups"].as_array().unwrap();
     assert_eq!(groups.len(), 1, "{doc:#}");
     let _ = std::fs::remove_dir_all(&root);
@@ -99,6 +111,7 @@ fn orders() -> Database {
         ("region", EvalType::String),
         ("channel", EvalType::String),
         ("label_1", EvalType::Int64),
+        ("price", EvalType::Float64),
     ];
     let text = |s: &str| {
         if s.is_empty() {
@@ -125,11 +138,21 @@ fn orders() -> Database {
                 text(region),
                 text(channel),
                 Cell::Int64(label),
+                Cell::Float64(amount as f64 / 4.0),
             ]
         })
         .collect();
     let columns = columns.iter().map(|(n, t)| (n.to_string(), t.clone()));
     Database::with_tables([("p.shop.orders", Table::new(columns.collect(), rows))])
+}
+
+/// [`assert_offered`], and on the sample rows each check finds no difference.
+fn assert_candidate(group: &Value) {
+    assert_offered(group);
+    for caller in group["callers"].as_array().unwrap() {
+        let check = caller["check_sql"].as_str().unwrap();
+        assert_eq!(violations(check), 0, "{check}");
+    }
 }
 
 /// The number a check query returns on [`orders`].
@@ -145,16 +168,18 @@ fn violations(check: &str) -> i64 {
     }
 }
 
-/// Nothing is offered as proven; the SQL is a candidate with a check query per caller, and on the
-/// sample rows each check finds no difference.
-fn assert_candidate(group: &Value) {
+/// Nothing is offered as proven; the SQL is a candidate with a check query per caller.
+fn assert_offered(group: &Value) {
     assert!(group["shared_sql"].is_null(), "{group:#}");
     assert!(group["candidate_shared_sql"].is_string(), "{group:#}");
     for caller in group["callers"].as_array().unwrap() {
         assert!(caller["sql"].is_null(), "{group:#}");
         assert!(caller["candidate_sql"].is_string(), "{group:#}");
         let check = caller["check_sql"].as_str().unwrap();
-        assert_eq!(violations(check), 0, "{check}");
+        assert!(
+            check.starts_with("SELECT COUNT(*) AS violations"),
+            "{check}"
+        );
     }
 }
 
@@ -248,9 +273,12 @@ fn rows(sql: &str) -> EvalResult {
     evaluate(&sql, &orders(), &EvalOptions::default()).unwrap_or_else(|e| panic!("{e:?}\n{sql}"))
 }
 
-/// Every caller of a proven group, with the shared model inlined, returns its model's rows.
+/// Every caller, with the shared model inlined, returns its model's rows.
 fn assert_same_rows(group: &Value, models: &[(&str, String)]) {
-    let shared = group["shared_sql"].as_str().unwrap();
+    let shared = group["shared_sql"]
+        .as_str()
+        .or_else(|| group["candidate_shared_sql"].as_str())
+        .unwrap();
     let name = group["name"].as_str().unwrap();
     for caller in group["callers"].as_array().unwrap() {
         let occurrence = strings(&caller["occurrences"])[0].to_string();
@@ -258,7 +286,7 @@ fn assert_same_rows(group: &Value, models: &[(&str, String)]) {
             .iter()
             .find(|(model, _)| occurrence.starts_with(&format!("p.d.{model} ")))
             .unwrap_or_else(|| panic!("{occurrence}"));
-        let sql = caller["sql"].as_str().unwrap().replace(
+        let sql = sql_of(caller).replace(
             &format!("FROM {name}"),
             &format!("FROM (\n{shared}\n) AS {name}"),
         );
@@ -357,6 +385,285 @@ fn distinct_over_a_window_or_another_join_is_not_shared() {
     );
 }
 
+const COUNTS: &str =
+    "o.region, COUNT(*) AS n, COUNT(o.channel) AS k, MIN(o.amount) AS lo, MAX(o.amount) AS hi";
+const SUMS: &str = "o.region, SUM(o.amount) AS total, COUNT(*) AS n";
+
+/// `SELECT <columns>` over the orders that `filter` keeps, grouped by region.
+fn by_region(columns: &str, filter: &str) -> String {
+    format!("SELECT {columns} {ORDERS} WHERE {filter} GROUP BY o.region")
+}
+
+fn sql_of(caller: &Value) -> &str {
+    caller["sql"]
+        .as_str()
+        .or_else(|| caller["candidate_sql"].as_str())
+        .unwrap()
+}
+
+#[test]
+fn grouped_counts_with_different_filters_group_by_the_filter_column() {
+    let models = [
+        ("first", by_region(COUNTS, "o.label_1 = 1")),
+        ("second", by_region(COUNTS, "o.label_1 = 5")),
+    ];
+    let group = typed_group("grouped-eq", &models);
+    assert_eq!(group["status"], "proven", "{group:#}");
+    let shared = group["shared_sql"].as_str().unwrap();
+    assert!(shared.contains("GROUP BY o.region, o.label_1"), "{shared}");
+    for caller in group["callers"].as_array().unwrap() {
+        // one shared row per region and status, so nothing is added up again
+        assert!(!sql_of(caller).contains("GROUP BY"), "{group:#}");
+    }
+    assert_same_rows(&group, &models);
+}
+
+#[test]
+fn a_string_filter_column_states_its_collation_premise() {
+    let models = [
+        ("paid", by_region(COUNTS, "o.status = 'paid'")),
+        ("refunded", by_region(COUNTS, "o.status = 'refunded'")),
+    ];
+    let group = group("grouped-string", &models);
+    // grouping by the column and then comparing it needs exact comparison of its values
+    assert_eq!(group["status"], "proven_with_assumptions", "{group:#}");
+    for caller in group["callers"].as_array().unwrap() {
+        assert!(
+            strings(&caller["assumptions"])
+                .iter()
+                .any(|a| a.contains("binary collation")),
+            "{group:#}"
+        );
+    }
+    assert_candidate(&group);
+}
+
+#[test]
+fn grouped_callers_that_keep_several_shared_groups_add_them_up() {
+    // each caller keeps two of the shared groups
+    let models = [
+        ("low", by_region(COUNTS, "o.label_1 IN (1, 5)")),
+        ("high", by_region(COUNTS, "o.label_1 IN (2, 3)")),
+    ];
+    let group = typed_group("grouped-in", &models);
+    // adding the finer counts up is a sum, which could overflow where no count would
+    assert_eq!(group["status"], "proven_with_assumptions", "{group:#}");
+    assert_candidate(&group);
+    for caller in group["callers"].as_array().unwrap() {
+        let sql = sql_of(caller);
+        assert!(
+            sql.contains("SUM(n) AS n") && sql.contains("SUM(k) AS k"),
+            "{sql}"
+        );
+        assert!(sql.contains("MIN(lo) AS lo") && sql.contains("GROUP BY region"));
+    }
+    assert_same_rows(&group, &models);
+}
+
+#[test]
+fn grouped_sums_are_proved_under_the_stated_error_premise() {
+    let models = [
+        ("all_orders", by_region(SUMS, "o.amount >= 0")),
+        (
+            "paid_orders",
+            by_region(SUMS, "o.amount >= 0 AND o.status = 'paid'"),
+        ),
+    ];
+    let group = typed_group("grouped-sum", &models);
+    assert_eq!(group["kind"], "grouped_filters", "{group:#}");
+    // the finer sums are over rows one query alone never added, so they could overflow
+    assert_eq!(group["status"], "proven_with_assumptions", "{group:#}");
+    for caller in group["callers"].as_array().unwrap() {
+        assert!(
+            strings(&caller["assumptions"])
+                .iter()
+                .any(|a| a.starts_with("only inputs on which both queries succeed")),
+            "{group:#}"
+        );
+    }
+    assert_candidate(&group);
+}
+
+#[test]
+fn minima_and_maxima_of_finer_groups_are_proved() {
+    // every grouping column is a declared INT64, so nothing rests on how values compare
+    let extremes = |labels: &str| {
+        format!(
+            "SELECT o.customer_id, MIN(o.amount) AS lo, MAX(o.amount) AS hi {ORDERS} WHERE o.label_1 IN ({labels}) GROUP BY o.customer_id"
+        )
+    };
+    let models = [("low", extremes("1, 5")), ("high", extremes("2, 3"))];
+    let group = typed_group("grouped-extremes", &models);
+    assert_eq!(group["status"], "proven", "{group:#}");
+    for caller in group["callers"].as_array().unwrap() {
+        assert!(sql_of(caller).contains("MIN(lo) AS lo"), "{group:#}");
+    }
+    assert_same_rows(&group, &models);
+}
+
+#[test]
+fn a_null_filter_reads_the_null_group() {
+    let models = [
+        ("unknown", by_region(SUMS, "o.status IS NULL")),
+        ("paid", by_region(SUMS, "o.status = 'paid'")),
+    ];
+    let group = typed_group("grouped-null", &models);
+    assert_ne!(group["status"], "proven", "{group:#}");
+    assert!(group["candidate_shared_sql"]
+        .as_str()
+        .unwrap()
+        .contains("o.status IS NULL"));
+    assert_candidate(&group);
+}
+
+#[test]
+fn a_count_over_no_rows_stays_zero() {
+    let total = |label: i64| {
+        format!(
+            "SELECT COUNT(*) AS n, COUNT(o.channel) AS k, MAX(o.amount) AS hi {ORDERS} WHERE o.label_1 = {label}"
+        )
+    };
+    // no order has label 9
+    let models = [("unused", total(9)), ("used", total(1))];
+    let group = typed_group("grouped-global", &models);
+    assert_eq!(group["status"], "proven_with_assumptions", "{group:#}");
+    assert_candidate(&group);
+    assert_same_rows(&group, &models);
+    let callers = group["callers"].as_array().unwrap();
+    assert!(callers
+        .iter()
+        .all(|c| sql_of(c).contains("COALESCE(SUM(n), 0) AS n")));
+    // a sum of counts alone is NULL over no rows, which the model never returns
+    let unused = callers
+        .iter()
+        .find(|c| sql_of(c).contains("label_1 = 9"))
+        .unwrap();
+    let inline = |sql: &str| {
+        sql.replace(
+            "FROM shared_superset",
+            &format!(
+                "FROM (\n{}\n) AS shared_superset",
+                group["candidate_shared_sql"].as_str().unwrap()
+            ),
+        )
+    };
+    let bare = inline(&sql_of(unused).replace("COALESCE(SUM(n), 0) AS n", "SUM(n) AS n"));
+    assert!(!results_bag_equal(&rows(&models[0].1), &rows(&bare)));
+}
+
+#[test]
+fn a_float_sum_is_never_reported_proven_when_it_is_added_again() {
+    let price = "o.region, SUM(o.price) AS total, COUNT(*) AS n";
+    let models = [
+        ("all_orders", by_region(price, "o.amount >= 0")),
+        (
+            "paid_orders",
+            by_region(price, "o.amount >= 0 AND o.status = 'paid'"),
+        ),
+    ];
+    let group = typed_group("grouped-float", &models);
+    assert_eq!(group["status"], "unproven", "{group:#}");
+    let added = group["callers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| sql_of(c).contains("SUM(total) AS total"))
+        .unwrap();
+    assert_eq!(added["status"], "unknown", "{group:#}");
+    assert!(
+        strings(&added["assumptions"])
+            .iter()
+            .any(|a| a.contains("FLOAT64")),
+        "{group:#}"
+    );
+    assert_offered(&group);
+    assert_same_rows(&group, &models);
+}
+
+#[test]
+fn an_average_is_rebuilt_from_a_sum_and_a_count() {
+    let mean = "o.region, AVG(o.amount) AS mean, COUNT(*) AS n";
+    let models = [
+        ("all_orders", by_region(mean, "o.amount >= 0")),
+        (
+            "paid_orders",
+            by_region(mean, "o.amount >= 0 AND o.status = 'paid'"),
+        ),
+    ];
+    let group = typed_group("grouped-avg", &models);
+    assert_eq!(group["status"], "unproven", "{group:#}");
+    let rebuilt = group["callers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| sql_of(c).contains("SAFE_DIVIDE(SUM(mean_sum), SUM(mean_count)) AS mean"))
+        .unwrap_or_else(|| panic!("{group:#}"));
+    assert!(!sql_of(rebuilt).contains("AVG("));
+    assert_offered(&group);
+    assert_same_rows(&group, &models);
+}
+
+#[test]
+fn having_stays_with_each_caller() {
+    let models = [
+        (
+            "busy_paid",
+            format!(
+                "{} HAVING SUM(o.amount) > 15",
+                by_region(SUMS, "o.status = 'paid'")
+            ),
+        ),
+        (
+            "busy_refunded",
+            format!(
+                "{} HAVING COUNT(*) > 1",
+                by_region(SUMS, "o.status = 'refunded'")
+            ),
+        ),
+    ];
+    let group = typed_group("grouped-having", &models);
+    assert_ne!(group["status"], "proven", "{group:#}");
+    let shared = group["candidate_shared_sql"].as_str().unwrap();
+    assert!(!shared.contains("HAVING"), "{shared}");
+    assert_candidate(&group);
+    // without its HAVING the caller returns other rows, and the check says so
+    let caller = &group["callers"][0];
+    let check = caller["check_sql"].as_str().unwrap();
+    let dropped = check
+        .replace(" AND total > 15", "")
+        .replace(" AND n > 1", "");
+    assert_ne!(dropped, check);
+    assert!(violations(&dropped) > 0, "{dropped}");
+}
+
+#[test]
+fn distinct_counts_and_rollups_are_not_added_up() {
+    let distinct = "o.region, COUNT(DISTINCT o.customer_id) AS u, COUNT(*) AS n";
+    let counted = group(
+        "grouped-distinct",
+        &[
+            ("all_orders", by_region(distinct, "o.amount >= 0")),
+            (
+                "paid_orders",
+                by_region(distinct, "o.amount >= 0 AND o.status = 'paid'"),
+            ),
+        ],
+    );
+    assert_eq!(counted["status"], "unsupported", "{counted:#}");
+    assert_eq!(counted["reason_code"], "not_reaggregable");
+    assert!(counted["shared_sql"].is_null());
+    assert!(counted.get("candidate_shared_sql").is_none());
+
+    let rollup = |status: &str| {
+        format!("SELECT {COUNTS} {ORDERS} WHERE o.status = '{status}' GROUP BY ROLLUP(o.region)")
+    };
+    let rolled = group(
+        "grouped-rollup",
+        &[("paid", rollup("paid")), ("refunded", rollup("refunded"))],
+    );
+    assert_eq!(rolled["reason_code"], "not_reaggregable", "{rolled:#}");
+}
+
 #[test]
 fn a_mixed_cluster_names_the_clauses_that_differ() {
     let model = |join: &str, column: &str| {
@@ -377,6 +684,27 @@ fn a_mixed_cluster_names_the_clauses_that_differ() {
     );
     assert!(group["shared_sql"].is_null());
     assert!(group.get("candidate_shared_sql").is_none());
+}
+
+#[test]
+fn different_grouping_keys_are_named_as_the_difference() {
+    let model = |key: &str| {
+        format!(
+            "SELECT o.{key} AS slice, SUM(o.amount) AS total, COUNT(*) AS n, MIN(o.amount) AS lo, MAX(o.amount) AS hi {ORDERS} WHERE o.amount > 0 GROUP BY o.{key}"
+        )
+    };
+    let group = group(
+        "grouped-keys",
+        &[
+            ("by_region", model("region")),
+            ("by_channel", model("channel")),
+        ],
+    );
+    assert_eq!(group["kind"], "mixed", "{group:#}");
+    assert_eq!(
+        group["reason"],
+        "the variants differ in GROUP BY keys, which one shared model cannot absorb"
+    );
 }
 
 #[test]
