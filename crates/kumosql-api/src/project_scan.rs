@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use kumosql_pipeline::analysis_cache::AnalysisCache;
+use kumosql_pipeline::known_lineage::AttachedTable;
 use kumosql_pipeline::loader::{load_sqlx_project_ignoring, LoadOptions};
 use kumosql_pipeline::project_discovery::{DiscoveryError, IgnoreRules, IgnoredFolder};
 use kumosql_pipeline::view_definitions::{with_saved_views, SavedViews};
@@ -80,6 +81,12 @@ pub struct RunOptions {
     /// `INFORMATION_SCHEMA.VIEWS` exports. The commands that trace columns through a project read
     /// them (see [`kumosql_pipeline::view_definitions::with_saved_views`]); the others do not.
     pub views: Vec<std::path::PathBuf>,
+    /// Column lineage that the caller states for tables whose code KumoSQL cannot read
+    /// (`--known-lineage`, `known_lineage:` of `kumosql.yaml`; see
+    /// [`kumosql_pipeline::known_lineage`]). `lineage`, `impact`, `unused-columns`,
+    /// `schema-change`, `change-report`, `ci-check` and `mcp call` read it, and list what they used
+    /// in `known_lineage`; the others do not.
+    pub known_lineage: Vec<std::path::PathBuf>,
     /// How metrics are compared (`metrics:` of `kumosql.yaml`): `change-report` reads it. The
     /// metric commands take theirs in their request.
     pub metrics: crate::MetricsConfig,
@@ -102,7 +109,7 @@ pub struct RunOptions {
 impl RunOptions {
     /// The settings of `config` that reach a run: `ignore`, `malloy_ignore` and
     /// `semantic.ignore`, `generated_marker`, `generated_header_lines`, `functions`, `views`,
-    /// `metrics` and the `semantic:` paths.
+    /// `known_lineage`, `metrics` and the `semantic:` paths.
     /// No cache (pass one with [`RunOptions::cache`]).
     pub fn from_config(config: &crate::LoadedConfig) -> RunOptions {
         RunOptions {
@@ -114,6 +121,7 @@ impl RunOptions {
             semantic: config.semantic_paths(),
             functions: config.function_paths(),
             views: config.view_paths(),
+            known_lineage: config.known_lineage_paths(),
             metrics: config.settings.metrics.clone(),
             proof_timeout_seconds: None,
             contracts_now: None,
@@ -131,6 +139,9 @@ struct Scan {
     semantic: crate::SemanticPaths,
     functions: Vec<std::path::PathBuf>,
     views: Vec<std::path::PathBuf>,
+    known_lineage: Vec<std::path::PathBuf>,
+    /// What was attached, by table, for the report of this run.
+    lineage_attached: BTreeMap<String, AttachedTable>,
     metrics: crate::MetricsConfig,
     contracts_now: Option<i64>,
     proof_project: Option<crate::ProofProject>,
@@ -155,6 +166,8 @@ pub(crate) fn begin(options: &RunOptions) {
             semantic: options.semantic.clone(),
             functions: options.functions.clone(),
             views: options.views.clone(),
+            known_lineage: options.known_lineage.clone(),
+            lineage_attached: Default::default(),
             metrics: options.metrics.clone(),
             contracts_now: options.contracts_now,
             proof_project: options.proof_project.clone(),
@@ -316,6 +329,54 @@ pub(crate) fn configured_views() -> Vec<std::path::PathBuf> {
             .map(|s| s.views.clone())
             .unwrap_or_default()
     })
+}
+
+/// Add the stated lineage of this run ([`RunOptions::known_lineage`]) to a loaded project, after
+/// its jobs and views, and keep what was attached for the report.
+pub(crate) fn add_known_lineage(pipeline: &mut Pipeline) -> Result<(), CliError> {
+    let known = crate::script_lineage::load_known_lineage(&configured_known_lineage())?;
+    let attached = kumosql_pipeline::known_lineage::attach(pipeline, &known)
+        .map_err(|why| CliError::new(ErrorKind::BadInput, format!("--known-lineage {why}")))?;
+    SCAN.with(|s| {
+        if let Some(scan) = s.borrow_mut().as_mut() {
+            for table in attached {
+                // a comparison attaches to both snapshots: either one may hold the table
+                scan.lineage_attached
+                    .entry(table.table.clone())
+                    .and_modify(|seen| {
+                        seen.in_project |= table.in_project;
+                        seen.read |= table.read;
+                    })
+                    .or_insert(table);
+            }
+        }
+    });
+    Ok(())
+}
+
+pub(crate) fn configured_known_lineage() -> Vec<std::path::PathBuf> {
+    SCAN.with(|s| {
+        s.borrow()
+            .as_ref()
+            .map(|s| s.known_lineage.clone())
+            .unwrap_or_default()
+    })
+}
+
+/// Print the tables whose lineage the caller stated as `known_lineage`. Call it before [`finish`].
+pub(crate) fn attach_known_lineage(output: crate::Output, pretty: bool) -> crate::Output {
+    let attached: Vec<AttachedTable> = SCAN.with(|s| {
+        let mut scan = s.borrow_mut();
+        scan.as_mut()
+            .map(|s| std::mem::take(&mut s.lineage_attached))
+            .unwrap_or_default()
+            .into_values()
+            .collect()
+    });
+    if attached.is_empty() {
+        return output;
+    }
+    crate::config::splice_member(output, "known_lineage", &attached, pretty)
 }
 
 /// The `metrics:` section of this run ([`RunOptions::metrics`]).

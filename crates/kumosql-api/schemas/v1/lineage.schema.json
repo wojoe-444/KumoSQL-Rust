@@ -7,6 +7,7 @@
   "unevaluatedProperties": false,
   "properties": {
     "schema": {"const": "kumosql/lineage/v1"},
+    "known_lineage": {"description": "The tables whose column lineage the files of --known-lineage state. It was not checked. columns: how many columns are stated. in_project: the project or a loaded job builds the table, so the stated columns replace what its SQL says. read: something loaded reads the table; when nothing does, the name may be misspelled. Left out when there is none.", "type": "array", "minItems": 1, "items": {"type": "object", "required": ["table", "columns", "in_project", "read"], "additionalProperties": false, "properties": {"table": {"type": "string", "minLength": 1}, "columns": {"type": "integer", "minimum": 1}, "in_project": {"type": "boolean"}, "read": {"type": "boolean"}}}},
     "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
     "config": {"type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": {"path": {"type": "string", "minLength": 1}, "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}},
     "project": {"$ref": "#/$defs/projectLocation"},
@@ -131,7 +132,7 @@
             "to": { "$ref": "#/$defs/columnNode" },
             "transform": { "$ref": "#/$defs/transform" },
             "status": { "enum": ["traced", "constant", "unknown"] },
-            "source": { "enum": ["project", "jobs", "views"] },
+            "source": { "enum": ["project", "jobs", "views", "known_lineage"] },
             "direction": { "enum": ["upstream", "downstream"] },
             "distance": { "type": "integer", "minimum": 1 }
           }
@@ -299,7 +300,7 @@
         "to": { "$ref": "#/$defs/columnNode" },
         "transform": { "$ref": "#/$defs/transform", "description": "What the column in to does to its sources." },
         "status": { "enum": ["traced", "constant", "unknown"] },
-        "source": { "enum": ["project", "jobs", "views"], "description": "project: the SQL of a model. jobs: the SQL of a scheduled job loaded with --jobs. views: the definition of a view given with --views." },
+        "source": { "enum": ["project", "jobs", "views", "known_lineage"], "description": "project: the SQL of a model. jobs: the SQL of a scheduled job loaded with --jobs. views: the definition of a view given with --views. known_lineage: stated with --known-lineage." },
         "direction": { "enum": ["upstream", "downstream"], "description": "Which side of the target the edge is on." },
         "distance": { "type": "integer", "minimum": 1, "description": "Hops from the target." }
       }

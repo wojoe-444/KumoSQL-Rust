@@ -182,6 +182,7 @@ impl Serve {
             generated_header_lines: run.generated_header_lines,
             functions: definitions.functions,
             views: definitions.views,
+            known_lineage: definitions.known_lineage,
             semantic: run.semantic,
         };
         let input = std::io::BufReader::new(std::io::stdin());

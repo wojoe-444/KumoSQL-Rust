@@ -65,6 +65,7 @@ mod duplicate_drift;
 mod job_lineage_compare;
 mod job_procedures;
 mod job_usage;
+mod known_lineage;
 mod local_data;
 mod messy_project;
 mod metric_bi_fields;

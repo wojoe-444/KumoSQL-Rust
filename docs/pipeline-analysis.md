@@ -249,7 +249,7 @@ let tables = pipeline.table_statuses(&roots);
 | --- | --- |
 | `filters_unknown` | `filters_unknown` |
 | `unexpanded_star` | `unexpanded_star` |
-| `unknown_column` | `unknown_column`, `not_written` |
+| `unknown_column` | `unknown_column`, `not_written`, `not_stated` |
 | `unresolved` | `unresolved_column`, `ambiguous_column`, `ambiguous_reference`, `untraceable_source`, `qualify_error`, `nested_field`, `unnest_element`, `pattern_variable_shadows_column`, `unknown_reads`, `job_destination_ambiguous` |
 | `insert_columns_unknown` | `insert_target_columns`, `insert_column_count_mismatch` |
 | `temporary_table` | `temporary_table` |

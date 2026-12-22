@@ -2743,6 +2743,7 @@ pub(crate) fn impact_with_schema(
         crate::job_history::forget_result_tables(&mut reads);
     }
     crate::project_scan::add_views(&mut pipeline)?;
+    crate::project_scan::add_known_lineage(&mut pipeline)?;
     let reports = read_report_dependencies(&view.reports)?;
     let assess = |scope: Option<BTreeSet<String>>| {
         let options = ImpactOptions { scope, owned: None };
@@ -3199,8 +3200,10 @@ pub fn schema_change_with(
         CliError::new(ErrorKind::BadArguments, "an after schema file is required")
     })?;
     let renames = column_renames(renames, &before, &after)?;
-    let before_pipeline = load_project_and_views(project_dir, Some(&before), compiled)?;
-    let after_pipeline = load_project_and_views(project_dir, Some(&after), compiled)?;
+    let mut before_pipeline = load_project_and_views(project_dir, Some(&before), compiled)?;
+    let mut after_pipeline = load_project_and_views(project_dir, Some(&after), compiled)?;
+    crate::project_scan::add_known_lineage(&mut before_pipeline)?;
+    crate::project_scan::add_known_lineage(&mut after_pipeline)?;
     let diff = diff_pipelines(&before_pipeline, &after_pipeline);
     let mut effects = Vec::new();
     let mut skipped = Vec::new();

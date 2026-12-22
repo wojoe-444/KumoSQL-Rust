@@ -465,6 +465,7 @@ fn report(
         (pipeline, read) = attach_jobs(&pipeline, jobs, &view.procedures)?;
     }
     crate::project_scan::add_views(&mut pipeline)?;
+    crate::project_scan::add_known_lineage(&mut pipeline)?;
     let records = view.format == RecordFormat::Ndjson;
     let json_edges = |edges: &[LineageEdge]| edges.iter().map(LineageEdge::to_json).collect();
 

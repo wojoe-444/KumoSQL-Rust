@@ -197,7 +197,7 @@ pub fn remember_catalog_types(pipeline: &mut Pipeline, catalog: &kumosql_bq::Cat
 // ------------------------------------------------------------------ reading definitions
 
 /// `{key: spelling}` for every table the models' SQL reads that no model defines.
-fn read_tables<'m>(
+pub(crate) fn read_tables<'m>(
     pipeline: &Pipeline,
     models: impl IntoIterator<Item = &'m Model>,
     defined: &BTreeMap<String, Model>,

@@ -2594,6 +2594,7 @@ pub fn run_with_options(
             let output = run_inner(request, pretty, text);
             let output = project_scan::attach_unused(output, pretty);
             let output = project_scan::attach_usage_skipped(output, pretty);
+            let output = project_scan::attach_known_lineage(output, pretty);
             project_scan::attach(output, &project_scan::finish(), pretty)
         }))
     };

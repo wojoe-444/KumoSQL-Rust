@@ -2365,6 +2365,7 @@ fn cli_main() -> ExitCode {
                 semantic: semantic_paths(config.as_ref()),
                 functions: definitions.functions,
                 views: definitions.views,
+                known_lineage: definitions.known_lineage,
                 metrics: config
                     .as_ref()
                     .map(|c| c.settings.metrics.clone())

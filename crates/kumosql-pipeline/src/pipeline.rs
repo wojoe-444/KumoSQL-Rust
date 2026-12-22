@@ -74,6 +74,10 @@ pub struct Pipeline {
     /// Manually supplied column lineage (table key -> records).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub manual_lineage: BTreeMap<String, Vec<ColumnLineage>>,
+    /// The tables whose [`Pipeline::manual_lineage`] is not their whole column list. Their other
+    /// columns stay unknown (`not_stated`) unless their SQL or the schema lists them.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub partial_lineage: BTreeSet<String>,
     /// `CREATE [TEMP] FUNCTION` SQL the caller supplied: scalar SQL functions every model's
     /// lineage may resolve calls to (see [`crate::udf_model`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -167,6 +171,7 @@ impl Clone for Pipeline {
             limits: self.limits,
             table_types: self.table_types.clone(),
             manual_lineage: self.manual_lineage.clone(),
+            partial_lineage: self.partial_lineage.clone(),
             function_definitions: self.function_definitions.clone(),
             job_writers: self.job_writers.clone(),
             warehouse_schema: self.warehouse_schema.clone(),
@@ -767,7 +772,7 @@ impl Pipeline {
         self.analysis().udfs.get(model)
     }
 
-    fn resolve_existing_key(&self, table: &str) -> Option<String> {
+    pub(crate) fn resolve_existing_key(&self, table: &str) -> Option<String> {
         if let Some(exact) = self
             .models
             .keys()

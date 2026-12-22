@@ -301,6 +301,36 @@ pub fn assess_change_with(
     )
 }
 
+/// The models that read each table, by the names their queries resolve to. Unlike
+/// [`Pipeline::downstream`] it has the tables that the project neither builds nor declares.
+pub(crate) fn readers_index(pipeline: &Pipeline) -> BTreeMap<String, BTreeSet<String>> {
+    let a = pipeline.analysis();
+    let mut readers_index: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (model, refs) in &a.consumed {
+        for r in refs {
+            readers_index
+                .entry(r.table.clone())
+                .or_default()
+                .insert(model.clone());
+        }
+    }
+    for (model, tables) in &a.parsed_tables {
+        if !a.parsed.contains(model) {
+            continue;
+        }
+        for name in tables {
+            let resolved = pipeline.resolve(name).unwrap_or_else(|| name.clone());
+            if &resolved != model {
+                readers_index
+                    .entry(resolved)
+                    .or_default()
+                    .insert(model.clone());
+            }
+        }
+    }
+    readers_index
+}
+
 /// Assess a change using both pipeline lineage and caller-supplied report reads.
 pub fn assess_change_with_reports(
     pipeline: &Pipeline,
@@ -371,29 +401,7 @@ pub fn assess_change_with_reports(
             .insert(d.code.as_str());
     }
     let downstream = pipeline.downstream();
-    let mut readers_index: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (model, refs) in &a.consumed {
-        for r in refs {
-            readers_index
-                .entry(r.table.clone())
-                .or_default()
-                .insert(model.clone());
-        }
-    }
-    for (model, tables) in &a.parsed_tables {
-        if !a.parsed.contains(model) {
-            continue;
-        }
-        for name in tables {
-            let resolved = pipeline.resolve(name).unwrap_or_else(|| name.clone());
-            if &resolved != model {
-                readers_index
-                    .entry(resolved)
-                    .or_default()
-                    .insert(model.clone());
-            }
-        }
-    }
+    let readers_index = readers_index(pipeline);
     let readers_of = |name: &str| -> BTreeSet<String> {
         let mut out: BTreeSet<String> = downstream.get(name).cloned().unwrap_or_default();
         out.extend(readers_index.get(name).cloned().unwrap_or_default());
@@ -410,11 +418,9 @@ pub fn assess_change_with_reports(
         if a.skipped.contains(model) {
             return Some("lineage_skipped".into());
         }
+        let starred = |o: &Vec<String>| o.iter().any(|x| x == "*");
         if a.consumed.contains_key(model)
-            && !a
-                .outputs
-                .get(model)
-                .is_some_and(|o| o.iter().any(|x| x == "*"))
+            && (!a.outputs.get(model).is_some_and(starred) || a.partly_stated(model))
         {
             return None;
         }
@@ -514,6 +520,11 @@ pub fn assess_change_with_reports(
                     walk.unknown
                         .entry(reader)
                         .or_insert_with(|| "template_columns".into());
+                } else if a.partly_stated(&reader) {
+                    // a column that was not stated may read it
+                    walk.unknown
+                        .entry(reader)
+                        .or_insert_with(|| crate::analysis::NOT_STATED.into());
                 } else if let Some(words) = a.script_reads.get(&reader).and_then(|m| m.get(name)) {
                     if words
                         .as_ref()
@@ -546,7 +557,7 @@ pub fn assess_change_with_reports(
                 .collect();
             let shown = columns.join(", ");
             let (severity, reason) = if kind == ChangeKind::ChangeExpression {
-                if feeds.is_empty() || deciding(&reader, &refs) {
+                if feeds.is_empty() || deciding(&reader, &refs) || a.partly_stated(&reader) {
                     let d = walk
                         .rows_changed
                         .get(&reader)

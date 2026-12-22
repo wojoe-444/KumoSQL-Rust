@@ -29,7 +29,7 @@ pub const CONFIG_FILE_NAME: &str = "kumosql.yaml";
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Every key of the file, in the order `kumosql config` prints them.
-pub const KEYS: [&str; 27] = [
+pub const KEYS: [&str; 28] = [
     "project_dir",
     "ignore",
     "malloy_ignore",
@@ -57,6 +57,7 @@ pub const KEYS: [&str; 27] = [
     "refactor_admission",
     "functions",
     "views",
+    "known_lineage",
 ];
 
 /// Outputs and names that must not be rewritten.
@@ -252,6 +253,11 @@ pub struct ProjectConfig {
     /// `INFORMATION_SCHEMA.VIEWS` exports. A flag replaces the whole list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<String>,
+    /// Column lineage you state for tables whose code KumoSQL cannot read (`--known-lineage`), for
+    /// the commands that trace columns: YAML or JSON files with a `tables` mapping, or CSV or JSON
+    /// lines rows. A flag replaces the whole list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known_lineage: Vec<String>,
 }
 
 // Weights are checked finite on load, so equality is reflexive.
@@ -540,6 +546,12 @@ impl LoadedConfig {
     /// The `views:` paths of the file, usable from the search folder.
     pub fn view_paths(&self) -> Vec<PathBuf> {
         let paths = self.settings.views.iter();
+        paths.map(|path| self.resolve_path(path)).collect()
+    }
+
+    /// The `known_lineage:` paths of the file, usable from the search folder.
+    pub fn known_lineage_paths(&self) -> Vec<PathBuf> {
+        let paths = self.settings.known_lineage.iter();
         paths.map(|path| self.resolve_path(path)).collect()
     }
 
@@ -865,6 +877,9 @@ pub fn resolve(file: Option<&LoadedConfig>, overrides: &ConfigOverrides) -> Reso
     if !from_file.views.is_empty() {
         origins.insert("views", Origin::File);
     }
+    if !from_file.known_lineage.is_empty() {
+        origins.insert("known_lineage", Origin::File);
+    }
     Resolved { settings, origins }
 }
 
@@ -994,6 +1009,7 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
             generated_header_lines: Some(40),
             functions: vec!["udfs.sql".into()],
             views: vec!["views.sql".into()],
+            known_lineage: vec!["lineage.yaml".into()],
             existing_cubes: Some(Default::default()),
             schedules: Some(Default::default()),
             max_axis_worsening: Some(1.0),

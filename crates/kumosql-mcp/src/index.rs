@@ -111,6 +111,8 @@ pub struct Options {
     /// Definitions of views that the project does not define
     /// ([`kumosql_pipeline::view_definitions::with_saved_views`]).
     pub views: SavedViews,
+    /// Column lineage that the caller states ([`kumosql_pipeline::known_lineage`]).
+    pub known_lineage: kumosql_pipeline::known_lineage::KnownLineage,
     /// `--cache-dir` (never inside the project; see [`cache::choose_dir`]).
     pub cache_dir: Option<PathBuf>,
     pub no_cache: bool,
@@ -130,6 +132,7 @@ impl Default for Options {
             generated_header_lines: None,
             functions: Vec::new(),
             views: SavedViews::new(),
+            known_lineage: Default::default(),
             cache_dir: None,
             no_cache: false,
             refresh_interval: Duration::ZERO,
@@ -395,6 +398,7 @@ impl Session {
         parts.push(format!("{:?}", self.options.generated_header_lines));
         parts.push(format!("{:?}", self.options.functions));
         parts.push(format!("{:?}", self.options.views));
+        parts.push(format!("{:?}", self.options.known_lineage));
         cache::sha(parts.join("\n").as_bytes())
     }
 
@@ -819,6 +823,8 @@ fn load_parts(
     } else {
         pipeline = with_views(pipeline, &options.views);
     }
+    kumosql_pipeline::known_lineage::attach(&mut pipeline, &options.known_lineage)
+        .map_err(|e| format!("--known-lineage: {e}"))?;
     if let Some(path) = &options.column_attributes {
         let declared =
             kumosql_pipeline::column_docs::read_attributes_file(path).map_err(|e| e.to_string())?;

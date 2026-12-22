@@ -315,6 +315,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::lineage_logic` | `lineage` | |
 | `kumosql_pipeline::lineage_status` | `lineage` | |
 | `kumosql_pipeline::lineage_table` | `warehouse-lineage` | |
+| `kumosql_pipeline::known_lineage` | | Support module: `--known-lineage` of `lineage`, `impact`, `unused-columns`, `schema-change`, `change-report`, `ci-check`, `mcp serve` and `mcp call`. |
 | `kumosql_pipeline::loader` | | Support module: loads a project for every project command. |
 | `kumosql_pipeline::malloy` | `table-profile` | |
 | `kumosql_pipeline::malloy_check` | `check-malloy` | |

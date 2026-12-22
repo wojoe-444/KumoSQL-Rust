@@ -1153,6 +1153,35 @@ These views appear in the answer like models. `lineage` and `impact` give their 
 
 The commands of the last section take the option, except `job-lineage-compare`, which compares the project's own reads. `prove-models` and `metric-proof` take it too: a model that reads the view is compared with the query of the view in its place. The `views` key of [`kumosql.yaml`](config.md) reaches the same commands. Commands that plan changes, such as `reduce`, do not use it.
 
+### Lineage you state
+
+A Spark or Python job or an outside tool can build a table between two models. No SQL says where its columns come from, so `impact` misses every model behind it. `--known-lineage FILE` (repeatable) states it:
+
+```yaml
+tables:
+  acme.ml.scores:
+    columns:
+      user_id: [acme.shop.orders.user_id]
+      score: [acme.shop.orders.amount, acme.shop.orders.day]
+      model_version: []              # reads no column
+    all_columns: true                # optional
+    filters:                         # optional
+      - condition: status = 'paid'
+        columns: [acme.shop.orders.status]
+```
+
+```sh
+kumosql impact . --target shop.orders.amount --known-lineage lineage.yaml
+```
+
+The file is YAML or JSON. A CSV file, a JSON array or JSON lines with `table`, `column`, `source_table` and `source_column` works too, with one row per source. Rows have no filters. A name without a project means the project's default. Sources are top-level columns.
+
+KumoSQL does not check what you state, so the answer says what it used. `known_lineage` lists each table with the number of stated columns. `read: false` means that nothing loaded reads the table, so check its spelling. `in_project: true` means that the project or a loaded job builds the table. The stated columns then replace what its SQL says, and its other columns keep their lineage. Edges that you state have the source `known_lineage`.
+
+What you leave out stays unknown. A column that you do not state is `not_stated`, a `SELECT *` from the table does not shrink to the stated columns, and `impact` lists the table under `unknown` when a column that it may read changes. `all_columns: true` says that the table has no other columns, and `--schema` can list them. Without `filters`, the table's columns have the reason `filters_unknown`.
+
+`lineage`, `impact`, `unused-columns`, `schema-change`, `change-report`, `ci-check`, `mcp serve` and `mcp call` take the option. The `known_lineage` key of [`kumosql.yaml`](config.md) reaches the same commands. A command that proves or plans changes does not use it.
+
 ### Job history reports
 
 ```sh

@@ -83,6 +83,9 @@ pub struct McpServeOptions {
     /// Definitions of views that the project does not define (see [`crate::RunOptions::views`]),
     /// read once at the start.
     pub views: Vec<PathBuf>,
+    /// Files with column lineage that the caller states (see
+    /// [`crate::RunOptions::known_lineage`]), for the tools that trace columns.
+    pub known_lineage: Vec<PathBuf>,
     /// The semantic-layer defaults of the semantic tools (`semantic:` of `kumosql.yaml`).
     pub semantic: SemanticPaths,
 }
@@ -163,6 +166,7 @@ impl McpCallInputs {
             generated_header_lines: crate::project_scan::configured_generated_header_lines(),
             functions: crate::project_scan::configured_functions(),
             views: crate::project_scan::configured_views(),
+            known_lineage: crate::project_scan::configured_known_lineage(),
             semantic: semantic.clone(),
         }
     }
@@ -354,6 +358,7 @@ pub(crate) fn session_parts(
         generated_header_lines: options.generated_header_lines,
         functions: crate::script_lineage::load_functions(&options.functions)?,
         views: crate::script_lineage::load_views(&options.views)?,
+        known_lineage: crate::script_lineage::load_known_lineage(&options.known_lineage)?,
         cache_dir: options.cache_dir.clone(),
         no_cache: options.cache_dir.is_none(),
         refresh_interval: Duration::ZERO,
