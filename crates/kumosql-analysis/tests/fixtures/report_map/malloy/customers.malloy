@@ -1,0 +1,4 @@
+source: customers is bigquery.table('acme-shop.raw.customers') extend {
+  primary_key: customer_id
+  measure: customer_count is count()
+}

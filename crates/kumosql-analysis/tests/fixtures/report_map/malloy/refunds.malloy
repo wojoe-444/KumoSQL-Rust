@@ -1,0 +1,7 @@
+source: refunds is bigquery.table('acme-shop.raw.refunds') extend {
+  primary_key: refund_id
+  dimension: refund_day is refunded_at::date
+  measure:
+    refund_count is count()
+    refund_total is refund_amount.sum()
+}
