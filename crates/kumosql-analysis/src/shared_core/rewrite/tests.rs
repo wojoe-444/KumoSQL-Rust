@@ -356,3 +356,67 @@ fn a_base_that_cannot_be_followed_keeps_its_query_and_gains_columns() {
         );
     }
 }
+
+#[test]
+fn limits_and_subqueries_in_expressions_are_kept() {
+    let tail = "FROM p.raw.events AS e WHERE e.order_id = o.order_id";
+    let first = "SELECT s.shipment_id, o.status, c.carrier_name {joins} ORDER BY s.shipment_id DESC LIMIT 2";
+    let first_cte = "WITH top AS (SELECT s.shipment_id, c.carrier_name {joins} ORDER BY s.shipment_id LIMIT 3) SELECT carrier_name, COUNT(*) AS total FROM top GROUP BY carrier_name";
+    let within = "SELECT DISTINCT o.order_id, c.region {joins} WHERE o.order_id IN (SELECT order_id FROM p.raw.events WHERE seq > 0)";
+    let exists = format!(
+        "SELECT s.shipment_id, c.carrier_name {{joins}} WHERE NOT EXISTS (SELECT 1 {tail} AND e.seq > 1)"
+    );
+    let scalar = format!(
+        "SELECT DISTINCT o.order_id, (SELECT MAX(e.state) {tail}) AS state, c.carrier_name {{joins}}"
+    );
+    // `gross` is the order's, `seq` the event's
+    let bare = format!("SELECT s.shipment_id, c.region {{joins}} WHERE EXISTS (SELECT 1 {tail} AND gross > seq * 10)");
+    let cte = "WITH sent AS (SELECT order_id FROM p.raw.events WHERE state = 'sent') SELECT DISTINCT o.order_id, c.carrier_name {joins} WHERE o.order_id NOT IN (SELECT order_id FROM sent)";
+    let models = [
+        ("plain", PLAIN),
+        (
+            "shipment_core",
+            "SELECT s.shipment_id AS id, o.order_id AS order_ref, c.carrier_name {joins}",
+        ),
+        ("first", first),
+        ("first_cte", first_cte),
+        ("within", within),
+        ("not_there", exists.as_str()),
+        ("scalar", scalar.as_str()),
+        ("bare", bare.as_str()),
+        ("cte", cte),
+    ];
+    let found = cluster(&models);
+    assert_eq!(found.base.table, "p.mart.shipment_core", "{found:?}");
+    for (name, _) in &models[2..] {
+        let sql = kept(&found, name);
+        assert!(!sql.contains("p.raw.orders"), "{sql}");
+    }
+    assert!(kept(&found, "first").contains("LIMIT 2"));
+    let sql = kept(&found, "not_there");
+    assert!(sql.contains("e.order_id = core.order_ref"), "{sql}");
+    assert!(kept(&found, "cte").contains("sent AS ("));
+    let notes = |name: &str| {
+        let consumer = found.consumers.iter().find(|c| c.model.ends_with(name));
+        consumer.expect("a consumer").notes.join("; ")
+    };
+    assert!(notes(".first").contains("limits its rows"));
+    assert!(!notes(".within").contains("limits its rows"));
+}
+
+#[test]
+fn a_subquery_whose_outer_reads_cannot_be_told_keeps_the_model_as_it_is() {
+    let whole = "SELECT s.shipment_id, c.carrier_name {joins} WHERE EXISTS (SELECT 1 FROM p.raw.events AS e WHERE e.state = TO_JSON_STRING(o))";
+    let found = cluster(&[
+        ("plain", PLAIN),
+        (
+            "plain_too",
+            "SELECT o.order_id, o.status, c.carrier_name {joins}",
+        ),
+        ("whole", whole),
+    ]);
+    let whole = found.consumers.iter().find(|c| c.model == "p.rpt.whole");
+    let whole = whole.expect("a consumer");
+    assert_eq!(whole.rewrite_sql, None, "{whole:?}");
+    assert!(!whole.notes.is_empty());
+}

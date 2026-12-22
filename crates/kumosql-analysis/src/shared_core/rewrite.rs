@@ -5,6 +5,9 @@
 //! instead: in each `SELECT` that writes joins of the base, the tables the base covers become one
 //! read of it, and every other join, clause and outer scope stays. Which tables are covered is
 //! decided by the same [`fit`] the flattened route uses, on those tables alone.
+//!
+//! A subquery inside an expression stays too; only the columns of covered tables it reads from the
+//! `SELECT` around it are renamed.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
@@ -278,6 +281,76 @@ fn unread(q: &Query) -> BTreeSet<String> {
     out
 }
 
+/// The query of an expression that is a subquery.
+fn subquery_mut(e: &mut Expr) -> Option<&mut Query> {
+    match e {
+        Expr::Subquery(q) | Expr::Exists(q) | Expr::ArraySubquery(q) => Some(q),
+        Expr::InSubquery { subquery, .. } => Some(subquery),
+        _ => None,
+    }
+}
+
+/// What the subqueries of an expression read and name themselves, lower-case.
+#[derive(Default)]
+struct Inner {
+    /// Table aliases and CTEs, which hide the same names outside.
+    names: BTreeSet<String>,
+    /// Columns the subquery's own select lists give.
+    columns: BTreeSet<String>,
+    tables: Vec<TableFactor>,
+    /// Names unnested or read as a table by path, both of which may be outer columns.
+    arrays: BTreeSet<String>,
+    paths: BTreeSet<String>,
+    /// Aliases whose every column is selected.
+    stars: BTreeSet<String>,
+    /// Some item's columns are not known.
+    open: bool,
+}
+
+impl Visitor for Inner {
+    fn visit_query(&mut self, q: &Query) {
+        let ctes = q.with.iter().flat_map(|w| &w.ctes);
+        self.names.extend(ctes.map(|c| c.name.value.to_lowercase()));
+        self.open |= q.is_pipe();
+    }
+
+    fn visit_select(&mut self, s: &Select) {
+        for item in &s.projection {
+            self.columns
+                .extend(item.output_name().map(|n| n.to_lowercase()));
+            if let SelectItem::QualifiedWildcard { qualifier, .. } = item {
+                let first = parts_of(qualifier).first().map(|p| p.value.to_lowercase());
+                self.stars.extend(first);
+            }
+        }
+    }
+
+    fn visit_table_factor(&mut self, factor: &TableFactor) {
+        let alias = factor.alias().map(|a| a.value.to_lowercase());
+        match factor {
+            TableFactor::Table { name, .. } => {
+                let parts = name.parts();
+                if parts.len() > 1 {
+                    self.paths.insert(parts[0].to_lowercase());
+                }
+                let last = parts.last().map(|p| p.to_lowercase());
+                self.names.extend(alias.or(last));
+                self.tables.push(factor.clone());
+                return;
+            }
+            TableFactor::Unnest { array, .. } => {
+                if let [only] = parts_of(array).as_slice() {
+                    self.arrays.insert(only.value.to_lowercase());
+                }
+                self.open = true;
+            }
+            TableFactor::Derived { .. } | TableFactor::NestedJoin { .. } => {}
+            _ => self.open = true,
+        }
+        self.names.extend(alias);
+    }
+}
+
 /// Every `(item, column)` one `SELECT` and its order read, a star reading all its item's columns.
 fn columns_read(s: &Select, order: &[OrderByExpr], names: &Names) -> BTreeSet<(usize, String)> {
     let mut written: Vec<&Expr> = Vec::new();
@@ -310,6 +383,13 @@ fn columns_read(s: &Select, order: &[OrderByExpr], names: &Names) -> BTreeSet<(u
                 out.insert((named.factor, named.column.to_lowercase()));
             }
         });
+        if has_subquery(e) {
+            walk_expr_mut(&mut e.clone(), true, &mut |c| {
+                if let Some(named) = names.resolve(&parts_of(c)).filter(|n| n.qualified) {
+                    out.insert((named.factor, named.column));
+                }
+            });
+        }
     }
     if stars {
         for (k, factor) in names.factors.iter().enumerate() {
@@ -660,7 +740,8 @@ impl Walk<'_, '_, '_> {
                 }
             }
         }
-        for c in filters {
+        // what a subquery compares with is no condition the base could repeat
+        for c in filters.iter().filter(|c| !has_subquery(c)) {
             let within = names
                 .read_by(c)
                 .is_some_and(|r| r.iter().all(|f| covered.offsets.contains_key(f)));
@@ -787,11 +868,7 @@ impl Walk<'_, '_, '_> {
         let Some((set, covered, placed)) = self.cover(&names, &filters) else {
             return;
         };
-        let mut scope = Scope::new(s, &covered, &placed);
-        if limited {
-            self.refused.insert("limits its rows".into());
-            return;
-        }
+        let mut scope = Scope::new(s, &covered, &placed, env);
         if s.select_as.is_some() {
             self.refused.insert("selects structs".into());
             return;
@@ -806,6 +883,12 @@ impl Walk<'_, '_, '_> {
                     .extend((0..self.base.nodes.len()).filter(|&n| placed.places(n)));
                 self.notes.extend(placed.notes.iter().cloned());
                 self.notes.append(&mut scope.notes);
+                if limited {
+                    self.notes.insert(
+                        "it limits its rows: unless its ORDER BY tells every row apart, the check may compare different rows"
+                            .into(),
+                    );
+                }
                 self.reads.append(&mut scope.reads);
             }
             Err(why) => {
@@ -823,19 +906,8 @@ impl Walk<'_, '_, '_> {
         set: &[usize],
         scope: &mut Scope<'_>,
     ) -> Result<(), String> {
-        let mut written: Vec<&Expr> = Vec::new();
-        for item in &s.projection {
-            if let SelectItem::Expr { expr, .. } = item {
-                written.push(expr);
-            }
-        }
-        written.extend(s.where_clause.iter());
-        written.extend(s.having.iter());
-        written.extend(s.qualify.iter());
-        written.extend(order.iter().map(|o| &o.expr));
-        written.extend(names.factors.iter().flat_map(|f| &f.on));
-        if written.into_iter().any(has_subquery) {
-            return Err("uses a subquery inside an expression".into());
+        if names.factors.iter().flat_map(|f| &f.on).any(has_subquery) {
+            return Err("joins on a subquery".into());
         }
         let alias = if names.factors.iter().any(|f| f.alias == CORE) {
             "shared_core"
@@ -1263,7 +1335,106 @@ impl Walk<'_, '_, '_> {
             return Err(why);
         }
         rename(e, MARK, alias, &mut scope.reads);
+        if has_subquery(e) {
+            let mut done = Ok(());
+            walk_expr_mut(e, false, &mut |c| {
+                if let (true, Some(q)) = (done.is_ok(), subquery_mut(c)) {
+                    done = self.subquery(q, names, scope, alias);
+                }
+            });
+            done?;
+        }
         Ok(())
+    }
+
+    /// Point what a subquery reads of the covered items at the base; the rest stays as written.
+    fn subquery(
+        &mut self,
+        q: &mut Query,
+        names: &Names,
+        scope: &mut Scope<'_>,
+        alias: &str,
+    ) -> Result<(), String> {
+        let mut inner = Inner::default();
+        walk_query(q, &mut inner);
+        for table in &inner.tables {
+            let (rel, _) = self.tracer.factor(table, scope.env);
+            inner
+                .columns
+                .extend(rel.columns.into_iter().map(|(n, _)| n));
+            inner.open |= rel.open.iter().any(|o| !o.known);
+        }
+        if inner.names.contains(alias) {
+            return Err("has a subquery that names a table like the base".into());
+        }
+        let covered = scope.covered;
+        let outer = |name: &str| {
+            let k = names.factors.iter().position(|f| f.alias == name)?;
+            (covered.offsets.contains_key(&k) && !inner.names.contains(name)).then_some(k)
+        };
+        if inner.stars.iter().any(|name| outer(name).is_some()) {
+            return Err("selects every column of an outer table in a subquery".into());
+        }
+        if inner.paths.iter().any(|name| outer(name).is_some()) {
+            return Err("reads a repeated column as a table in a subquery".into());
+        }
+        let mut failed: Option<String> = None;
+        walk_query_exprs_mut(q, &mut |c| {
+            if failed.is_some() || !matches!(c, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
+                return;
+            }
+            let parts = parts_of(c);
+            let first = parts[0].value.to_lowercase();
+            let of_outer = parts.len() > 1 && outer(&first).is_some();
+            if !of_outer {
+                // a bare name is the subquery's own when one of its tables has it
+                if inner.names.contains(&first) || inner.columns.contains(&first) {
+                    return;
+                }
+                if outer(&first).is_some() {
+                    failed = Some("reads an outer table as a value in a subquery".into());
+                    return;
+                }
+            }
+            let Some(named) = names.resolve(&parts) else {
+                return;
+            };
+            let factor = &names.factors[named.factor];
+            let listed = factor.rel.columns.iter().any(|(n, _)| *n == named.column);
+            let own = inner.open && !inner.arrays.contains(&first);
+            if !of_outer && (named.qualified || !listed && own) {
+                return;
+            }
+            let read = if covered.offsets.contains_key(&named.factor) {
+                self.traced(c, names, covered).and_then(|t| {
+                    let mut t = scope.fit.map(&t);
+                    self.over_base(&mut t, scope, MARK).ok().map(|()| t)
+                })
+            } else if self.base_has(&named.column) {
+                None
+            } else {
+                return;
+            };
+            match read {
+                Some(mut t) if of_outer => {
+                    rename(&mut t, MARK, alias, &mut scope.reads);
+                    *c = t;
+                }
+                // the base gives it the same name, so it reads the same wherever it comes from
+                Some(t) if parts_of(&t).get(1).is_some_and(|n| n.value == first) => {
+                    scope.reads.insert(first);
+                }
+                _ if own && !of_outer => {
+                    scope.notes.insert(format!(
+                        "`{first}` in a subquery is taken for a column of the subquery's own tables"
+                    ));
+                }
+                _ => {
+                    failed = Some("has a subquery that reads an outer column by a bare name".into())
+                }
+            }
+        });
+        failed.map_or(Ok(()), Err)
     }
 
     fn base_has(&self, name: &str) -> bool {
@@ -1282,7 +1453,7 @@ impl Walk<'_, '_, '_> {
     fn share(&mut self, e: &mut Expr, names: &Names, scope: &mut Scope<'_>, aggregated: bool) {
         let column = is_column(e) || matches!(e, Expr::FieldAccess { .. });
         let grouped = scope.grouped && !aggregated && !scope.keys.contains(e.unnested());
-        if !column && !grouped && !has_aggregate(e) && !has_window(e) {
+        if !column && !grouped && !has_aggregate(e) && !has_window(e) && !has_subquery(e) {
             if let Some(local) = self.traced(e, names, scope.covered) {
                 if !nodes_of(&local).is_empty() && !unresolved(&local) {
                     let mapped = scope.fit.map(&local);
@@ -1402,6 +1573,8 @@ enum Clause {
 struct Scope<'c> {
     covered: &'c Covered,
     fit: &'c Fit,
+    /// The CTEs its subqueries can read.
+    env: &'c Env,
     /// The `SELECT` groups its rows.
     grouped: bool,
     /// What it groups by, as written.
@@ -1415,7 +1588,7 @@ struct Scope<'c> {
 }
 
 impl<'c> Scope<'c> {
-    fn new(s: &Select, covered: &'c Covered, fit: &'c Fit) -> Scope<'c> {
+    fn new(s: &Select, covered: &'c Covered, fit: &'c Fit, env: &'c Env) -> Scope<'c> {
         let items: Vec<(Option<String>, &Expr)> = s
             .projection
             .iter()
@@ -1465,6 +1638,7 @@ impl<'c> Scope<'c> {
         Scope {
             covered,
             fit,
+            env,
             grouped: s.group_by.is_some() || aggregated,
             keys,
             outputs: BTreeMap::new(),
