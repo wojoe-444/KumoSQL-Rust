@@ -704,7 +704,7 @@ const AUDITED: &[(&str, &str, usize)] = &[
     (
         "kumosql-rewrite/src/rewrite.rs",
         "EquivalenceStatus::Proven",
-        2,
+        5,
     ),
     (
         "kumosql-rewrite/src/rewrite.rs",

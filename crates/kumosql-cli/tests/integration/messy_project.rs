@@ -18,6 +18,8 @@ use serde_json::Value;
 
 const BIN: &str = env!("CARGO_BIN_EXE_kumosql");
 const ADMIT_ALL: [&str; 2] = ["--admit", "universal,data,execution"];
+/// Without the execution assumptions, so nothing may rest on how ties are broken.
+const ADMIT_NO_TIES: [&str; 2] = ["--admit", "universal,data"];
 
 /// Every output but the cyclic pair, so the cycle is unrelated to all of them.
 const KEEP: [&str; 13] = [
@@ -163,11 +165,12 @@ fn verify_without_the_tie_premise_gives_the_tie_check() {
     assert!(holds(output(&doc, "order_report")), "{doc:#}");
     let latest = output(&doc, "latest_orders");
     assert_eq!(latest["label"], "unknown", "{latest:#}");
-    let check = latest["tie_check_sql"].as_str().expect("a tie check");
-    assert!(
-        check.contains("customer_id") && check.contains("ordered_at"),
-        "{check}"
-    );
+    let checks = list(latest, "tie_check_sql");
+    assert_eq!(checks.len(), 1, "{latest:#}");
+    let check = checks[0].as_str().unwrap();
+    for part in ["tied_groups", "customer_id", "ordered_at"] {
+        assert!(check.contains(part), "{check}");
+    }
 }
 
 fn consolidate(extra: &[&str]) -> Value {
@@ -263,7 +266,7 @@ fn reduce_applies_what_proves_and_offers_the_rest_with_checks() {
     let project = path("project");
     let schema = path("schema.json");
     let args = ["reduce", &project, "--schema", &schema];
-    let doc = run(&with_keep(&args, &ADMIT_ALL));
+    let doc = run(&with_keep(&args, &ADMIT_NO_TIES));
     assert_eq!(doc["verified"], true, "{doc:#}");
     assert_tied_pair_is_only_offered(&doc);
     // with the join key types declared the USING model is cleaned up too
@@ -301,13 +304,25 @@ fn plan_refactor_keeps_the_safe_half_of_a_stage() {
     let project = path("project");
     let schema = path("schema.json");
     let args = ["plan-refactor", &project, "--schema", &schema];
-    let doc = run(&with_keep(&args, &ADMIT_ALL));
+    let doc = run(&with_keep(&args, &ADMIT_NO_TIES));
     assert_eq!(doc["verified"], true, "{doc:#}");
     assert_tied_pair_is_only_offered(&doc);
     let unproven = list(&doc, "unproven");
     assert_eq!(unproven.len(), 1, "{doc:#}");
     assert!(unproven[0]["diff"].as_str().unwrap().contains("first_open"));
     assert_eq!(list(&unproven[0], "checks").len(), 2, "{doc:#}");
+
+    // assuming ties are broken alike, the rest of the stage is applied and says so
+    let doc = run(&with_keep(&args, &ADMIT_ALL));
+    assert_eq!(doc["verified"], true, "{doc:#}");
+    let changed = list(&doc, "changed_files");
+    assert!(
+        changed
+            .iter()
+            .any(|f| f == "definitions/first_open_orders.sqlx"),
+        "{doc:#}"
+    );
+    assert!(states(&doc, "tie on an ordering"), "{doc:#}");
 }
 
 #[test]
