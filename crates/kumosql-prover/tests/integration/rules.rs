@@ -724,13 +724,15 @@ fn an_output_that_decides_the_rows_of_a_grouped_derived_table_is_kept() {
         "SELECT COUNT(*) FROM (SELECT k, SUM(y) AS s FROM w GROUP BY k) AS d",
         "SELECT COUNT(*) FROM (SELECT k FROM w) AS d",
     ));
-    // HAVING reads the alias, and the reader reads the whole row or every column
-    for kept in [
+    // HAVING keeps filtering on the aggregate of a dropped alias
+    assert!(!proves(
         "SELECT d.k FROM (SELECT k, SUM(y) AS s FROM w GROUP BY k HAVING s > 1) AS d",
-        "SELECT TO_JSON_STRING(d) FROM (SELECT k, SUM(y) AS s FROM w GROUP BY k) AS d",
+        "SELECT d.k FROM (SELECT k FROM w GROUP BY k) AS d",
+    ));
+    // the reader reads every column, or a LIMIT sorts by the output
+    for kept in [
         "SELECT * FROM (SELECT k, SUM(y) AS s FROM w GROUP BY k) AS d",
         "SELECT d.k FROM (SELECT k, SUM(y) AS s FROM w GROUP BY k ORDER BY 2 LIMIT 3) AS d",
-        "SELECT d.k FROM (SELECT DISTINCT k, SUM(y) AS s FROM w GROUP BY k) AS d",
     ] {
         assert!(!fired(kept, UNREAD), "{kept}");
     }

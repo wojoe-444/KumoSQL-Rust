@@ -228,6 +228,31 @@ fn dropping_an_expression_that_can_fail_needs_universal() {
     }
 }
 
+/// `prove` reads an unread aggregate of a grouped subquery the same way, but never the one that
+/// makes the subquery return one row, nor a change of the groups.
+#[test]
+fn prove_drops_only_the_aggregates_that_do_not_decide_the_rows() {
+    let status = |left: &str, right: &str| kumosql(&["prove", "--no-config", left, right]);
+    let doc = status(
+        "SELECT a FROM (SELECT a, MAX(b) AS m FROM t GROUP BY a) AS r",
+        "SELECT a FROM (SELECT a FROM t GROUP BY a) AS r",
+    );
+    assert_eq!(doc["status"], "proven", "{doc}");
+    for (left, right) in [
+        (
+            "SELECT COUNT(*) FROM (SELECT MAX(b) AS m FROM t) AS r",
+            "SELECT COUNT(*) FROM (SELECT b FROM t) AS r",
+        ),
+        (
+            "SELECT COUNT(*) FROM (SELECT a, MAX(b) AS m FROM t GROUP BY a) AS r",
+            "SELECT COUNT(*) FROM (SELECT a FROM t) AS r",
+        ),
+    ] {
+        let doc = status(left, right);
+        assert_ne!(doc["status"], "proven", "{doc}");
+    }
+}
+
 #[test]
 fn minimize_drops_the_unread_column() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))

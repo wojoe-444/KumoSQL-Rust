@@ -307,9 +307,8 @@ fn names_read(query: &Query, index: usize, name: &str) -> Option<BTreeSet<String
 
     let mut whole_row = false;
     outside.walk_exprs(|e| {
-        match e {
-            Expr::Identifier(i) => whole_row |= aliases.contains(&i.value.to_lowercase()),
-            _ => {}
+        if let Expr::Identifier(i) = e {
+            whole_row |= aliases.contains(&i.value.to_lowercase());
         }
         identifier(e, &mut used);
     });
