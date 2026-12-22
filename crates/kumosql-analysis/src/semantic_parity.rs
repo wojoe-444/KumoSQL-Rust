@@ -40,6 +40,7 @@ use kumosql_prover::{
     UnknownReasonCode, VerdictReason,
 };
 use kumosql_sql::ast::*;
+use kumosql_sql::expr_any;
 use kumosql_sql::printer::{data_type_to_sql, expr_to_sql, query_to_sql_compact};
 use serde::{Deserialize, Serialize};
 
@@ -2711,73 +2712,11 @@ fn build_projected_legacy_sql(
 }
 
 fn expr_mentions_any_ident(e: &Expr, names: &BTreeSet<&str>) -> bool {
-    let mut found = false;
-    walk_expr_read(e, &mut |sub| {
-        if let Expr::Identifier(id) = sub {
-            if names.contains(id.value.to_lowercase().as_str()) {
-                found = true;
-            }
-        }
-    });
-    found
-}
-
-fn walk_expr_read(e: &Expr, f: &mut impl FnMut(&Expr)) {
-    f(e);
-    match e {
-        Expr::Nested(x)
-        | Expr::UnaryOp { expr: x, .. }
-        | Expr::IsNull { expr: x, .. }
-        | Expr::IsBool { expr: x, .. }
-        | Expr::Cast { expr: x, .. }
-        | Expr::FieldAccess { expr: x, .. } => walk_expr_read(x, f),
-        Expr::BinaryOp { left, right, .. } | Expr::IsDistinctFrom { left, right, .. } => {
-            walk_expr_read(left, f);
-            walk_expr_read(right, f);
-        }
-        Expr::InList { expr, list, .. } => {
-            walk_expr_read(expr, f);
-            for item in list {
-                walk_expr_read(item, f);
-            }
-        }
-        Expr::Between {
-            expr, low, high, ..
-        } => {
-            walk_expr_read(expr, f);
-            walk_expr_read(low, f);
-            walk_expr_read(high, f);
-        }
-        Expr::Like { expr, pattern, .. } => {
-            walk_expr_read(expr, f);
-            walk_expr_read(pattern, f);
-        }
-        Expr::Case {
-            operand,
-            branches,
-            else_result,
-        } => {
-            if let Some(op) = operand {
-                walk_expr_read(op, f);
-            }
-            for b in branches {
-                walk_expr_read(&b.condition, f);
-                walk_expr_read(&b.result, f);
-            }
-            if let Some(el) = else_result {
-                walk_expr_read(el, f);
-            }
-        }
-        Expr::Function(fun) => {
-            for arg in &fun.args {
-                if let FunctionArg::Expr(a) = arg {
-                    walk_expr_read(a, f);
-                }
-            }
-        }
-        Expr::Extract { expr, .. } => walk_expr_read(expr, f),
-        _ => {}
-    }
+    expr_any(
+        e,
+        false,
+        |sub| matches!(sub, Expr::Identifier(id) if names.contains(id.value.to_lowercase().as_str())),
+    )
 }
 
 // ================================================================================ expression normalization
@@ -2792,158 +2731,30 @@ fn normalize_expr_with_aliases(
     strip_alias: Option<&str>,
     aliases: &BTreeMap<String, String>,
 ) -> Expr {
-    match expr {
-        Expr::Nested(inner) => normalize_expr_with_aliases(inner, strip_alias, aliases),
-        Expr::Identifier(id) => Expr::Identifier(Ident::new(id.value.to_lowercase())),
+    let mut out = expr.clone();
+    walk_expr_mut(&mut out, false, &mut |e| match e {
+        Expr::Nested(inner) => *e = inner.as_ref().clone(),
+        Expr::Identifier(id) => *id = Ident::new(id.value.to_lowercase()),
         Expr::CompoundIdentifier(parts) => {
-            let mut lowered: Vec<Ident> = parts
-                .iter()
-                .map(|p| Ident::new(p.value.to_lowercase()))
-                .collect();
-            if lowered.len() == 2 {
-                if let Some(alias) = strip_alias {
-                    if lowered[0].value == alias {
-                        return Expr::Identifier(lowered[1].clone());
-                    }
-                }
-                if let Some(tbl) = aliases.get(&lowered[0].value) {
-                    lowered[0] = Ident::new(tbl.clone());
+            for part in parts.iter_mut() {
+                *part = Ident::new(part.value.to_lowercase());
+            }
+            if let [table, column] = parts.as_mut_slice() {
+                if strip_alias == Some(table.value.as_str()) {
+                    *e = Expr::Identifier(column.clone());
+                } else if let Some(name) = aliases.get(&table.value) {
+                    *table = Ident::new(name.clone());
                 }
             }
-            Expr::CompoundIdentifier(lowered)
         }
-        Expr::UnaryOp { op, expr: inner } => Expr::UnaryOp {
-            op: *op,
-            expr: Box::new(normalize_expr_with_aliases(inner, strip_alias, aliases)),
-        },
-        Expr::BinaryOp { left, op, right } => Expr::BinaryOp {
-            left: Box::new(normalize_expr_with_aliases(left, strip_alias, aliases)),
-            op: *op,
-            right: Box::new(normalize_expr_with_aliases(right, strip_alias, aliases)),
-        },
-        Expr::IsNull {
-            expr: inner,
-            negated,
-        } => Expr::IsNull {
-            expr: Box::new(normalize_expr_with_aliases(inner, strip_alias, aliases)),
-            negated: *negated,
-        },
-        Expr::IsBool {
-            expr: inner,
-            value,
-            negated,
-        } => Expr::IsBool {
-            expr: Box::new(normalize_expr_with_aliases(inner, strip_alias, aliases)),
-            value: *value,
-            negated: *negated,
-        },
-        Expr::IsDistinctFrom {
-            left,
-            right,
-            negated,
-        } => Expr::IsDistinctFrom {
-            left: Box::new(normalize_expr_with_aliases(left, strip_alias, aliases)),
-            right: Box::new(normalize_expr_with_aliases(right, strip_alias, aliases)),
-            negated: *negated,
-        },
-        Expr::InList {
-            expr: inner,
-            list,
-            negated,
-        } => Expr::InList {
-            expr: Box::new(normalize_expr_with_aliases(inner, strip_alias, aliases)),
-            list: list
-                .iter()
-                .map(|i| normalize_expr_with_aliases(i, strip_alias, aliases))
-                .collect(),
-            negated: *negated,
-        },
-        Expr::Between {
-            expr: inner,
-            negated,
-            low,
-            high,
-        } => Expr::Between {
-            expr: Box::new(normalize_expr_with_aliases(inner, strip_alias, aliases)),
-            negated: *negated,
-            low: Box::new(normalize_expr_with_aliases(low, strip_alias, aliases)),
-            high: Box::new(normalize_expr_with_aliases(high, strip_alias, aliases)),
-        },
-        Expr::Like {
-            expr: inner,
-            negated,
-            pattern,
-        } => Expr::Like {
-            expr: Box::new(normalize_expr_with_aliases(inner, strip_alias, aliases)),
-            negated: *negated,
-            pattern: Box::new(normalize_expr_with_aliases(pattern, strip_alias, aliases)),
-        },
-        Expr::Case {
-            operand,
-            branches,
-            else_result,
-        } => Expr::Case {
-            operand: operand
-                .as_ref()
-                .map(|o| Box::new(normalize_expr_with_aliases(o, strip_alias, aliases))),
-            branches: branches
-                .iter()
-                .map(|b| CaseWhen {
-                    condition: normalize_expr_with_aliases(&b.condition, strip_alias, aliases),
-                    result: normalize_expr_with_aliases(&b.result, strip_alias, aliases),
-                })
-                .collect(),
-            else_result: else_result
-                .as_ref()
-                .map(|e| Box::new(normalize_expr_with_aliases(e, strip_alias, aliases))),
-        },
-        Expr::Cast {
-            expr: inner,
-            data_type,
-            safe,
-            format,
-            time_zone,
-        } => Expr::Cast {
-            expr: Box::new(normalize_expr_with_aliases(inner, strip_alias, aliases)),
-            data_type: data_type.clone(),
-            safe: *safe,
-            format: format
-                .as_ref()
-                .map(|f| Box::new(normalize_expr_with_aliases(f, strip_alias, aliases))),
-            time_zone: time_zone
-                .as_ref()
-                .map(|tz| Box::new(normalize_expr_with_aliases(tz, strip_alias, aliases))),
-        },
         Expr::Function(f) => {
-            let mut nf = f.as_ref().clone();
-            for p in &mut nf.name.0 {
-                p.value = p.value.to_ascii_uppercase();
+            for part in &mut f.name.0 {
+                part.value = part.value.to_ascii_uppercase();
             }
-            nf.args = nf
-                .args
-                .into_iter()
-                .map(|a| match a {
-                    FunctionArg::Expr(e) => {
-                        FunctionArg::Expr(normalize_expr_with_aliases(&e, strip_alias, aliases))
-                    }
-                    other => other,
-                })
-                .collect();
-            Expr::Function(Box::new(nf))
         }
-        Expr::Extract {
-            part,
-            expr: inner,
-            time_zone,
-        } => Expr::Extract {
-            part: part.clone(),
-            expr: Box::new(normalize_expr_with_aliases(inner, strip_alias, aliases)),
-            time_zone: time_zone
-                .as_ref()
-                .map(|tz| Box::new(normalize_expr_with_aliases(tz, strip_alias, aliases))),
-        },
-        other => other.clone(),
-    }
+        _ => {}
+    });
+    out
 }
 
 fn expr_key(expr: &Expr) -> String {
@@ -2975,15 +2786,11 @@ fn is_agg_name(name: &str) -> bool {
 }
 
 fn contains_agg(expr: &Expr) -> bool {
-    let mut found = false;
-    walk_expr_read(expr, &mut |sub| {
-        if let Expr::Function(f) = sub {
-            if f.over.is_none() && is_agg_name(&f.upper_name()) {
-                found = true;
-            }
-        }
-    });
-    found
+    expr_any(
+        expr,
+        false,
+        |sub| matches!(sub, Expr::Function(f) if f.over.is_none() && is_agg_name(&f.upper_name())),
+    )
 }
 
 fn expr_contains_agg_text(sql: &str) -> bool {
@@ -5845,6 +5652,28 @@ mod tests {
                 UnknownReasonCode::MissingRule,
                 "{legacy}"
             );
+        }
+    }
+
+    #[test]
+    fn expression_helpers_read_every_kind_of_expression() {
+        let read = |sql: &str| kumosql_sql::parse_expr(sql).unwrap();
+        for sql in [
+            "STRUCT(SUM(x) AS s).s",
+            "[SUM(x)][OFFSET(0)]",
+            "SUM(x) IN UNNEST(ys)",
+        ] {
+            assert!(contains_agg(&read(sql)), "{sql}");
+        }
+        assert!(!contains_agg(&read("(SELECT SUM(x) FROM t)")));
+        let normal = |sql: &str| expr_key(&normalize_expr(&read(sql), Some("t")));
+        for (a, b) in [
+            ("T.A LIKE ANY ('x', B)", "a LIKE ANY ('x', b)"),
+            ("STRUCT(T.A AS f)", "STRUCT(a AS f)"),
+            ("sum(T.A) OVER (ORDER BY T.B)", "SUM(a) OVER (ORDER BY b)"),
+            ("((T.A) + 1)", "a + 1"),
+        ] {
+            assert_eq!(normal(a), normal(b));
         }
     }
 }
