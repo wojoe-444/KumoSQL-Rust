@@ -24,6 +24,7 @@ use std::sync::OnceLock;
 use regex::Regex;
 use serde_json::{json, Value};
 
+use crate::cycles::cyclic_components;
 use crate::malloy::{self as reader, Token};
 use crate::pipeline::Pipeline;
 
@@ -1322,7 +1323,7 @@ fn structural(models: &Models, file: usize) -> Vec<Finding> {
         }
     }
     let mut group: HashMap<String, usize> = HashMap::new();
-    for (n, cycle) in cycles(&edges).into_iter().enumerate() {
+    for (n, cycle) in cyclic_components(&edges).into_iter().enumerate() {
         for name in &cycle {
             group.insert(name.clone(), n);
         }
@@ -1383,72 +1384,6 @@ fn structural(models: &Models, file: usize) -> Vec<Finding> {
         }
     }
     found
-}
-
-/// Strongly connected components with a cycle, members sorted.
-fn cycles(edges: &BTreeMap<String, BTreeSet<String>>) -> Vec<Vec<String>> {
-    struct State<'e> {
-        edges: &'e BTreeMap<String, BTreeSet<String>>,
-        index: HashMap<String, usize>,
-        low: HashMap<String, usize>,
-        stack: Vec<String>,
-        on: HashSet<String>,
-        found: Vec<Vec<String>>,
-        counter: usize,
-    }
-    fn visit(state: &mut State<'_>, node: &str) {
-        state.index.insert(node.to_string(), state.counter);
-        state.low.insert(node.to_string(), state.counter);
-        state.counter += 1;
-        state.stack.push(node.to_string());
-        state.on.insert(node.to_string());
-        let next: Vec<String> = state
-            .edges
-            .get(node)
-            .map(|s| s.iter().cloned().collect())
-            .unwrap_or_default();
-        for n in next {
-            if !state.index.contains_key(&n) {
-                visit(state, &n);
-                let low = state.low[node].min(state.low[&n]);
-                state.low.insert(node.to_string(), low);
-            } else if state.on.contains(&n) {
-                let low = state.low[node].min(state.index[&n]);
-                state.low.insert(node.to_string(), low);
-            }
-        }
-        if state.low[node] == state.index[node] {
-            let mut group = Vec::new();
-            while let Some(item) = state.stack.pop() {
-                state.on.remove(&item);
-                let done = item == node;
-                group.push(item);
-                if done {
-                    break;
-                }
-            }
-            let selfloop = state.edges.get(node).is_some_and(|e| e.contains(node));
-            if group.len() > 1 || selfloop {
-                group.sort();
-                state.found.push(group);
-            }
-        }
-    }
-    let mut state = State {
-        edges,
-        index: HashMap::new(),
-        low: HashMap::new(),
-        stack: Vec::new(),
-        on: HashSet::new(),
-        found: Vec::new(),
-        counter: 0,
-    };
-    for node in edges.keys() {
-        if !state.index.contains_key(node) {
-            visit(&mut state, node);
-        }
-    }
-    state.found
 }
 
 fn words(source: &Source, kind: &str) -> Option<BTreeSet<String>> {
