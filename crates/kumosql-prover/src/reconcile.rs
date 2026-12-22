@@ -394,10 +394,6 @@ fn q(name: &str) -> String {
     format!("`{name}`")
 }
 
-fn string_literal(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "\\'"))
-}
-
 /// One read-only query, with its statement delimiters (never its comments or literals) removed.
 fn embed(sql: &str, side: &'static str) -> Result<String, ReconcileSqlError> {
     let sql = sql.trim();
@@ -708,7 +704,10 @@ pub fn build_reconcile_sql(
             compared
                 .iter()
                 .enumerate()
-                .map(|(i, c)| format!("IF(kumo_d{i}, {}, NULL)", string_literal(c)))
+                .map(|(i, c)| format!(
+                    "IF(kumo_d{i}, {}, NULL)",
+                    kumosql_sql::quote_string_literal(c)
+                ))
                 .collect::<Vec<_>>()
                 .join(", ")
         )
@@ -741,7 +740,7 @@ pub fn build_reconcile_sql(
                 .enumerate()
                 .map(|(i, c)| format!(
                     "STRUCT({} AS column_name, COUNTIF(kumo_class = 'value_differs' AND kumo_d{i}) AS keys_differing)",
-                    string_literal(c)
+                    kumosql_sql::quote_string_literal(c)
                 ))
                 .collect::<Vec<_>>()
                 .join(", ")

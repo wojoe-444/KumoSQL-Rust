@@ -24,6 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use kumosql_sql::quote_string_literal as sql_string;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -2508,11 +2509,6 @@ fn branch_of(branches: &[ProductBranch], col: &str) -> Option<String> {
         .iter()
         .find(|b| b.measures.iter().any(|m| m.column == col))
         .map(|b| b.name.clone())
-}
-
-/// `value` as an SQL string literal.
-fn sql_string(value: &str) -> String {
-    format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
 /// The product dimensions of a row set merged from `members`: `key` when every member has it,

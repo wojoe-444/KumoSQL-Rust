@@ -519,10 +519,6 @@ pub(crate) struct Notes {
     pub median: bool,
 }
 
-fn sql_string(text: &str) -> String {
-    format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
-}
-
 fn args<'e>(name: &str, list: &'e [Ex], counts: &[usize]) -> Result<&'e [Ex], String> {
     if counts.contains(&list.len()) {
         Ok(list)
@@ -542,8 +538,8 @@ pub(crate) fn render(
         |e: &Ex, fields: &mut dyn FieldSql, notes: &mut Notes| render(e, fields, notes, false);
     Ok(match ex {
         Ex::Num(n) => n.clone(),
-        Ex::Str(s) => sql_string(s),
-        Ex::Date(d) => format!("DATE {}", sql_string(d)),
+        Ex::Str(s) => kumosql_sql::quote_string_literal(s),
+        Ex::Date(d) => format!("DATE {}", kumosql_sql::quote_string_literal(d)),
         Ex::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
         Ex::Null => "NULL".into(),
         Ex::Field(parts) => {
