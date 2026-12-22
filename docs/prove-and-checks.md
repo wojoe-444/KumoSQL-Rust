@@ -56,7 +56,7 @@ The first comparison finds a counterexample. The second returns `proven` and lis
 | `not_equivalent` | Different output columns or a checked counterexample under the applied facts |
 | `unknown` | Inconclusive, including unsupported reasoning, unstable results and conditional proofs |
 
-Read `reason`, `method`, `limitations`, `assumptions` and `contract_assumptions` together. Suggested `conditions` are additional premises. Their `check_sql` counts violations and a zero count means success. The command never assumes those suggestions. It omits raw parser diagnostics, normalized queries and counterexample rows.
+Read `reason`, `method`, `limitations`, `assumptions` and `contract_assumptions` together. Suggested `conditions` are additional premises. Their `check_sql` counts violations and a zero count means success. The command never assumes those suggestions. It omits raw parser diagnostics and normalized queries. The rows of a counterexample can hold literals of both queries, so they are left out unless you add `--counterexample`.
 
 Supplying a manifest selects the contractual policy. Live declarations and assertions are assumptions. KumoSQL grants no trust to claims of enforcement or passing checks. Failed checks, disabled sources and hypotheses cannot justify a proof. A source with an expiry lacks a clock to establish freshness here. The bridge preserves scope and NULL matching. `applied_facts` lists fact IDs supplied to the prover, which can include facts unnecessary for this particular comparison. `excluded_contracts` explains exclusions and ignored claims. A refutation with excluded facts applies only to the premises that reached the prover.
 

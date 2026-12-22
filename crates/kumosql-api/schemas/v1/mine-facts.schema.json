@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/mine-facts.schema.json",
+  "title": "kumosql mine-facts",
+  "description": "What a check query states when it returns no rows.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "facts",
+    "declined",
+    "manifest"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/mine-facts/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "facts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "fact",
+          "kind",
+          "description",
+          "shape"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "fact": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "shape": {
+            "description": "The shape of the query part it was read from.",
+            "type": "string"
+          }
+        }
+      }
+    },
+    "declined": {
+      "description": "The parts that state no fact this command knows. It does not mean that a rule is broken.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "code",
+          "detail"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "manifest": {
+      "description": "The facts as a kumosql/contracts/v1 manifest, for --contracts.",
+      "type": "object",
+      "required": [
+        "schema",
+        "contracts"
+      ]
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    }
+  }
+}

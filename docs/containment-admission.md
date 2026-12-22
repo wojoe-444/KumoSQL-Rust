@@ -150,7 +150,7 @@ never admitted on that ground alone.
 
 The CLI reports the default decision in `query-containment`. The default
 refuses a positional observation until the caller checks the output schema
-and opts in through the Rust API.
+and opts in with `--columns-by-position`.
 
 ## Limits
 

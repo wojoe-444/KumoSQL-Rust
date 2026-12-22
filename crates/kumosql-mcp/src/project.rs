@@ -80,7 +80,7 @@ pub struct Inputs {
     /// Standalone contracts, already admitted under a policy the caller chose
     /// ([`kumosql_contracts::ProverBridge::build`]). `compare_queries` gives the prover the
     /// admitted `not_null`, `unique_keys` and `foreign_keys` besides what the project declares,
-    /// and names the rest as not used. A library hook: no server flag reads a manifest yet.
+    /// and names the rest as not used. `kumosql mcp serve` and `mcp call` build it from `--contracts`.
     pub contracts: Option<Arc<kumosql_contracts::ProverBridge>>,
     /// The semantic-layer defaults of the semantic tools (`check_fd_contracts`,
     /// `check_stand_ins`, `semantic_coverage`, `cube_plan`): usually the `semantic:` key of the

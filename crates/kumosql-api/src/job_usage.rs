@@ -6,15 +6,15 @@
 //! jobs stay out of the reports: readers are counted.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use kumosql_analysis::baseline::GateResult;
 use kumosql_pipeline::Pipeline;
 use kumosql_refactor::backtest::{self, Change, MeasuredSaving};
 use kumosql_refactor::cost_model::Pricing;
 use kumosql_refactor::costs::{
-    attribute_costs, is_temporary, jobs_from_records, read_job_records, resolve_observed, Cost,
-    ObservedJob, Resolution, DEFAULT_LABEL_KEYS, INVOICE_EXCLUSIONS, REASONS,
+    attribute_costs, is_temporary, jobs_from_records, resolve_observed, Cost, ObservedJob,
+    Resolution, DEFAULT_LABEL_KEYS, INVOICE_EXCLUSIONS, REASONS,
 };
 use kumosql_refactor::observed_usage::observed_usage;
 use kumosql_refactor::savings::CostWindow;
@@ -24,21 +24,9 @@ use serde_json::{json, Value};
 
 use crate::parity_analysis::{bad_args, bad_input};
 use crate::project_reports::{document, known_table, ProjectReportOutput, ProjectSource};
-use crate::{display_name, require_file, CliError, Command, Envelope, FloatArg};
+use crate::{display_name, require_file, CliError, Command, Envelope, FloatArg, JobHistory};
 
 type ProjectResult<T> = Result<Envelope<ProjectReportOutput<T>>, CliError>;
-
-/// The rows of a job history file.
-pub(crate) fn records(path: &Path) -> Result<Vec<Value>, CliError> {
-    require_file(path, "--jobs file")?;
-    // The row that failed may hold SQL or a principal, so its text stays out of the message.
-    read_job_records(path).map_err(|_| {
-        bad_input(format!(
-            "--jobs {} is not a job history (JSON, JSON lines or CSV)",
-            display_name(path)
-        ))
-    })
-}
 
 fn known_tables(pipeline: &Pipeline, names: &[String]) -> Result<BTreeSet<String>, CliError> {
     names
@@ -103,10 +91,10 @@ pub struct TableUsageReport {
 /// runs.
 pub fn table_usage(
     project: &ProjectSource<'_>,
-    jobs: &Path,
+    jobs: &JobHistory,
     tables: &[String],
 ) -> ProjectResult<TableUsageReport> {
-    let records = records(jobs)?;
+    let records = jobs.records()?;
     let pipeline = project.load()?;
     let asked = known_tables(&pipeline, tables)?;
     let keep = |table: &str| asked.is_empty() || asked.contains(table);
@@ -165,7 +153,7 @@ pub fn table_usage(
 /// The options of [`workload_report`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct WorkloadArgs {
-    pub jobs: PathBuf,
+    pub jobs: JobHistory,
     /// The days the history covers (default: from its first to its last job).
     pub days: Option<FloatArg>,
     /// Report only these tables, and the queries that read them.
@@ -200,7 +188,7 @@ pub fn workload_report(
     if days.is_some_and(|d| !d.is_finite() || d <= 0.0) {
         return Err(bad_args("--days must be above 0"));
     }
-    let jobs = jobs_from_records(&records(&args.jobs)?);
+    let jobs = jobs_from_records(&args.jobs.records()?);
     let pipeline = project.load()?;
     let asked = known_tables(&pipeline, &args.tables)?;
     let mut found = workload::workload(&pipeline, &jobs, days);
@@ -235,7 +223,7 @@ pub fn workload_report(
 /// The options of [`model_costs`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct ModelCostsArgs {
-    pub jobs: PathBuf,
+    pub jobs: JobHistory,
     /// How a job is priced. Without a rate the figures are bytes billed or slot milliseconds.
     pub pricing: crate::PricingArgs,
     /// Job labels whose value names the table a job is for, in order (default: `target` and
@@ -352,7 +340,7 @@ pub fn model_costs(
     args: &ModelCostsArgs,
 ) -> ProjectResult<ModelCostsReport> {
     let pricing = args.checked_pricing()?;
-    let jobs = jobs_from_records(&records(&args.jobs)?);
+    let jobs = jobs_from_records(&args.jobs.records()?);
     let pipeline = project.load()?;
     let found = attribute_costs(&pipeline, &jobs, &args.label_keys(), None);
     let measured = |cost: &Cost| MeasuredCost::new(cost, &pricing);
@@ -411,7 +399,7 @@ pub fn model_costs(
 /// The options of [`measured_savings`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MeasuredSavingsArgs {
-    pub jobs: PathBuf,
+    pub jobs: JobHistory,
     /// The change log: `{id, deployed_at, nodes, ...}` records (JSON or JSON lines).
     pub changes: PathBuf,
     /// The days compared before and after each change.
@@ -528,7 +516,7 @@ pub fn measured_savings(
     if args.top == 0 {
         return Err(bad_args("--top must be at least 1"));
     }
-    let jobs = counted_jobs(&records(&args.jobs)?);
+    let jobs = counted_jobs(&args.jobs.records()?);
     require_file(&args.changes, "--changes file")?;
     let mut changes: Vec<Change> = backtest::load_changes(&args.changes).map_err(|_| {
         bad_input(format!(

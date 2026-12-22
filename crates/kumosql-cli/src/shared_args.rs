@@ -237,6 +237,17 @@ pub(crate) struct ContainmentArgs {
     admit: Option<String>,
     #[command(flatten)]
     search: SearchArgs,
+    #[command(flatten)]
+    rows: CounterexampleArg,
+}
+
+/// `--counterexample` of `prove` and `query-containment`.
+#[derive(Args, Debug, Clone, Copy, Default)]
+struct CounterexampleArg {
+    /// When a difference is found, print the rows that show it as `counterexample`. They can
+    /// hold literals of both queries, so they are left out by default.
+    #[arg(long)]
+    counterexample: bool,
 }
 
 impl ContainmentArgs {
@@ -246,12 +257,14 @@ impl ContainmentArgs {
             contracts,
             admit,
             search,
+            rows,
         } = self;
         Ok(kumosql_api::ContainmentTerms {
             columns_by_position,
             contracts,
             admit: kumosql_api::project_edit_admission(admit.as_deref())?,
             search: search.bounds(),
+            counterexample: rows.counterexample,
         })
     }
 }
@@ -322,6 +335,8 @@ pub(crate) struct ProveTermsArgs {
     /// used only when this is given and is before it.
     #[arg(long, value_name = "SECONDS", requires = "contracts")]
     now: Option<i64>,
+    #[command(flatten)]
+    rows: CounterexampleArg,
 }
 
 impl ProveTermsArgs {
@@ -342,6 +357,7 @@ impl ProveTermsArgs {
             facts,
             facts_json,
             now,
+            rows,
         } = self;
         let role = "table facts JSON";
         let facts = crate::parity_core_args::resolve_json_input(facts, facts_json, role)?;
@@ -349,6 +365,7 @@ impl ProveTermsArgs {
             statements,
             facts,
             now,
+            counterexample: rows.counterexample,
         })
     }
 }

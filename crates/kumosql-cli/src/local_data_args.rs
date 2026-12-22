@@ -5,9 +5,9 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
 use kumosql_cli::{
-    default_profiles_dir, CliError, CompareOutputsArgs, DataProfileArgs, ErrorKind, FloatArg,
-    KeyCheckArgs, LocalDataRequest, LocalTables, OutputResults, ReconcileArgs, ReconcileSides,
-    Request, RulesCheckArgs,
+    default_profiles_dir, CliError, CompareOutputsArgs, ContractsCheckArgs, DataProfileArgs,
+    ErrorKind, FloatArg, KeyCheckArgs, LocalDataRequest, LocalTables, OutputResults, ReconcileArgs,
+    ReconcileSides, Request, RulesCheckArgs,
 };
 
 #[derive(Debug, Args)]
@@ -122,6 +122,15 @@ pub enum KeyGate {
     Problems,
 }
 
+/// The gates `contracts-check --fail-on` knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ContractGate {
+    /// A contract does not hold.
+    Violated,
+    /// A contract was not checked.
+    NotChecked,
+}
+
 /// The gate `reconcile --fail-on` knows.
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum RowGate {
@@ -218,6 +227,24 @@ pub enum LocalData {
         /// Exit with status 3 when the gate trips.
         #[arg(long = "fail-on", value_enum, value_name = "GATE")]
         fail_on: Option<KeyGate>,
+        #[command(flatten)]
+        output: Printed,
+    },
+    /// Check the contracts of a manifest on local rows: which hold, which do not, and how many
+    /// rows break them.
+    ///
+    /// `checks` writes the same queries for a warehouse; this runs them on local data. Give the
+    /// rows under the table names of the manifest. A contract that holds here holds for the given
+    /// rows only.
+    ContractsCheck {
+        /// A contract manifest (JSON or YAML), or a saved report of `facts` or `mine-facts`.
+        #[arg(long, value_name = "FILE")]
+        contracts: PathBuf,
+        #[command(flatten)]
+        rows: Rows,
+        /// Exit with status 3 when the gate trips; repeatable.
+        #[arg(long = "fail-on", value_enum, value_name = "GATE")]
+        fail_on: Vec<ContractGate>,
         #[command(flatten)]
         output: Printed,
     },
@@ -373,6 +400,20 @@ impl LocalData {
                     top,
                     from: rows.tables()?,
                     fail_on_problems: fail_on.is_some(),
+                })),
+                output,
+            ),
+            Self::ContractsCheck {
+                contracts,
+                rows,
+                fail_on,
+                output,
+            } => (
+                LocalDataRequest::ContractsCheck(Box::new(ContractsCheckArgs {
+                    contracts,
+                    from: rows.tables()?,
+                    fail_on_violated: fail_on.contains(&ContractGate::Violated),
+                    fail_on_unchecked: fail_on.contains(&ContractGate::NotChecked),
                 })),
                 output,
             ),

@@ -15,7 +15,6 @@ use kumosql_refactor::opportunities::reach;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::job_usage::records;
 use crate::{
     load_project_with, load_schema, CliError, Command, Envelope, ErrorKind, FloatArg, MeasuredCost,
     ModelCostsArgs,
@@ -119,7 +118,7 @@ fn measure(
     findings: &mut [Value],
 ) -> Result<MeasuredBasis, CliError> {
     let pricing = args.checked_pricing()?;
-    let mut jobs = jobs_from_records(&records(&args.jobs)?);
+    let mut jobs = jobs_from_records(&args.jobs.records()?);
     for job in &mut jobs {
         // a query that only reads a model does not run the model's own logic again
         if job.destination_table.is_none() {

@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use clap::{Args, ValueEnum};
-use kumosql_cli::{CostOptions, FloatArg, ModelCostsArgs, PricingArgs};
+use kumosql_cli::{CostOptions, FloatArg, JobHistory, ModelCostsArgs, PricingArgs};
 
 /// Inputs for estimating bytes, slot time and money. Everything is read from local files; no
 /// command here runs a query or contacts BigQuery.
@@ -71,13 +71,39 @@ impl PricingFlags {
     }
 }
 
+/// The part of a job history that a cost or usage report reads.
+#[derive(Args, Debug, Clone, Default)]
+pub struct JobWindow {
+    /// Only the jobs of --jobs created at or after this time (a date, or a time such as
+    /// 2026-11-01T06:00:00Z).
+    #[arg(long, value_name = "TIME", requires = "jobs")]
+    pub from: Option<String>,
+    /// Only the jobs of --jobs created before this time.
+    #[arg(long, value_name = "TIME", requires = "jobs")]
+    pub to: Option<String>,
+}
+
+impl JobWindow {
+    /// The history in `files`.
+    pub fn history(self, files: Vec<PathBuf>) -> JobHistory {
+        JobHistory {
+            files,
+            from: self.from,
+            to: self.to,
+        }
+    }
+}
+
 /// A job history that adds measured costs to a report which does not need one.
 #[derive(Args, Debug, Clone)]
 pub struct OptionalJobCosts {
     /// A job history (JSON, JSON lines or CSV) with bytes and slot time: each finding gets the
     /// measured cost of building the models that repeat the work, the most expensive first.
+    /// Repeatable; a job in two files counts once.
     #[arg(long, value_name = "FILE")]
-    pub jobs: Option<PathBuf>,
+    pub jobs: Vec<PathBuf>,
+    #[command(flatten)]
+    pub window: JobWindow,
     /// A job label whose value names the table a job is for; repeatable, the first one a job has
     /// wins (default: target, then action_target).
     #[arg(long = "label", value_name = "KEY", requires = "jobs")]
@@ -102,8 +128,11 @@ impl OptionalJobCosts {
             usd_per_tb: self.usd_per_tb,
             usd_per_slot_hour: self.usd_per_slot_hour,
         };
+        if self.jobs.is_empty() {
+            return None;
+        }
         Some(ModelCostsArgs {
-            jobs: self.jobs?,
+            jobs: self.window.history(self.jobs),
             pricing: pricing.args(None),
             labels: self.labels,
         })

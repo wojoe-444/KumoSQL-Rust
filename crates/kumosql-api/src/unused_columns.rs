@@ -19,8 +19,8 @@ use crate::{CliError, Command, Envelope};
 pub struct UnusedColumnsArgs {
     /// Report only these tables.
     pub tables: Vec<String>,
-    /// Job history (an export, a manifest or a job folder) whose queries are readers too.
-    pub jobs: Option<PathBuf>,
+    /// Job histories (exports, manifests or job folders) whose queries are readers too.
+    pub jobs: Vec<PathBuf>,
     /// Stored procedures the jobs call and define nowhere (see
     /// [`crate::LineageView::procedures`]).
     pub procedures: Vec<PathBuf>,
@@ -74,7 +74,7 @@ pub fn unused_columns(
     project: &ProjectSource<'_>,
     args: &UnusedColumnsArgs,
 ) -> Result<Envelope<ProjectReportOutput<UnusedColumnsReport>>, CliError> {
-    if args.jobs.is_none() && !args.procedures.is_empty() {
+    if args.jobs.is_empty() && !args.procedures.is_empty() {
         return Err(bad_args("--procedures needs --jobs"));
     }
     let project = project.load()?;
@@ -88,16 +88,22 @@ pub fn unused_columns(
     let mut pipeline = project.clone();
     crate::project_scan::add_views(&mut pipeline)?;
     let mut complete = pipeline.completeness().view("dead_columns");
-    if let Some(jobs) = &args.jobs {
-        (pipeline, _) = crate::lineage::attach_recorded_jobs(&project, jobs, &args.procedures)?;
+    if !args.jobs.is_empty() {
+        (pipeline, _) =
+            crate::lineage::attach_recorded_jobs(&project, &args.jobs, &args.procedures)?;
         crate::project_scan::add_views(&mut pipeline)?;
-        if jobs.is_file() {
-            let reads = crate::job_history::file_reads(jobs).unwrap_or_default();
+        let (files, folders): (Vec<_>, Vec<_>) = args.jobs.iter().partition(|path| path.is_file());
+        if !files.is_empty() {
+            let reads = files
+                .iter()
+                .flat_map(|path| crate::job_history::file_reads(path).unwrap_or_default())
+                .collect();
             let queries;
             (queries, outside) = history_readers(&pipeline, reads);
             complete &= queries.unread == 0;
             history = Some(queries);
-        } else {
+        }
+        if !folders.is_empty() {
             // Job files hold no plain queries, so whatever could not be read is a gap.
             complete &= pipeline.completeness().complete;
         }

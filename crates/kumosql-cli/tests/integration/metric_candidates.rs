@@ -123,6 +123,7 @@ fn the_output_validates_equals_the_library_and_is_deterministic() {
 
     let api = kumosql_cli::run(
         &Request::MetricCandidates {
+            usage: Vec::new(),
             project_dir: project.clone(),
             compiled: None,
             select: Vec::new(),
@@ -262,6 +263,7 @@ fn the_config_file_changes_the_abbreviations_and_thresholds() {
     // An explicit flag value also reaches the library through the request.
     let api = kumosql_cli::run(
         &Request::MetricCandidates {
+            usage: Vec::new(),
             project_dir: project.clone(),
             compiled: None,
             select: Vec::new(),

@@ -163,7 +163,7 @@ fn lineage_reports_which_source_each_column_list_came_from() {
         parse(run_with_schema_text(
             &Request::CompiledLineage {
                 compiled_graph: graph.clone(),
-                jobs: None,
+                jobs: Vec::new(),
                 schema: None,
                 view: Default::default(),
             },
@@ -227,7 +227,7 @@ fn an_inferred_schema_never_expands_a_star() {
     let doc = parse(run_with_schema_text(
         &Request::CompiledLineage {
             compiled_graph: graph,
-            jobs: None,
+            jobs: Vec::new(),
             schema: None,
             view: Default::default(),
         },

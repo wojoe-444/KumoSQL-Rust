@@ -13,6 +13,7 @@
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use kumosql_mcp::index::DEFAULT_WAIT_SECONDS;
@@ -59,6 +60,8 @@ pub struct McpServeOptions {
     pub rules: Vec<PathBuf>,
     /// Saved reconciliation results, files or folders.
     pub reconcile_results: Vec<PathBuf>,
+    /// Contracts that `compare_queries` may rest a proof on.
+    pub contracts: McpContracts,
     /// The KumoSQL data folder (default: `KUMOSQL_HOME`, else the platform's).
     pub data_dir: Option<PathBuf>,
     /// The folder of saved data profiles (default: `data-profiles` in the data folder).
@@ -115,6 +118,8 @@ pub struct McpCallInputs {
     pub rules: Vec<PathBuf>,
     /// Saved reconciliation results, files or folders.
     pub reconcile_results: Vec<PathBuf>,
+    /// Contracts that `compare_queries` may rest a proof on.
+    pub contracts: McpContracts,
     /// The KumoSQL data folder to read.
     pub data_dir: Option<PathBuf>,
     /// The folder of saved data profiles (default: `data-profiles` in the data folder).
@@ -148,6 +153,7 @@ impl McpCallInputs {
             principals: self.principals,
             rules: self.rules.clone(),
             reconcile_results: self.reconcile_results.clone(),
+            contracts: self.contracts.clone(),
             data_dir: self.data_dir.clone(),
             profiles_dir: self.profiles_dir.clone(),
             profiles_only: false,
@@ -159,6 +165,32 @@ impl McpCallInputs {
             views: crate::project_scan::configured_views(),
             semantic: semantic.clone(),
         }
+    }
+}
+
+/// A contract manifest for the MCP tools, and the policy its contracts are admitted under.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct McpContracts {
+    /// A contract manifest or a saved facts report, read once at the start.
+    pub manifest: Option<PathBuf>,
+    /// The policy (default: `contractual`, as for `prove --contracts`).
+    pub policy: Option<crate::AdmitPolicy>,
+}
+
+impl McpContracts {
+    fn bridge(&self) -> Result<Option<Arc<kumosql_contracts::ProverBridge>>, CliError> {
+        let Some(path) = &self.manifest else {
+            return match self.policy {
+                Some(_) => Err(bad_args("--contracts-policy needs --contracts")),
+                None => Ok(None),
+            };
+        };
+        let mut set = crate::proofs::load_contracts(path)?;
+        let policy = self.policy.unwrap_or(crate::AdmitPolicy::Contractual);
+        let evidence = crate::ContractEvidence::default();
+        let (policy, context) = evidence.admission(&mut set, policy, None, None)?;
+        let bridge = kumosql_contracts::ProverBridge::from_contracts(&set, policy, &context);
+        Ok(Some(Arc::new(bridge)))
     }
 }
 
@@ -191,7 +223,7 @@ pub fn mcp_cache_dir() -> PathBuf {
 }
 
 /// The session `options` describe, checked but not started: nothing of the project is loaded yet.
-fn session(options: &McpServeOptions) -> Result<std::sync::Arc<Session>, CliError> {
+fn session(options: &McpServeOptions) -> Result<Arc<Session>, CliError> {
     let (settings, load, inputs) = session_parts(options)?;
     Ok(Session::with_inputs(settings, load, inputs))
 }
@@ -293,6 +325,7 @@ pub(crate) fn session_parts(
     inputs.principals = options.principals.as_str().into();
     inputs.rules = options.rules.clone();
     inputs.reconcile_results = options.reconcile_results.clone();
+    inputs.contracts = options.contracts.bridge()?;
     inputs.data_dir = options.data_dir.clone();
     let profiles_dir = options
         .profiles_dir

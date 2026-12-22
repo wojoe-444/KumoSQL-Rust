@@ -446,6 +446,7 @@ fn metric_candidates(f: &Fixture, with: bool) -> Value {
         assume_grain: Vec::new(),
         assets: Vec::new(),
         malloy: Vec::new(),
+        usage: Vec::new(),
         config: None,
         schema: None,
     })

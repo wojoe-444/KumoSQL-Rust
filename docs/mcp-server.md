@@ -35,6 +35,7 @@ Most clients take the command in a configuration file:
 | `--job-sql PATH` | Scheduled job SQL or a job-history export, loaded as models; repeatable |
 | `--functions PATH`, `--views PATH` | [Functions](cli.md#functions-defined-outside-the-project) and [views](cli.md#views-defined-outside-the-project) that the project does not define; repeatable |
 | `--asset-index FILE`, `--principals show\|redact\|hide` | A saved asset index ([`kumosql asset-index add`](cli.md#the-asset-index-and-renames) makes one) for `writers`, `readers`, `freshness`, `owner`, `where_defined` and `references`, and how it shows people (default `redact`) |
+| `--contracts FILE`, `--contracts-policy POLICY` | A [contract manifest](contracts.md) or a saved `facts` report whose facts `compare_queries` may rest a proof on, and the policy that admits them (default `contractual`) |
 | `--rules PATH`, `--reconcile-results PATH` | Known-difference rules and saved results for `rules_list` and `reconcile_summary`; repeatable |
 | `--data-dir DIR`, `--profiles DIR` | The KumoSQL data folder and the folder of saved data profiles |
 | `--profiles-only` | Only the saved data profiles, as resources, with no tools |

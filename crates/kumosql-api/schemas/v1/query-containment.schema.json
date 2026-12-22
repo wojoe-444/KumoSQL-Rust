@@ -22,12 +22,71 @@
     "status": {"enum": ["contained", "not_contained", "unknown"]},
     "semantics": {"enum": ["bag", "set"]},
     "reason": {"type": "string"},
+    "counterexample": {"$ref": "#/$defs/counterexample"},
     "unknown_reason": {"$ref": "#/$defs/unknown_reason"},
     "method": {"type": ["string", "null"]},
     "assumptions": {"type": "array", "items": {"type": "string"}},
     "assumption_details": {"type": "array", "items": {"$ref": "#/$defs/assumption"}}
   },
   "$defs": {
+    "value": {"description": "A value: null, a boolean, a number, text, or a list. NUMERIC and DATE values are text."},
+    "counterexample": {
+      "description": "A small database on which the queries return different rows.",
+      "type": "object",
+      "required": [
+        "tables",
+        "columns",
+        "left_rows",
+        "right_rows",
+        "description"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "tables": {
+          "description": "Table name to rows; each row is column to value.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/value"
+              }
+            }
+          }
+        },
+        "columns": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "left_rows": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/value"
+            }
+          }
+        },
+        "right_rows": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/value"
+            }
+          }
+        },
+        "description": {
+          "type": "string"
+        }
+      }
+    },
     "assumption": {
       "type": "object",
       "required": ["category", "code", "subject", "text", "status"],

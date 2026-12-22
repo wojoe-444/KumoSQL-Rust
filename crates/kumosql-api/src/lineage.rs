@@ -214,7 +214,7 @@ fn read_graph(path: &Path, schema: Option<&SchemaFile>) -> Result<Pipeline, CliE
 /// A manifest also reads the scripts it names. Report rows can include SQL expressions and filters.
 pub fn compiled_lineage(
     compiled_graph: &Path,
-    jobs: Option<&Path>,
+    jobs: &[PathBuf],
     schema: Option<&Path>,
 ) -> Result<Envelope<CompiledLineageOutput>, CliError> {
     compiled_lineage_view(compiled_graph, jobs, schema, &LineageView::default())
@@ -223,7 +223,7 @@ pub fn compiled_lineage(
 /// [`compiled_lineage`] limited to the neighborhood of one model, or as counts or edge records.
 pub fn compiled_lineage_view(
     compiled_graph: &Path,
-    jobs: Option<&Path>,
+    jobs: &[PathBuf],
     schema: Option<&Path>,
     view: &LineageView,
 ) -> Result<Envelope<CompiledLineageOutput>, CliError> {
@@ -240,18 +240,21 @@ pub(crate) fn redact_schema_error(error: CliError) -> CliError {
     }
 }
 
-/// Extend a pipeline with the SQL of a job history export, manifest or job folder.
+/// Extend a pipeline with the SQL of job history exports, manifests and job folders.
 /// A `CALL` is read as the body of the procedure, from the scripts or from `procedures`.
 pub(crate) fn attach_jobs(
     pipeline: &Pipeline,
-    path: &Path,
+    paths: &[PathBuf],
     procedures: &[PathBuf],
 ) -> Result<Pipeline, CliError> {
     let procedures = crate::script_lineage::load_procedures(procedures)?;
-    let jobs = read_jobs(path, "--jobs")?;
+    let jobs = paths
+        .iter()
+        .map(|path| read_jobs(path, "--jobs"))
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(job_sql::with_jobs_and_procedures(
         pipeline,
-        &[jobs],
+        &jobs,
         &procedures,
     ))
 }
@@ -260,14 +263,19 @@ pub(crate) fn attach_jobs(
 /// tables they read are enough here, with or without query text.
 pub(crate) fn attach_recorded_jobs(
     pipeline: &Pipeline,
-    path: &Path,
+    paths: &[PathBuf],
     procedures: &[PathBuf],
 ) -> Result<(Pipeline, Vec<ObservedRead>), CliError> {
     let procedures = crate::script_lineage::load_procedures(procedures)?;
-    let reads = crate::job_history::recorded_reads(path);
-    let jobs = load_jobs(path, "--jobs", reads.is_empty())?;
+    let mut reads = Vec::new();
+    let mut jobs = Vec::new();
+    for path in paths {
+        let recorded = crate::job_history::recorded_reads(path);
+        jobs.push(load_jobs(path, "--jobs", recorded.is_empty())?);
+        reads.extend(recorded);
+    }
     Ok((
-        job_sql::with_jobs_and_procedures(pipeline, &[jobs], &procedures),
+        job_sql::with_jobs_and_procedures(pipeline, &jobs, &procedures),
         reads,
     ))
 }
@@ -327,11 +335,11 @@ fn not_found() -> CliError {
 
 pub(crate) fn compiled_lineage_with_schema(
     compiled_graph: &Path,
-    jobs: Option<&Path>,
+    jobs: &[PathBuf],
     schema: Option<&SchemaFile>,
     view: &LineageView,
 ) -> Result<Envelope<CompiledLineageOutput>, CliError> {
-    view.check(jobs.is_some())?;
+    view.check(!jobs.is_empty())?;
     report(read_graph(compiled_graph, schema)?, jobs, schema, view)
 }
 
@@ -341,7 +349,7 @@ pub(crate) fn compiled_lineage_with_schema(
 pub fn project_lineage(
     project_dir: &Path,
     compiled: Option<&Path>,
-    jobs: Option<&Path>,
+    jobs: &[PathBuf],
     schema: Option<&Path>,
     view: &LineageView,
 ) -> Result<Envelope<CompiledLineageOutput>, CliError> {
@@ -352,11 +360,11 @@ pub fn project_lineage(
 pub(crate) fn project_lineage_with_schema(
     project_dir: &Path,
     compiled: Option<&Path>,
-    jobs: Option<&Path>,
+    jobs: &[PathBuf],
     schema: Option<&SchemaFile>,
     view: &LineageView,
 ) -> Result<Envelope<CompiledLineageOutput>, CliError> {
-    view.check(jobs.is_some())?;
+    view.check(!jobs.is_empty())?;
     let pipeline = crate::project_scan::load_project_with(project_dir, schema, compiled)?;
     report(pipeline, jobs, schema, view)
 }
@@ -382,13 +390,13 @@ fn writers(pipeline: &Pipeline, name: &str) -> Result<LineageWriters, CliError> 
 
 fn report(
     mut pipeline: Pipeline,
-    jobs: Option<&Path>,
+    jobs: &[PathBuf],
     schema: Option<&SchemaFile>,
     view: &LineageView,
 ) -> Result<Envelope<CompiledLineageOutput>, CliError> {
     let resolution = pipeline.input_resolution();
-    if let Some(path) = jobs {
-        pipeline = attach_jobs(&pipeline, path, &view.procedures)?;
+    if !jobs.is_empty() {
+        pipeline = attach_jobs(&pipeline, jobs, &view.procedures)?;
     }
     crate::project_scan::add_views(&mut pipeline)?;
     let records = view.format == RecordFormat::Ndjson;

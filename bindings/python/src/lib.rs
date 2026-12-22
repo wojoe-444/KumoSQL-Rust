@@ -121,7 +121,7 @@ fn compiled_lineage(
         py,
         Request::CompiledLineage {
             compiled_graph,
-            jobs,
+            jobs: jobs.into_iter().collect(),
             schema,
             view: Default::default(),
         },

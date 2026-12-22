@@ -418,6 +418,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "profiles-json",
                 "sql-definitions",
                 "column-docs",
+                "contracts",
             ],
         ),
         Command::Facts => e(
@@ -820,6 +821,8 @@ fn entry(command: Command) -> Option<Entry> {
                 "compiled-graph-json",
                 "table-schema",
                 "tableau-workbook",
+                "malloy-dir",
+                "usage-export",
                 "sql-definitions",
             ],
         ),
@@ -840,6 +843,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "tableau-workbook",
                 "crosswalk",
                 "malloy-dir",
+                "usage-export",
                 "sql-definitions",
             ],
         ),
@@ -1342,6 +1346,18 @@ fn entry(command: Command) -> Option<Entry> {
             "kumosql_rewrite::query_optimizer",
             &["sql", "table-schema", "json-input", "contracts"],
         ),
+        Command::MineFacts => e(
+            "mine-facts",
+            "mine_facts",
+            "kumosql_analysis::assertion_facts",
+            &["sql"],
+        ),
+        Command::ContractsCheck => e(
+            "contracts-check",
+            "contracts_check",
+            "kumosql_checks",
+            &["contracts", "data-file", "duckdb-database"],
+        ),
         Command::Canonicalize => e(
             "canonicalize",
             "canonicalize",
@@ -1443,7 +1459,13 @@ fn entry(command: Command) -> Option<Entry> {
             "catalog check",
             "catalog_check",
             "kumosql_assets::semantic_catalog",
-            &["semantic-catalog"],
+            &[
+                "semantic-catalog",
+                "malloy-dir",
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+            ],
         ),
         Command::CatalogExport => e(
             "catalog export",

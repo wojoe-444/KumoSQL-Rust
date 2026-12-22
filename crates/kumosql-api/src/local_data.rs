@@ -63,7 +63,7 @@ enum Engine {
     DuckDb(DuckDbExecutor),
 }
 
-struct Data {
+pub(crate) struct Data {
     engine: Engine,
     files: Vec<TableFile>,
 }
@@ -107,7 +107,7 @@ fn check_size(path: &Path, role: &str, advice: &str) -> Result<(), CliError> {
 }
 
 impl Data {
-    fn open(from: &LocalTables) -> Result<Self, CliError> {
+    pub(crate) fn open(from: &LocalTables) -> Result<Self, CliError> {
         let Some(database) = &from.duckdb else {
             if from.duckdb_cli.is_some() || from.duckdb_timeout.is_some() {
                 return Err(bad_args("--duckdb-cli and --duckdb-timeout need --duckdb"));
@@ -245,7 +245,16 @@ impl Data {
         }
     }
 
-    fn profiler(&mut self) -> &mut dyn Executor {
+    /// Whether there are rows under this name. A database says so only when it is queried.
+    pub(crate) fn can_read(&self, table: &str) -> bool {
+        matches!(self.engine, Engine::DuckDb(_)) || self.has(table)
+    }
+
+    pub(crate) fn into_files(self) -> Vec<TableFile> {
+        self.files
+    }
+
+    pub(crate) fn profiler(&mut self) -> &mut dyn Executor {
         match &mut self.engine {
             Engine::Memory(tables) => tables,
             Engine::DuckDb(db) => db,
@@ -964,6 +973,8 @@ pub enum LocalDataRequest {
         snapshots: Vec<PathBuf>,
         keys: Vec<String>,
     },
+    /// [`crate::contracts_check`].
+    ContractsCheck(Box<crate::ContractsCheckArgs>),
 }
 
 impl LocalDataRequest {
@@ -982,6 +993,11 @@ impl LocalDataRequest {
             Self::AuditColumns { snapshots, keys } => {
                 Output::document(audit_columns(snapshots, keys), pretty)
             }
+            Self::ContractsCheck(args) => gated(
+                crate::contracts_check(args),
+                |o: &crate::ContractsCheckOutput| o.gates.as_slice(),
+                pretty,
+            ),
         }
     }
 }

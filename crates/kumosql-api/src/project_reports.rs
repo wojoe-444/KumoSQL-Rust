@@ -626,7 +626,10 @@ pub enum ProjectReport {
     /// [`crate::equivalence_suggest`].
     EquivalenceSuggest(crate::EquivalenceSuggestArgs),
     /// [`crate::table_usage`].
-    TableUsage { jobs: PathBuf, tables: Vec<String> },
+    TableUsage {
+        jobs: crate::JobHistory,
+        tables: Vec<String>,
+    },
     /// [`crate::unused_columns`].
     UnusedColumns(crate::UnusedColumnsArgs),
     /// [`crate::workload_report`].

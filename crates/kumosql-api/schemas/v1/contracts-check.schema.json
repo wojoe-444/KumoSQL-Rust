@@ -1,0 +1,189 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/contracts-check.schema.json",
+  "title": "kumosql contracts-check",
+  "description": "Which contracts of a manifest hold on local rows.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "holds",
+    "violated",
+    "not_checked",
+    "contracts",
+    "files"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/contracts-check/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "holds": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "violated": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "not_checked": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "contracts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/contract"
+      }
+    },
+    "files": {
+      "description": "The data files read, and the table each became. Empty with --duckdb.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "table",
+          "file"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "table": {
+            "type": "string"
+          },
+          "file": {
+            "description": "The file's name, without its folder.",
+            "type": "string"
+          }
+        }
+      }
+    },
+    "gates": {
+      "description": "The gate asked for with --fail-on. Absent without one; a tripped gate sets exit status 3.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/gateResult"
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "contract": {
+      "type": "object",
+      "required": [
+        "id",
+        "disabled",
+        "fact",
+        "kind",
+        "description",
+        "status"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "The label of the contract in the manifest.",
+          "type": "string"
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "fact": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "holds",
+            "violated",
+            "not_checked"
+          ]
+        },
+        "reason": {
+          "description": "Why it was not checked.",
+          "enum": [
+            "table_not_given",
+            "no_check_query",
+            "query_failed"
+          ]
+        },
+        "violating_groups": {
+          "description": "How many keys, or groups of rows, break it.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "violating_rows": {
+          "description": "How many rows those hold.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "sql": {
+          "description": "The query that lists them.",
+          "type": "string"
+        }
+      }
+    },
+    "gateResult": {
+      "type": "object",
+      "required": [
+        "gate",
+        "passed",
+        "measured",
+        "threshold",
+        "offenders",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "gate": {
+          "type": "string"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "measured": {
+          "description": "How many were found.",
+          "type": "number"
+        },
+        "threshold": {
+          "description": "0: none are allowed.",
+          "type": "number"
+        },
+        "offenders": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

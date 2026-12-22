@@ -77,7 +77,7 @@ fn lineage(graph: &Path, view: LineageView) -> (i32, String) {
     let output = run(
         &Request::CompiledLineage {
             compiled_graph: graph.to_path_buf(),
-            jobs: None,
+            jobs: Vec::new(),
             schema: None,
             view,
         },
@@ -301,7 +301,7 @@ fn impact_by_column_merges_project_jobs_and_readers() {
         .to_string(),
     );
     let view = ImpactView {
-        jobs: Some(jobs),
+        jobs: vec![jobs],
         ..ImpactView::default()
     };
     let (code, text) = impact(&dir, vec![usage.clone()], view.clone());

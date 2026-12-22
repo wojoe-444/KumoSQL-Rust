@@ -72,7 +72,7 @@ use kumosql_refactor::advisor::{
 use kumosql_refactor::change_report::{build_change_report, ReportOptions};
 use kumosql_refactor::ci_check;
 use kumosql_refactor::consolidate::{consolidate_tables, ConsolidateOptions};
-use kumosql_refactor::costs::load_jobs;
+use kumosql_refactor::costs::jobs_from_records;
 use kumosql_refactor::duplicate_drift::{
     duplicate_drift as compare_duplicates, DriftOptions, DriftReport,
 };
@@ -4111,7 +4111,7 @@ pub fn advisor(
     advisor_with_schema(
         project_dir,
         None,
-        jobs,
+        jobs.map(crate::JobHistory::from).as_ref(),
         sizes,
         refresh_per_day.map(FloatArg::from_f64).transpose()?,
         days.map(FloatArg::from_f64).transpose()?,
@@ -4185,7 +4185,7 @@ pub struct AdvisorInputs {
 pub(crate) fn advisor_with_schema(
     project_dir: &Path,
     compiled: Option<&Path>,
-    jobs: Option<&Path>,
+    jobs: Option<&crate::JobHistory>,
     sizes: Option<&Path>,
     refresh_per_day: Option<FloatArg>,
     days: Option<FloatArg>,
@@ -4210,15 +4210,7 @@ pub(crate) fn advisor_with_schema(
     })?;
     let pipeline = load_project_with(project_dir, schema, compiled)?;
     let loaded_jobs = match jobs {
-        Some(path) => {
-            require_file(path, "jobs file")?;
-            load_jobs(path).map_err(|_| {
-                bad_input(format!(
-                    "the jobs file {} could not be read as job history records",
-                    display_name(path)
-                ))
-            })?
-        }
+        Some(jobs) => jobs_from_records(&jobs.records()?),
         None => Vec::new(),
     };
     let loaded_sizes = read_sizes(sizes)?;
@@ -4527,6 +4519,64 @@ pub struct MetricCandidateParams {
     pub assets: Vec<PathBuf>,
     /// Folders of `.malloy` files whose measures are compared with the warehouse columns too.
     pub malloy: Vec<PathBuf>,
+    /// Usage exports: a reader outside the project that names a column counts among its readers.
+    pub usage: Vec<PathBuf>,
+}
+
+/// The outside readers of `--usage`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MetricUsageSection {
+    /// How many outside readers name a metric of the project.
+    pub consumers: usize,
+    /// How many metrics they name.
+    pub metrics: usize,
+    /// How many reads of a table with a metric do not say which columns they use. They count for
+    /// no metric.
+    pub reads_without_columns: usize,
+}
+
+/// Count each outside reader that names a metric's column among the metric's readers.
+fn add_usage_readers(
+    paths: &[PathBuf],
+    inputs: &mut [MetricCandidateInput],
+) -> Result<Option<MetricUsageSection>, CliError> {
+    let Some(usage) = crate::load_usage_opt(paths)? else {
+        return Ok(None);
+    };
+    let mut section = MetricUsageSection {
+        consumers: 0,
+        metrics: 0,
+        reads_without_columns: 0,
+    };
+    let (mut named, mut asked) = (BTreeSet::new(), BTreeSet::new());
+    for input in inputs {
+        let MetricId::Column { model, column } = &input.id else {
+            continue;
+        };
+        let column = column.to_lowercase();
+        let first = asked.insert(model.clone());
+        let mut found = BTreeSet::new();
+        for reader in usage.readers_of(model) {
+            match &reader.read.columns {
+                Some(columns) if columns.contains(&column) || columns.contains("*") => {
+                    let consumer = reader.consumer;
+                    found.insert(format!("{}:{}", consumer.kind, consumer.name));
+                }
+                Some(_) => {}
+                None if first => section.reads_without_columns += 1,
+                None => {}
+            }
+        }
+        if !found.is_empty() {
+            section.metrics += 1;
+            input.consumers.extend(found.iter().cloned());
+            input.consumers.sort();
+            input.consumers.dedup();
+            named.extend(found);
+        }
+    }
+    section.consumers = named.len();
+    Ok(Some(section))
 }
 
 /// The Malloy measures of `--malloy`.
@@ -4597,6 +4647,9 @@ pub struct MetricCandidatesOutput {
     /// What was read of the Malloy folders, when `malloy` was given.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub malloy: Option<MalloySection>,
+    /// The readers outside the project, when `usage` was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<MetricUsageSection>,
     pub unread: Vec<ActionUnknown>,
     /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
     /// SQLX, SQL or JavaScript files.
@@ -4714,6 +4767,7 @@ struct CandidateSetup {
     not_metrics: usize,
     bi: Option<BiMetrics>,
     malloy: Option<MalloySection>,
+    usage: Option<MetricUsageSection>,
 }
 
 /// Combine flags, the config file and the defaults, load the project and read the workbooks.
@@ -4786,6 +4840,7 @@ fn candidate_setup(
         inputs.extend(bi.candidate_inputs());
         Some(bi)
     };
+    let usage = add_usage_readers(&params.usage, &mut inputs)?;
     let malloy = add_malloy_measures(&pipeline, &params.malloy, &mut inputs)?;
     let settings = MetricCandidateSettings {
         candidate_threshold: pair_threshold,
@@ -4802,6 +4857,7 @@ fn candidate_setup(
         not_metrics,
         bi,
         malloy,
+        usage,
     })
 }
 
@@ -4819,6 +4875,7 @@ pub(crate) fn metric_candidates_with_schema(
         not_metrics,
         bi,
         malloy,
+        usage,
     } = candidate_setup(project_dir, compiled, params, schema)?;
     let mut candidates = cluster_metrics(&inputs, &options);
     candidates.stats.not_metrics = not_metrics;
@@ -4835,6 +4892,7 @@ pub(crate) fn metric_candidates_with_schema(
             candidates: pipeline.restore_masked(candidates),
             bi,
             malloy,
+            usage,
             unread: read_gaps(&pipeline),
             resolution: pipeline.input_resolution(),
         },
@@ -5047,6 +5105,9 @@ pub struct MetricConsistencyOutput {
     /// What was read of the Malloy folders of `--malloy`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub malloy: Option<MalloySection>,
+    /// The readers outside the project, when `usage` was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<MetricUsageSection>,
     pub unread: Vec<ActionUnknown>,
     /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
     /// files.
@@ -5193,6 +5254,7 @@ pub(crate) fn metric_consistency_with_schema(
         not_metrics,
         bi,
         malloy,
+        usage,
     } = candidate_setup(project_dir, compiled, &params.candidates, schema)?;
     let dir = params
         .data_dir
@@ -5256,6 +5318,7 @@ pub(crate) fn metric_consistency_with_schema(
             assets,
             unparsed,
             malloy,
+            usage,
             unread: read_gaps(&pipeline),
             resolution: pipeline.input_resolution(),
         },
@@ -5507,6 +5570,24 @@ pub fn job_lineage_compare(
     )
 }
 
+/// The bounds given with `--from` (inclusive) and `--to` (exclusive), as ISO-8601 UTC.
+pub(crate) fn time_window(
+    from: Option<&str>,
+    to: Option<&str>,
+) -> Result<(Option<String>, Option<String>), CliError> {
+    let start = window_bound(from, "--from")?;
+    let end = window_bound(to, "--to")?;
+    if let (Some(a), Some(b)) = (&start, &end) {
+        if a >= b {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "--from must be before --to",
+            ));
+        }
+    }
+    Ok((start, end))
+}
+
 fn window_bound(text: Option<&str>, flag: &str) -> Result<Option<String>, CliError> {
     let Some(text) = text else { return Ok(None) };
     let window = HistoryWindow::unbounded().with_start(text);
@@ -5547,16 +5628,7 @@ pub(crate) fn job_lineage_compare_with_schema(
             format!("--examples is at most {MAX_EXAMPLES}"),
         ));
     }
-    let start = window_bound(window_start, "--from")?;
-    let end = window_bound(window_end, "--to")?;
-    if let (Some(a), Some(b)) = (&start, &end) {
-        if a >= b {
-            return Err(CliError::new(
-                ErrorKind::BadArguments,
-                "--from must be before --to",
-            ));
-        }
-    }
+    let (start, end) = time_window(window_start, window_end)?;
     let mut window = HistoryWindow::unbounded();
     if let Some(start) = &start {
         window = window.with_start(start);

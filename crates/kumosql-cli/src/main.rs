@@ -420,9 +420,9 @@ enum Cmd {
             value_name = "FILE"
         )]
         compiled_graph: Option<PathBuf>,
-        /// Local job history export, job manifest, or folder containing a manifest.
+        /// Local job history export, job manifest, or folder containing a manifest; repeatable.
         #[arg(long, requires = "graph", value_name = "PATH")]
-        jobs: Option<PathBuf>,
+        jobs: Vec<PathBuf>,
         /// The stored procedures that the jobs call and do not define: .sql files or folders with
         /// their CREATE PROCEDURE statements, or an INFORMATION_SCHEMA.ROUTINES export (JSON, JSON
         /// lines or CSV); repeatable. A CALL is then read as the procedure's body.

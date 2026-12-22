@@ -102,6 +102,17 @@ pub enum QueryTools {
         #[command(flatten)]
         printing: Printing,
     },
+    /// Say what a check query proves when it returns no rows: a unique key, a column that is
+    /// never NULL, a foreign key. Prints a contract manifest for --contracts.
+    ///
+    /// The query is not run. `facts` does this for the assertions of a project.
+    MineFacts {
+        /// A query that returns the rows breaking a rule. Omit or pass - for stdin.
+        #[arg(default_value = "-", hide_default_value = true)]
+        sql: String,
+        #[command(flatten)]
+        printing: Printing,
+    },
     /// Print the prover's canonical form of a query and its fingerprint.
     ///
     /// CTEs are inlined, joins and predicates put in a fixed order and aliases renamed. Two
@@ -250,6 +261,9 @@ impl QueryTools {
                 }),
                 printing,
             ),
+            Self::MineFacts { sql, printing } => {
+                (QueryTool::MineFacts(crate::read_sql(sql)?), printing)
+            }
             Self::Canonicalize {
                 sql,
                 tables,

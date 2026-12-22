@@ -489,6 +489,10 @@ pub struct ProofOutput<S> {
     /// a comparison that does not read queries this way.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_preservation: Option<kumosql_prover::ErrorPreservation>,
+    /// A small database on which the two queries return different rows, when one was found and
+    /// the caller asked for it: the rows can hold literals of both queries.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub counterexample: Option<kumosql_prover::Counterexample>,
     #[serde(flatten)]
     pub details: Option<crate::ProofDetails>,
     /// What produced this result: version, rules fired, facts used and their sources,
@@ -589,6 +593,8 @@ pub struct ContainmentTerms {
     /// Assumption categories to admit, as [`crate::project_edit_admission`] reads them.
     pub admit: kumosql_prover::CategorySet,
     pub search: crate::SearchBounds,
+    /// Return the rows of a counterexample, which can hold literals of both queries.
+    pub counterexample: bool,
 }
 
 /// [`query_containment`] with a table schema.
@@ -659,6 +665,7 @@ pub(crate) fn query_containment_with_schema(
             admission_rules: Vec::new(),
             assumption_sql: Vec::new(),
             error_preservation: None,
+            counterexample: result.counterexample.filter(|_| terms.counterexample),
             assumptions: listed,
             record: None,
         },

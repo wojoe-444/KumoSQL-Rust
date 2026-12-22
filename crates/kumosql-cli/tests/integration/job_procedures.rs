@@ -14,7 +14,7 @@ const REFRESH: &str = "CREATE OR REPLACE PROCEDURE acme.ops.refresh(area_name ST
     SELECT id, amount * 2 AS total FROM acme.raw.orders WHERE area = area_name;\n\
     END;\n";
 
-pub struct Folder(PathBuf);
+pub struct Folder(pub PathBuf);
 
 impl Folder {
     /// `rpt` reads `ops.daily`, which only `CALL acme.ops.refresh(...)` in `jobs.json` writes.
