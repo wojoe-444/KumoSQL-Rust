@@ -40,6 +40,7 @@ fn load(profiles: &Path) -> (Project, Duration) {
         no_cache: true,
         refresh_interval: Duration::ZERO,
         warm_wait: Duration::ZERO,
+        ..Options::default()
     };
     let pipeline = kumosql_mcp::index::load(&options, &[]).expect("the project loads");
     let settings = Settings {
