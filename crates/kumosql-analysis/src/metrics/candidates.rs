@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use kumosql_core::glob::wildcard_match;
 use kumosql_pipeline::Pipeline;
 
 use super::{metric_definitions, ColumnRef, MetricDefinition, MetricDefinitionOptions};
@@ -540,7 +541,9 @@ fn selected(model: &kumosql_pipeline::Model, key: &str, selection: &MetricSelect
             .join(".");
         selection.models.iter().any(|g| {
             let g = g.trim().to_lowercase();
-            glob(&g, &key) || glob(&g, &schema_name) || glob(&g, &name)
+            wildcard_match(&g, &key)
+                || wildcard_match(&g, &schema_name)
+                || wildcard_match(&g, &name)
         })
     };
     let tags_ok = selection.tags.is_empty()
@@ -557,46 +560,4 @@ fn selected(model: &kumosql_pipeline::Model, key: &str, selection: &MetricSelect
             })
         });
     globs_ok && tags_ok && folders_ok
-}
-
-/// `*` (any run) and `?` (one character), over lower-case text.
-fn glob(pattern: &str, text: &str) -> bool {
-    let p: Vec<char> = pattern.chars().collect();
-    let t: Vec<char> = text.chars().collect();
-    let (mut pi, mut ti) = (0, 0);
-    let mut star: Option<(usize, usize)> = None;
-    while ti < t.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
-            pi += 1;
-            ti += 1;
-        } else if pi < p.len() && p[pi] == '*' {
-            star = Some((pi, ti));
-            pi += 1;
-        } else if let Some((sp, st)) = star {
-            pi = sp + 1;
-            ti = st + 1;
-            star = Some((sp, st + 1));
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == '*' {
-        pi += 1;
-    }
-    pi == p.len()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::glob;
-
-    #[test]
-    fn globs() {
-        assert!(glob("stg_*", "stg_orders"));
-        assert!(glob("*orders", "stg_orders"));
-        assert!(glob("a?c", "abc"));
-        assert!(glob("*", ""));
-        assert!(!glob("stg_*", "orders"));
-        assert!(glob("proj.core.*", "proj.core.orders"));
-    }
 }

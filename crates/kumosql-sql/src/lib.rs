@@ -43,7 +43,9 @@ pub use parser::{
     parse_statements, parse_statements_extended,
 };
 pub use printer::{expr_to_sql, query_to_sql, to_sql, to_sql_compact};
-pub use quote::{quote_backtick_ident_escaped, quote_backtick_ident_strict, quote_string_literal};
+pub use quote::{
+    quote_backtick_ident_escaped, quote_backtick_ident_strict, quote_string_literal, unmask_tokens,
+};
 pub use scripts::{analyse_script, split_script, ScriptAnalysis, ScriptStatement};
 pub use source_map::{
     parse_expr_with_spans, parse_query_with_spans, parse_statement_with_spans, BoundSourceMap,

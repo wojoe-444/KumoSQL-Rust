@@ -18,6 +18,7 @@
 //! canonical expressions, never a proof. A definition whose meaning is unknown is counted, never
 //! compared. Everything is offline and read-only.
 
+use kumosql_core::clip_ellipsis;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -1283,21 +1284,6 @@ fn render(node: &Expr, names: &BTreeMap<String, String>) -> String {
     text
 }
 
-fn clip(text: &str, limit: usize) -> String {
-    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if joined.chars().count() <= limit {
-        joined
-    } else {
-        format!(
-            "{}...",
-            joined
-                .chars()
-                .take(limit.saturating_sub(3))
-                .collect::<String>()
-        )
-    }
-}
-
 fn filter_phrase(
     extra_a: &BTreeSet<String>,
     extra_b: &BTreeSet<String>,
@@ -1312,12 +1298,12 @@ fn filter_phrase(
     };
     let (a, b) = (shown(extra_a), shown(extra_b));
     match (extra_a.is_empty(), extra_b.is_empty()) {
-        (false, true) => format!("WHERE {} (in {la} only)", clip(&a, 120)),
-        (true, false) => format!("WHERE {} (in {lb} only)", clip(&b, 120)),
+        (false, true) => format!("WHERE {} (in {la} only)", clip_ellipsis(&a, 120)),
+        (true, false) => format!("WHERE {} (in {lb} only)", clip_ellipsis(&b, 120)),
         _ => format!(
             "WHERE {} in {la}, WHERE {} in {lb}",
-            clip(&a, 80),
-            clip(&b, 80)
+            clip_ellipsis(&a, 80),
+            clip_ellipsis(&b, 80)
         ),
     }
 }
@@ -1396,8 +1382,8 @@ pub fn compare(a: &Group, b: &Group, la: &str, lb: &str) -> Relation {
             "expression",
             format!(
                 "differ: {} vs {}{filters}",
-                clip(&show(Some(&a.meaning)), 70),
-                clip(&show(Some(&b.meaning)), 70)
+                clip_ellipsis(&show(Some(&a.meaning)), 70),
+                clip_ellipsis(&show(Some(&b.meaning)), 70)
             ),
             9,
         );
@@ -1449,7 +1435,7 @@ pub fn compare(a: &Group, b: &Group, la: &str, lb: &str) -> Relation {
                     "nulls",
                     format!(
                         "differ only in NULL handling: {lwrapped} replaces NULL with {}",
-                        clip(&render(default, &names), 40)
+                        clip_ellipsis(&render(default, &names), 40)
                     ),
                     cost,
                 );
@@ -1498,7 +1484,7 @@ pub fn compare(a: &Group, b: &Group, la: &str, lb: &str) -> Relation {
                 "filter",
                 format!(
                     "differ only in a filter: {lwrapped} keeps only {} inside the aggregate{rest}",
-                    clip(&shown, 100)
+                    clip_ellipsis(&shown, 100)
                 ),
                 cost,
             );
@@ -1550,7 +1536,7 @@ pub fn compare(a: &Group, b: &Group, la: &str, lb: &str) -> Relation {
                     "aggregate",
                     format!(
                         "{nx} in {la} vs {ny} in {lb} of {}{rest}",
-                        clip(&render(ax[0], &names), 60)
+                        clip_ellipsis(&render(ax[0], &names), 60)
                     ),
                     cost,
                 );
@@ -1583,8 +1569,8 @@ pub fn compare(a: &Group, b: &Group, la: &str, lb: &str) -> Relation {
         "expression",
         format!(
             "differ in {} vs {}{more}{rest}",
-            clip(&render(x, &names), 60),
-            clip(&render(y, &names), 60)
+            clip_ellipsis(&render(x, &names), 60),
+            clip_ellipsis(&render(y, &names), 60)
         ),
         cost,
     )
@@ -2118,12 +2104,12 @@ pub fn entry_line(entry: &Entry, limit: usize, width: usize) -> String {
     let mut text = format!(
         "{}. {}",
         entry.number,
-        clip(&show(Some(&lead.meaning)), width)
+        clip_ellipsis(&show(Some(&lead.meaning)), width)
     );
     if lead.aggregated() && !lead.filters.is_empty() {
         text.push_str(&format!(
             " WHERE {}",
-            clip(
+            clip_ellipsis(
                 &lead
                     .filters
                     .iter()

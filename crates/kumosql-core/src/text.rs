@@ -30,6 +30,27 @@ pub fn truncate_chars(text: &str, limit: usize) -> String {
     out
 }
 
+/// `text` cut after `max` characters with `mark` appended; unchanged when it is no longer.
+pub fn clip_after(text: &str, max: usize, mark: &str) -> String {
+    match text.char_indices().nth(max) {
+        None => text.to_string(),
+        Some((end, _)) => format!("{}{mark}", &text[..end]),
+    }
+}
+
+/// `1234567` as `1,234,567`.
+pub fn group_thousands(value: u64) -> String {
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
+}
+
 /// `'text'` as Python's `repr` writes a string, which the reference reports quote names with.
 pub fn py_repr(text: &str) -> String {
     if text.contains('\'') && !text.contains('"') {
@@ -88,6 +109,16 @@ mod tests {
         assert_eq!(clip_ellipsis("hello world", 8), "hello...");
         assert_eq!(clip_ellipsis("abcdef", 2), "a...");
         assert_eq!(clip_ellipsis("αβγδεζηθ", 6), "αβγ...");
+    }
+
+    #[test]
+    fn clip_after_and_group_thousands() {
+        assert_eq!(clip_after("abc", 3, "..."), "abc");
+        assert_eq!(clip_after("αβγδ", 3, "…"), "αβγ…");
+        assert_eq!(clip_after("ab", 0, "..."), "...");
+        assert_eq!(group_thousands(0), "0");
+        assert_eq!(group_thousands(100), "100");
+        assert_eq!(group_thousands(1234567), "1,234,567");
     }
 
     #[test]

@@ -44,8 +44,8 @@ use kumosql_prover::FunctionalDependency;
 use serde::{Deserialize, Serialize};
 
 use crate::sql_emit::{
-    build_sqlx_assertion, ensure_generated_readonly, has_extension, is_valid_column_ident,
-    parse_column_expr, parse_json_strict, parse_yaml_strict, quote_column, quote_table,
+    build_sqlx_assertion, ensure_generated_readonly, is_valid_column_ident, parse_column_expr,
+    parse_json_strict, parse_yaml_strict, quote_column, quote_table, reads_as_json,
     validate_bounded_text, validate_description, validate_readonly_predicate, validate_table_ident,
     Aggregate, ContractAssertion, MAX_CONTRACT_ID_CHARS, MAX_OWNER_CHARS,
 };
@@ -525,12 +525,7 @@ impl FdContract {
 
     /// [`FdContract::from_str_auto`] for `kumosql/fd-contract/v1` documents only.
     pub(crate) fn from_str_auto_v1(source: &str, text: &str) -> Result<Self, FdContractError> {
-        let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text).trim_start();
-        if has_extension(source, &["json"]) {
-            Self::from_json(text)
-        } else if has_extension(source, &["yaml", "yml"]) {
-            Self::from_yaml(text)
-        } else if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        if reads_as_json(source, text) {
             Self::from_json(text)
         } else {
             Self::from_yaml(text)

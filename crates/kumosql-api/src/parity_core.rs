@@ -1292,11 +1292,12 @@ pub fn eval_sql(
         table.validate().map_err(|_| bad_eval_data())?;
         db.add(&name, table);
     }
+    let defaults = EvalOptions::default();
     let mut options = EvalOptions {
         time_zone: tz.clone(),
         now_micros: now_micros.or(spec.now_micros),
         max_recursion: spec.max_recursion.unwrap_or(500),
-        ..EvalOptions::default()
+        params: defaults.params,
     };
     for (param_name, param_spec) in spec.params {
         let ty = EvalType::parse(&param_spec.data_type).ok_or_else(|| {
@@ -1826,12 +1827,14 @@ pub(crate) fn simplify_fd_with_schema(
     let facts = parse_table_facts(fds)?;
     let mut prover_schema = build_prover_schema(schema, &facts);
     align_prover_schema_to_sql(&mut prover_schema, sql);
+    let defaults = SimplifyOptions::default();
     let opts = SimplifyOptions {
         representative: representative.to_prover(),
         distinct,
         partition_by,
         expand_wildcards: true,
-        ..SimplifyOptions::default()
+        canonical_aggregates: defaults.canonical_aggregates,
+        comparison_only: defaults.comparison_only,
     };
     let result = simplify_sql(sql, &prover_schema, &opts).map_err(|_| {
         CliError::new(
@@ -2556,9 +2559,11 @@ pub(crate) fn coverage_with_schema(
         }
     };
     let pipeline = load_project(project_dir, schema)?;
+    let defaults = ReportOptions::default();
     let report = pipeline.report(&ReportOptions {
         thresholds: parsed_thresholds,
-        ..ReportOptions::default()
+        observed_reads: defaults.observed_reads,
+        verdicts: defaults.verdicts,
     });
     let coverage: Coverage = serde_json::from_value(report["coverage"].clone())
         .map_err(|_| CliError::internal("could not build coverage report"))?;

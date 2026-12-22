@@ -86,6 +86,7 @@
 use crate::authorization::{
     Authorization, AuthorizationError, ClaimKind, ClaimMask, ClaimNote, ClaimOutcome, Target,
 };
+use crate::sql_emit::reads_as_json;
 use kumosql_facts::{
     Enforcement, Evidence, EvidenceError, EvidenceTable, Fact, FactError, FactGraph, FactId,
     GraphError, InclusionMultiplicity, Matching, Observation, ObservationResult, Origin,
@@ -619,14 +620,7 @@ impl ContractSet {
     pub fn from_str_auto_named(source: &str, text: &str) -> Result<Self, ManifestError> {
         check_manifest_size(text)?;
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        if has_extension(source, &["json"]) {
-            return Self::from_json_named(source, text);
-        }
-        if has_extension(source, &["yaml", "yml"]) {
-            return Self::from_yaml_named(source, text);
-        }
-        let trimmed = text.trim_start();
-        if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        if reads_as_json(source, text) {
             Self::from_json_named(source, text)
         } else {
             Self::from_yaml_named(source, text)
@@ -715,13 +709,6 @@ fn check_manifest_size(text: &str) -> Result<(), ManifestError> {
         ));
     }
     Ok(())
-}
-
-fn has_extension(source: &str, exts: &[&str]) -> bool {
-    std::path::Path::new(source)
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| exts.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
 fn clip(text: &str) -> String {

@@ -228,6 +228,14 @@ pub(crate) fn has_extension(source: &str, exts: &[&str]) -> bool {
         .is_some_and(|e| exts.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
+/// Whether a document is read as JSON rather than YAML: as its `.json`, `.yaml` or `.yml`
+/// extension says, else by a leading `{` or `[` (after whitespace and an optional BOM).
+pub(crate) fn reads_as_json(source: &str, text: &str) -> bool {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text).trim_start();
+    has_extension(source, &["json"])
+        || (!has_extension(source, &["yaml", "yml"]) && text.starts_with(['{', '[']))
+}
+
 /// Privacy-safe classification of a JSON parse error (never echoes input values).
 pub(crate) fn json_error_detail(err: &serde_json::Error) -> String {
     use serde_json::error::Category;

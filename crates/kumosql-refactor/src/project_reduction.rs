@@ -1497,25 +1497,6 @@ fn ref_for(
     }
 }
 
-fn restore_tokens(text: &str, tokens: &BTreeMap<String, String>) -> String {
-    static QUOTED: OnceLock<Regex> = OnceLock::new();
-    let quoted = re(&QUOTED, r"`(__kumo_x_[0-9a-f]{12}__)`");
-    let step = quoted.replace_all(text, |c: &regex::Captures| {
-        tokens
-            .get(&c[1])
-            .cloned()
-            .unwrap_or_else(|| c[0].to_string())
-    });
-    global_token()
-        .replace_all(&step, |c: &regex::Captures| {
-            tokens
-                .get(&c[0])
-                .cloned()
-                .unwrap_or_else(|| c[0].to_string())
-        })
-        .to_string()
-}
-
 fn written_sql(
     project: &Project,
     sql: &str,
@@ -1559,7 +1540,10 @@ fn written_sql(
             .replace_all(&text, regex::NoExpand(reference))
             .to_string();
     }
-    Ok(restore_tokens(&text, &project.tokens))
+    Ok(
+        kumosql_sql::unmask_tokens(&text, |t| project.tokens.get(t).map(String::as_str))
+            .into_owned(),
+    )
 }
 
 pub(crate) fn with_body(text: &str, sql: &str) -> String {
@@ -3837,7 +3821,9 @@ fn verify_pipeline(
     reloaded.models.retain(|k, _| final_sql.contains_key(k));
     for (key, sql) in final_sql {
         if let Some(model) = reloaded.models.get_mut(key) {
-            model.sql = restore_tokens(sql, &project.tokens);
+            model.sql =
+                kumosql_sql::unmask_tokens(sql, |t| project.tokens.get(t).map(String::as_str))
+                    .into_owned();
             model.raw_text = model.sql.clone();
         }
     }
@@ -3848,7 +3834,8 @@ fn verify_pipeline(
             kumosql_pipeline::Model::new(
                 target,
                 ModelKind::Sql,
-                restore_tokens(sql, &project.tokens),
+                kumosql_sql::unmask_tokens(sql, |t| project.tokens.get(t).map(String::as_str))
+                    .into_owned(),
             ),
         );
     }

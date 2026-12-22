@@ -406,12 +406,7 @@ fn rebuild(
 
 fn short(sql: &str) -> String {
     let flat: String = sql.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() > 40 {
-        let head: String = flat.chars().take(40).collect();
-        format!("{head}...")
-    } else {
-        flat
-    }
+    kumosql_core::text::clip_after(&flat, 40, "...")
 }
 
 /// Whether evaluating `e` can never raise a runtime error, so a proof may drop, reorder or

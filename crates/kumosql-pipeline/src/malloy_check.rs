@@ -17,6 +17,7 @@
 //! opt-in command that would measure it) or `confirmed by <evidence>`. A key is never called wrong
 //! without evidence, and a source with a `where:` filter is not contradicted by whole-table evidence.
 
+use kumosql_core::clip_ellipsis;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -114,21 +115,6 @@ fn field_path_re() -> &'static Regex {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
 pub struct MalloyInputError(pub String);
-
-fn clip(text: &str, limit: usize) -> String {
-    let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if joined.chars().count() <= limit {
-        joined
-    } else {
-        format!(
-            "{}...",
-            joined
-                .chars()
-                .take(limit.saturating_sub(3))
-                .collect::<String>()
-        )
-    }
-}
 
 fn cols<S: AsRef<str>>(columns: impl IntoIterator<Item = S>) -> String {
     columns
@@ -518,7 +504,7 @@ fn read_model(
             let found = load_import.and_then(|load| load(&models.files[file].name, &spec));
             let Some((name, text)) = found else {
                 models.files[file].unknown.push((
-                    format!("import {}", clip(&spec, 80)),
+                    format!("import {}", clip_ellipsis(&spec, 80)),
                     "the imported file was not read, so references to its sources are not checked"
                         .into(),
                 ));
@@ -2148,7 +2134,7 @@ impl Checker<'_, '_> {
             let mut why = format!(
                 "contradicted by {}: {} not among the columns of {label}",
                 origins.join(" and "),
-                clip(&cols(gone.iter().map(|s| s.as_str())), 120)
+                clip_ellipsis(&cols(gone.iter().map(|s| s.as_str())), 120)
             );
             if let Some(p) = present.first() {
                 why.push_str(&format!(
@@ -2267,7 +2253,7 @@ impl Checker<'_, '_> {
                 strength: "row".into(),
                 words: format!(
                     "the model, which defines {column} as {}",
-                    clip(&written, 60)
+                    clip_ellipsis(&written, 60)
                 ),
                 numerator: numerator.map(|n| format!("{qualifier}{n}")),
                 denominator: denominator.map(|d| format!("{qualifier}{d}")),
@@ -2377,7 +2363,7 @@ impl Checker<'_, '_> {
                 computed: format!(
                     "{} computes {ratio_name} as {}",
                     found.place(),
-                    clip(&ratio.written, 80)
+                    clip_ellipsis(&ratio.written, 80)
                 ),
             });
         }
@@ -2406,7 +2392,10 @@ impl Checker<'_, '_> {
         if !unknown.is_empty() {
             self.unknown.push((
                 format!("{at} measure {measure}"),
-                format!("whether {column} is a ratio: {}", clip(&unknown, 120)),
+                format!(
+                    "whether {column} is a ratio: {}",
+                    clip_ellipsis(&unknown, 120)
+                ),
             ));
         }
         None
@@ -2479,7 +2468,7 @@ impl Checker<'_, '_> {
                 at,
                 what,
                 format!("contradicted by {}: {why}", fact.words),
-                Some(clip(&fix, 300)),
+                Some(clip_ellipsis(&fix, 300)),
             );
             return;
         }
@@ -2505,7 +2494,7 @@ impl Checker<'_, '_> {
             at,
             what,
             why,
-            Some(clip(&fix, 300)),
+            Some(clip_ellipsis(&fix, 300)),
         );
     }
 }
@@ -2724,7 +2713,7 @@ fn equalities(join: &Join) -> (Option<Vec<(String, String)>>, String) {
             .map(|(i, _)| i)
             .collect();
         if equal.len() != 1 {
-            return (None, clip(&text_of(&tokens_owned), 60));
+            return (None, clip_ellipsis(&text_of(&tokens_owned), 60));
         }
         let (left, right) = (path(&words[..equal[0]]), path(&words[equal[0] + 1..]));
         let is_mine = |side: &Option<Vec<String>>| {
@@ -2744,9 +2733,9 @@ fn equalities(join: &Join) -> (Option<Vec<(String, String)>>, String) {
         if mine.len() == 1 && other.len() == 1 {
             pairs.push((other[0].join("."), mine[0][1].clone()));
         } else if mine.len() == 1 && (left.is_none() || right.is_none()) {
-            constants.push(clip(&text_of(&tokens_owned), 40));
+            constants.push(clip_ellipsis(&text_of(&tokens_owned), 40));
         } else {
-            return (None, clip(&text_of(&tokens_owned), 60));
+            return (None, clip_ellipsis(&text_of(&tokens_owned), 60));
         }
     }
     if pairs.is_empty() {

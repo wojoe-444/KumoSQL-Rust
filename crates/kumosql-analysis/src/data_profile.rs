@@ -23,6 +23,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use crate::join_sql::thousands;
 use kumosql_eval::{evaluate, Database, EvalOptions, EvalType, Table, Value};
 use kumosql_sql::validation::MAX_READONLY_QUERY_CHARS;
 use regex::Regex;
@@ -1754,11 +1755,7 @@ fn cell(v: &Json) -> String {
         .replace(['\n', '\r'], " ")
         .replace('|', "\\|")
         .replace('`', "'");
-    if flat.chars().count() > CELL {
-        format!("{}…", flat.chars().take(CELL).collect::<String>())
-    } else {
-        flat
-    }
+    kumosql_core::text::clip_after(&flat, CELL, "…")
 }
 
 fn percent_cell(f: Option<f64>) -> String {
@@ -1904,18 +1901,6 @@ pub fn to_markdown(profile: &DataProfile) -> String {
         lines.push(String::new());
     }
     format!("{}\n", lines.join("\n").trim_end())
-}
-
-fn thousands(n: u64) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
 }
 
 // ------------------------------------------------------------------ key observations

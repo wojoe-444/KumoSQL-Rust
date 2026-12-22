@@ -166,10 +166,12 @@ impl MalloyText {
                 let mut input = ServingInput::new(&self.name, files[self.name.as_str()], &target);
                 input.load_import = Some(&loader);
                 input.schema = schema;
+                let defaults = ServingOptions::default();
                 input.options = ServingOptions {
                     equivalence: *equivalence,
                     synthetic: *synthetic,
-                    ..ServingOptions::default()
+                    seeds: defaults.seeds,
+                    timeout: defaults.timeout,
                 };
                 if let Some(sql) = target_sql {
                     input = input.with_target_sql(sql);

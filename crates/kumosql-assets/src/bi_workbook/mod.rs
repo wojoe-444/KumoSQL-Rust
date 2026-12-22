@@ -715,15 +715,7 @@ pub fn find_table(view: &WorkbookView, table: &str) -> FindTableResult {
 
 /// `12345` -> `12,345`.
 pub fn thousands(number: usize) -> String {
-    let digits = number.to_string();
-    let mut out = String::new();
-    for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
+    kumosql_core::text::group_thousands(number as u64)
 }
 
 fn chars(text: &str) -> usize {

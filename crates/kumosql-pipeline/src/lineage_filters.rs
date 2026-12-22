@@ -22,7 +22,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use kumosql_sql::ast::JoinKind;
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::lineage::{FilterNode, NodeId, TracedQuery};
@@ -371,22 +370,13 @@ fn source_effects(
     (by_source, on)
 }
 
-pub(crate) fn restore(condition: &str, masked: &[(String, String)]) -> String {
-    if masked.is_empty() || !condition.contains("__sqlx_token_") {
-        return condition.to_string();
-    }
-    static TOKEN: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
-    let token = TOKEN.get_or_init(|| Regex::new(r"`?(__sqlx_token_\d+__)`?").expect("valid regex"));
-    token
-        .replace_all(condition, |caps: &regex::Captures| {
-            let found = &caps[1];
-            masked
-                .iter()
-                .find(|(t, _)| t == found)
-                .map(|(_, original)| original.clone())
-                .unwrap_or_else(|| caps[0].to_string())
-        })
-        .into_owned()
+/// `text` with Dataform's masked `${...}` expressions put back.
+pub(crate) fn restore(text: &str, masked: &[(String, String)]) -> String {
+    kumosql_sql::unmask_tokens(text, |token| {
+        let found = masked.iter().find(|(name, _)| name == token);
+        found.map(|(_, original)| original.as_str())
+    })
+    .into_owned()
 }
 
 fn dedupe(filters: Vec<ColumnFilter>) -> Vec<ColumnFilter> {

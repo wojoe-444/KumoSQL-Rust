@@ -313,7 +313,7 @@ impl WithdrawalReport {
             "contract {} (fact {}) under the {} policy: {}; compared by disabling it, with everything else unchanged",
             quoted(&self.label),
             quoted(self.fact.as_str()),
-            policy_name(self.policy),
+            self.policy.kind.as_str(),
             self.rule_use.sentence(),
         )];
         if self.still_supplied {
@@ -336,17 +336,6 @@ impl WithdrawalReport {
             out.push(line);
         }
         out
-    }
-}
-
-fn policy_name(policy: SelectionPolicy) -> &'static str {
-    match policy.kind {
-        PolicyKind::Analysis => "analysis",
-        PolicyKind::Strict => "strict",
-        PolicyKind::Contractual => "contractual",
-        PolicyKind::ActiveAssertions => "active_assertions",
-        PolicyKind::Snapshot => "snapshot",
-        PolicyKind::Exploratory => "exploratory",
     }
 }
 

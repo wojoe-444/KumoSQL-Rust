@@ -413,11 +413,7 @@ pub struct Input {
 
 fn label(text: &str) -> String {
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() <= MAX_LABEL {
-        flat
-    } else {
-        format!("{}…", flat.chars().take(MAX_LABEL).collect::<String>())
-    }
+    kumosql_core::text::clip_after(&flat, MAX_LABEL, "…")
 }
 
 fn checked_query(text: &str, flag: &str) -> Result<String, ReconcileError> {

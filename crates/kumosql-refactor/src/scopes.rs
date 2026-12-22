@@ -601,13 +601,8 @@ fn describe_rule(rule: &Rule, top: bool) -> String {
             if c.op == Op::InQuery {
                 let query = c.query.as_deref().unwrap_or("");
                 let snippet = query.split_whitespace().collect::<Vec<_>>().join(" ");
-                let short: String = snippet.chars().take(60).collect();
-                let more = if snippet.chars().count() > 60 {
-                    "…"
-                } else {
-                    ""
-                };
-                return format!("{} {label} “{short}{more}”", c.field);
+                let short = kumosql_core::text::clip_after(&snippet, 60, "…");
+                return format!("{} {label} “{short}”", c.field);
             }
             let shown = match &c.value {
                 Some(Value::Array(items)) => format!(
