@@ -43,9 +43,11 @@ mod cube_step;
 pub mod keep_set;
 pub(crate) mod migration;
 pub mod resume;
+mod salvage;
 pub mod stack;
 mod stand_in;
 mod stand_ins;
+mod unproven;
 pub mod verify;
 
 pub use architect::{plan_refactor, PlanRefactor, PlanRefactorInputs};
@@ -252,6 +254,10 @@ pub struct ProjectReduction {
     /// read-only check SQL: `{contract, stand_in, canonical, mode, key_coverage, reader, file,
     /// status, code, reason, category, check_sql, ...}`.
     pub stand_in_checks: Vec<Value>,
+    /// The rewrites left out because the patched project did not re-prove with them:
+    /// `{moves, unproved, files, diff, checks}`, each check a query whose `violations` is 0 when
+    /// that output's rows are unchanged. `files` apply on top of this result's patch.
+    pub unproven: Vec<Value>,
 }
 
 impl ProjectReduction {
@@ -490,6 +496,9 @@ impl ProjectReduction {
         }
         if !self.stand_in_checks.is_empty() {
             out["stand_in_checks"] = json!(self.stand_in_checks);
+        }
+        if !self.unproven.is_empty() {
+            out["unproven"] = json!(self.unproven);
         }
         if let Some(resume) = &self.resume {
             out["resume"] = resume.clone();
@@ -2389,20 +2398,18 @@ fn reduce_state(
         verify(project, &mut result, &plan, options.timeout);
     }
     if !result.verified && minimized.as_ref().is_some_and(|m| !m.moves.is_empty()) {
-        notes.push("the rewritten queries did not re-prove after writing them back; only unneeded actions were removed".into());
         let timed_out_before = result.timed_out;
         // without the moves every table with inline assertions stays
         plan.settlement = migration::Settlement::default();
         let (rebuilt, rebuilt_sql, added) =
             build_with_state(project, &plan, None, &options.new_table_type, &notes, false);
         result = rebuilt;
-        final_sql = rebuilt_sql;
         if in_memory_pipeline {
             verify_pipeline(
                 project,
                 &mut result,
                 &plan,
-                &final_sql,
+                &rebuilt_sql,
                 &added,
                 options.timeout,
             );
@@ -2410,6 +2417,26 @@ fn reduce_state(
             verify(project, &mut result, &plan, options.timeout);
         }
         result.timed_out |= timed_out_before;
+        final_sql = if let (true, Some(m)) = (result.verified, minimized.as_ref()) {
+            // the removals prove on their own: add back every rewrite that proves with them
+            let (best, sql) = salvage::keep_proven_rewrites(
+                project,
+                &mut plan,
+                m,
+                (result, rebuilt_sql),
+                &options.new_table_type,
+                &notes,
+                options.timeout,
+                in_memory_pipeline,
+            );
+            result = best;
+            sql
+        } else {
+            result
+                .notes
+                .push("the rewritten queries did not re-prove after writing them back".into());
+            rebuilt_sql
+        };
     }
     refuse_removed_reads(project, &plan, &final_sql, &mut result);
     if let (true, Some(limit)) = (result.timed_out, options.timeout) {

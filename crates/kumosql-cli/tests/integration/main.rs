@@ -20,6 +20,7 @@ mod format_files;
 mod git_refs;
 mod malloy_text;
 mod parity_core;
+mod plan_partial;
 mod proof_decisions;
 mod refactor_admission;
 mod repo_root;
