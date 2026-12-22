@@ -438,38 +438,22 @@ pub(crate) struct Fingerprinted<'a> {
 /// equals that of a select nested in it (a thin wrapper the canonicalizer merges into what it
 /// wraps) is left out: the nested select holds the logic.
 pub(crate) fn fingerprinted_sites(query: &Query, min_nodes: usize) -> Vec<Fingerprinted<'_>> {
-    let mut found: Vec<Fingerprinted<'_>> = Vec::new();
-    let mut cte_plain_cache = HashMap::new();
-    let mut text_cache = HashMap::new();
-    for site in select_sites(query) {
-        let size = site_nodes(&site);
-        if size < min_nodes {
-            continue;
-        }
-        let (fingerprint, sql, scope_key) =
-            fingerprint_with_caches(&site, &mut cte_plain_cache, &mut text_cache);
-        found.push(Fingerprinted {
-            site,
-            size,
-            fingerprint,
-            sql,
-            scope_key,
-        });
-    }
+    let mut found = collect_query_sites(query, min_nodes, &mut HashMap::new(), &mut HashMap::new());
     remove_wrappers(&mut found);
     found
 }
 
-fn remove_wrappers(found: &mut Vec<Fingerprinted<'_>>) {
+fn remove_wrappers<'a, T: std::borrow::Borrow<Fingerprinted<'a>>>(found: &mut Vec<T>) {
     if found.len() < 2 {
         return;
     }
     let fp_of: HashMap<usize, &str> = found
         .iter()
+        .map(std::borrow::Borrow::borrow)
         .map(|f| (sqlutil::addr(f.site.select), f.fingerprint.as_str()))
         .collect();
     let mut wrappers: BTreeSet<usize> = BTreeSet::new();
-    for inner in found.iter() {
+    for inner in found.iter().map(std::borrow::Borrow::borrow) {
         for &anc in &inner.site.ancestors {
             if fp_of.get(&anc).copied() == Some(inner.fingerprint.as_str()) {
                 wrappers.insert(anc);
@@ -477,7 +461,7 @@ fn remove_wrappers(found: &mut Vec<Fingerprinted<'_>>) {
         }
     }
     if !wrappers.is_empty() {
-        found.retain(|f| !wrappers.contains(&sqlutil::addr(f.site.select)));
+        found.retain(|f| !wrappers.contains(&sqlutil::addr(f.borrow().site.select)));
     }
 }
 
@@ -551,24 +535,7 @@ pub(crate) fn filtered_unwrapped<'a>(
 ) -> Vec<&'a Fingerprinted<'a>> {
     let mut active: Vec<&'a Fingerprinted<'a>> =
         sites.iter().filter(|f| f.size >= min_nodes).collect();
-    if active.len() < 2 {
-        return active;
-    }
-    let fp_of: HashMap<usize, &str> = active
-        .iter()
-        .map(|f| (sqlutil::addr(f.site.select), f.fingerprint.as_str()))
-        .collect();
-    let mut wrappers: BTreeSet<usize> = BTreeSet::new();
-    for inner in &active {
-        for &anc in &inner.site.ancestors {
-            if fp_of.get(&anc).copied() == Some(inner.fingerprint.as_str()) {
-                wrappers.insert(anc);
-            }
-        }
-    }
-    if !wrappers.is_empty() {
-        active.retain(|f| !wrappers.contains(&sqlutil::addr(f.site.select)));
-    }
+    remove_wrappers(&mut active);
     active
 }
 

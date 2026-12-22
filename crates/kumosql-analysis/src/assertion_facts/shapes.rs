@@ -252,58 +252,23 @@ fn is_int(e: &Expr, text: &str) -> bool {
     matches!(e.unnested(), Expr::Literal(Literal::Int(t)) if t == text)
 }
 
-/// For `x > 1`, `x >= 2`, `1 < x` and `2 <= x`, the `x`: "more than one".
-fn threshold_operand(e: &Expr) -> Option<&Expr> {
-    match e.unnested() {
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::Gt,
-            right,
-        } if is_int(right, "1") => Some(left),
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::GtEq,
-            right,
-        } if is_int(right, "2") => Some(left),
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::Lt,
-            right,
-        } if is_int(left, "1") => Some(right),
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::LtEq,
-            right,
-        } if is_int(left, "2") => Some(right),
+/// For `x > n`, `x >= next`, `n < x` and `next <= x` (`next` being `n + 1`), the `x`.
+fn operand_above<'a>(e: &'a Expr, n: &str, next: &str) -> Option<&'a Expr> {
+    let Expr::BinaryOp { left, op, right } = e.unnested() else {
+        return None;
+    };
+    match op {
+        BinaryOperator::Gt if is_int(right, n) => Some(left),
+        BinaryOperator::GtEq if is_int(right, next) => Some(left),
+        BinaryOperator::Lt if is_int(left, n) => Some(right),
+        BinaryOperator::LtEq if is_int(left, next) => Some(right),
         _ => None,
     }
 }
 
-/// For `x > 0`, `x >= 1`, `0 < x` and `1 <= x`, the `x`: "at least one".
-fn existence_operand(e: &Expr) -> Option<&Expr> {
-    match e.unnested() {
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::Gt,
-            right,
-        } if is_int(right, "0") => Some(left),
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::GtEq,
-            right,
-        } if is_int(right, "1") => Some(left),
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::Lt,
-            right,
-        } if is_int(left, "0") => Some(right),
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::LtEq,
-            right,
-        } if is_int(left, "1") => Some(right),
-        _ => None,
-    }
+/// The `x` of "more than one".
+fn threshold_operand(e: &Expr) -> Option<&Expr> {
+    operand_above(e, "1", "2")
 }
 
 /// `COUNT(*)` or `COUNT(1)`, plain: the number of rows in the group.
@@ -314,7 +279,7 @@ fn is_row_count(e: &Expr) -> bool {
 /// `COUNT(*) > 0` (and its spellings): true for every group that exists. `COUNT(col)` is not
 /// this test: it is zero for a group whose `col` is all `NULL`, so it drops groups.
 fn is_existence_test(e: &Expr) -> bool {
-    existence_operand(e).is_some_and(is_row_count)
+    operand_above(e, "0", "1").is_some_and(is_row_count)
 }
 
 enum CountKind {

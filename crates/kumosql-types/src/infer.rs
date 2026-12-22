@@ -324,16 +324,11 @@ impl TypeCatalog {
 
     /// The key a spelling finds: the exact full name, else the one table whose name ends with it.
     pub fn resolve(&self, name: &str) -> Option<&str> {
-        let key = catalog_key(name);
-        if let Some((k, _)) = self.tables.get_key_value(&key) {
-            return Some(k.as_str());
-        }
-        let suffix = format!(".{key}");
-        let mut owners = self.tables.keys().filter(|full| full.ends_with(&suffix));
-        match (owners.next(), owners.next()) {
-            (Some(k), None) => Some(k.as_str()),
-            _ => None,
-        }
+        kumosql_core::names::resolve_table(
+            name,
+            |key| self.tables.get_key_value(key).map(|(k, _)| k),
+            self.tables.keys(),
+        )
     }
 
     /// The columns of the table spelled `name` (see [`TypeCatalog::resolve`]).

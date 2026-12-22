@@ -219,3 +219,40 @@ fn scan_guesses_sources() {
     assert_eq!(guess_type("created_at"), "TIMESTAMP");
     assert_eq!(guess_type("customer_id"), "INT64");
 }
+
+#[test]
+fn a_semicolon_inside_a_comment_or_string_does_not_split_a_statement() {
+    for script in [
+        "SET x = 1 /* a; b */",
+        "SET x = '''it's; here'''",
+        r"SET x = r'a\\'",
+        "SET x = 1 -- a; b\n",
+    ] {
+        let found = split_statements(&format!("{script};\nSET y = 2;"));
+        assert_eq!(found.len(), 2, "{script}: {found:?}");
+        assert_eq!(found[1], "SET y = 2", "{script}: {found:?}");
+    }
+    // a quote inside a block comment does not hide the statement after it
+    let hidden = split_statements("GRANT x ON TABLE t TO 'a' /* it's */; DELETE FROM t WHERE TRUE");
+    assert_eq!(hidden.len(), 2, "{hidden:?}");
+}
+
+#[test]
+fn a_conditional_block_stays_unmodelled() {
+    for block in [
+        "IF flag THEN DELETE FROM m WHERE TRUE; END IF;",
+        "IF flag THEN SET x = 1; END IF;",
+        "BEGIN SET x = 1; END;",
+        "GRANT SELECT ON TABLE m TO 'a' /* it's */; DELETE FROM m WHERE TRUE;",
+    ] {
+        let sqlx = format!(
+            "config {{ type: \"incremental\" }}\nSELECT 1 AS v\npost_operations {{\n {block}\n}}\n"
+        );
+        let m = parse_incremental_sqlx(&sqlx, "m").unwrap();
+        assert_eq!(
+            m.unmodelled,
+            vec!["post_operations that change data".to_string()],
+            "{block}"
+        );
+    }
+}

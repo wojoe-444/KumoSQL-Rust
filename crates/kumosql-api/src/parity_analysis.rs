@@ -46,7 +46,7 @@ use kumosql_analysis::overlap::{find_overlaps, OverlapOptions, OverlapTarget};
 use kumosql_analysis::reconcile::{
     plan_reconcile_inputs, Column as ReconcileColumn, InputSpec, ReconcileOptions, SchemaExecutor,
 };
-use kumosql_analysis::rollups::{find_rollups, GrainMapping, RollupOptions, RollupTarget};
+use kumosql_analysis::rollups::{find_rollups, GrainMapping, RollupOptions};
 use kumosql_analysis::source_grain::{self, GrainClaim};
 use kumosql_analysis::table_profile::{profile_pipeline, profile_sql, DeclaredGrains};
 use kumosql_analysis::table_roles::{infer_roles, RoleOptions};
@@ -627,6 +627,21 @@ pub fn overlap(
     )
 }
 
+/// What `overlap` and `rollups` compare: exactly one of `--model` and `--sql`.
+fn scan_target<'a>(
+    model: Option<&'a str>,
+    sql: Option<&'a str>,
+) -> Result<OverlapTarget<'a>, CliError> {
+    match (model, sql) {
+        (Some(m), None) if !m.trim().is_empty() => Ok(OverlapTarget::Model(m.trim())),
+        (None, Some(s)) => {
+            check_project_sql(s)?;
+            Ok(OverlapTarget::Sql(s))
+        }
+        _ => Err(bad_args("give exactly one of --model and --sql")),
+    }
+}
+
 pub(crate) fn overlap_with_schema(
     project_dir: &Path,
     compiled: Option<&Path>,
@@ -639,14 +654,7 @@ pub(crate) fn overlap_with_schema(
     let min_coverage = check_min_coverage(min_coverage)?;
     let pipeline = load_project_with(project_dir, schema, compiled)?;
     let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
-    let target = match (model, sql) {
-        (Some(m), None) if !m.trim().is_empty() => OverlapTarget::Model(m.trim()),
-        (None, Some(s)) => {
-            check_project_sql(s)?;
-            OverlapTarget::Sql(s)
-        }
-        _ => return Err(bad_args("give exactly one of --model and --sql")),
-    };
+    let target = scan_target(model, sql)?;
     let result = find_overlaps(
         &pipeline,
         target,
@@ -729,14 +737,7 @@ pub(crate) fn rollups_with_schema(
     let pipeline = load_project_with(project_dir, schema, compiled)?;
     let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
     let parsed_mappings = parse_grain_mappings(mappings)?;
-    let target = match (model, sql) {
-        (Some(m), None) if !m.trim().is_empty() => RollupTarget::Model(m.trim()),
-        (None, Some(s)) => {
-            check_project_sql(s)?;
-            RollupTarget::Sql(s)
-        }
-        _ => return Err(bad_args("give exactly one of --model and --sql")),
-    };
+    let target = scan_target(model, sql)?;
     let result = find_rollups(
         &pipeline,
         target,
