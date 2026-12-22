@@ -80,14 +80,16 @@ pub struct MalloyModel {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub run_joins: Vec<MalloyRunJoinRecord>,
     /// The text of each file read, by its name in `files`.
+    #[doc(hidden)]
     #[serde(skip)]
-    texts: FileTexts,
+    pub texts: FileTexts,
 }
 
 /// The files' text, kept for callers that read the sources further. Never serialized, and ignored
 /// when models are compared, as a model read back from JSON has none.
+#[doc(hidden)]
 #[derive(Debug, Clone, Default)]
-struct FileTexts(BTreeMap<String, String>);
+pub struct FileTexts(BTreeMap<String, String>);
 
 impl PartialEq for FileTexts {
     fn eq(&self, _: &Self) -> bool {
