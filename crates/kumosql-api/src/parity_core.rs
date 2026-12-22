@@ -2446,6 +2446,24 @@ pub(crate) fn column_docs_with_schema(
         });
     }
     let coverage_ratio = (total_all > 0).then(|| doc_all as f64 / total_all as f64);
+    let mut unread = read_gaps(&pipeline);
+    for (table, docs) in &pipeline.column_doc_unread {
+        if selected_key.as_ref().is_some_and(|wanted| wanted != table) {
+            continue;
+        }
+        unread.extend(docs.iter().map(|doc| {
+            let what = if doc.column.is_empty() {
+                "the columns block".to_string()
+            } else {
+                format!("column `{}` {}", doc.column, doc.attribute)
+            };
+            ActionUnknown {
+                file: doc.file.clone(),
+                code: "column_doc_unread".into(),
+                reason: format!("{table}: {what} was not read: {}", doc.reason),
+            }
+        }));
+    }
     Ok(Envelope::new(
         Command::ColumnDocs,
         ColumnDocsOutput {
@@ -2453,7 +2471,7 @@ pub(crate) fn column_docs_with_schema(
             columns_documented: doc_all,
             coverage_ratio,
             tables,
-            unread: read_gaps(&pipeline),
+            unread,
         },
     ))
 }

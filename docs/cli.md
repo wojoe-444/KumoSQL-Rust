@@ -593,6 +593,10 @@ The `kumosql/lineage/v1` document lists `column_lineage` rows in node and column
 
 Check the top-level `complete` flag for compilation errors or gaps that block lineage. `gaps` counts issues by code, including informational gaps. Partial results still exit with status 0. An unusable graph or job input returns an error document and status 2.
 
+### `kumosql column-docs <project-dir> [--table NAME] [--schema FILE]`
+
+Reports each table's documented columns and the coverage. A description, timezone, unit or scale that is a plain reference to an `includes/` property, such as `columns: { id: docs.order_id }`, is read without running the project. It is not read when the file may bind that name to something else (a `js` block or `.js` file that declares `docs` or takes it as a parameter). Every other value that is not a plain string, including a whole `columns: docs.orders` block, a call, a spread and a string built from parts, is left out and listed under `unread` with code `column_doc_unread` (or `config_unreadable` when the whole config block could not be read). A reference is named there; other expressions are not quoted.
+
 ### `kumosql transforms <project-dir> [--table NAME]`
 
 For each table built by a query, sorts every output column into a transform class: `passthrough`, `rename`, `cast`, `unpivot`, `unnest`, `pivot`, `lookup_label`, `aggregate`, `window`, `derived_expression`, `literal`, or `unknown`. A column of a set operation that is a constant in one branch and an input value in another is a `derived_expression`; it is a `literal` only when every branch is. The report also gives the `reshape_only` verdict, the row filters, and the input tables. `unknown` lists any `--table` names that could not be summarized. `unread` lists project files that could not be read.

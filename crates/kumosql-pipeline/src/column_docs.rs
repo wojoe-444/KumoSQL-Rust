@@ -11,12 +11,15 @@
 //! * Markdown docs next to the project (`--docs DIR`): column tables under a heading naming the
 //!   table. These are the lowest priority, and a zone a description mentions is only a hint.
 //!
-//! A value that cannot be read without running code is never guessed: it is kept as an
-//! [`UnreadDoc`] with the reason. [`lint_query`] checks a draft against the declared facts
+//! A column value that is a plain reference to an `includes/` property (`docs.order_id`) is read
+//! through the include evaluator ([`crate::includes_eval`]), unless the file may bind that name to
+//! something else. Any other value that cannot be read without running code is never guessed: it
+//! is kept as an [`UnreadDoc`] with the reason. [`lint_query`] checks a draft against the declared facts
 //! (mirrors `kumosql.column_docs`, `column_docs_files`, `column_lint` and `column_meaning`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::OnceLock;
 
 use indexmap::IndexMap;
 use kumosql_sql::ast::{BinaryOperator, Expr, FunctionArg, Literal};
@@ -27,6 +30,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{PipelineError, Result};
+use crate::includes_eval::Includes;
+use crate::js_tokens::{self, TokenKind};
 use crate::pipeline::{Pipeline, UnreadDoc};
 use crate::types::{ColumnDocs, ColumnRef, LineageStatus, Transform};
 
@@ -70,13 +75,100 @@ pub fn why(expression: &str) -> String {
 /// `(column, attribute, reason)`: column `""` is the whole block, attribute `meaning` any of them.
 pub type Unread = (String, String, String);
 
+/// A dotted name such as `docs.order_id`: names only, so it may be quoted in a report.
+fn is_reference(text: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"^[A-Za-z_$][\w$]*(\s*\.\s*[A-Za-z_$][\w$]*)+$").expect("valid regex")
+    })
+    .is_match(text)
+}
+
+/// [`why`] for an unread column value, naming the reference when it is one.
+fn unread_reason(expression: &str) -> String {
+    let text = expression.trim();
+    if is_reference(text) {
+        format!("{} ({text})", why(text))
+    } else {
+        why(text)
+    }
+}
+
+/// Whether JavaScript `source` may bind `name` to something other than the `includes/` module:
+/// the name is used anywhere but as the root of a property read or as an object key.
+fn may_rebind(source: &str, name: &str) -> bool {
+    let tokens: Vec<_> = js_tokens::tokens(source, 0)
+        .into_iter()
+        .filter(|t| !matches!(t.kind, TokenKind::Space | TokenKind::Comment))
+        .collect();
+    let text = |i: usize| tokens.get(i).map_or("", |t| &source[t.start..t.end]);
+    let dot = |i: usize| matches!(text(i), "." | "?.");
+    tokens.iter().enumerate().any(|(i, t)| {
+        // a string over several lines means the text was not split into tokens correctly
+        if t.unterminated || (t.kind == TokenKind::String && text(i).contains('\n')) {
+            return true;
+        }
+        if t.kind != TokenKind::Name || text(i) != name || (i > 0 && dot(i - 1)) {
+            return false;
+        }
+        let mut after = i + 1;
+        while dot(after) {
+            after += 2;
+        }
+        // `name.x = ...` changes the module; a bare `name` may be a declaration or parameter
+        text(after) == "=" || (after == i + 1 && !matches!(text(after), "[" | ":"))
+    })
+}
+
+/// Put the text of each plain `includes/` reference (`docs.order_id`) of a `columns` block in its
+/// place. `source` is the JavaScript that can see the block. What the include evaluator cannot
+/// give as text stays an expression, and [`columns_from_js`] lists it as unread.
+pub(crate) fn read_include_refs(columns: &mut JsValue, includes: &Includes, source: &str) {
+    let read = |value: &mut JsValue| {
+        let JsValue::Expression(expression) = value else {
+            return;
+        };
+        let path = expression.trim();
+        if !is_reference(path) {
+            return;
+        }
+        let module = path.split('.').next().unwrap_or_default().trim();
+        if !includes.has_module(module) || may_rebind(source, module) {
+            return;
+        }
+        if let Some(Ok(text)) = includes.evaluate(path, &[]) {
+            *value = JsValue::String(text);
+        }
+    };
+    let JsValue::Object(map) = columns else {
+        return;
+    };
+    for entry in map.values_mut() {
+        match entry {
+            JsValue::Object(fields) => {
+                for attribute in ATTRIBUTES {
+                    if let Some(value) = fields.get_mut(*attribute) {
+                        read(value);
+                    }
+                }
+            }
+            other => read(other),
+        }
+    }
+}
+
 /// Read a `columns` block (`{col: "text", col: {description, timezone, unit, scale}}`).
 pub fn columns_from_js(value: &JsValue) -> (ColumnDocs, Vec<Unread>) {
     let mut docs = ColumnDocs::new();
     let mut unread = Vec::new();
     let map = match value {
         JsValue::Object(map) => map,
-        JsValue::Expression(e) => return (docs, vec![(String::new(), "meaning".into(), why(e))]),
+        JsValue::Expression(e) => {
+            return (
+                docs,
+                vec![(String::new(), "meaning".into(), unread_reason(e))],
+            )
+        }
         _ => return (docs, unread),
     };
     for (name, entry) in map {
@@ -99,7 +191,7 @@ pub fn columns_from_js(value: &JsValue) -> (ColumnDocs, Vec<Unread>) {
                             }
                         }
                         Some(JsValue::Expression(e)) => {
-                            unread.push((name.clone(), attribute.to_string(), why(e)))
+                            unread.push((name.clone(), attribute.to_string(), unread_reason(e)))
                         }
                         _ => {}
                     }
@@ -108,7 +200,9 @@ pub fn columns_from_js(value: &JsValue) -> (ColumnDocs, Vec<Unread>) {
                     docs.insert(name.clone(), found);
                 }
             }
-            JsValue::Expression(e) => unread.push((name.clone(), "meaning".into(), why(e))),
+            JsValue::Expression(e) => {
+                unread.push((name.clone(), "meaning".into(), unread_reason(e)))
+            }
             _ => {}
         }
     }

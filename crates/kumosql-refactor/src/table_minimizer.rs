@@ -2141,6 +2141,9 @@ fn finish_check_keys(
         // a proof that was found but not admitted is the reason reported, unless another route
         // is admitted
         let mut refused: Option<Checked> = None;
+        // otherwise the first failure is reported: later attempts expand further from the
+        // table being checked, so their reasons are less about what was edited
+        let mut local_failure: Option<Checked> = None;
         let mut stops: Vec<BTreeSet<String>> = vec![composed_stop];
         for stop in [common, BTreeSet::new()] {
             if !stops.contains(&stop) {
@@ -2165,12 +2168,13 @@ fn finish_check_keys(
             if refused.is_none() && outcome.2.contains(NOT_ADMITTED) {
                 refused = Some(outcome.clone());
             }
+            local_failure.get_or_insert_with(|| outcome.clone());
             if deadline.is_some_and(|d| Instant::now() >= d) {
                 break;
             }
         }
         if !outcome.0 {
-            let outcome = refused.unwrap_or(outcome);
+            let outcome = refused.or(local_failure).unwrap_or(outcome);
             let code = classify_proof(&outcome.3);
             admissions.push(outcome.3);
             return setup.reject(code, outcome.2);
@@ -5136,6 +5140,7 @@ pub fn verify_tables(
                         not_proved("not proved"),
                     );
                     let mut refused: Option<Checked> = None;
+                    let mut local_failure: Option<Checked> = None;
                     let mut proved_stop: Option<usize> = None;
                     for (si, (stop, schema)) in stops_with_schema.iter().enumerate() {
                         let (res, entry, timed_out) = snap.prove_expanded(
@@ -5158,11 +5163,12 @@ pub fn verify_tables(
                         if refused.is_none() && outcome.2.contains(NOT_ADMITTED) {
                             refused = Some(outcome.clone());
                         }
+                        local_failure.get_or_insert_with(|| outcome.clone());
                     }
                     let final_outcome = if outcome.0 {
                         outcome
                     } else {
-                        refused.unwrap_or(outcome)
+                        refused.or(local_failure).unwrap_or(outcome)
                     };
                     (final_outcome, proved_stop, entries_to_cache, any_timed_out)
                 });

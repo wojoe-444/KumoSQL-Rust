@@ -1,0 +1,8 @@
+config { type: "table", database: "acme-shop", schema: "reports", name: "cash_movements" }
+SELECT DATE(ts) AS movement_date, 'sale' AS kind, SUM(amt) AS amount
+FROM `acme-shop.staging.stg_orders`
+GROUP BY movement_date
+UNION ALL BY NAME
+SELECT SUM(refund_amount) AS amount, 'refund' AS kind, DATE(refunded_at) AS movement_date
+FROM `acme-shop.raw.refunds`
+GROUP BY movement_date

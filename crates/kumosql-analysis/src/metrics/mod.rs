@@ -22,10 +22,10 @@ mod candidates;
 mod consistency;
 mod definition;
 mod derive;
-mod diff;
+pub(crate) mod diff;
 mod locate;
-mod malloy_metrics;
-mod predicate;
+pub(crate) mod malloy_metrics;
+pub(crate) mod predicate;
 mod rational;
 
 pub use candidates::*;

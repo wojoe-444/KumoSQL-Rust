@@ -30,6 +30,7 @@ mod semantic_parity;
 mod shared_api;
 mod untangle;
 mod verify_cycles;
+mod verify_reason;
 
 mod analysis_cache;
 mod baseline_gates;
