@@ -1,0 +1,208 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/compare-outputs.schema.json",
+  "title": "kumosql compare-outputs",
+  "description": "Which tables match, from the results of the queries fingerprint-sql generated.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "matches",
+    "counts",
+    "models",
+    "audit_columns"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/compare-outputs/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "matches": {
+      "description": "Every table matches.",
+      "type": "boolean"
+    },
+    "counts": {
+      "description": "Tables per status.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "models": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "model",
+          "status",
+          "before_rows",
+          "after_rows",
+          "mismatched_columns",
+          "note"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "match",
+              "mismatch",
+              "missing_before",
+              "missing_after",
+              "incomplete"
+            ]
+          },
+          "before_rows": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "after_rows": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mismatched_columns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "audit_columns": {
+      "description": "Columns that look like load times. Never applied.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/audit"
+      }
+    },
+    "gates": {
+      "description": "The gate asked for with --fail-on. Absent without one; a tripped gate sets exit status 3.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/gateResult"
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "audit": {
+      "type": "object",
+      "required": [
+        "column",
+        "confidence",
+        "evidence",
+        "pairs",
+        "reason",
+        "suggested",
+        "applied"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "column": {
+          "type": "string"
+        },
+        "confidence": {
+          "description": "high: two consecutive runs agree.",
+          "enum": [
+            "low",
+            "high"
+          ]
+        },
+        "evidence": {
+          "enum": [
+            "rows",
+            "checksums",
+            "counts"
+          ]
+        },
+        "pairs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reason": {
+          "type": "string"
+        },
+        "suggested": {
+          "description": "The flag that leaves the column out of a comparison.",
+          "type": "string"
+        },
+        "applied": {
+          "const": false
+        }
+      }
+    },
+    "gateResult": {
+      "type": "object",
+      "required": [
+        "gate",
+        "passed",
+        "measured",
+        "threshold",
+        "offenders",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "gate": {
+          "type": "string"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "measured": {
+          "description": "How many were found.",
+          "type": "number"
+        },
+        "threshold": {
+          "description": "0: none are allowed.",
+          "type": "number"
+        },
+        "offenders": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

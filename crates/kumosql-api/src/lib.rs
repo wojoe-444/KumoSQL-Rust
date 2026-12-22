@@ -164,7 +164,10 @@ pub use format_files::{
 };
 mod local;
 pub use local::*;
+mod local_data;
+pub use local_data::*;
 mod mcp_serve;
+pub use kumosql_mcp::default_profiles_dir;
 pub use mcp_serve::{mcp_cache_dir, mcp_serve, McpPrincipals, McpServeOptions};
 mod capabilities;
 pub use capabilities::{
@@ -380,6 +383,12 @@ define_commands! {
     EquivalenceAdd => ("equivalence-add", false),
     EquivalenceRemove => ("equivalence-remove", false),
     EquivalenceSuggest => ("equivalence-suggest", false),
+    DataProfile => ("data-profile", false),
+    KeyCheck => ("key-check", false),
+    Reconcile => ("reconcile", false),
+    RulesCheck => ("rules-check", false),
+    CompareOutputs => ("compare-outputs", false),
+    AuditColumns => ("audit-columns", false),
     Replay => ("replay", false),
     CacheClear => ("cache-clear", false),
     CatalogImport => ("catalog-import", false),
@@ -1733,6 +1742,8 @@ pub enum Request {
     ProjectReport(ProjectReportRequest),
     /// List, add or remove entries of the saved crosswalk.
     Equivalence(EquivalenceRequest),
+    /// Profile, key-check or reconcile local rows, or read the results of `fingerprint-sql`.
+    LocalData(LocalDataRequest),
     /// `change-report`, `untangle` or `project-checks` printed as Markdown or SARIF
     /// (`--format`): the request runs as usual and its document is rendered.
     Rendered(Box<RenderedRequest>),
@@ -1834,6 +1845,7 @@ pub enum Request {
         normalize: BTreeMap<String, String>,
         keys: Vec<String>,
         limit: Option<usize>,
+        scope: FingerprintScope,
         schema: Option<PathBuf>,
     },
     KeyCheckSql {
@@ -2373,6 +2385,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Capabilities { .. }
         | Request::CacheClear { .. }
         | Request::Equivalence(_)
+        | Request::LocalData(_)
         | Request::Usage { .. }
         | Request::McpTools
         | Request::Config { .. }
@@ -2405,6 +2418,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Capabilities { .. }
         | Request::CacheClear { .. }
         | Request::Equivalence(_)
+        | Request::LocalData(_)
         | Request::Usage { .. }
         | Request::McpTools
         | Request::Config { .. }
@@ -2804,6 +2818,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         Request::ParityCore(inner) => inner.run(schema, pretty),
         Request::ProjectReport(inner) => inner.run(schema, pretty),
         Request::Equivalence(inner) => inner.run(pretty),
+        Request::LocalData(inner) => inner.run(pretty),
         Request::Rendered(_) => Output::error(&CliError::internal("unrendered request"), pretty),
         Request::TableProfile {
             project_dir,
@@ -2995,6 +3010,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             normalize,
             keys,
             limit,
+            scope,
             ..
         } => Output::document(
             parity_analysis::fingerprint_sql_with_schema(
@@ -3009,6 +3025,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 normalize,
                 keys,
                 *limit,
+                scope,
                 schema,
             ),
             pretty,

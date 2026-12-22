@@ -20,7 +20,7 @@ pub struct InputFormat {
 }
 
 /// The input formats a command can read, by [`InputFormat::id`].
-pub const INPUT_FORMATS: [InputFormat; 30] = [
+pub const INPUT_FORMATS: [InputFormat; 33] = [
     InputFormat {
         id: "sql",
         description: "SQL or SQLX text, a local file, or - for stdin",
@@ -140,6 +140,18 @@ pub const INPUT_FORMATS: [InputFormat; 30] = [
     InputFormat {
         id: "crosswalk",
         description: "The saved crosswalk: equivalences.json (equal) and crosswalk.json (differs, missing) in the KumoSQL data folder or the folder given with --data-dir",
+    },
+    InputFormat {
+        id: "data-file",
+        description: "Rows in a local file: CSV or TSV with a header line, a JSON array of objects, or JSON lines (at most 256 MB)",
+    },
+    InputFormat {
+        id: "duckdb-database",
+        description: "A local DuckDB database file, read by the DuckDB program the user installed",
+    },
+    InputFormat {
+        id: "reconcile-rules",
+        description: "Named known-difference rules (YAML or JSON): each a name, a predicate over the joined rows l and r, the date it was verified, and optionally how many rows it explained",
     },
 ];
 
@@ -822,6 +834,55 @@ fn entry(command: Command) -> Option<Entry> {
                 "table-schema",
                 "crosswalk",
             ],
+        ),
+        Command::DataProfile => e(
+            "data-profile",
+            "data_profile",
+            "kumosql_analysis::data_profile",
+            &["data-file", "duckdb-database"],
+        ),
+        Command::KeyCheck => e(
+            "key-check",
+            "key_check",
+            "kumosql_analysis::key_check",
+            &["data-file", "duckdb-database", "sql"],
+        ),
+        Command::Reconcile => e(
+            "reconcile",
+            "reconcile",
+            "kumosql_analysis::reconcile",
+            &[
+                "data-file",
+                "duckdb-database",
+                "sql",
+                "reconcile-rules",
+                "known-differences",
+                "crosswalk",
+            ],
+        ),
+        Command::RulesCheck => e(
+            "rules-check",
+            "rules_check",
+            "kumosql_analysis::reconcile",
+            &[
+                "reconcile-rules",
+                "data-file",
+                "duckdb-database",
+                "sql",
+                "crosswalk",
+            ],
+        ),
+        Command::CompareOutputs => e(
+            "compare-outputs",
+            "compare_outputs",
+            "kumosql_analysis::fingerprint",
+            &["data-file"],
+        ),
+        Command::AuditColumns => e(
+            "audit-columns",
+            "audit_columns",
+            "kumosql_analysis::audit_columns",
+            &["data-file"],
         ),
         Command::RepeatedWork => e(
             "repeated-work",

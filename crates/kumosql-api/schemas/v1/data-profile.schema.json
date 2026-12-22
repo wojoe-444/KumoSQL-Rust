@@ -1,0 +1,413 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/data-profile.schema.json",
+  "title": "kumosql data-profile",
+  "description": "Profiles of local data files or DuckDB tables. The document can be given to kumosql containment as it is.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "profiles",
+    "key_candidates",
+    "files"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/data-profile/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "profiles": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/profile"
+      }
+    },
+    "key_candidates": {
+      "description": "Columns that identify a row, or nearly. Only for profiles of every row.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "table",
+          "columns",
+          "unique",
+          "rows",
+          "null_rows",
+          "duplicate_rows",
+          "verdict"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "table": {
+            "type": "string"
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "unique": {
+            "description": "No value repeats.",
+            "type": "boolean"
+          },
+          "rows": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "null_rows": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "duplicate_rows": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "verdict": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "files": {
+      "description": "The data files read, and the table each became. Empty with --duckdb.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "table",
+          "file"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "table": {
+            "type": "string"
+          },
+          "file": {
+            "description": "The file's name, without its folder.",
+            "type": "string"
+          }
+        }
+      }
+    },
+    "saved": {
+      "description": "The profiles written with --save. Absent without it.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "table",
+          "file"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "table": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "markdown": {
+      "description": "A summary of the profiles, with --markdown.",
+      "type": "string"
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "profile": {
+      "type": "object",
+      "required": [
+        "version",
+        "table",
+        "dialect",
+        "generated_at",
+        "row_count",
+        "sample_percent",
+        "row_filter",
+        "approximate_distinct",
+        "estimated_bytes",
+        "bytes_billed",
+        "notes",
+        "skipped",
+        "columns"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "table": {
+          "type": "string"
+        },
+        "dialect": {
+          "description": "The engine the query ran on.",
+          "enum": [
+            "local",
+            "duckdb"
+          ]
+        },
+        "generated_at": {
+          "type": "string"
+        },
+        "row_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sample_percent": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "row_filter": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "approximate_distinct": {
+          "type": "boolean"
+        },
+        "estimated_bytes": {
+          "description": "Always null: nothing here is billed.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "bytes_billed": {
+          "description": "Always null: nothing here is billed.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "skipped": {
+          "description": "Columns that were not profiled, with the reason.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/column"
+          }
+        }
+      }
+    },
+    "column": {
+      "type": "object",
+      "required": [
+        "name",
+        "type",
+        "kind",
+        "non_null",
+        "null_count",
+        "null_fraction",
+        "distinct",
+        "unique_fraction",
+        "min",
+        "max",
+        "mean",
+        "stddev",
+        "p25",
+        "median",
+        "p75",
+        "min_length",
+        "max_length",
+        "mean_length",
+        "top_values",
+        "flags",
+        "unit"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "The column; a STRUCT field is written with dots, an array's elements with [].",
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "numeric",
+            "string",
+            "boolean",
+            "temporal",
+            "array",
+            "other"
+          ]
+        },
+        "non_null": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "null_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "null_fraction": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "distinct": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "unique_fraction": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "min": {
+          "description": "Null when not computed, or for text with --no-values."
+        },
+        "max": {
+          "description": "As min."
+        },
+        "mean": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "stddev": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "p25": {
+          "description": "First quartile."
+        },
+        "median": {
+          "description": "Median."
+        },
+        "p75": {
+          "description": "Third quartile."
+        },
+        "min_length": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "max_length": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "mean_length": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "top_values": {
+          "description": "The most common values, as text.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "value",
+              "count",
+              "fraction"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "value": {
+                "type": "string"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "fraction": {
+                "description": "Of the non-null values.",
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            }
+          }
+        },
+        "flags": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "all_null",
+              "constant",
+              "unique"
+            ]
+          }
+        },
+        "unit": {
+          "enum": [
+            "rows",
+            "elements"
+          ]
+        },
+        "values": {
+          "description": "Every distinct value, when the most common values turned out to be all of them.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "values_complete": {
+          "description": "values holds every distinct value.",
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

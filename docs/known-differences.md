@@ -70,6 +70,11 @@ difference is called known only when every differing column is inside an entry. 
 * An entry with `expected` is a claim about data. Offline, it is listed under
   `magnitude_unchecked`; `reconcile-sql` checks it.
 
+### `reconcile`
+
+Runs the comparison of `reconcile-sql` on [local rows](cli.md#checks-on-local-rows), so the rows each
+entry accounts for, its staleness and its expected size are in the result.
+
 ### `reconcile-sql`
 
 Each applicable entry is written into the comparison as one more condition, after any rules, and

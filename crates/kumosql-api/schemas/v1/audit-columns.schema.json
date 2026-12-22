@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/audit-columns.schema.json",
+  "title": "kumosql audit-columns",
+  "description": "Columns that changed on every row between snapshots of one table while every other column stayed the same.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "snapshots",
+    "keys",
+    "audit_columns"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/audit-columns/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "snapshots": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "file",
+          "rows"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "rows": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "keys": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "audit_columns": {
+      "description": "Load-time columns, proposed and never applied.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/audit"
+      }
+    },
+    "note": {
+      "description": "Why nothing is proposed.",
+      "type": "string"
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "audit": {
+      "type": "object",
+      "required": [
+        "column",
+        "confidence",
+        "evidence",
+        "pairs",
+        "reason",
+        "suggested",
+        "applied"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "column": {
+          "type": "string"
+        },
+        "confidence": {
+          "description": "high: two consecutive runs agree.",
+          "enum": [
+            "low",
+            "high"
+          ]
+        },
+        "evidence": {
+          "enum": [
+            "rows",
+            "checksums",
+            "counts"
+          ]
+        },
+        "pairs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reason": {
+          "type": "string"
+        },
+        "suggested": {
+          "description": "The flag that leaves the column out of a comparison.",
+          "type": "string"
+        },
+        "applied": {
+          "const": false
+        }
+      }
+    }
+  }
+}

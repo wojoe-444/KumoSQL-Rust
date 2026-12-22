@@ -6,6 +6,7 @@ mod cost_args;
 mod equivalence_args;
 mod existing_args;
 mod format_args;
+mod local_data_args;
 mod malloy_args;
 mod mcp_serve_args;
 
@@ -673,6 +674,8 @@ enum Cmd {
     /// The saved crosswalk: which tables and columns are equal, differ or have no counterpart.
     #[command(subcommand)]
     Equivalence(equivalence_args::Equivalence),
+    #[command(flatten)]
+    LocalData(local_data_args::LocalData),
     /// Print the settings of kumosql.yaml after flags are applied; --explain shows each origin.
     Config {
         /// The project folder, overriding project_dir.
@@ -1096,6 +1099,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
             let common = cmd.common_mut();
             (&mut common.schema, common.pretty, in_use)
         }
+        Cmd::LocalData(_) => return Ok(None),
         Cmd::Equivalence(cmd) => match cmd.common_mut() {
             Some(common) => (&mut common.schema, common.pretty, false),
             None => return Ok(None),
@@ -1838,6 +1842,7 @@ fn request(
         Cmd::ParityCore(inner) => inner.request()?,
         Cmd::ProjectReports(inner) => inner.request()?,
         Cmd::Equivalence(inner) => inner.request()?,
+        Cmd::LocalData(inner) => inner.request()?,
         Cmd::Config {
             project_dir,
             schema,
