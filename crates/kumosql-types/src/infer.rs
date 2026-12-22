@@ -33,6 +33,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use indexmap::IndexMap;
 use kumosql_bq::dryrun::Field;
 use kumosql_sql::ast::*;
+use kumosql_sql::catalog::{date_part_position, is_date_part};
 use serde::{Deserialize, Serialize};
 
 use crate::gtype::{
@@ -832,40 +833,6 @@ const PSEUDO_COLUMNS: [&str; 6] = [
     "_CHANGE_TYPE",
     "_CHANGE_TIMESTAMP",
 ];
-
-/// Date part names: an argument spelled like one at a date part position is not a column.
-pub(crate) const DATE_PARTS: [&str; 21] = [
-    "MICROSECOND",
-    "MILLISECOND",
-    "NANOSECOND",
-    "SECOND",
-    "MINUTE",
-    "HOUR",
-    "DAY",
-    "DAYOFWEEK",
-    "DAYOFYEAR",
-    "WEEK",
-    "ISOWEEK",
-    "MONTH",
-    "QUARTER",
-    "YEAR",
-    "ISOYEAR",
-    "DATE",
-    "TIME",
-    "DATETIME",
-    "DECADE",
-    "CENTURY",
-    "MILLENNIUM",
-];
-
-/// The argument position of the date part of a function, when it has one.
-fn date_part_position(name: &str) -> Option<usize> {
-    Some(match name {
-        "DATE_TRUNC" | "DATETIME_TRUNC" | "TIMESTAMP_TRUNC" | "TIME_TRUNC" | "LAST_DAY" => 1,
-        "DATE_DIFF" | "DATETIME_DIFF" | "TIMESTAMP_DIFF" | "TIME_DIFF" => 2,
-        _ => return None,
-    })
-}
 
 struct Typer<'c> {
     catalog: &'c TypeCatalog,
@@ -2748,11 +2715,11 @@ impl<'c> Typer<'c> {
             let FunctionArg::Expr(e) = arg else {
                 continue;
             };
-            if Some(i) == part_position && is_date_part(e) {
+            if Some(i) == part_position && e.is_date_part_word() {
                 ts.push(ExprType::unknown());
                 continue;
             }
-            let date_part_like = matches!(e, Expr::Identifier(id) if DATE_PARTS.contains(&id.value.to_ascii_uppercase().as_str()));
+            let date_part_like = matches!(e, Expr::Identifier(id) if is_date_part(&id.value));
             let before = self.suppress_unknown_names;
             self.suppress_unknown_names |= date_part_like;
             ts.push(self.expr(e, scope, ctes));
@@ -3449,14 +3416,6 @@ fn expr_args(f: &Function) -> Vec<&Expr> {
             _ => None,
         })
         .collect()
-}
-
-fn is_date_part(e: &Expr) -> bool {
-    match e {
-        Expr::Identifier(i) => DATE_PARTS.contains(&i.value.to_ascii_uppercase().as_str()),
-        Expr::Function(f) => matches!(f.upper_name().as_str(), "WEEK" | "ISOWEEK"),
-        _ => false,
-    }
 }
 
 fn array_syntax(e: &Expr) -> bool {

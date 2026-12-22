@@ -136,23 +136,7 @@ pub fn contains_window(e: &Expr) -> bool {
 
 /// Whether an expression holds a subquery.
 pub fn contains_subquery(e: &Expr) -> bool {
-    let mut found = false;
-    visit_shallow(e, &mut |x| {
-        if matches!(
-            x,
-            Expr::Subquery(_)
-                | Expr::Exists(_)
-                | Expr::InSubquery { .. }
-                | Expr::ArraySubquery(_)
-                | Expr::LikeQuantified {
-                    patterns: LikePatterns::Subquery(_),
-                    ..
-                }
-        ) {
-            found = true;
-        }
-    });
-    found
+    e.has_subquery()
 }
 
 /// Visit every expression node of `e` without entering subqueries.

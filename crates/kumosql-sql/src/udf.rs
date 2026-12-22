@@ -37,7 +37,7 @@ use std::sync::OnceLock;
 
 use crate::ast::{
     walk_expr_mut, walk_query_exprs_mut, CreateFunction, DataType, Expr, FunctionArg, FunctionBody,
-    Ident, LikePatterns, ParamType, Query, Statement,
+    Ident, ParamType, Query, Statement,
 };
 use crate::catalog::{volatility, Volatility};
 use crate::scripts::{script_tree, NodeKind, ScriptNode};
@@ -417,7 +417,7 @@ fn replacement(
     {
         return Err(UdfGapReason::TableParameter);
     }
-    if has_subquery(body) {
+    if body.has_subquery() {
         return Err(UdfGapReason::ReadsTables);
     }
     if call.distinct
@@ -675,29 +675,9 @@ fn hidden_names(body: &Expr) -> BTreeSet<String> {
     names
 }
 
-fn has_subquery(expr: &Expr) -> bool {
-    let mut found = false;
-    walk_shared(expr, &mut |e| {
-        if matches!(
-            e,
-            Expr::Subquery(_)
-                | Expr::Exists(_)
-                | Expr::InSubquery { .. }
-                | Expr::ArraySubquery(_)
-                | Expr::LikeQuantified {
-                    patterns: LikePatterns::Subquery(_),
-                    ..
-                }
-        ) {
-            found = true;
-        }
-    });
-    found
-}
-
 /// Whether evaluating `arg` twice in one row gives the same value both times.
 fn repeatable(arg: &Expr, registry: &UdfRegistry) -> bool {
-    if has_subquery(arg) {
+    if arg.has_subquery() {
         return false;
     }
     let mut ok = true;

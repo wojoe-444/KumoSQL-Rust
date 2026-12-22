@@ -159,22 +159,6 @@ fn windowed(e: &Expr) -> bool {
     )
 }
 
-fn has_subquery(e: &Expr) -> bool {
-    expr_any(e, false, |x| {
-        matches!(
-            x,
-            Expr::Subquery(_)
-                | Expr::Exists(_)
-                | Expr::ArraySubquery(_)
-                | Expr::InSubquery { .. }
-                | Expr::LikeQuantified {
-                    patterns: LikePatterns::Subquery(_),
-                    ..
-                }
-        )
-    })
-}
-
 fn text(e: &Expr) -> String {
     expr_to_sql(e)
 }
@@ -647,7 +631,7 @@ impl<'a> PlanContext<'a> {
             for (index, residual) in residuals.iter().enumerate() {
                 let own_aliases = bound_aliases(selects[index]);
                 for filter in residual {
-                    if has_subquery(filter) || windowed(filter) {
+                    if filter.has_subquery() || windowed(filter) {
                         return Err(PlanRefusal::UnsupportedFilter);
                     }
                     for (reference, _) in column_refs(filter, &own_aliases)? {
@@ -816,7 +800,7 @@ impl<'a> PlanContext<'a> {
             }
             let own_aliases = bound_aliases(selects[index]);
             for filter in residual {
-                if has_subquery(filter) || windowed(filter) {
+                if filter.has_subquery() || windowed(filter) {
                     return Err(PlanRefusal::UnsupportedFilter);
                 }
                 for (printed, column) in column_refs(filter, &own_aliases)? {

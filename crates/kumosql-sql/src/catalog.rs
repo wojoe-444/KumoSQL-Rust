@@ -207,6 +207,15 @@ pub fn is_date_part(name: &str) -> bool {
     DATE_PARTS.binary_search(&key.as_str()).is_ok()
 }
 
+/// The argument position of the date part of a function, when it has one.
+pub fn date_part_position(upper_name: &str) -> Option<usize> {
+    Some(match upper_name {
+        "DATE_TRUNC" | "DATETIME_TRUNC" | "TIMESTAMP_TRUNC" | "TIME_TRUNC" | "LAST_DAY" => 1,
+        "DATE_DIFF" | "DATETIME_DIFF" | "TIMESTAMP_DIFF" | "TIME_DIFF" => 2,
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

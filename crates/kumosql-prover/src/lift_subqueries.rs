@@ -504,10 +504,7 @@ impl Lifter<'_> {
     fn select(&mut self, s: &mut Select, outer: &[HashSet<String>], nested: &[HashSet<String>]) {
         let mut here_counts = HashMap::new();
         for t in &s.from {
-            collect_from_aliases(&t.relation, &mut here_counts);
-            for j in &t.joins {
-                collect_from_aliases(&j.relation, &mut here_counts);
-            }
+            t.walk_factors(&mut |f| count_alias(f, &mut here_counts));
         }
         let here: HashSet<String> = here_counts.keys().cloned().collect();
         let mut enclosing: Vec<HashSet<String>> = outer.to_vec();
@@ -753,27 +750,16 @@ impl Lifter<'_> {
     }
 }
 
-fn collect_from_aliases(f: &TableFactor, counts: &mut HashMap<String, usize>) {
+/// Count the names one `FROM` factor binds.
+fn count_alias(f: &TableFactor, counts: &mut HashMap<String, usize>) {
     if let Some(a) = f.alias() {
         *counts.entry(a.value.to_lowercase()).or_insert(0) += 1;
     }
-    match f {
-        TableFactor::Table {
-            name, alias: None, ..
-        } => {
-            *counts.entry(name.base_name().to_lowercase()).or_insert(0) += 1;
-        }
-        TableFactor::NestedJoin { table, .. } => {
-            collect_from_aliases(&table.relation, counts);
-            for j in &table.joins {
-                collect_from_aliases(&j.relation, counts);
-            }
-        }
-        TableFactor::Pivot { table, .. }
-        | TableFactor::Unpivot { table, .. }
-        | TableFactor::MatchRecognize { table, .. }
-        | TableFactor::Align { table, .. } => collect_from_aliases(table, counts),
-        _ => {}
+    if let TableFactor::Table {
+        name, alias: None, ..
+    } = f
+    {
+        *counts.entry(name.base_name().to_lowercase()).or_insert(0) += 1;
     }
 }
 

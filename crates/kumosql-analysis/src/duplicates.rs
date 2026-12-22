@@ -1260,32 +1260,15 @@ fn canonical_unit_owned(mut unit: Unit) -> Unit {
 
 fn layer_tables(unit: &Unit) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
-    fn walk(f: &TableFactor, out: &mut BTreeSet<String>) {
-        match f {
-            TableFactor::Table { name, .. } => {
+    for t in &unit.select.from {
+        t.walk_factors(&mut |f| {
+            if let TableFactor::Table { name, .. } = f {
                 let text = name.parts().join(".").to_lowercase();
                 if !text.starts_with("__query_") {
                     out.insert(text);
                 }
             }
-            TableFactor::NestedJoin { table, .. } => {
-                walk(&table.relation, out);
-                for j in &table.joins {
-                    walk(&j.relation, out);
-                }
-            }
-            TableFactor::Pivot { table, .. }
-            | TableFactor::Unpivot { table, .. }
-            | TableFactor::MatchRecognize { table, .. }
-            | TableFactor::Align { table, .. } => walk(table, out),
-            _ => {}
-        }
-    }
-    for t in &unit.select.from {
-        walk(&t.relation, &mut out);
-        for j in &t.joins {
-            walk(&j.relation, &mut out);
-        }
+        });
     }
     out
 }

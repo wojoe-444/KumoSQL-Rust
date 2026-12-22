@@ -659,27 +659,7 @@ fn all_exprs(q: &Query) -> Vec<&Expr> {
 /// Every table factor of a tree, at any depth.
 fn all_factors(q: &Query) -> Vec<&TableFactor> {
     let mut out = Vec::new();
-    for_each_factor(q, &mut |t| out.push(t));
-    out
-}
-
-fn for_each_factor<'q>(q: &'q Query, f: &mut dyn FnMut(&'q TableFactor)) {
-    fn shallow<'q>(t: &'q TableFactor, f: &mut dyn FnMut(&'q TableFactor)) {
-        f(t);
-        match t {
-            TableFactor::NestedJoin { table, .. } => {
-                shallow(&table.relation, f);
-                for j in &table.joins {
-                    shallow(&j.relation, f);
-                }
-            }
-            TableFactor::Pivot { table, .. }
-            | TableFactor::Unpivot { table, .. }
-            | TableFactor::MatchRecognize { table, .. }
-            | TableFactor::Align { table, .. } => shallow(table, f),
-            _ => {}
-        }
-    }
+    let f = &mut |t| out.push(t);
     fn body<'q>(b: &'q SetExpr, items: &mut Vec<&'q TableWithJoins>) {
         match b {
             SetExpr::Select(s) => items.extend(s.from.iter()),
@@ -692,21 +672,19 @@ fn for_each_factor<'q>(q: &'q Query, f: &mut dyn FnMut(&'q TableFactor)) {
         }
     }
     for query in all_queries(q) {
-        let mut items: Vec<&'q TableWithJoins> = Vec::new();
+        let mut items: Vec<&TableWithJoins> = Vec::new();
         body(&query.body, &mut items);
-        // derived tables are visited as their own queries: shallow does not descend into them
+        // derived tables are visited as their own queries: walk_factors does not enter them
         for twj in items {
-            shallow(&twj.relation, f);
-            for j in &twj.joins {
-                shallow(&j.relation, f);
-            }
+            twj.walk_factors(f);
         }
         for pipe in &query.pipes {
             if let PipeOperator::Join(j) = pipe {
-                shallow(&j.relation, f);
+                j.relation.walk_factors(f);
             }
         }
     }
+    out
 }
 
 /// The names every source of the tree binds (aliases or table names) plus its CTE names.
