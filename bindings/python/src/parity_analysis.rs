@@ -514,6 +514,7 @@ fn shared_models(
             tiers,
             near_duplicates,
             proofs: Default::default(),
+            schedules: None,
             schema,
         },
         schema_text,

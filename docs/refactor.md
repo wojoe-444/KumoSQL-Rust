@@ -195,7 +195,7 @@ Before proposing a new model, the existing models are searched for one that alre
 
 ### View or table
 
-`materialization` gives `recommended`, the `reasons` and the `evidence` (readers, the work the query does, node count, and the cadences of the readers read from tags such as `daily` and `hourly`, or from `ExtractOptions::schedules` in Rust). A table is recommended when the query does heavy work (aggregation, a join, a window, DISTINCT, a set operation, or at least 40 AST nodes), at least two models read it, and the readers do not refresh at different cadences. Otherwise a view. When `--kind` is not given the patch uses the recommendation; an explicit kind is kept and `matches_choice` shows the disagreement. No table sizes or query costs are read, so `scan_cost` is null; use the advisor for a costed answer.
+`materialization` gives `recommended`, the `reasons` and the `evidence` (readers, the work the query does, node count, and the cadences of the readers read from tags such as `daily` and `hourly`, or the production schedules of `--workflows`, `ExtractOptions::schedules` in Rust). A table is recommended when the query does heavy work (aggregation, a join, a window, DISTINCT, a set operation, or at least 40 AST nodes), at least two models read it, and the readers do not refresh at different cadences. Otherwise a view. When `--kind` is not given the patch uses the recommendation; an explicit kind is kept and `matches_choice` shows the disagreement. No table sizes or query costs are read, so `scan_cost` is null; use the advisor for a costed answer.
 
 ### Near-duplicate supersets
 

@@ -2728,6 +2728,7 @@ pub fn shared_models_with_tiers(
         tiers,
         false,
         &SharedModelProofs::default(),
+        None,
         load_schema(schema)?.as_ref(),
     )
 }
@@ -2759,6 +2760,7 @@ pub fn shared_models_with_near_duplicates(
         tiers,
         near_duplicates,
         &SharedModelProofs::default(),
+        None,
         load_schema(schema)?.as_ref(),
     )
 }
@@ -2794,6 +2796,7 @@ pub(crate) fn shared_models_with_schema(
     tiers: bool,
     near_duplicates: bool,
     proofs: &SharedModelProofs,
+    schedules: Option<&crate::ScheduleFiles>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<SharedModelsOutput>, CliError> {
     let SharedModelProofs {
@@ -2825,6 +2828,9 @@ pub(crate) fn shared_models_with_schema(
             .then(b.node_count.cmp(&a.node_count))
             .then(a.id.cmp(&b.id))
     });
+    let schedules = schedules
+        .map(|files| crate::dataform_files::schedule_times(&pipeline, files))
+        .transpose()?;
     let options = ExtractOptions {
         name: name.map(str::to_string),
         kind: kind.map(str::to_string),
@@ -2833,7 +2839,7 @@ pub(crate) fn shared_models_with_schema(
         min_nodes: Some(min_nodes),
         admission,
         conventions: conventions.as_ref(),
-        schedules: None,
+        schedules: schedules.as_ref(),
     };
     let patch = match group_id {
         Some(id) => {

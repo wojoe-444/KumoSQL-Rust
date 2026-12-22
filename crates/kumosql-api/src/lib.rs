@@ -2104,6 +2104,9 @@ pub enum Request {
         near_duplicates: bool,
         /// `--admit`, `--similarity` and `--conditions`.
         proofs: SharedModelProofs,
+        /// The production schedules: a shared model whose readers run at different times is
+        /// advised as a view.
+        schedules: Option<ScheduleFiles>,
         schema: Option<PathBuf>,
     },
     Minimize {
@@ -3466,6 +3469,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             tiers,
             near_duplicates,
             proofs,
+            schedules,
             ..
         } => Output::document(
             parity_analysis::shared_models_with_schema(
@@ -3479,6 +3483,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *tiers,
                 *near_duplicates,
                 proofs,
+                schedules.as_ref(),
                 schema,
             ),
             pretty,

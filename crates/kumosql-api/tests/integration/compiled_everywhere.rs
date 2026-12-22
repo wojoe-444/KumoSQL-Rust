@@ -497,6 +497,7 @@ fn shared_models(f: &Fixture, with: bool, group_id: Option<&str>) -> Value {
         tiers: false,
         near_duplicates: false,
         proofs: Default::default(),
+        schedules: None,
         schema: None,
     })
 }

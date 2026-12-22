@@ -281,3 +281,58 @@ fn check_uses_declared_keys_for_ties() {
     folder.refused(&["check", sql, "--facts", "facts.json", "--facts-json", "{}"]);
     folder.refused(&["check", "-", "--facts", "-"]);
 }
+
+#[test]
+fn shared_models_read_when_production_refreshes_the_readers() {
+    let folder = Folder::new("shared-schedules");
+    for (name, last) in [
+        ("paid_all", "SELECT * FROM base"),
+        ("paid_big", "SELECT region FROM base"),
+    ] {
+        folder.write(
+            &format!("definitions/{name}.sqlx"),
+            &format!(
+                "config {{ type: \"table\" }}\nWITH base AS (\n  SELECT id AS region, SUM(amount) AS total \
+                 FROM ${{ref(\"stg_orders\")}} GROUP BY id\n)\n{last}\n"
+            ),
+        );
+    }
+    let workflow = |name: &str, table: &str, cron: &str| {
+        let base = "projects/p/locations/l/repositories/shop";
+        json!({"name": format!("{base}/workflowConfigs/{name}"),
+            "releaseConfig": format!("{base}/releaseConfigs/production"),
+            "cronSchedule": cron, "timeZone": "UTC",
+            "invocationConfig": {"includedTargets": [
+                {"database": "acme", "schema": "shop", "name": table}]}})
+    };
+    let schedules = |second: &str| {
+        json!({"workflowConfigs": [
+            workflow("a", "paid_all", "0 2 * * *"), workflow("b", "paid_big", second)]})
+        .to_string()
+    };
+    folder.write("together.json", &schedules("0 2 * * *"));
+    folder.write("apart.json", &schedules("0 * * * *"));
+
+    let list = folder.report(Command::SharedModels, 0, &["."]);
+    let id = list["groups"][0]["id"].as_str().unwrap().to_string();
+    let advice = |more: &[&str]| {
+        let args = [&[".", "--group-id", &id], more].concat();
+        let report = folder.report(Command::SharedModels, 0, &args);
+        report["patch"]["materialization"].clone()
+    };
+    let plain = advice(&[]);
+    assert_eq!(plain["recommended"], "table", "{plain:#}");
+    let together = advice(&["--workflows", "together.json"]);
+    assert_eq!(together["recommended"], "table");
+    assert_eq!(
+        together["evidence"]["schedules"],
+        json!(["0 2 * * * (UTC)"])
+    );
+    let apart = advice(&["--workflows", "apart.json"]);
+    assert_eq!(apart["recommended"], "view");
+    assert_eq!(
+        apart["evidence"]["schedules"],
+        json!(["0 * * * * (UTC)", "0 2 * * * (UTC)"])
+    );
+    folder.refused(&["shared-models", ".", "--releases", "apart.json"]);
+}

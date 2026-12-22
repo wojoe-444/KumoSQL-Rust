@@ -3,7 +3,9 @@
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
-use kumosql_cli::{DataformFilesRequest, Request, ScheduleArgs, ScheduleGate, SqlxConfigEditArgs};
+use kumosql_cli::{
+    DataformFilesRequest, Request, ScheduleArgs, ScheduleFiles, ScheduleGate, SqlxConfigEditArgs,
+};
 
 /// Read or change the config blocks of a Dataform project's .sqlx files.
 #[derive(Debug, Subcommand)]
@@ -105,6 +107,43 @@ impl SqlxConfigCmd {
             ),
         };
         (Request::DataformFiles(request), pretty)
+    }
+}
+
+/// The production schedules of a Dataform project, for a report that asks which tables run
+/// together.
+#[derive(Debug, Args)]
+pub struct WorkflowFlags {
+    /// The workflow configurations as the Dataform API lists them (JSON), or the same in YAML (as
+    /// `schedules` takes them). Whether the readers of a table are refreshed together is part of
+    /// the advice to store it.
+    #[arg(long, value_name = "FILE")]
+    workflows: Option<PathBuf>,
+    /// The release configurations of --workflows. Without them a release is read as one without
+    /// overrides.
+    #[arg(long, value_name = "FILE", requires = "workflows")]
+    releases: Option<PathBuf>,
+    /// The release that builds production.
+    #[arg(
+        long,
+        value_name = "NAME",
+        default_value = "production",
+        requires = "workflows"
+    )]
+    production_release: String,
+    /// The Dataform repository of this project. Schedules of other repositories select nothing.
+    #[arg(long, value_name = "NAME", requires = "workflows")]
+    repository: Option<String>,
+}
+
+impl WorkflowFlags {
+    pub fn files(self) -> Option<ScheduleFiles> {
+        self.workflows.map(|workflows| ScheduleFiles {
+            workflows,
+            releases: self.releases,
+            production_release: self.production_release,
+            repository: self.repository,
+        })
     }
 }
 

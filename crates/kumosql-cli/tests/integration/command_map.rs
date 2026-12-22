@@ -277,6 +277,58 @@ fn the_command_table_equals_the_registry() {
     );
 }
 
+/// Options that name a file, with the input format id their commands list in `capabilities`.
+const FILE_OPTIONS: [(&str, &str); 10] = [
+    ("--compiled", "compiled-graph-json"),
+    ("--contracts", "contracts"),
+    ("--conventions", "conventions-file"),
+    ("--facts", "json-input"),
+    ("--jobs", "job-history"),
+    ("--reports", "report-dependencies"),
+    ("--schema", "table-schema"),
+    ("--sizes", "table-sizes"),
+    ("--usage", "usage-export"),
+    ("--workflows", "dataform-schedules"),
+];
+
+/// Where one of [`FILE_OPTIONS`] takes something else, and what.
+const OTHER_FILES: [(&str, &str, &str); 4] = [
+    ("fd-contracts", "--contracts", "fd-contracts"),
+    ("stand-ins", "--contracts", "stand-in-contracts"),
+    // it prints the settings the file and the flags give, and reads none of the files they name
+    ("config", "--schema", ""),
+    ("config", "--usage", ""),
+];
+
+#[test]
+fn a_command_lists_the_input_of_every_file_option() {
+    let document = binary_capabilities();
+    let mut missing = Vec::new();
+    for command in commands_of(&document) {
+        let invocation = command["invocation"].as_str().unwrap();
+        let words: Vec<&str> = invocation.split_whitespace().collect();
+        let (help, code) = cli(&[&words[..], &["--help"]].concat());
+        assert_eq!(code, 0, "{invocation}");
+        let name = words.join(" ");
+        for (option, input) in FILE_OPTIONS {
+            let shown = help.lines().any(|line| {
+                let line = line.trim_start();
+                line.strip_prefix(option)
+                    .is_some_and(|rest| rest.starts_with([' ', '\r']) || rest.is_empty())
+            });
+            let other = OTHER_FILES
+                .iter()
+                .find(|(command, flag, _)| *command == name && *flag == option);
+            let input = other.map_or(input, |(_, _, input)| input);
+            let inputs = command["inputs"].as_array().unwrap();
+            if shown && !input.is_empty() && !inputs.iter().any(|id| id == input) {
+                missing.push(format!("{name} {option}: {input}"));
+            }
+        }
+    }
+    assert!(missing.is_empty(), "not in capabilities: {missing:#?}");
+}
+
 /// `kumosql_x::module` names a module of a workspace crate (or `kumosql_x` alone, a crate).
 fn assert_module_exists(path: &str) {
     let mut parts = path.split("::");
