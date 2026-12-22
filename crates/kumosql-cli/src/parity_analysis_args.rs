@@ -678,6 +678,8 @@ pub enum ParityAnalysis {
         #[arg(long, requires = "near_duplicates")]
         conditions: bool,
         #[command(flatten)]
+        schedules: crate::dataform_args::WorkflowFlags,
+        #[command(flatten)]
         compiled: CompiledArg,
         #[command(flatten)]
         common: Common,
@@ -939,27 +941,8 @@ pub enum ParityAnalysis {
         /// Money per GB (2^30 bytes) stored for a month.
         #[arg(long = "usd-per-gb-month", value_name = "N", value_parser = crate::cost_args::parse_price)]
         usd_per_gb_month: Option<f64>,
-        /// The workflow configurations as the Dataform API lists them (JSON), or the same in YAML
-        /// (as `schedules` takes them): tables that the same production schedules refresh are
-        /// judged as refreshed together.
-        #[arg(long, value_name = "FILE")]
-        workflows: Option<PathBuf>,
-        /// The release configurations of --workflows. Without them a release is read as one
-        /// without overrides.
-        #[arg(long, value_name = "FILE", requires = "workflows")]
-        releases: Option<PathBuf>,
-        /// The release that builds production.
-        #[arg(
-            long,
-            value_name = "NAME",
-            default_value = "production",
-            requires = "workflows"
-        )]
-        production_release: String,
-        /// The Dataform repository of this project. Schedules of other repositories select
-        /// nothing.
-        #[arg(long, value_name = "NAME", requires = "workflows")]
-        repository: Option<String>,
+        #[command(flatten)]
+        schedules: crate::dataform_args::WorkflowFlags,
         /// The share of a table's partitions with new or changed rows per run (0 to 1), for the
         /// cost of an incremental build (default: one day of a year).
         #[arg(long, value_name = "X")]
@@ -1956,6 +1939,7 @@ impl ParityAnalysis {
                 admit,
                 similarity,
                 conditions,
+                schedules,
                 common,
             } => (
                 Request::SharedModels {
@@ -1973,6 +1957,7 @@ impl ParityAnalysis {
                         similarity: parse_float(similarity)?,
                         conditions,
                     },
+                    schedules: schedules.files(),
                     schema: common.schema,
                 },
                 common.pretty,
@@ -2136,10 +2121,7 @@ impl ParityAnalysis {
                 max_per_kind,
                 pricing,
                 usd_per_gb_month,
-                workflows,
-                releases,
-                production_release,
-                repository,
+                schedules,
                 changed_fraction,
                 common,
             } => (
@@ -2158,12 +2140,7 @@ impl ParityAnalysis {
                     },
                     inputs: kumosql_api::AdvisorInputs {
                         pricing: pricing.args(usd_per_gb_month),
-                        schedules: workflows.map(|workflows| kumosql_api::ScheduleFiles {
-                            workflows,
-                            releases,
-                            production_release,
-                            repository,
-                        }),
+                        schedules: schedules.files(),
                         changed_fraction: parse_float(changed_fraction)?,
                     },
                     schema: common.schema,

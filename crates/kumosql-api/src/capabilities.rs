@@ -20,7 +20,7 @@ pub struct InputFormat {
 }
 
 /// The input formats a command can read, by [`InputFormat::id`].
-pub const INPUT_FORMATS: [InputFormat; 44] = [
+pub const INPUT_FORMATS: [InputFormat; 46] = [
     InputFormat {
         id: "sql",
         description: "SQL or SQLX text, a local file, or - for stdin",
@@ -178,6 +178,14 @@ pub const INPUT_FORMATS: [InputFormat; 44] = [
         description: "Workflow or release configurations as the Dataform API lists them (workflowConfigs, releaseConfigs), or the same lists in YAML or JSON",
     },
     InputFormat {
+        id: "table-sizes",
+        description: "The size of each table: a JSON object of table names, each with rows and optionally bytes, distinct counts by column (columns) and column types (types)",
+    },
+    InputFormat {
+        id: "conventions-file",
+        description: "A YAML file of rules for new models: name prefix and pattern, required tags, description and schema",
+    },
+    InputFormat {
         id: "sql-definitions",
         description: "CREATE VIEW, FUNCTION and PROCEDURE statements (.sql files or folders), or an INFORMATION_SCHEMA.VIEWS or ROUTINES export (JSON, JSON lines or CSV)",
     },
@@ -309,6 +317,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "dataform-project",
                 "compiled-graph-json",
                 "documented-keys",
+                "conventions-file",
             ],
         ),
         Command::Fix => e(
@@ -408,7 +417,12 @@ fn entry(command: Command) -> Option<Entry> {
             "kumosql_analysis::assertion_facts",
             &["dataform-project", "compiled-graph-json", "table-schema"],
         ),
-        Command::Checks => e("checks", "checks", "kumosql_checks", &["contracts"]),
+        Command::Checks => e(
+            "checks",
+            "checks",
+            "kumosql_checks",
+            &["contracts", "table-schema"],
+        ),
         Command::BusinessChecks => e(
             "business-checks",
             "business_checks",
@@ -421,14 +435,15 @@ fn entry(command: Command) -> Option<Entry> {
             "kumosql_analysis::cube_plan",
             &[
                 "request-json",
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
                 "contracts",
                 "cost-stats",
                 "dry-run-bytes",
                 "malloy-dir",
                 "output-spec",
-                "dataform-project",
-                "compiled-graph-json",
-                "table-schema",
+                "conventions-file",
             ],
         ),
         Command::SemanticParity => e(
@@ -437,10 +452,12 @@ fn entry(command: Command) -> Option<Entry> {
             "kumosql_analysis::semantic_parity",
             &[
                 "sql",
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
                 "json-input",
                 "tableau-workbook",
                 "contracts",
-                "table-schema",
                 "known-differences",
             ],
         ),
@@ -479,7 +496,7 @@ fn entry(command: Command) -> Option<Entry> {
             "contracts-admit",
             "contracts_admit",
             "kumosql_contracts",
-            &["contracts"],
+            &["contracts", "table-schema"],
         ),
         Command::SimplifyFd => e(
             "simplify-fd",
@@ -562,7 +579,13 @@ fn entry(command: Command) -> Option<Entry> {
             "table-profile",
             "table_profile",
             "kumosql_pipeline::table_profile",
-            &["dataform-project", "sql", "table-schema"],
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "sql",
+                "table-sizes",
+            ],
         ),
         Command::Duplicates => e(
             "duplicates",
@@ -574,25 +597,42 @@ fn entry(command: Command) -> Option<Entry> {
             "overlap",
             "overlap",
             "kumosql_analysis::overlap",
-            &["dataform-project", "sql", "table-schema"],
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "sql",
+                "table-sizes",
+            ],
         ),
         Command::Rollups => e(
             "rollups",
             "rollups",
             "kumosql_analysis::rollups",
-            &["dataform-project", "sql", "table-schema"],
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "sql",
+                "table-sizes",
+            ],
         ),
         Command::ModelReuse => e(
             "model-reuse",
             "model_reuse",
             "kumosql_analysis::model_reuse",
-            &["sql", "table-schema"],
+            &["sql", "table-schema", "contracts"],
         ),
         Command::ViewCandidates => e(
             "view-candidates",
             "view_candidates",
             "kumosql_analysis::view_candidates",
-            &["dataform-project", "json-input", "table-schema"],
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "json-input",
+            ],
         ),
         Command::ReconcileSql => e(
             "reconcile-sql",
@@ -628,7 +668,12 @@ fn entry(command: Command) -> Option<Entry> {
             "incremental",
             "incremental",
             "kumosql_analysis::incremental",
-            &["dataform-project", "sql", "table-schema"],
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "sql",
+            ],
         ),
         Command::CiCheck => e(
             "ci-check",
@@ -640,19 +685,31 @@ fn entry(command: Command) -> Option<Entry> {
             "consolidate",
             "consolidate",
             "kumosql_refactor::consolidate",
-            &["dataform-project", "table-schema", "usage-export"],
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "usage-export",
+                "contracts",
+            ],
         ),
         Command::SharedModels => e(
             "shared-models",
             "shared_models",
             "kumosql_refactor::shared_models",
-            &["dataform-project", "table-schema"],
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "conventions-file",
+                "dataform-schedules",
+            ],
         ),
         Command::Minimize => e(
             "minimize",
             "minimize",
             "kumosql_refactor::table_minimizer",
-            &["json-input", "table-schema"],
+            &["json-input", "table-schema", "compiled-graph-json"],
         ),
         Command::Reduce => e(
             "reduce",
@@ -663,6 +720,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "compiled-graph-json",
                 "table-schema",
                 "usage-export",
+                "contracts",
             ],
         ),
         Command::Advisor => e(
@@ -671,9 +729,12 @@ fn entry(command: Command) -> Option<Entry> {
             "kumosql_refactor::advisor",
             &[
                 "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
                 "job-history",
                 "json-input",
-                "table-schema",
+                "table-sizes",
+                "dataform-schedules",
             ],
         ),
         Command::MetricDefinition => e(
@@ -686,13 +747,18 @@ fn entry(command: Command) -> Option<Entry> {
             "metric-diff",
             "metric_diff",
             "kumosql_analysis::metrics",
-            &["dataform-project", "table-schema"],
+            &["dataform-project", "compiled-graph-json", "table-schema"],
         ),
         Command::MetricCandidates => e(
             "metric-candidates",
             "metric_candidates",
             "kumosql_analysis::metrics",
-            &["dataform-project", "table-schema", "tableau-workbook"],
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "tableau-workbook",
+            ],
         ),
         Command::MetricProof => e(
             "metric-proof",
@@ -728,7 +794,7 @@ fn entry(command: Command) -> Option<Entry> {
             "duplicate-drift",
             "duplicate_drift",
             "kumosql_refactor::duplicate_drift",
-            &["dataform-project", "table-schema"],
+            &["dataform-project", "compiled-graph-json", "table-schema"],
         ),
         Command::JobLineageCompare => e(
             "job-lineage-compare",
@@ -745,13 +811,23 @@ fn entry(command: Command) -> Option<Entry> {
             "baseline write",
             "baseline_write",
             "kumosql_analysis::baseline",
-            &["dataform-project", "compiled-graph-json", "table-schema"],
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "usage-export",
+            ],
         ),
         Command::BaselineUpdate => e(
             "baseline update",
             "baseline_update",
             "kumosql_analysis::baseline",
-            &["dataform-project", "compiled-graph-json", "table-schema"],
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "usage-export",
+            ],
         ),
         Command::Verify => e(
             "verify",
@@ -763,6 +839,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "compiled-graph-json",
                 "table-schema",
                 "usage-export",
+                "contracts",
             ],
         ),
         Command::ApplyPlan => e(
@@ -777,6 +854,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "usage-export",
                 "reduction-plan",
                 "stand-in-contracts",
+                "contracts",
             ],
         ),
         Command::PlanRefactor => e(
@@ -791,6 +869,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "usage-export",
                 "stand-in-contracts",
                 "request-json",
+                "conventions-file",
             ],
         ),
         Command::SuggestTests => e(
@@ -1070,7 +1149,7 @@ fn entry(command: Command) -> Option<Entry> {
             "repeated-work",
             "repeated_work",
             "kumosql_analysis::repeated_work",
-            &["dataform-project", "table-schema"],
+            &["dataform-project", "compiled-graph-json", "table-schema"],
         ),
         Command::Replay => e(
             "replay",

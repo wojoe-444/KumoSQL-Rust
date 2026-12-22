@@ -609,6 +609,27 @@ pub(crate) fn schedule_names(
         .collect())
 }
 
+/// When the production schedules run each table: the cron expressions, with the time zone of those
+/// that name one. A configuration that only runs by hand has none.
+pub(crate) fn schedule_times(
+    pipeline: &kumosql_pipeline::Pipeline,
+    files: &ScheduleFiles,
+) -> Result<BTreeMap<String, Vec<String>>, CliError> {
+    let (_, resolved) = read_schedules(pipeline, files)?;
+    let time = |entry: ScheduleEntry| {
+        let cron = entry.cron?;
+        Some(match entry.time_zone {
+            Some(zone) => format!("{cron} ({zone})"),
+            None => cron,
+        })
+    };
+    Ok(resolved
+        .schedules
+        .into_iter()
+        .map(|(table, entries)| (table, entries.into_iter().filter_map(time).collect()))
+        .collect())
+}
+
 /// `kumosql schedules`: which models each production schedule of a Dataform project runs.
 ///
 /// A schedule selects models by tag, by table name or all of them, with their dependencies or
