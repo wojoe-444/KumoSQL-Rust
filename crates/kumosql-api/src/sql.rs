@@ -41,7 +41,7 @@ pub(crate) fn syntax_error(source: &str) -> Option<String> {
 pub(crate) fn syntax_error_line(source: &str) -> Option<usize> {
     let masked = mask_sqlx(source).ok()?.masked;
     match parse_query(&masked).err()? {
-        SqlError::Lex { line, .. } | SqlError::Parse { line, .. } => usize::try_from(line).ok(),
+        SqlError::Lex { line, .. } | SqlError::Parse { line, .. } => Some(line),
         _ => None,
     }
 }
