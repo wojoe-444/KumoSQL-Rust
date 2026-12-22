@@ -180,18 +180,7 @@ fn project_readers(
 ) -> (BTreeMap<String, String>, Vec<String>) {
     let mut files = BTreeMap::new();
     let mut skipped = Vec::new();
-    let mut names: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for key in project
-        .pipeline
-        .models
-        .keys()
-        .chain(project.pipeline.sources.keys())
-    {
-        names
-            .entry(key.rsplit('.').next().unwrap_or(key).to_lowercase())
-            .or_default()
-            .push(key.clone());
-    }
+    let names = super::stand_in::writer_names(project);
     let known: BTreeMap<String, String> = project
         .pipeline
         .models

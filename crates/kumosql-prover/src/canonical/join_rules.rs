@@ -37,13 +37,7 @@ fn d_column(e: &Expr, d: &str) -> Option<String> {
 
 /// The derived table's select when it is one plain select with named columns.
 fn plain_select(q: &Query) -> Option<&Select> {
-    if q.with.is_some() || !q.order_by.is_empty() || q.limit.is_some() || !q.pipes.is_empty() {
-        return None;
-    }
-    let SetExpr::Select(s) = &q.body else {
-        return None;
-    };
-    (s.select_as.is_none() && s.qualify.is_none() && s.window.is_empty()).then_some(&**s)
+    only_select(q).filter(|s| s.select_as.is_none() && s.qualify.is_none() && s.window.is_empty())
 }
 
 /// A `GROUP BY` that is not a plain list of grouping expressions (`ROLLUP`, `CUBE`, `GROUPING SETS`,

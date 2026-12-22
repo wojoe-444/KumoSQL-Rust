@@ -77,37 +77,34 @@ pub fn print(query: &Query) -> String {
 
 /// Every WITH table name anywhere in the query (lower case).
 pub fn cte_names(query: &Query) -> BTreeSet<String> {
-    struct Names(BTreeSet<String>);
-    impl Visitor for Names {
-        fn visit_query(&mut self, query: &Query) {
-            if let Some(with) = &query.with {
-                for cte in &with.ctes {
-                    self.0.insert(cte.name.value.to_lowercase());
-                }
-            }
+    query.cte_names().into_iter().collect()
+}
+
+/// The model `key` and every model of `state` it reads, directly or not, each with its SQL.
+pub(crate) fn read_closure(
+    state: &BTreeMap<String, String>,
+    key: &str,
+    reads: impl Fn(&str) -> BTreeSet<String>,
+) -> Vec<(String, String)> {
+    let mut seen: BTreeMap<String, String> = BTreeMap::new();
+    let mut todo = vec![key.to_string()];
+    while let Some(model) = todo.pop() {
+        if seen.contains_key(&model) {
+            continue;
         }
+        let Some(sql) = state.get(&model) else {
+            continue;
+        };
+        seen.insert(model.clone(), sql.clone());
+        todo.extend(reads(sql));
     }
-    let mut names = Names(BTreeSet::new());
-    walk_query(query, &mut names);
-    names.0
+    seen.into_iter().collect()
 }
 
 /// Whether two WITH tables anywhere in the query share a name.
 pub fn repeated_cte_names(query: &Query) -> bool {
-    struct Names(Vec<String>);
-    impl Visitor for Names {
-        fn visit_query(&mut self, query: &Query) {
-            if let Some(with) = &query.with {
-                for cte in &with.ctes {
-                    self.0.push(cte.name.value.to_lowercase());
-                }
-            }
-        }
-    }
-    let mut names = Names(Vec::new());
-    walk_query(query, &mut names);
-    let unique: BTreeSet<&String> = names.0.iter().collect();
-    unique.len() != names.0.len()
+    let mut seen = BTreeSet::new();
+    !query.cte_names().into_iter().all(|name| seen.insert(name))
 }
 
 /// Whether the query has a recursive WITH anywhere.
@@ -247,6 +244,21 @@ pub fn bare_reads(query: &Query) -> BTreeSet<String> {
         .collect()
 }
 
+/// A model's query, one of its readers, and the reader's WITH tables named like a table the model
+/// reads: they would capture that read if the model's query moved into the reader.
+fn body_and_reader(
+    body_sql: &str,
+    reader_sql: &str,
+) -> Result<(Query, Query, Vec<String>), ReplaceError> {
+    let body = query_or_error(body_sql).map_err(ReplaceError::Parse)?;
+    let reader = query_or_error(reader_sql).map_err(ReplaceError::Parse)?;
+    let captured = cte_names(&reader)
+        .intersection(&bare_reads(&body))
+        .cloned()
+        .collect();
+    Ok((body, reader, captured))
+}
+
 /// `reader_sql` with every read of `target` replaced by `body_sql` as a derived table named like
 /// the read. Refused when a WITH table of the reader has the name of a table the body reads.
 pub fn inline_into(
@@ -255,12 +267,7 @@ pub fn inline_into(
     body_sql: &str,
     resolve: &dyn Fn(&str) -> Option<String>,
 ) -> Result<String, ReplaceError> {
-    let body = query_or_error(body_sql).map_err(ReplaceError::Parse)?;
-    let mut reader = query_or_error(reader_sql).map_err(ReplaceError::Parse)?;
-    let captured: Vec<String> = cte_names(&reader)
-        .intersection(&bare_reads(&body))
-        .cloned()
-        .collect();
+    let (body, mut reader, captured) = body_and_reader(body_sql, reader_sql)?;
     let mut swap = |_: &ObjectName, alias: Option<&Ident>, key: &str| {
         if key != target {
             return Ok(None);
@@ -323,12 +330,7 @@ pub fn inline_shared(
     body_sql: &str,
     resolve: &dyn Fn(&str) -> Option<String>,
 ) -> Result<String, ReplaceError> {
-    let body = query_or_error(body_sql).map_err(ReplaceError::Parse)?;
-    let mut reader = query_or_error(reader_sql).map_err(ReplaceError::Parse)?;
-    let captured: Vec<String> = cte_names(&reader)
-        .intersection(&bare_reads(&body))
-        .cloned()
-        .collect();
+    let (body, mut reader, captured) = body_and_reader(body_sql, reader_sql)?;
     // a first pass with a stand-in name: how many reads there are, and what else the reader says
     let stand_in = "kumosql_shared_read";
     let mut probe = reader.clone();

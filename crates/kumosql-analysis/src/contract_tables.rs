@@ -206,7 +206,10 @@ impl<'a> ContractTableResolver<'a> {
             self.by_name(&parts)
         };
         for (method, found) in [
-            (ResolutionMethod::DataformNaming, self.by_naming(&parts)),
+            (
+                ResolutionMethod::DataformNaming,
+                self.pipeline.models_written_as(&parts),
+            ),
             (ResolutionMethod::Unqualified, unqualified),
         ] {
             match found.len() {
@@ -224,28 +227,6 @@ impl<'a> ContractTableResolver<'a> {
             return out;
         }
         out
-    }
-
-    /// The models whose target before the naming settings matches every part written.
-    fn by_naming(&self, parts: &[String]) -> BTreeSet<String> {
-        self.pipeline
-            .models
-            .iter()
-            .filter(|(_, model)| {
-                let Some(origin) = &model.target_origin else {
-                    return false;
-                };
-                let logical = &origin.logical;
-                let have = [&logical.database, &logical.schema, &logical.name];
-                let n = parts.len();
-                n <= 3
-                    && parts
-                        .iter()
-                        .zip(&have[3 - n..])
-                        .all(|(p, h)| !h.is_empty() && p.eq_ignore_ascii_case(h))
-            })
-            .map(|(k, _)| k.clone())
-            .collect()
     }
 
     /// The models and sources whose table name is the last part written.

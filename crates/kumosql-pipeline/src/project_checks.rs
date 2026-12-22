@@ -508,6 +508,11 @@ pub fn definition_findings(
     };
     let report =
         crate::definition_conflicts::check_project(pipeline, profiles, &facts.malloy, &options);
+    conflict_findings(&report)
+}
+
+/// One finding per term `report` found defined differently, the conflicts that matter most first.
+pub fn conflict_findings(report: &crate::definition_conflicts::Report) -> Vec<Finding> {
     report
         .conflicts()
         .into_iter()

@@ -51,31 +51,16 @@ fn read_sql_file(path: &std::path::Path, flag: &str, role: &str) -> Result<Strin
     read_parity_text(file, role)
 }
 
-fn parse_string_map(raw: Option<String>, flag: &str) -> Result<BTreeMap<String, String>, CliError> {
-    let Some(text) = raw else {
-        return Ok(BTreeMap::new());
-    };
-    serde_json::from_str(&text).map_err(|_| bad_args(format!("{flag} must be a valid JSON object")))
-}
-
-fn parse_string_list_map(
+/// The JSON object given to `flag`; empty when the flag is absent.
+fn parse_json_map<V>(
     raw: Option<String>,
     flag: &str,
-) -> Result<BTreeMap<String, Vec<String>>, CliError> {
+    parse: impl FnOnce(&str) -> serde_json::Result<BTreeMap<String, V>>,
+) -> Result<BTreeMap<String, V>, CliError> {
     let Some(text) = raw else {
         return Ok(BTreeMap::new());
     };
-    serde_json::from_str(&text).map_err(|_| bad_args(format!("{flag} must be a valid JSON object")))
-}
-
-fn parse_unique_keys_map(
-    raw: Option<String>,
-    flag: &str,
-) -> Result<BTreeMap<String, Vec<Vec<String>>>, CliError> {
-    let Some(text) = raw else {
-        return Ok(BTreeMap::new());
-    };
-    serde_json::from_str(&text).map_err(|_| bad_args(format!("{flag} must be a valid JSON object")))
+    parse(&text).map_err(|_| bad_args(format!("{flag} must be a valid JSON object")))
 }
 
 /// `AXIS=N` pairs of `--score-weight`.
@@ -1650,8 +1635,12 @@ impl ParityAnalysis {
                         model,
                         model_name,
                         identity,
-                        unique_keys: parse_unique_keys_map(unique_keys, "--unique-keys")?,
-                        not_null: parse_string_list_map(not_null, "--not-null")?,
+                        unique_keys: parse_json_map(unique_keys, "--unique-keys", |t| {
+                            serde_json::from_str(t)
+                        })?,
+                        not_null: parse_json_map(not_null, "--not-null", |t| {
+                            serde_json::from_str(t)
+                        })?,
                         admission: admission.admission(admit),
                         schema: common.schema,
                     },
@@ -1773,7 +1762,9 @@ impl ParityAnalysis {
                     columns,
                     label,
                     where_clause,
-                    normalize: parse_string_map(normalize, "--normalize")?,
+                    normalize: parse_json_map(normalize, "--normalize", |t| {
+                        serde_json::from_str(t)
+                    })?,
                     keys,
                     limit,
                     scope: kumosql_cli::FingerprintScope {

@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
 
 use crate::data_profile::{self, Executor, ProfileError};
+use crate::join_sql::count;
 use crate::known_differences::{
     AppliedEntry, KnownDifference, KnownDifferenceReport, KnownSet, MagnitudeCheck,
 };
@@ -2201,17 +2202,6 @@ impl ReconcileResult {
     }
 }
 
-pub(crate) fn int(v: Option<&Json>) -> u64 {
-    match v {
-        Some(Json::Number(n)) => n
-            .as_u64()
-            .or_else(|| n.as_f64().map(|f| f.max(0.0) as u64))
-            .unwrap_or(0),
-        Some(Json::String(s)) => s.parse().unwrap_or(0),
-        _ => 0,
-    }
-}
-
 pub(crate) fn keys_of(v: Option<&Json>) -> Json {
     match v {
         Some(Json::String(s)) => serde_json::from_str::<Json>(s)
@@ -2234,7 +2224,7 @@ fn result_of(
     row: &BTreeMap<String, Json>,
     executor: &dyn Executor,
 ) -> ReconcileResult {
-    let n = |k: &str| int(row.get(k));
+    let n = |k: &str| count(row.get(k));
     let column_counts: Vec<(String, u64)> = plan
         .compared
         .iter()
@@ -2537,8 +2527,8 @@ pub fn check_rules(
         .iter()
         .enumerate()
         .map(|(j, rule)| {
-            let current = int(row.get(&format!("r{}", j + 1)));
-            let standalone = int(row.get(&format!("s{}", j + 1)));
+            let current = count(row.get(&format!("r{}", j + 1)));
+            let standalone = count(row.get(&format!("s{}", j + 1)));
             let (grew, limit) = growth(rule, current, growth_factor, min_growth);
             let mut flags = Vec::new();
             if current == 0 {

@@ -1190,25 +1190,7 @@ fn mentions_of(id: &FactId, fact: &Fact) -> Vec<Mention> {
 /// A table name as written, without backticks or blanks and **with its letter case**: two
 /// spellings that differ here are two names to the facts crate, which compares byte for byte.
 fn spelling(name: &str) -> String {
-    let mut parts = Vec::new();
-    let mut current = String::new();
-    let mut quoted = false;
-    for ch in name.trim().chars() {
-        match ch {
-            '`' => quoted = !quoted,
-            '.' => {
-                if !current.is_empty() {
-                    parts.push(std::mem::take(&mut current));
-                }
-            }
-            c if c.is_whitespace() && !quoted => {}
-            c => current.push(c),
-        }
-    }
-    if !current.is_empty() {
-        parts.push(current);
-    }
-    parts.join(".")
+    kumosql_sql::ast::TableName::split(name).join(".")
 }
 
 fn parts(key: &str) -> Vec<&str> {

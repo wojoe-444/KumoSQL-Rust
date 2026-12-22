@@ -26,7 +26,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::error::{PipelineError, Result};
-use crate::loader::{load_compiled_graph_value, LoadOptions};
+use crate::loader::{describe_io, load_compiled_graph_value, LoadOptions};
 use crate::pipeline::Pipeline;
 use crate::types::{decode_text, PipelineDiagnostic, Target};
 
@@ -35,11 +35,7 @@ pub fn read_graph_file(path: &Path) -> Result<Value> {
     let bytes = kumosql_core::fs_paths::read(path).map_err(|e| {
         PipelineError::Load(format!(
             "compiled graph could not be read: {}",
-            match e.kind() {
-                std::io::ErrorKind::PermissionDenied => "permission denied",
-                std::io::ErrorKind::NotFound => "file not found or a broken link",
-                _ => "file could not be read",
-            }
+            describe_io(&e)
         ))
     })?;
     let text = decode_text(&bytes);

@@ -138,7 +138,7 @@ fn compiled_claim(
     }
 }
 
-fn compiled_key(value: &Value) -> Result<Vec<String>, String> {
+pub(crate) fn compiled_key(value: &Value) -> Result<Vec<String>, String> {
     match value {
         Value::String(s) if !s.trim().is_empty() => Ok(vec![s.clone()]),
         Value::Array(items)

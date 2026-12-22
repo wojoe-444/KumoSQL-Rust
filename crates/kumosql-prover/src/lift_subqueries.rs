@@ -341,13 +341,6 @@ fn diag(code: &str, message: &str) -> LiftDiagnostic {
 fn names_in(q: &Query) -> HashSet<String> {
     struct Names(HashSet<String>);
     impl Visitor for Names {
-        fn visit_query(&mut self, q: &Query) {
-            if let Some(w) = &q.with {
-                for c in &w.ctes {
-                    self.0.insert(c.name.value.to_lowercase());
-                }
-            }
-        }
         fn visit_table_factor(&mut self, f: &TableFactor) {
             if let TableFactor::Table { name, .. } = f {
                 for p in name.parts() {
@@ -357,7 +350,7 @@ fn names_in(q: &Query) -> HashSet<String> {
             }
         }
     }
-    let mut n = Names(HashSet::new());
+    let mut n = Names(q.cte_names().into_iter().collect());
     walk_query(q, &mut n);
     n.0
 }
@@ -778,15 +771,8 @@ fn correlated(q: &Query, outer: &[HashSet<String>], siblings: &HashSet<String>) 
                 self.0.insert(name.base_name().to_lowercase());
             }
         }
-        fn visit_query(&mut self, q: &Query) {
-            if let Some(w) = &q.with {
-                for c in &w.ctes {
-                    self.0.insert(c.name.value.to_lowercase());
-                }
-            }
-        }
     }
-    let mut inner = Inner(HashSet::new());
+    let mut inner = Inner(q.cte_names().into_iter().collect());
     walk_query(q, &mut inner);
     let outer_aliases: HashSet<String> = outer
         .iter()

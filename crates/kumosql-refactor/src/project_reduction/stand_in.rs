@@ -266,7 +266,7 @@ fn resolve_table(project: &Project, name: &str) -> Option<String> {
 }
 
 /// The names `written_sql` needs to write a table read back as `${ref(...)}`.
-fn writer_names(project: &Project) -> BTreeMap<String, Vec<String>> {
+pub(super) fn writer_names(project: &Project) -> BTreeMap<String, Vec<String>> {
     let mut names: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for key in project
         .pipeline

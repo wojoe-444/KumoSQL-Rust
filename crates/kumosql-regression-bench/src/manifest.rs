@@ -61,6 +61,13 @@ pub fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures")
 }
 
+/// Read a JSON file; an error names it.
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 impl Manifest {
     /// Read `fixtures/sources.json`.
     pub fn load() -> Result<Manifest, String> {
@@ -68,9 +75,7 @@ impl Manifest {
     }
 
     pub fn load_from(path: &Path) -> Result<Manifest, String> {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+        read_json(path)
     }
 
     pub fn source(&self, id: &str) -> Option<&Source> {

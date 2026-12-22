@@ -1487,29 +1487,35 @@ fn preserving(join: &JoinSpec, tables: &BTreeMap<String, TableDecl>) -> bool {
     unique_join(join, tables) && (join.kind == JoinKind::Left || join.every_row_matches)
 }
 
-fn strip_backticks(s: &str) -> String {
+/// A name without its backticks.
+pub fn strip_backticks(s: &str) -> String {
     s.replace('`', "")
 }
 
-fn norm_ident(s: &str) -> String {
+/// A name as cube plans compare names: no backticks, lower-case.
+pub fn norm_ident(s: &str) -> String {
     strip_backticks(s).to_lowercase()
 }
 
 /// Normalize `(fact, dim)` join-key pairs (backticks stripped, lowercased, sorted, deduped).
 /// Returns `None` if either side reuses a key column across distinct pairs.
 fn normalized_key_pairs(keys: &[JoinKey]) -> Option<Vec<(String, String)>> {
+    let pairs = key_pairs(keys);
+    let fact_cols: BTreeSet<&str> = pairs.iter().map(|(f, _)| f.as_str()).collect();
+    let dim_cols: BTreeSet<&str> = pairs.iter().map(|(_, d)| d.as_str()).collect();
+    let distinct = fact_cols.len() == pairs.len() && dim_cols.len() == pairs.len();
+    distinct.then_some(pairs)
+}
+
+/// The `(fact, dim)` pairs of join keys as [`norm_ident`] writes them, sorted, each once.
+pub fn key_pairs(keys: &[JoinKey]) -> Vec<(String, String)> {
     let mut pairs: Vec<(String, String)> = keys
         .iter()
         .map(|k| (norm_ident(&k.fact), norm_ident(&k.dim)))
         .collect();
     pairs.sort();
     pairs.dedup();
-    let fact_cols: BTreeSet<&str> = pairs.iter().map(|(f, _)| f.as_str()).collect();
-    let dim_cols: BTreeSet<&str> = pairs.iter().map(|(_, d)| d.as_str()).collect();
-    if fact_cols.len() != pairs.len() || dim_cols.len() != pairs.len() {
-        return None;
-    }
-    Some(pairs)
+    pairs
 }
 
 /// True when `join.dim` declares a non-empty `key` covered by `join.on`'s dimension columns

@@ -257,13 +257,26 @@ pub struct DiscoveryReport {
 /// Every table the project reads and never writes, with at least one reader: declarations,
 /// sources and external tables, sorted by key.
 pub fn root_tables(pipeline: &Pipeline, schema: Option<&SchemaFile>) -> Vec<RootTable> {
-    let reads = pipeline.table_reads();
     let written: BTreeSet<String> = pipeline
         .table_writes()
         .values()
         .flatten()
         .map(|t| t.to_lowercase())
         .collect();
+    let is_root = |key: &str| match pipeline.models.get(key) {
+        Some(model) => model.kind == ModelKind::Declaration,
+        None => true,
+    };
+    readers_by_table(pipeline)
+        .into_iter()
+        .filter(|(key, _)| is_root(key) && !written.contains(&key.to_lowercase()))
+        .map(|(key, readers)| table_entry(pipeline, schema, &key, Vec::new(), readers))
+        .collect()
+}
+
+/// The project's models that read each table, by the table's key.
+fn readers_by_table(pipeline: &Pipeline) -> BTreeMap<String, BTreeSet<String>> {
+    let reads = pipeline.table_reads();
     let mut readers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (model, tables) in &reads {
         if !pipeline.models.contains_key(model) {
@@ -278,65 +291,69 @@ pub fn root_tables(pipeline: &Pipeline, schema: Option<&SchemaFile>) -> Vec<Root
             }
         }
     }
-    let is_root = |key: &str| match pipeline.models.get(key) {
-        Some(model) => model.kind == ModelKind::Declaration,
-        None => true,
-    };
+    readers
+}
+
+/// The entry of table `key`: the columns the project or `schema` declares, then its `outputs`,
+/// then the columns its `readers` use, sorted by name.
+fn table_entry(
+    pipeline: &Pipeline,
+    schema: Option<&SchemaFile>,
+    key: &str,
+    outputs: Vec<String>,
+    readers: BTreeSet<String>,
+) -> RootTable {
     let consumed = pipeline.consumed_columns();
-    let mut out = Vec::new();
-    for (key, models) in readers {
-        if !is_root(&key) || written.contains(&key.to_lowercase()) || models.is_empty() {
-            continue;
+    let mut columns: Vec<RootColumn> = Vec::new();
+    let mut push = |name: &str, data_type: Option<String>, inferred: bool| {
+        let name = name.to_lowercase();
+        if !name.is_empty() && name != "*" && !columns.iter().any(|c| c.name == name) {
+            columns.push(RootColumn {
+                name,
+                data_type: data_type
+                    .map(|t| t.trim().to_uppercase())
+                    .filter(|t| !t.is_empty()),
+                inferred,
+            });
         }
-        let mut columns: Vec<RootColumn> = Vec::new();
-        let mut push = |name: &str, data_type: Option<String>, inferred: bool| {
-            let name = name.to_lowercase();
-            if !name.is_empty() && name != "*" && !columns.iter().any(|c| c.name == name) {
-                columns.push(RootColumn {
-                    name,
-                    data_type: data_type
-                        .map(|t| t.trim().to_uppercase())
-                        .filter(|t| !t.is_empty()),
-                    inferred,
-                });
-            }
-        };
-        if let Some(declared) = pipeline.source_schema.get(&key) {
-            for (name, data_type) in declared {
-                push(name, Some(data_type.clone()), false);
-            }
+    };
+    if let Some(declared) = pipeline.source_schema.get(key) {
+        for (name, data_type) in declared {
+            push(name, Some(data_type.clone()), false);
         }
-        if let Some(fields) = schema.and_then(|s| s.fields(&key)) {
-            for field in fields {
-                push(&field.name, field.field_type.clone(), false);
-            }
-        }
-        for model in &models {
-            for column in consumed.get(model).into_iter().flatten() {
-                let table = pipeline
-                    .resolve(&column.table)
-                    .unwrap_or_else(|| column.table.to_lowercase());
-                if table == key {
-                    push(&column.column, None, true);
-                }
-            }
-        }
-        columns.sort_by(|a, b| a.name.cmp(&b.name));
-        out.push(RootTable {
-            unique_keys: pipeline
-                .source_unique_keys
-                .get(&key)
-                .cloned()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|k| k.into_iter().map(|c| c.to_lowercase()).collect())
-                .collect(),
-            key,
-            columns,
-            readers: models.into_iter().collect(),
-        });
     }
-    out
+    if let Some(fields) = schema.and_then(|s| s.fields(key)) {
+        for field in fields {
+            push(&field.name, field.field_type.clone(), false);
+        }
+    }
+    for column in &outputs {
+        push(column, None, true);
+    }
+    for model in &readers {
+        for column in consumed.get(model).into_iter().flatten() {
+            let table = pipeline
+                .resolve(&column.table)
+                .unwrap_or_else(|| column.table.to_lowercase());
+            if table == key {
+                push(&column.column, None, true);
+            }
+        }
+    }
+    columns.sort_by(|a, b| a.name.cmp(&b.name));
+    RootTable {
+        unique_keys: pipeline
+            .source_unique_keys
+            .get(key)
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|k| k.into_iter().map(|c| c.to_lowercase()).collect())
+            .collect(),
+        key: key.to_string(),
+        columns,
+        readers: readers.into_iter().collect(),
+    }
 }
 
 // ---------------------------------------------------------------------------------- wrappers
@@ -1077,78 +1094,19 @@ fn discoverable_entries(
     if wrappers.is_empty() {
         return (entries, root_count);
     }
-    let reads = pipeline.table_reads();
-    let mut readers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for (model, tables) in &reads {
-        if !pipeline.models.contains_key(model) {
-            continue;
-        }
-        for table in tables {
-            let key = pipeline
-                .resolve(table)
-                .unwrap_or_else(|| table.to_lowercase());
-            if &key != model {
-                readers.entry(key).or_default().insert(model.clone());
-            }
-        }
-    }
-    let consumed = pipeline.consumed_columns();
+    let mut readers = readers_by_table(pipeline);
     let existing: BTreeSet<String> = entries.iter().map(|r| r.key.clone()).collect();
     for (key, info) in wrappers {
         if existing.contains(key) || !is_promotable_wrapper(info, wide.contains(key)) {
             continue;
         }
-        let mut columns: Vec<RootColumn> = Vec::new();
-        let mut push = |name: &str, data_type: Option<String>, inferred: bool| {
-            let name = name.to_lowercase();
-            if !name.is_empty() && name != "*" && !columns.iter().any(|c| c.name == name) {
-                columns.push(RootColumn {
-                    name,
-                    data_type: data_type
-                        .map(|t| t.trim().to_uppercase())
-                        .filter(|t| !t.is_empty()),
-                    inferred,
-                });
-            }
-        };
-        if let Some(declared) = pipeline.source_schema.get(key) {
-            for (name, data_type) in declared {
-                push(name, Some(data_type.clone()), false);
-            }
-        }
-        if let Some(fields) = schema.and_then(|s| s.fields(key)) {
-            for field in fields {
-                push(&field.name, field.field_type.clone(), false);
-            }
-        }
-        for col in pipeline.output_columns(key) {
-            push(&col, None, true);
-        }
-        let model_readers = readers.get(key).cloned().unwrap_or_default();
-        for model in &model_readers {
-            for column in consumed.get(model).into_iter().flatten() {
-                let table = pipeline
-                    .resolve(&column.table)
-                    .unwrap_or_else(|| column.table.to_lowercase());
-                if &table == key {
-                    push(&column.column, None, true);
-                }
-            }
-        }
-        columns.sort_by(|a, b| a.name.cmp(&b.name));
-        entries.push(RootTable {
-            unique_keys: pipeline
-                .source_unique_keys
-                .get(key)
-                .cloned()
-                .unwrap_or_default()
-                .into_iter()
-                .map(|k| k.into_iter().map(|c| c.to_lowercase()).collect())
-                .collect(),
-            key: key.clone(),
-            columns,
-            readers: model_readers.into_iter().collect(),
-        });
+        entries.push(table_entry(
+            pipeline,
+            schema,
+            key,
+            pipeline.output_columns(key),
+            readers.remove(key).unwrap_or_default(),
+        ));
     }
     (entries, root_count)
 }
