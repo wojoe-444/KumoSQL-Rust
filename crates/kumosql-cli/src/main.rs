@@ -402,6 +402,11 @@ enum Cmd {
         /// Local job history export, job manifest, or folder containing a manifest.
         #[arg(long, requires = "graph", value_name = "PATH")]
         jobs: Option<PathBuf>,
+        /// The stored procedures that the jobs call and do not define: .sql files or folders with
+        /// their CREATE PROCEDURE statements, or an INFORMATION_SCHEMA.ROUTINES export (JSON, JSON
+        /// lines or CSV); repeatable. A CALL is then read as the procedure's body.
+        #[arg(long, requires = "jobs", value_name = "PATH")]
+        procedures: Vec<PathBuf>,
         /// Source table schema for expanding stars.
         #[arg(long, requires = "graph", value_name = "FILE")]
         schema: Option<PathBuf>,
@@ -1570,6 +1575,7 @@ fn request(
             project,
             compiled_graph,
             jobs,
+            procedures,
             schema,
             model,
             column,
@@ -1596,6 +1602,7 @@ fn request(
                 roots,
                 table_statuses,
                 writers,
+                procedures,
             };
             let request = match (project, compiled_graph) {
                 (Some(project_dir), compiled_graph) => Request::ProjectLineage {

@@ -429,6 +429,7 @@ fn warehouse_lineage(
                 compact,
                 detail_job_ids,
             },
+            procedures: Vec::new(),
         }),
         schema_text,
     )

@@ -2254,8 +2254,15 @@ pub(crate) fn impact_with_schema(
     }
     let mut pipeline = load_project_with(project_dir, schema, compiled)?;
     let mut reads = Vec::new();
+    if view.jobs.is_none() && !view.procedures.is_empty() {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "--procedures needs --jobs",
+        ));
+    }
     if let Some(jobs) = &view.jobs {
-        (pipeline, reads) = crate::lineage::attach_recorded_jobs(&pipeline, jobs)?;
+        (pipeline, reads) =
+            crate::lineage::attach_recorded_jobs(&pipeline, jobs, &view.procedures)?;
         crate::job_history::forget_result_tables(&mut reads);
     }
     let reports = read_report_dependencies(&view.reports)?;
@@ -2852,6 +2859,7 @@ pub fn warehouse_lineage(
         window_end,
         load_schema(schema)?.as_ref(),
         &WarehouseOutputOptions::default(),
+        &[],
     )
 }
 
@@ -2883,6 +2891,7 @@ pub fn warehouse_lineage_with(
         window_end,
         load_schema(schema)?.as_ref(),
         output,
+        &[],
     )
 }
 
@@ -2941,6 +2950,7 @@ pub(crate) fn warehouse_lineage_with_schema(
     window_end: Option<&str>,
     schema: Option<&SchemaFile>,
     output: &WarehouseOutputOptions,
+    procedures: &[PathBuf],
 ) -> Result<Envelope<WarehouseLineageOutput>, CliError> {
     if jobs.is_empty() && project.is_none() {
         return Err(CliError::new(
@@ -2948,7 +2958,8 @@ pub(crate) fn warehouse_lineage_with_schema(
             "give at least one --jobs export or --project folder",
         ));
     }
-    let mut inputs = LineageTableInputs::new();
+    let mut inputs = LineageTableInputs::new()
+        .with_procedures(crate::script_lineage::load_procedures(procedures)?);
     for path in jobs {
         if path.is_dir() {
             require_dir(path, "jobs folder")?;
@@ -3180,6 +3191,9 @@ pub enum ParityCoreRequest {
         window_end: Option<String>,
         schema: Option<PathBuf>,
         output: WarehouseOutputOptions,
+        /// Stored procedures the jobs call and define nowhere (see
+        /// [`crate::LineageView::procedures`]).
+        procedures: Vec<PathBuf>,
     },
 }
 
@@ -3402,6 +3416,7 @@ impl ParityCoreRequest {
                 window_start,
                 window_end,
                 output,
+                procedures,
                 ..
             } => {
                 let document = warehouse_lineage_with_schema(
@@ -3416,6 +3431,7 @@ impl ParityCoreRequest {
                     window_end.as_deref(),
                     schema,
                     output,
+                    procedures,
                 );
                 match (output.format, document) {
                     (WarehouseFormat::Jsonl, Ok(document)) => {

@@ -13,6 +13,7 @@ use kumosql_lineage::{
     TableLineage,
 };
 use kumosql_pipeline::job_sql::{load_jobs, read_export};
+use kumosql_pipeline::ProcedureSet;
 use kumosql_pipeline::{SchemaField, SchemaFile};
 use kumosql_sql::ast::Statement;
 use kumosql_sql::printer::to_sql;
@@ -358,6 +359,52 @@ fn add_definitions(catalog: &mut Catalog, path: &Path) -> Result<usize, CliError
         )));
     }
     Ok(skipped)
+}
+
+/// The stored procedures that `paths` (`--procedures`) define: `.sql` files or folders with their
+/// `CREATE PROCEDURE` statements, or `INFORMATION_SCHEMA.ROUTINES` exports. The first path that
+/// defines a procedure wins. Other routines are passed over.
+pub(crate) fn load_procedures(paths: &[PathBuf]) -> Result<ProcedureSet, CliError> {
+    const ARGUMENT: &str = "--procedures";
+    let mut all = ProcedureSet::new();
+    for path in paths {
+        let files = if path.is_dir() {
+            sql_files(path, ARGUMENT)?
+        } else {
+            require_file(path, ARGUMENT)?;
+            vec![path.to_path_buf()]
+        };
+        let mut here = ProcedureSet::new();
+        for file in &files {
+            if has_extension(file, "sql") {
+                here.add_sql(&read_text(file, ARGUMENT)?);
+                continue;
+            }
+            let rows = read_export(file, "an INFORMATION_SCHEMA.ROUTINES export").map_err(|_| {
+                bad_input(format!(
+                    "{ARGUMENT} {} is not a .sql file or an INFORMATION_SCHEMA.ROUTINES export (JSON, JSON lines or CSV)",
+                    display_name(file)
+                ))
+            })?;
+            for row in rows {
+                let ddl = row
+                    .iter()
+                    .find(|(key, _)| key.eq_ignore_ascii_case("ddl"))
+                    .and_then(|(_, ddl)| ddl.as_str());
+                if let Some(ddl) = ddl {
+                    here.add_sql(ddl);
+                }
+            }
+        }
+        if here.is_empty() {
+            return Err(bad_input(format!(
+                "{ARGUMENT} {} defines no SQL procedure: give CREATE PROCEDURE statements, or ROUTINES rows with their ddl",
+                display_name(path)
+            )));
+        }
+        all = all.with_fallback(&here);
+    }
+    Ok(all)
 }
 
 /// `{"gs://bucket/x*.csv": ["a", {"name": "b", "type": "INT64"}]}`
