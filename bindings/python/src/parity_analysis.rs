@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use kumosql_api::{CliError, FloatArg, Output, Request};
 use pyo3::prelude::*;
 
-use super::run;
+use super::{load_config, run, run_with_config};
 
 fn err_doc(err: CliError) -> (i32, String) {
     let out = Output::error(&err, false);
@@ -1265,6 +1265,43 @@ fn suggest_tests(
 }
 
 #[pyfunction]
+#[pyo3(signature = (project, report, models=None, schema=None, schema_text=None, compiled=None, top=None, config=None))]
+#[allow(clippy::too_many_arguments)]
+fn report_map(
+    py: Python<'_>,
+    project: PathBuf,
+    report: String,
+    models: Option<PathBuf>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+    compiled: Option<PathBuf>,
+    top: Option<usize>,
+    config: Option<PathBuf>,
+) -> (i32, String) {
+    let config = match load_config(config) {
+        Ok(config) => config,
+        Err(doc) => return doc,
+    };
+    // As the binary: the run reads `semantic.models` of the named kumosql.yaml when `models`
+    // is not given.
+    run_with_config(
+        py,
+        Request::ProjectReport(kumosql_api::ProjectReportRequest {
+            project_dir: project,
+            compiled,
+            schema,
+            report: kumosql_api::ProjectReport::ReportMap {
+                report,
+                models,
+                top: top.unwrap_or(3),
+            },
+        }),
+        schema_text,
+        config.as_ref(),
+    )
+}
+
+#[pyfunction]
 #[pyo3(signature = (project, schema=None, schema_text=None, repo=None, compiled=None, stand_ins=None, top=None, min_models=None, discover_stand_ins=None, max_seconds=None, timeout_seconds=None))]
 #[allow(clippy::too_many_arguments)]
 fn shared_core(
@@ -1373,5 +1410,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(plan_refactor, m)?)?;
     m.add_function(wrap_pyfunction!(suggest_tests, m)?)?;
     m.add_function(wrap_pyfunction!(shared_core, m)?)?;
+    m.add_function(wrap_pyfunction!(report_map, m)?)?;
     Ok(())
 }

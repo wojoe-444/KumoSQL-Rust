@@ -69,7 +69,7 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql boundary <project-dir> --file FILE [--table T [--column C]]` | Who builds the project's sources and who reads its tables outside the repository, from a boundary file |
 | `kumosql shared-logic <project-dir> [--jobs FILE]...` | SELECTs repeated, exactly or nearly, across models, each as a proposed shared model with its proof |
 | `kumosql filter-pushdown <project-dir> [--jobs FILE]...` | Filters every reader of a model applies, so the model could apply them once |
-| `kumosql report-map <project-dir> --report MODEL [--models DIR]` | The columns of a SQL report mapped onto the fields of a Malloy model, with a draft Malloy query |
+| `kumosql report-map <project-dir> --report MODEL [--models DIR]` | The columns of a SQL report mapped onto the fields of a Malloy model, with a draft Malloy query and one query comparing it with the report. See [report-map](report-map.md) |
 | `kumosql equivalence list [--table T] [--column C] [--status S]` | The saved crosswalk: tables and columns that are equal, differ on purpose or have no counterpart |
 | `kumosql equivalence add LEFT RIGHT [LEFTCOL=RIGHTCOL]... [--whole] [--status S]` | Save an entry. Writes to the KumoSQL data folder or `--data-dir` |
 | `kumosql equivalence remove RIGHT [--left T] [--status S]` | Delete entries of the saved crosswalk |
@@ -898,6 +898,8 @@ Finds filters that every reader of a model applies, so the model could apply the
 ### `kumosql report-map <project-dir> --report MODEL [--models DIR] [--top N]`
 
 Maps each output column of a SQL report onto the measures and dimensions of a Malloy model. A column is `proven` when the field has the same table, aggregate, columns and filters, `likely` when part of that evidence is missing, and `no_measure_yet` otherwise; a similar name alone never proves anything. The report also has Malloy to add for what the model lacks and `draft_malloy`, a query that keeps the report's filters and grain. `--models` defaults to `semantic.models` of `kumosql.yaml`. Give `--schema` when the report reads undeclared columns.
+
+The answer also compiles the draft as `serve` does (`draft`), writes one read-only query comparing the report's rows with the draft's (`reconciliation`; it needs `--schema`) and lists `next_steps`. Nothing is run or written. [Mapping a SQL report onto a Malloy model](report-map.md) has a worked example, the labels and the limits.
 
 ### `kumosql equivalence list|add|remove|suggest`
 

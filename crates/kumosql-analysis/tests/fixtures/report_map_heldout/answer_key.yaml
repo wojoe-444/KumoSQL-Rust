@@ -1,0 +1,18 @@
+# Held out: written by hand after the matcher was finished and never used to tune it.
+# `accept` lists other fields that are equally right.
+- { report: support_weekly, column: team, expect: tickets.team, label: proven, why: plain column through SELECT * }
+- { report: support_weekly, column: priority, expect: tickets.urgency, accept: [tickets.priority], label: proven, why: renamed dimension }
+- { report: support_weekly, column: ticket_count, expect: tickets.ticket_count, label: proven, why: same name }
+- { report: support_weekly, column: requesters, expect: tickets.requesters, label: proven, why: same name }
+- { report: support_weekly, column: solved_tickets, expect: tickets.solved_tickets, label: proven, why: sum of a case }
+- { report: support_weekly, column: avg_reply_time, expect: tickets.avg_reply_time, label: proven, why: renamed upstream }
+- { report: support_weekly, column: worst_wait, expect: null, label: no_measure_yet, why: no maximum of the reply time }
+- { report: support_weekly, column: solve_rate, expect: tickets.solve_rate, label: proven, why: ratio of a filtered count }
+- { report: support_weekly, column: reopened_tickets, expect: tickets.ticket_count, accept: [tickets.solved_tickets, tickets.open_tickets], label: likely, why: a count whose filter no measure has }
+- { report: support_weekly, column: total_cost, expect: null, label: no_measure_yet, trap: tickets.total_cost, why: sums cost and the measure of that name sums handling_cost }
+- { report: support_weekly, column: avg_score, expect: null, label: no_measure_yet, why: nothing averages the score }
+- { report: agent_hours, column: shift_day, expect: shifts.shift_day, label: proven, why: same name }
+- { report: agent_hours, column: agent_id, expect: shifts.agent_id, label: proven, why: plain column }
+- { report: agent_hours, column: minutes_worked, expect: shifts.minutes_worked, accept: [shifts.support_minutes], label: proven, trap: training_shifts.minutes_worked, why: the report filter moves to the draft }
+- { report: agent_hours, column: hours_worked, expect: shifts.minutes_worked, accept: [shifts.support_minutes], label: likely, why: scaled by 1/60 }
+- { report: agent_hours, column: shifts, expect: shifts.shift_count, label: proven, trap: training_shifts.shifts, why: counts shifts and not training shifts }

@@ -32,6 +32,9 @@ pub(super) struct Mapped {
     pub definition: MetricDefinition,
     /// Every candidate, best first, with its field.
     pub matches: Vec<(usize, FieldCandidate)>,
+    /// Measures with a similar name that provably total another column of the same rows, as
+    /// `(field, what it computes)`; set only when no field matches.
+    pub lookalikes: Vec<(String, String)>,
 }
 
 impl Mapped {
@@ -780,37 +783,39 @@ fn dimension_match(
 
 // ------------------------------------------------------------------ one column
 
-fn formula(definition: &MetricDefinition, shape: &BranchShape) -> ColumnFormula {
-    fn value(d: &MetricDefinition) -> String {
-        if let Some(r) = &d.ratio {
-            return format!("{} / {}", value(&r.numerator), value(&r.denominator));
-        }
-        let expression = d
-            .measure
-            .as_ref()
-            .map_or_else(|| "?".to_string(), |m| readable(&m.expression));
-        let mut out = match &d.aggregate {
-            Some(a) => format!(
-                "{}({}{expression})",
-                function_name(&a.function),
-                if a.distinct { "DISTINCT " } else { "" }
-            ),
-            None => expression,
-        };
-        if let Some(c) = &d.conditional {
-            out.push_str(&format!(" where {}", readable(&c.predicate)));
-        }
-        if d.scale.multiplier != "1" {
-            out.push_str(&format!(" * {}", d.scale.multiplier));
-        }
-        if d.scale.offset != "0" {
-            out.push_str(&format!(" + {}", d.scale.offset));
-        }
-        if d.scale.rounding.is_some() {
-            out.push_str(" rounded");
-        }
-        out
+/// The aggregate (or ratio) a definition computes, readably.
+fn value(d: &MetricDefinition) -> String {
+    if let Some(r) = &d.ratio {
+        return format!("{} / {}", value(&r.numerator), value(&r.denominator));
     }
+    let expression = d
+        .measure
+        .as_ref()
+        .map_or_else(|| "?".to_string(), |m| readable(&m.expression));
+    let mut out = match &d.aggregate {
+        Some(a) => format!(
+            "{}({}{expression})",
+            function_name(&a.function),
+            if a.distinct { "DISTINCT " } else { "" }
+        ),
+        None => expression,
+    };
+    if let Some(c) = &d.conditional {
+        out.push_str(&format!(" where {}", readable(&c.predicate)));
+    }
+    if d.scale.multiplier != "1" {
+        out.push_str(&format!(" * {}", d.scale.multiplier));
+    }
+    if d.scale.offset != "0" {
+        out.push_str(&format!(" + {}", d.scale.offset));
+    }
+    if d.scale.rounding.is_some() {
+        out.push_str(" rounded");
+    }
+    out
+}
+
+fn formula(definition: &MetricDefinition, shape: &BranchShape) -> ColumnFormula {
     let filters: Vec<String> = definition
         .row_scope
         .iter()
@@ -962,6 +967,26 @@ pub(super) fn map_column(
             .then(a.2.cmp(&b.2))
             .then_with(|| a.1.field.cmp(&b.1.field))
     });
+    let mut lookalikes = Vec::new();
+    if role == ColumnRole::Measure
+        && definition.fully_resolved()
+        && matches
+            .iter()
+            .all(|m| m.1.label == CandidateLabel::NameOnly)
+    {
+        matches.retain(|(index, candidate, _)| {
+            let Some(other) = &catalogue.fields[*index].definition else {
+                return true;
+            };
+            let e = &candidate.evidence;
+            let another_total =
+                e.same_table && e.same_aggregate && !e.same_column && other.unresolved.is_empty();
+            if another_total {
+                lookalikes.push((candidate.field.clone(), value(other)));
+            }
+            !another_total
+        });
+    }
     let label = match matches.first().map(|m| m.1.label) {
         Some(CandidateLabel::Proven) => ColumnLabel::Proven,
         Some(CandidateLabel::Likely) => ColumnLabel::Likely,
@@ -983,5 +1008,6 @@ pub(super) fn map_column(
         branch_index: branch.map_or(0, |b| b - 1),
         definition,
         matches: matches.into_iter().map(|(i, c, _)| (i, c)).collect(),
+        lookalikes,
     }
 }

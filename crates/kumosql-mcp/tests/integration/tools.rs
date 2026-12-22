@@ -63,6 +63,7 @@ fn tools_are_listed_in_order() {
             "semantic_coverage",
             "suggest_tests",
             "shared_core",
+            "report_map",
             "cube_plan",
         ]
     );

@@ -59,7 +59,7 @@ pub fn load(explicit: Option<&Path>, none: bool) -> Result<Option<LoadedConfig>,
 }
 
 /// Subcommands whose `--schema` the file's `schema` key fills in.
-const SCHEMA_COMMANDS: [&str; 10] = [
+const SCHEMA_COMMANDS: [&str; 11] = [
     "actions",
     "transforms",
     "untangle",
@@ -70,6 +70,7 @@ const SCHEMA_COMMANDS: [&str; 10] = [
     "cube-plan",
     "suggest-tests",
     "shared-core",
+    "report-map",
 ];
 
 /// Subcommands whose `--strict-admission` the file's `refactor_admission: strict` turns on.

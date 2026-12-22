@@ -1,0 +1,17 @@
+config { type: "table", database: "acme-help", schema: "reports", name: "support_weekly" }
+WITH t AS (SELECT * FROM `acme-help.staging.int_tickets`),
+filtered AS (SELECT * FROM t WHERE is_spam = FALSE)
+SELECT
+  TEAM AS team,
+  priority,
+  COUNT(*) AS ticket_count,
+  COUNT(DISTINCT requester_id) AS requesters,
+  SUM(CASE WHEN state = 'solved' THEN 1 ELSE 0 END) AS solved_tickets,
+  AVG(wait) AS avg_reply_time,
+  MAX(wait) AS worst_wait,
+  SAFE_DIVIDE(COUNTIF(state = 'solved'), COUNT(*)) AS solve_rate,
+  COUNTIF(state = 'reopened') AS reopened_tickets,
+  SUM(cost) AS total_cost,
+  AVG(score) AS avg_score
+FROM filtered
+GROUP BY team, priority

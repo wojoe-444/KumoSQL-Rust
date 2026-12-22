@@ -798,7 +798,7 @@ fn entry(command: Command) -> Option<Entry> {
         Command::ReportMap => e(
             "report-map",
             "report_map",
-            "kumosql_analysis::report_map",
+            "kumosql_refactor::report_mapping",
             &[
                 "dataform-project",
                 "compiled-graph-json",

@@ -1,0 +1,10 @@
+config { type: "table", database: "acme-help", schema: "reports", name: "agent_hours" }
+SELECT
+  DATE(started_at) AS shift_day,
+  agent_id,
+  SUM(minutes) AS minutes_worked,
+  SUM(minutes) / 60 AS hours_worked,
+  COUNT(*) AS shifts
+FROM `acme-help.raw.shifts`
+WHERE kind = 'support'
+GROUP BY 1, 2

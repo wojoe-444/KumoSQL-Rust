@@ -507,7 +507,8 @@ impl ToolArguments {
 // warehouse, so the tools that can ask BigQuery (`check_query`, `profile_table`, `join_profile`)
 // only answer offline, and no project folder, so they read inline rows and no file or DuckDB
 // database. Left out are the tools that need `mcp serve` inputs (`crosswalk_lookup`,
-// `rules_list`) or search the project's files (`references`), and those that are commands of their own (`suggest_tests`, `shared_core`). Only the semantic tools (`check_fd_contracts`, `check_stand_ins`, `semantic_coverage`,
+// `rules_list`) or search the project's files (`references`), and those that are commands of their own (`suggest_tests`, `shared_core`,
+// `report_map`). Only the semantic tools (`check_fd_contracts`, `check_stand_ins`, `semantic_coverage`,
 // `cube_plan`) read files: the ones their path arguments name inside the project folder, and the
 // configured `semantic:` paths of `kumosql.yaml` (bounded in size; nothing is written).
 fn local_tools() -> impl Iterator<Item = Tool> {

@@ -1,0 +1,15 @@
+source: shifts is bigquery.table('acme-help.raw.shifts') extend {
+  primary_key: shift_id
+  dimension: shift_day is started_at::date
+  measure:
+    shift_count is count()
+    minutes_worked is minutes.sum()
+    support_minutes is minutes.sum() { where: kind = 'support' }
+}
+
+source: training_shifts is bigquery.table('acme-help.raw.training_shifts') extend {
+  primary_key: shift_id
+  measure:
+    minutes_worked is minutes.sum()
+    shifts is count()
+}
