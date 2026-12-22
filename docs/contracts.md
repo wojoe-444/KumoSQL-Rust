@@ -341,7 +341,7 @@ The residual assumptions of the contract facts a proof used are given in the bri
 
 `contract_assumptions` is never shortened silently. Its lines are exact and are cut only after every other list. When the answer's `max_bytes` (about 2 KB by default) cannot hold all of them, the answer carries an `incomplete` field (which list, how many lines of how many) and `more` names the `max_bytes` that shows them whole. Read an `equivalent` verdict with an `incomplete` field as resting on premises you have not seen.
 
-Lifting the project's own facts into the bridge's representation is separate work. `consolidate` and `shared_models` still use `prover_schema(pipeline)` without contracts.
+Lifting the project's own facts into the bridge's representation is separate work. `consolidate --contracts` proves with a manifest, and `shared_models` still uses `prover_schema(pipeline)` without contracts.
 
 ## Typed FD contracts: `kumosql/fd-contract/v1`
 

@@ -157,9 +157,12 @@ pub enum ProjectReports {
     TableUsage {
         #[command(flatten)]
         project: Project,
-        /// The job history (JSON, JSON lines or CSV), with query text.
-        #[arg(long, value_name = "FILE")]
-        jobs: PathBuf,
+        /// The job history (JSON, JSON lines or CSV), with query text; repeatable. A job in two
+        /// files counts once.
+        #[arg(long, value_name = "FILE", required = true)]
+        jobs: Vec<PathBuf>,
+        #[command(flatten)]
+        window: crate::cost_args::JobWindow,
         /// Only this table; repeatable.
         #[arg(long, value_name = "TABLE")]
         table: Vec<String>,
@@ -172,9 +175,12 @@ pub enum ProjectReports {
     Workload {
         #[command(flatten)]
         project: Project,
-        /// The job history (JSON, JSON lines or CSV), with bytes and slot time.
-        #[arg(long, value_name = "FILE")]
-        jobs: PathBuf,
+        /// The job history (JSON, JSON lines or CSV), with bytes and slot time; repeatable. A job
+        /// in two files counts once.
+        #[arg(long, value_name = "FILE", required = true)]
+        jobs: Vec<PathBuf>,
+        #[command(flatten)]
+        window: crate::cost_args::JobWindow,
         /// The days the history covers (default: from its first to its last job).
         #[arg(long, value_name = "N")]
         days: Option<f64>,
@@ -193,9 +199,12 @@ pub enum ProjectReports {
     ModelCosts {
         #[command(flatten)]
         project: Project,
-        /// The job history (JSON, JSON lines or CSV), with bytes and slot time.
-        #[arg(long, value_name = "FILE")]
-        jobs: PathBuf,
+        /// The job history (JSON, JSON lines or CSV), with bytes and slot time; repeatable. A job
+        /// in two files counts once.
+        #[arg(long, value_name = "FILE", required = true)]
+        jobs: Vec<PathBuf>,
+        #[command(flatten)]
+        window: crate::cost_args::JobWindow,
         /// A job label whose value names the table a job is for; repeatable, the first one a job
         /// has wins (default: target, then action_target).
         #[arg(long = "label", value_name = "KEY")]
@@ -211,9 +220,12 @@ pub enum ProjectReports {
     MeasuredSavings {
         #[command(flatten)]
         project: Project,
-        /// The job history (JSON, JSON lines or CSV), with bytes and slot time.
-        #[arg(long, value_name = "FILE")]
-        jobs: PathBuf,
+        /// The job history (JSON, JSON lines or CSV), with bytes and slot time; repeatable. A job
+        /// in two files counts once.
+        #[arg(long, value_name = "FILE", required = true)]
+        jobs: Vec<PathBuf>,
+        #[command(flatten)]
+        window: crate::cost_args::JobWindow,
         /// The changes (JSON or JSON lines): id, deployed_at, nodes (table names), and optionally
         /// title, kind, reverted_at and predicted_saving (per day, in --unit).
         #[arg(long, value_name = "FILE")]
@@ -244,9 +256,9 @@ pub enum ProjectReports {
         #[arg(long, value_name = "TABLE")]
         table: Vec<String>,
         /// Job history export (JSON, JSON lines or CSV), job manifest, or folder containing a
-        /// manifest: its queries are readers too.
+        /// manifest: its queries are readers too; repeatable.
         #[arg(long, value_name = "PATH")]
-        jobs: Option<PathBuf>,
+        jobs: Vec<PathBuf>,
         /// The stored procedures that the jobs call and do not define: .sql files or folders with
         /// their CREATE PROCEDURE statements, or an INFORMATION_SCHEMA.ROUTINES export (JSON, JSON
         /// lines or CSV); repeatable.
@@ -497,11 +509,12 @@ impl ProjectReports {
             Self::TableUsage {
                 project,
                 jobs,
+                window,
                 table,
             } => (
                 project,
                 ProjectReport::TableUsage {
-                    jobs,
+                    jobs: window.history(jobs),
                     tables: table,
                 },
             ),
@@ -521,13 +534,14 @@ impl ProjectReports {
             Self::Workload {
                 project,
                 jobs,
+                window,
                 days,
                 table,
                 limit,
             } => (
                 project,
                 ProjectReport::Workload(WorkloadArgs {
-                    jobs,
+                    jobs: window.history(jobs),
                     days: days.map(FloatArg::from_f64).transpose()?,
                     tables: table,
                     limit,
@@ -536,12 +550,13 @@ impl ProjectReports {
             Self::ModelCosts {
                 project,
                 jobs,
+                window,
                 labels,
                 pricing,
             } => (
                 project,
                 ProjectReport::ModelCosts(ModelCostsArgs {
-                    jobs,
+                    jobs: window.history(jobs),
                     pricing: pricing.args(None),
                     labels,
                 }),
@@ -549,6 +564,7 @@ impl ProjectReports {
             Self::MeasuredSavings {
                 project,
                 jobs,
+                window,
                 changes,
                 window_days,
                 unit,
@@ -557,7 +573,7 @@ impl ProjectReports {
             } => (
                 project,
                 ProjectReport::MeasuredSavings(MeasuredSavingsArgs {
-                    jobs,
+                    jobs: window.history(jobs),
                     changes,
                     window_days: FloatArg::from_f64(window_days)?,
                     unit: match unit {

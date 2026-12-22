@@ -45,11 +45,11 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql query-containment NARROW BROAD [--set] [--schema FILE] [--columns-by-position]` | Whether every row in the first result appears at least as often in the second. `--set` ignores duplicates. |
 | `kumosql lineage --project DIR` or `--compiled-graph FILE [--jobs PATH [--procedures PATH]...] [--model X [--column C] [--depth N]] [--summary] [--format ndjson]` | Trace output columns through a Dataform project, or its compiled actions, and optional scheduled jobs; one node's neighborhood, counts or one record per edge: [targeted lineage](targeted-lineage.md) |
 | `kumosql assets tableau <path>` | Table reads from Tableau workbooks |
-| `kumosql assets notebook <path>` | Table reads and writes from notebook SQL cells |
+| `kumosql assets notebook <path> [--project P] [--dataset D]` | Table reads and writes from notebook SQL cells |
 | `kumosql change-report <base> <head>` | Model changes between two Dataform project states, each a local folder or a git revision; `--format markdown\|sarif` for pull requests. `--fail-on behavior_change` is a [CI gate](baseline-gates.md) for protected outputs |
 | `kumosql mcp serve [<project>]` | The stdio [MCP server](mcp-server.md) for an agent: it loads the project once and answers one question per call |
 | `kumosql mcp tools` | Available local MCP tools and their input schemas |
-| `kumosql mcp call <project-dir> <tool> [--arguments FILE]` | One bounded answer from a local tool, with the input flags of `mcp serve` |
+| `kumosql mcp call <project-dir> <tool> [--arguments FILE] [--contracts FILE]` | One bounded answer from a local tool, with the input flags of `mcp serve` |
 | `kumosql facts <project-dir>` | Dataform assertions as facts and a reusable contract manifest |
 | `kumosql checks <contracts>` | Violation SQL and Dataform assertion text |
 | `kumosql business-checks <request>` | Zero-row SQL for join match counts, disjoint keys, period overlaps, invoice reconciliation and calendar completeness, continuity and freshness, from one versioned request |
@@ -70,11 +70,11 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql policy-tags <project-dir> [--table NAME]...` | The BigQuery policy tags the project declares per column and nested field |
 | `kumosql boundary <project-dir> --file FILE [--table T [--column C]]` | Who builds the project's sources and who reads its tables outside the repository, from a boundary file |
 | `kumosql shared-logic <project-dir> [--jobs FILE]...` | SELECTs repeated, exactly or nearly, across models, each as a proposed shared model with its proof |
-| `kumosql table-usage <project-dir> --jobs FILE [--table NAME]...` | How the readers in a job history use each table: join side, join keys, grouped, aggregated and selected columns; see [job history reports](#job-history-reports) |
+| `kumosql table-usage <project-dir> --jobs FILE... [--from TIME] [--to TIME] [--table NAME]...` | How the readers in a job history use each table: join side, join keys, grouped, aggregated and selected columns; see [job history reports](#job-history-reports) |
 | `kumosql unused-columns <project-dir> [--table NAME]... [--jobs PATH]` | The columns that no model reads and, with `--jobs`, no query of a job history; see [unused columns](#unused-columns) |
-| `kumosql workload <project-dir> --jobs FILE [--table NAME]...` | How often each table is built and read, and the queries that cost the most |
-| `kumosql model-costs <project-dir> --jobs FILE [--usd-per-tb N] [--label KEY]...` | What each table cost, in bytes, slot time or money, and what no table can be charged for |
-| `kumosql measured-savings <project-dir> --jobs FILE --changes FILE` | What each deployed change saved per day, and how good its prediction was |
+| `kumosql workload <project-dir> --jobs FILE... [--from TIME] [--to TIME] [--table NAME]...` | How often each table is built and read, and the queries that cost the most |
+| `kumosql model-costs <project-dir> --jobs FILE... [--from TIME] [--to TIME] [--usd-per-tb N] [--label KEY]...` | What each table cost, in bytes, slot time or money, and what no table can be charged for |
+| `kumosql measured-savings <project-dir> --jobs FILE... --changes FILE [--from TIME] [--to TIME]` | What each deployed change saved per day, and how good its prediction was |
 | `kumosql asof-check --table T --key PROBE=ENTITY --start C --end C --probe-time C [--runs FILE]` | Whether an as-of join can match several periods; see [as-of joins](#as-of-joins) |
 | `kumosql optimize [SQL] [--schema FILE] [--facts FILE] [--contracts FILE] [--candidates]` | A simpler form of a query that is proven to return the same rows; see [comparing and simplifying queries](#comparing-and-simplifying-queries) |
 | `kumosql canonicalize [SQL] [--schema FILE]` | The prover's canonical form of a query, with a fingerprint |
@@ -93,7 +93,7 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql capabilities` | The commands, schemas, input formats and optional features of this binary, as `kumosql/capabilities/v1` |
 | `kumosql cache clear [--cache-dir DIR]` | Empty the local [analysis cache](analysis-cache.md) folder created by `--cache` (`kumosql/cache-clear/v1`) |
 | `kumosql catalog import <path>...` | A [`kumosql/catalog/v1` catalog](semantic-catalog.md#importing-openmetadata) imported from local OpenMetadata entity files or folders (JSON or YAML), with validation `findings`, `skipped` entities and the server-managed `ignored_fields` (`kumosql/catalog-import/v1`). Reads local files only |
-| `kumosql catalog check <path>... [--fail-on findings]` | Whether catalog files, taken together, are a valid [`kumosql/catalog/v1` catalog](semantic-catalog.md) |
+| `kumosql catalog check <path>... [--malloy DIR]... [--project DIR] [--fail-on findings]` | Whether catalog files, taken together, are a valid [`kumosql/catalog/v1` catalog](semantic-catalog.md), and whether its measures and tables exist |
 | `kumosql catalog export <path>...` | A valid catalog as [OpenMetadata entities](semantic-catalog.md#deterministic-openmetadata-export). Printed, never sent |
 | `kumosql sqlx-config show <project-dir> ['PATHS where CONDITION']` | Values of the `config {}` blocks of a project's `.sqlx` files; see [config blocks and schedules](#config-blocks-and-schedules) |
 | `kumosql sqlx-config edit <project-dir> 'EDIT where CONDITION'` | One change to many config blocks, such as a label on every table. Shows the diffs; writes only with `--apply` |
@@ -145,6 +145,8 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql fingerprint-sql` | Read-only before and after output fingerprint SQL (never run); `--model` and `--ignore-column` narrow it, `--where` limits the rows and `--key` adds the query that lists the rows that differ |
 | `kumosql key-check-sql <table> --key KEYS` | Read-only key uniqueness and optional join fan-out check SQL (never run) |
 | `kumosql data-profile FILE...` | Rows and, per column, nulls, distinct values, range and most common values of local data files; see [checks on local rows](#checks-on-local-rows) |
+| `kumosql contracts-check --contracts FILE --table NAME=FILE... [--fail-on violated\|not-checked]` | Whether local rows break the contracts of a manifest |
+| `kumosql mine-facts [SQL]` | The facts that a check query states, as a contract manifest |
 | `kumosql key-check FILE --key KEYS [--join FILE]` | Whether a key is unique and never NULL in local rows, and how far a join on it fans out |
 | `kumosql reconcile --left FILE --right FILE --key KEYS` | Two local tables matched row by row: matched, explained by a known difference, or unexplained |
 | `kumosql rules-check RULES --left FILE --right FILE --key KEYS` | Whether each known-difference rule still explains rows, and not far more than when it was verified |
@@ -192,7 +194,7 @@ These commands need no files, project, or schema (`rewrite` takes an optional on
 
 For `prove` and `query-containment`, inspect `status`, `reason`, `method`, and `assumptions`. A successful invocation can return `unknown`. Add `--same-tie-breaking` only when both queries break ordering ties identically. This is off by default and appears in `assumptions` whenever requested. Both take `--schema FILE` (column names and types) for the proof. The saved-profile `containment` command remains separate.
 
-`prove`, `prove-backend`, `query-containment`, `metric-proof` and `contracts-withdraw` look for a small database on which the two sides differ. By default they try 300 databases with at most 3 rows per table. When the answer is `unknown`, a difference may need more rows than that: raise `--search-rows` (at most 50) or `--search-trials` (at most 100000). `--search-seed` tries other databases, and the same seed tries the same ones. A larger search can find a counterexample. It never turns `unknown` into a proof.
+`prove`, `prove-backend`, `query-containment`, `metric-proof` and `contracts-withdraw` look for a small database on which the two sides differ. By default they try 300 databases with at most 3 rows per table. When the answer is `unknown`, a difference may need more rows than that: raise `--search-rows` (at most 50) or `--search-trials` (at most 100000). `--search-seed` tries other databases, and the same seed tries the same ones. A larger search can find a counterexample. It never turns `unknown` into a proof. Add `--counterexample` to `prove` or `query-containment` to print the rows that show the difference. They can hold literals of both queries, so they are left out by default.
 
 ```sh
 kumosql prove 'SELECT COUNT(*) > 5 AS big FROM t' 'SELECT FALSE AS big'                    # unknown
@@ -849,7 +851,16 @@ kumosql reconcile --duckdb warehouse.duckdb --left main.orders_v1 --right main.o
 
 `rules-check` flags a rule that no longer explains any row, or that explains more than both `--growth-factor` times its `verified_count` and `--min-growth` rows over it. `--map` says which left column is which right column: a crosswalk file, or `saved` for the entries of `kumosql equivalence`.
 
-**Gates.** `--fail-on` exits with status 3: `unexplained` for `reconcile`, `flagged` for `rules-check`, `problems` for `key-check` and `difference` for `compare-outputs`.
+**Contracts against rows.** `contracts-check` runs the check query of each contract in a manifest (or a saved `facts` or `mine-facts` report) on the rows you give, under the table names of the manifest:
+
+```sh
+kumosql mine-facts 'select id from shop.orders group by id having count(*) > 1' > facts.json
+kumosql contracts-check --contracts facts.json --table shop.orders=orders.csv --fail-on violated
+```
+
+`holds` means that no given row breaks the contract. Other rows still can. `not_checked` has a `reason`: `table_not_given`, `no_check_query` or `query_failed`. The report counts rows and shows none. `mine-facts` reads one check query, which returns the rows that break a rule, and lists the facts it states (`facts`), the parts it cannot use (`declined`) and a contract `manifest`.
+
+**Gates.** `--fail-on` exits with status 3: `unexplained` for `reconcile`, `flagged` for `rules-check`, `problems` for `key-check`, `difference` for `compare-outputs`, and `violated` or `not-checked` for `contracts-check`.
 
 **Tables in a warehouse.** `fingerprint-sql` writes checksum queries that you run yourself. `--where PREDICATE` limits both sides, for example to one partition; with `--project`, `--model-where MODEL=PREDICATE` sets another predicate for one model. `--key COLUMN` adds `diff_sql`, the query that lists the rows that differ; a model without the key column gets the diagnostic `key_not_in_columns`. Save the rows as CSV or JSON and `compare-outputs` reads them: those of `compare_sql`, or those of `before_sql` and `after_sql` as `--before` and `--after`. A column that looks like a load time is listed in `audit_columns` with the flag that leaves it out (`fingerprint-sql --ignore-column loaded_at`). It is never left out for you. `--previous` gives an earlier run, which raises the confidence when both propose the column. `audit-columns` finds such columns from two or more exports of one table.
 
@@ -912,6 +923,8 @@ kumosql assets notebook sales.ipynb
 
 Pass one file or a folder to scan recursively for `.twb` and `.twbx` workbooks or `.ipynb` notebooks. Both commands return `kumosql/assets/v1`. Check `files` for the number of matching files and `unknown` for files, sources or cells the scanner could not read. Each entry in `references` gives the table, relation (`reads` or `writes`), relative file, actor (data source or one-based cell), origin and confidence.
 
+Notebook SQL can leave out the project or dataset of a table. `--project` and `--dataset` complete such names. A workbook names both, so `assets tableau` refuses the options.
+
 Folder scans skip symbolic links. You can pass a linked file explicitly. Tableau scans cover declared relations and custom SQL. Notebook scans inspect code cells beginning with `%%bigquery` or `%%sql`. Other code, markdown and outputs do not count as SQL references. The scanner builds a temporary index in memory. It never executes cells or SQL, opens a data connection, edits a workbook or saves an index.
 
 ### Compare two Dataform snapshots
@@ -952,7 +965,7 @@ For the last example, `describe.json` contains `{"table":"summary","max_bytes":1
 
 The `result` object contains the tool's answer, with tool-specific fields, counts and next steps. The tool bounds the compact answer to about 2 KB by default. Use `max_bytes` (1,000–20,000; the answer never exceeds it) to change the size bound. A cut answer has `truncated: true` and a `cursor`; pass it back in `--arguments` as `cursor` (not with `offset`) for the next page. Answers cite project-relative files and action keys under `references`. Successful answers may contain expressions from the project. Treat them as project data. Suggestions in an answer can mention other server tools. Only the tools listed by `mcp tools` are callable here.
 
-`mcp call` takes the [input flags of `mcp serve`](mcp-server.md#start-the-server), with the same meaning: `--compiled`, `--schema-snapshot`, `--assume-grain`, `--column-attributes`, `--docs`, `--malloy`, `--boundary`, `--job-sql`, `--asset-index`, `--principals`, `--rules`, `--reconcile-results`, `--data-dir` and `--profiles`. `references` needs `--asset-index`, and its answer names the folders of the index by their absolute paths. `crosswalk_lookup` needs `--data-dir`.
+`mcp call` takes the [input flags of `mcp serve`](mcp-server.md#start-the-server), with the same meaning: `--compiled`, `--schema-snapshot`, `--assume-grain`, `--column-attributes`, `--docs`, `--malloy`, `--boundary`, `--job-sql`, `--asset-index`, `--principals`, `--rules`, `--reconcile-results`, `--data-dir`, `--profiles`, `--contracts` and `--contracts-policy`. `references` needs `--asset-index`, and its answer names the folders of the index by their absolute paths. `crosswalk_lookup` needs `--data-dir`.
 
 ```sh
 kumosql mcp call dataform readers --arguments table.json --job-sql old-jobs
@@ -995,7 +1008,7 @@ Reads OpenMetadata entity documents (`.json`, `.yaml`, `.yml` files; folders are
 
 ### `kumosql catalog check <path>...` and `kumosql catalog export <path>...`
 
-Both read [`kumosql/catalog/v1`](semantic-catalog.md) files (`.yaml`, `.yml`, `.json`) and folders of them, and merge all of them into one catalog first, so a table in one file may name a domain in another. `check` prints the `findings` (names used twice, references to entries that are not there) and how many entries of each kind there are; `--fail-on findings` exits with status 3. `export` prints the catalog as OpenMetadata entities and refuses an invalid one. Nothing is sent to a server.
+Both read [`kumosql/catalog/v1`](semantic-catalog.md) files (`.yaml`, `.yml`, `.json`) and folders of them, and merge all of them into one catalog first, so a table in one file may name a domain in another. `check` prints the `findings` (names used twice, references to entries that are not there) and how many entries of each kind there are; `--fail-on findings` exits with status 3. With `--malloy DIR` (repeatable), a `source_ref` that is not a measure of the `.malloy` files is a finding (`missing_source_ref`). With `--project DIR`, a table that the Dataform project neither builds nor declares is one (`missing_table`), and a `source_ref` may also be a column of a project table. `sources` says what was compared and which files could not be read. `export` prints the catalog as OpenMetadata entities and refuses an invalid one. Nothing is sent to a server.
 
 ### Script lineage
 
@@ -1032,7 +1045,7 @@ kumosql unused-columns .
 kumosql unused-columns . --jobs jobs.json --table mart.orders
 ```
 
-`unused-columns` lists the columns of each table that no model of the project reads. Columns that the table's own config names (assertions, partitioning, clustering, keys) count as read. With `--jobs`, the queries of a job history are readers too. A table that no model reads is then checked when the history has queries of it. `--procedures` gives [the procedures that jobs call](#kumosql-lineage---compiled-graph-file---jobs-path).
+`unused-columns` lists the columns of each table that no model of the project reads. Columns that the table's own config names (assertions, partitioning, clustering, keys) count as read. With `--jobs` (repeatable), the queries of a job history are readers too. A table that no model reads is then checked when the history has queries of it. `--procedures` gives [the procedures that jobs call](#kumosql-lineage---compiled-graph-file---jobs-path).
 
 A column is listed only when every known reader of its table could be read. The other tables are in `not_checked`:
 
@@ -1076,6 +1089,8 @@ kumosql measured-savings . --jobs jobs.json --changes changes.json --window-days
 ```
 
 These four read a saved `INFORMATION_SCHEMA.JOBS` export (JSON, JSON lines or CSV). They print counts, table names and column names. Query text, job ids and the names of people stay out of the reports.
+
+`--jobs` repeats, and a job that two files hold counts once. `--from TIME` and `--to TIME` keep the jobs created at or after the first time and before the second (`2026-11-01` or `2026-11-01T06:00:00Z`). They need a `creation_time` in every row. `advisor` and `repeated-work` take the same options.
 
 - `table-usage` counts readers, not runs: a person, a `reader` label or a destination table counts once. `confidence` is `low` with few readers or when most of them could not be examined. `not_read` lists the tables that no record reads, which is not proof that nothing reads them.
 - `workload` splits jobs into builds of a table and reads of it, per day. Reads with the same query text are one entry of `templates`. `excluded` counts the jobs left out: cache hits, dry runs, failed jobs, scripts whose child jobs are present and jobs without a measurement.
@@ -1279,7 +1294,7 @@ Reads the Dataform project and reports what became of each assertion it declares
 
 Reads one or more usage exports and prints the consumers they describe (who reads which tables and columns, when last seen, how often) as `kumosql/usage/v1`. The same files are what `--usage` takes on `change-report`, `impact`, `reduce` and `untangle`. See [readers outside the project](external-consumers.md) for the format, the accepted exports and how each command uses them. Only the named files are read.
 
-### `kumosql repeated-work <project-dir> [--min-nodes N] [--similarity X] [--min-readers N] [--jobs FILE]`
+### `kumosql repeated-work <project-dir> [--min-nodes N] [--similarity X] [--min-readers N] [--jobs FILE]... [--from TIME] [--to TIME]`
 
 Finds work that repeats across the models of a Dataform project: identical logic, similar logic (Jaccard similarity of at least `--similarity`, default 0.7, for SELECTs of at least `--min-nodes` nodes, default 12) and tables read by at least `--min-readers` models (default 3). Each finding carries `certainty` (`identical_text`, `similar` or `same_source`) so similarity is never mistaken for identity. Detection only: without a job history it does not say how often something runs or what it costs.
 
@@ -1366,7 +1381,7 @@ The same fallback for finer-grain sources: coverage counts the target's non-key 
 
 Mines the join shapes that several queries share. Non-recursive `WITH` (each CTE body is mined on its own), window functions, `QUALIFY` and `LIMIT` are accepted. A query that uses `WITH`, windows, `QUALIFY` or `LIMIT` still supports the candidate, but a rewrite of it on top of the view cannot be proven, so none is proposed: the candidate's `rewrite_limits` names the features per query. Every query that is still skipped has a typed entry in `skip_reasons` (`query`, `code`; no SQL), `skipped_by_code` counts them by code, and `queries` is the number looked at. `outer_join` is a `RIGHT` or `FULL` join (a `LEFT JOIN` is mined for its inner-join part). Codes: `parse_error`, `not_a_single_query`, `recursive_cte`, `set_operation`, `pipe_syntax`, `no_from`, `outer_join`, `using_join`, `derived_table`, `subquery`, `unnest`, `star`, `unresolved_columns`, `grouping`, `named_window`.
 
-### `kumosql advisor <project-dir> [--jobs FILE] [--sizes FILE] [--usd-per-tb N] [--workflows FILE] [--min-readers N] [--max-per-kind N] ...`
+### `kumosql advisor <project-dir> [--jobs FILE]... [--from TIME] [--to TIME] [--sizes FILE] [--usd-per-tb N] [--workflows FILE] [--min-readers N] [--max-per-kind N] ...`
 
 | Flag | Effect |
 | --- | --- |

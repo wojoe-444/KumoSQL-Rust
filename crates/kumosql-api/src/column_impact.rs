@@ -19,9 +19,9 @@ use crate::lineage::RecordFormat;
 /// What `impact` adds to its report, and how it writes it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ImpactView {
-    /// Job history (an export, a manifest or a job folder) whose SQL joins the project's lineage.
+    /// Job histories (exports, manifests or job folders) whose SQL joins the project's lineage.
     /// The tables that the rows of an export record as read are readers too.
-    pub jobs: Option<PathBuf>,
+    pub jobs: Vec<PathBuf>,
     /// Stored procedures the jobs call and define nowhere (see
     /// [`crate::LineageView::procedures`]).
     pub procedures: Vec<PathBuf>,

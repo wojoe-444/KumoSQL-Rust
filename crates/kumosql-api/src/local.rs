@@ -54,6 +54,30 @@ pub struct ScanGap {
 
 /// Scan a single workbook or notebook, or a folder of the selected kind.
 pub fn scan_assets(kind: AssetKind, path: &Path) -> Result<Envelope<AssetReferences>, CliError> {
+    scan_assets_with(kind, path, None, None)
+}
+
+/// [`scan_assets`] with the project and dataset of the names in notebook SQL that have none.
+pub fn scan_assets_with(
+    kind: AssetKind,
+    path: &Path,
+    project: Option<&str>,
+    dataset: Option<&str>,
+) -> Result<Envelope<AssetReferences>, CliError> {
+    if matches!(kind, AssetKind::Tableau) && (project.is_some() || dataset.is_some()) {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "--project and --dataset are for notebooks: a workbook names the project and dataset of its tables",
+        ));
+    }
+    for (value, flag) in [(project, "--project"), (dataset, "--dataset")] {
+        if value.is_some_and(|v| v.trim().is_empty()) {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                format!("{flag} is empty"),
+            ));
+        }
+    }
     let (suffixes, count): (&[&str], _) = match kind {
         AssetKind::Tableau => (&["twb", "twbx"], "workbooks"),
         AssetKind::Notebook => (&["ipynb"], "notebooks"),
@@ -79,7 +103,12 @@ pub fn scan_assets(kind: AssetKind, path: &Path) -> Result<Envelope<AssetReferen
     let paths = [kumosql_assets::fsutil::absolute(path)];
     let summary = match kind {
         AssetKind::Tableau => ingest::ingest_workbooks(&mut index, &paths),
-        AssetKind::Notebook => ingest::ingest_notebooks(&mut index, &paths, "", ""),
+        AssetKind::Notebook => ingest::ingest_notebooks(
+            &mut index,
+            &paths,
+            project.unwrap_or_default(),
+            dataset.unwrap_or_default(),
+        ),
     }
     .map_err(|_| CliError::new(ErrorKind::NotReadable, "the assets could not be scanned"))?;
 

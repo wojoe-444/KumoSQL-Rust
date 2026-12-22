@@ -38,6 +38,9 @@ pub struct ProveTerms {
     /// The moment the contracts are judged at, in seconds since 1970. A contract with an
     /// `expires_at` is used only when this is given and is before it.
     pub now: Option<i64>,
+    /// Return the rows of a counterexample. They can hold literals of both queries, so they are
+    /// left out unless asked for.
+    pub counterexample: bool,
 }
 
 impl ProveTerms {
@@ -46,6 +49,7 @@ impl ProveTerms {
             statements: self.statements,
             facts: parse_table_facts(self.facts.as_ref())?,
             now: self.now,
+            counterexample: self.counterexample,
         })
     }
 }
@@ -56,6 +60,7 @@ struct ReadTerms {
     statements: bool,
     facts: BTreeMap<String, TableFactsSpec>,
     now: Option<i64>,
+    counterexample: bool,
 }
 
 /// The refusal of a text that is no query, with the flag that reads it when it is a script or DML.
@@ -148,7 +153,7 @@ pub(crate) fn facts_with_schema(
     ))
 }
 
-/// A saved facts report is only a container. Only its strict manifest supplies evidence.
+/// A saved report of `facts` or `mine-facts` is only a container. Only its strict manifest supplies evidence.
 pub(crate) fn load_contracts(path: &Path) -> Result<ContractSet, CliError> {
     let invalid = || {
         CliError::new(
@@ -163,7 +168,10 @@ pub(crate) fn load_contracts(path: &Path) -> Result<ContractSet, CliError> {
         ErrorKind::NotReadable,
     )?;
     if let Ok(mut doc) = serde_json::from_str::<Value>(&text) {
-        if doc["schema"] == Command::Facts.schema_id() {
+        if [Command::Facts, Command::MineFacts]
+            .iter()
+            .any(|report| doc["schema"] == report.schema_id())
+        {
             let manifest = doc
                 .get_mut("manifest")
                 .ok_or_else(invalid)?
@@ -422,7 +430,11 @@ pub(crate) fn prove_recording_with_schema(
     search: crate::SearchBounds,
     terms: &ProveTerms,
 ) -> Result<Envelope<crate::ProofOutput<EquivalenceStatus>>, CliError> {
-    if record.is_some() && *terms != ProveTerms::default() {
+    let recorded = ProveTerms {
+        counterexample: false,
+        ..terms.clone()
+    };
+    if record.is_some() && recorded != ProveTerms::default() {
         return Err(CliError::new(
             ErrorKind::BadArguments,
             "a proof record holds two queries, the contracts and the schema: leave out --record, or --statements, --facts and --now",
@@ -814,6 +826,7 @@ fn prove_core(
             assumption_details,
             assumption_sql,
             error_preservation: Some(report.error_preservation.clone()),
+            counterexample: result.counterexample.filter(|_| terms.counterexample),
             record: Some(evidence.clone()),
         },
     );

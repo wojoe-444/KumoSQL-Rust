@@ -116,6 +116,8 @@ schema` name is the first column.
 | `equivalence-suggest` | `kumosql equivalence suggest` | `kumosql_api::equivalence_suggest` | `kumosql_analysis::crosswalk` | `kumosql/equivalence-suggest/v1` |
 | `data-profile` | `kumosql data-profile` | `kumosql_api::data_profile` | `kumosql_analysis::data_profile` | `kumosql/data-profile/v1` |
 | `key-check` | `kumosql key-check` | `kumosql_api::key_check` | `kumosql_analysis::key_check` | `kumosql/key-check/v1` |
+| `contracts-check` | `kumosql contracts-check` | `kumosql_api::contracts_check` | `kumosql_checks` | `kumosql/contracts-check/v1` |
+| `mine-facts` | `kumosql mine-facts` | `kumosql_api::mine_facts` | `kumosql_analysis::assertion_facts` | `kumosql/mine-facts/v1` |
 | `reconcile` | `kumosql reconcile` | `kumosql_api::reconcile` | `kumosql_analysis::reconcile` | `kumosql/reconcile/v1` |
 | `rules-check` | `kumosql rules-check` | `kumosql_api::rules_check` | `kumosql_analysis::reconcile` | `kumosql/rules-check/v1` |
 | `compare-outputs` | `kumosql compare-outputs` | `kumosql_api::compare_outputs` | `kumosql_analysis::fingerprint` | `kumosql/compare-outputs/v1` |
@@ -231,7 +233,7 @@ means adding a command or writing down why not.
 | Module | Command | Exception |
 | --- | --- | --- |
 | `kumosql_analysis::assertion_audit` | `assertions` | |
-| `kumosql_analysis::assertion_facts` | `facts` | |
+| `kumosql_analysis::assertion_facts` | `facts`, `mine-facts` | |
 | `kumosql_analysis::audit_columns` | `audit-columns`, `compare-outputs`, `reconcile` | |
 | `kumosql_analysis::baseline` | `baseline-write`, `baseline-update`, `untangle` | |
 | `kumosql_analysis::cost` | `change-report`, `untangle`, `cube-plan` | |
@@ -240,7 +242,7 @@ means adding a command or writing down why not.
 | `kumosql_analysis::cube_plan` | `cube-plan` | |
 | `kumosql_analysis::cube_semantic` | `cube-plan` | |
 | `kumosql_analysis::data_profile` | `data-profile` | |
-| `kumosql_analysis::duckdb_executor` | `data-profile`, `key-check`, `reconcile`, `rules-check` | |
+| `kumosql_analysis::duckdb_executor` | `data-profile`, `key-check`, `reconcile`, `rules-check`, `contracts-check` | |
 | `kumosql_analysis::duplicates` | `duplicates` | |
 | `kumosql_analysis::equivalences` | `equivalence-list`, `equivalence-add`, `equivalence-remove` | |
 | `kumosql_analysis::expression_search` | `find-expression` | |

@@ -70,6 +70,17 @@
         "$ref": "#/$defs/bi_field"
       }
     },
+    "usage": {
+      "description": "With --usage: the readers outside the project that name a metric's column. They count among its readers.",
+      "type": "object",
+      "required": ["consumers", "metrics", "reads_without_columns"],
+      "additionalProperties": false,
+      "properties": {
+        "consumers": { "type": "integer", "minimum": 0 },
+        "metrics": { "description": "How many metrics they name.", "type": "integer", "minimum": 0 },
+        "reads_without_columns": { "description": "Reads of a table with a metric that do not say which columns they use. They count for no metric.", "type": "integer", "minimum": 0 }
+      }
+    },
     "malloy": {
       "description": "With --malloy: what was read of the Malloy folders. Files and fields in not_read took no part.",
       "type": "object",

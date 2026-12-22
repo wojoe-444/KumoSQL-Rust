@@ -7,8 +7,8 @@ use std::process::ExitCode;
 
 use clap::Args;
 use kumosql_cli::{
-    mcp_cache_dir, mcp_serve, LoadedConfig, McpCallInputs, McpPrincipals, McpServeOptions, Output,
-    RunOptions,
+    mcp_cache_dir, mcp_serve, AdmitPolicy, LoadedConfig, McpCallInputs, McpContracts,
+    McpPrincipals, McpServeOptions, Output, RunOptions,
 };
 
 use crate::project_definitions::Definitions;
@@ -56,6 +56,13 @@ pub struct ProjectInputs {
     /// Saved reconciliation results for reconcile_summary, a file or folder; repeatable.
     #[arg(long, value_name = "PATH")]
     pub reconcile_results: Vec<PathBuf>,
+    /// A contract manifest (JSON or YAML) or a saved `facts` report whose facts compare_queries
+    /// may rest a proof on, as for `prove --contracts`.
+    #[arg(long, value_name = "FILE")]
+    pub contracts: Option<PathBuf>,
+    /// How the contracts of --contracts are admitted (default: contractual).
+    #[arg(long, value_enum, value_name = "POLICY", requires = "contracts")]
+    pub contracts_policy: Option<AdmitPolicy>,
     /// The KumoSQL data folder: saved profiles, crosswalk and catalog, and the server's ui.log.
     /// `mcp serve` reads KUMOSQL_HOME, else the platform's folder, without it; `mcp call` reads no
     /// data folder unless --data-dir or --profiles is given.
@@ -88,9 +95,17 @@ pub struct Serve {
 }
 
 impl ProjectInputs {
+    fn contracts(&self) -> McpContracts {
+        McpContracts {
+            manifest: self.contracts.clone(),
+            policy: self.contracts_policy,
+        }
+    }
+
     /// The inputs of one `mcp call`.
     pub fn for_call(self) -> McpCallInputs {
         McpCallInputs {
+            contracts: self.contracts(),
             compiled: self.compiled,
             schema_snapshot: self.schema_snapshot,
             assume_grain: self.assume_grain,
@@ -133,6 +148,7 @@ impl Serve {
         });
         // the file's graph belongs to a project folder; a graph given as PROJECT stands alone
         let inputs = self.inputs;
+        let contracts = inputs.contracts();
         let compiled = inputs.compiled.or_else(|| {
             settings
                 .filter(|_| project.as_ref().is_some_and(|p| p.is_dir()))
@@ -142,6 +158,7 @@ impl Serve {
             .schema
             .or_else(|| settings.and_then(|s| configured(&s.schema)));
         let options = McpServeOptions {
+            contracts,
             project,
             compiled,
             schema,

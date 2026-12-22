@@ -1106,6 +1106,8 @@ pub enum QueryTool {
     ProveBackend(ProveBackendArgs),
     /// [`rewrite_rules`].
     RewriteRules,
+    /// [`crate::mine_facts`], with the SQL of the check.
+    MineFacts(String),
 }
 
 impl QueryTool {
@@ -1118,6 +1120,7 @@ impl QueryTool {
             Self::SampleData(args) => Output::document(sample_data(args), pretty),
             Self::ProveBackend(args) => Output::document(prove_backend(args), pretty),
             Self::RewriteRules => Output::document(Ok(rewrite_rules()), pretty),
+            Self::MineFacts(sql) => Output::document(crate::mine_facts(sql), pretty),
         }
     }
 }

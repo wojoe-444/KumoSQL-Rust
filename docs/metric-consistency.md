@@ -474,6 +474,7 @@ kumosql metrics consistency [<project>] [--select GLOB] [--top N] [--min-score S
     [--format json|markdown|sarif] [--prove] [--max-proofs N] [--json-link URL]
     [--baseline FILE --fail-on new-metric-divergence]
     [--max-age-days N] [--as-of YYYY-MM-DD] [--data-dir DIR] [--assets PATH]
+    [--usage FILE]
     [--malloy DIR]
 ```
 
@@ -483,7 +484,7 @@ The selection and threshold flags are those of `metric-candidates`. The project 
 
 Clusters are ordered by `score = reach x severity x confidence`, rounded to four decimals, highest first; ties go to a cluster backed by meaning, then to the higher confidence, then to the id. Every cluster carries all three inputs in `ranking`, not only the top ones:
 
-- **Reach** is `1 + model_readers + external_consumers`: the distinct models that read any member, and the distinct consumers outside the project (BI sheets, dashboards and workbooks of `--assets`; a library caller passes more through `MetricCandidateInput.consumers`).
+- **Reach** is `1 + model_readers + external_consumers`: the distinct models that read any member, and the distinct consumers outside the project (BI sheets, dashboards and workbooks of `--assets`, and the readers in the exports of `--usage` that name the column; a library caller passes more through `MetricCandidateInput.consumers`).
 - **Severity** is the worst open difference between the canonical member and any other member (high 3, medium 2, low 1, none 0), with the counts of each level. A difference that is acknowledged or proven equal is not open; a part that could not be read (`unresolved`) is not counted as a difference here: the diff lists it as a difference of kind `unresolved`, and the report gives the pair the status `unresolved` and does not count it as an open divergence.
 - **Confidence** is the candidate score of the cluster, from 0 to 1, with its label (`meaning_backed` or `name_only`).
 
@@ -538,5 +539,5 @@ Library callers can lower parsed Malloy measures (`MalloySources` or `MalloyMode
 
 - Divergences are differences between written definitions under the logic diff's rules; see [limits](#limits-2). The report does not know which side is right, and a cluster only groups metrics that look alike.
 - Differences are taken against the suggested canonical member, not between every pair of members.
-- Consumers outside the project are known only from `--assets` and from callers of the library; the report does not read BI tools it was not given.
+- Consumers outside the project are known only from `--assets`, from `--usage` ([consumer exports](external-consumers.md)) and from callers of the library; the report does not read BI tools it was not given. A read in `--usage` that does not say which columns it uses counts for no metric, and `usage.reads_without_columns` counts such reads.
 - A baseline written by a different version of the tool keeps its meaning only while the difference kinds are unchanged.

@@ -2,7 +2,7 @@
 
 use super::Common;
 use clap::{Args, Subcommand, ValueEnum};
-use kumosql_cli::{AssetKind, Request, ToolArguments};
+use kumosql_cli::{AssetKind, CatalogSources, Request, ToolArguments};
 use std::path::PathBuf;
 
 #[derive(Debug, Subcommand)]
@@ -13,6 +13,12 @@ pub enum Local {
         #[arg(value_enum)]
         kind: Kind,
         path: PathBuf,
+        /// The project of table names without one, in the SQL of a notebook.
+        #[arg(long, value_name = "PROJECT")]
+        project: Option<String>,
+        /// The dataset of table names without one, in the SQL of a notebook.
+        #[arg(long, value_name = "DATASET")]
+        dataset: Option<String>,
         #[command(flatten)]
         output: OutputFlags,
     },
@@ -91,11 +97,25 @@ pub enum Catalog {
         output: OutputFlags,
     },
     /// Check that catalog files, taken together, are a valid catalog: unique names, and no
-    /// reference to a domain, glossary term or metric that is not there.
+    /// reference to a domain, glossary term or metric that is not there. With --malloy and
+    /// --project, also that its measures and tables exist.
     Check {
         /// Catalog files (.yaml, .yml, .json) or folders, read recursively.
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<PathBuf>,
+        /// A folder of .malloy files: report each source_ref that is not one of their measures (or
+        /// a column of a --project table); repeatable.
+        #[arg(long, value_name = "DIR")]
+        malloy: Vec<PathBuf>,
+        /// A Dataform project folder: report each catalog table that is not one of its tables or
+        /// declared sources.
+        #[arg(long, value_name = "DIR")]
+        project: Option<PathBuf>,
+        #[command(flatten)]
+        compiled: crate::shared_args::OptionalProjectGraphArg,
+        /// The columns of the declared sources of --project.
+        #[arg(long, value_name = "FILE", requires = "project")]
+        schema: Option<PathBuf>,
         /// Exit with status 3 when the gate trips.
         #[arg(long = "fail-on", value_enum, value_name = "GATE")]
         fail_on: Option<CatalogGate>,
@@ -177,12 +197,24 @@ impl Local {
 
     pub fn request(self) -> (Request, bool) {
         match self {
-            Self::Assets { kind, path, output } => {
+            Self::Assets {
+                kind,
+                path,
+                project,
+                dataset,
+                output,
+            } => {
                 let kind = match kind {
                     Kind::Tableau => AssetKind::Tableau,
                     Kind::Notebook => AssetKind::Notebook,
                 };
-                (Request::Assets { kind, path }, output.pretty)
+                let request = Request::Assets {
+                    kind,
+                    path,
+                    project,
+                    dataset,
+                };
+                (request, output.pretty)
             }
             Self::ChangeReport {
                 base,
@@ -222,11 +254,21 @@ impl Local {
             }
             Self::Catalog(Catalog::Check {
                 paths,
+                malloy,
+                project,
+                compiled,
+                schema,
                 fail_on,
                 output,
             }) => (
                 Request::CatalogCheck {
                     paths,
+                    sources: CatalogSources {
+                        malloy,
+                        project,
+                        compiled: compiled.compiled,
+                        schema,
+                    },
                     fail_on_findings: fail_on.is_some(),
                 },
                 output.pretty,

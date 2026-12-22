@@ -35,6 +35,7 @@
     "admission_rules": {"type": "array", "items": {"type": "string"}},
     "status": {"enum": ["proven", "not_equivalent", "unknown"]},
     "reason": {"type": "string"},
+    "counterexample": {"$ref": "#/$defs/counterexample"},
     "unknown_reason": {"$ref": "#/$defs/unknown_reason"},
     "limitations": {"type": "array", "items": {"type": "string"}},
     "method": {"type": ["string", "null"]},
@@ -50,6 +51,64 @@
     "record": {"$ref": "#/$defs/proofRecord"}
   },
   "$defs": {
+    "value": {"description": "A value: null, a boolean, a number, text, or a list. NUMERIC and DATE values are text."},
+    "counterexample": {
+      "description": "A small database on which the queries return different rows.",
+      "type": "object",
+      "required": [
+        "tables",
+        "columns",
+        "left_rows",
+        "right_rows",
+        "description"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "tables": {
+          "description": "Table name to rows; each row is column to value.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/value"
+              }
+            }
+          }
+        },
+        "columns": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "left_rows": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/value"
+            }
+          }
+        },
+        "right_rows": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/value"
+            }
+          }
+        },
+        "description": {
+          "type": "string"
+        }
+      }
+    },
     "proofRecord": {
       "title": "kumosql/proof-record/v1",
       "description": "What produced a proof result. The report carries it without `inputs`; `kumosql prove --record FILE` writes it with `inputs` (both queries as written), which `kumosql replay` needs.",

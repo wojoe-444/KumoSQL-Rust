@@ -102,7 +102,7 @@ The report's `known_differences` member lists:
 * `stale`: entries that can match nothing in this comparison, because none of their columns is
   compared or their predicate names a column a side lacks (a note says which). An entry that is
   well-formed but matches no row in the data cannot be known offline: when the query is run, the
-  entry's `matching_rows` of the result is `0`. The library's `reconcile` result lists every
+  entry's `matching_rows` of the result is `0`. `kumosql reconcile`, which runs on local rows, lists every
   entry with `matched_rows`, `matching_rows`, `within_expected` and `stale`;
 * `not_applicable`: entries about other models.
 

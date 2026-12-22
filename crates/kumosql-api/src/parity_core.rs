@@ -2414,15 +2414,15 @@ pub(crate) fn impact_with_schema(
     }
     let mut pipeline = load_project_with(project_dir, schema, compiled)?;
     let mut reads = Vec::new();
-    if view.jobs.is_none() && !view.procedures.is_empty() {
+    if view.jobs.is_empty() && !view.procedures.is_empty() {
         return Err(CliError::new(
             ErrorKind::BadArguments,
             "--procedures needs --jobs",
         ));
     }
-    if let Some(jobs) = &view.jobs {
+    if !view.jobs.is_empty() {
         (pipeline, reads) =
-            crate::lineage::attach_recorded_jobs(&pipeline, jobs, &view.procedures)?;
+            crate::lineage::attach_recorded_jobs(&pipeline, &view.jobs, &view.procedures)?;
         crate::job_history::forget_result_tables(&mut reads);
     }
     crate::project_scan::add_views(&mut pipeline)?;

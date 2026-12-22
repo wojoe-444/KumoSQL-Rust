@@ -80,6 +80,10 @@ enum MetricsSub {
         /// Also compare the measures of the .malloy files in this folder; repeatable.
         #[arg(long = "malloy", value_name = "DIR")]
         malloy: Vec<PathBuf>,
+        /// A usage export naming readers outside the project (repeatable, also the `usage` config
+        /// key). Metrics that the same reports read are more likely to be one metric.
+        #[arg(long, value_name = "FILE")]
+        usage: Vec<PathBuf>,
         /// Show only the first N clusters of the ranking.
         #[arg(long, value_name = "N")]
         top: Option<usize>,
@@ -180,6 +184,7 @@ impl MetricsArgs {
                 assume_grain,
                 assets,
                 malloy,
+                usage,
                 top,
                 min_score,
                 format,
@@ -223,6 +228,7 @@ impl MetricsArgs {
                                 config: None,
                                 assets,
                                 malloy,
+                                usage,
                             },
                             top,
                             min_score,

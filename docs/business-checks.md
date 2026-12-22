@@ -81,7 +81,7 @@ LEFT JOIN `my-project.pricing.product_prices` AS p
 
 `asof::diagnose` takes the join, the caller's records of runs of the period check, and a context (the snapshot the join reads or the current time). It returns `matches: at_most_one` only when a run of the check over exactly the joined table, entity columns and bound columns **returned zero rows** on the data the join reads. A `LEFT` as-of join then returns exactly one row per order and cannot fan out.
 
-The three inputs serialize strictly like the checks above; the object below only groups them; it is not a request type, and there is no CLI entry point yet.
+The three inputs serialize strictly like the checks above; the object below only groups them; it is not a request type. [`kumosql asof-check`](cli.md) takes the join and the recorded runs as options and prints the check and the diagnosis.
 
 ```json
 {

@@ -161,7 +161,7 @@ pub use containment_input::{
 };
 mod sql;
 pub use column_impact::{ColumnImpactReport, ColumnImpactSummary, ConsumerCounts, ImpactView};
-pub use job_history::QueriedTable;
+pub use job_history::{JobHistory, QueriedTable};
 pub use lineage::{
     compiled_lineage, compiled_lineage_view, project_lineage, CompiledLineageOutput, JobWriter,
     LineageSummary, LineageTargetInfo, LineageView, LineageWriters, RecordFormat,
@@ -185,6 +185,8 @@ mod unused_columns;
 pub use unused_columns::*;
 mod contract_tools;
 pub use contract_tools::*;
+mod contract_rows;
+pub use contract_rows::*;
 mod semantic_tools;
 pub use semantic_tools::*;
 mod script_lineage;
@@ -200,12 +202,15 @@ pub use saved_assets::*;
 mod catalog_files;
 pub use catalog_files::{
     catalog_check, catalog_export, CatalogCheckOutput, CatalogCounts, CatalogExportOutput,
+    CatalogSources, CatalogSourcesRead,
 };
 /// A change to a Tableau workbook ([`workbook_patch`]).
 pub use kumosql_assets::bi_workbook::patch::Patch as WorkbookChange;
 mod mcp_serve;
 pub use kumosql_mcp::default_profiles_dir;
-pub use mcp_serve::{mcp_cache_dir, mcp_serve, McpCallInputs, McpPrincipals, McpServeOptions};
+pub use mcp_serve::{
+    mcp_cache_dir, mcp_serve, McpCallInputs, McpContracts, McpPrincipals, McpServeOptions,
+};
 mod capabilities;
 pub use capabilities::{
     api_function, capabilities, invocation, library_module, Capabilities, CommandCapability,
@@ -462,6 +467,8 @@ define_commands! {
     Types => ("types", true),
     SnapshotCheck => ("snapshot-check", false),
     ContractsWithdraw => ("contracts-withdraw", true),
+    ContractsCheck => ("contracts-check", false),
+    MineFacts => ("mine-facts", true),
     FdContracts => ("fd-contracts", false),
     StandIns => ("stand-ins", false),
     UnusedColumns => ("unused-columns", false),
@@ -1696,7 +1703,8 @@ pub enum Request {
     },
     CompiledLineage {
         compiled_graph: PathBuf,
-        jobs: Option<PathBuf>,
+        /// Job histories, manifests and job folders whose SQL joins the lineage.
+        jobs: Vec<PathBuf>,
         schema: Option<PathBuf>,
         /// All of the graph, or the neighborhood of one model, as counts or edge records.
         view: LineageView,
@@ -1705,7 +1713,7 @@ pub enum Request {
     ProjectLineage {
         project_dir: PathBuf,
         compiled_graph: Option<PathBuf>,
-        jobs: Option<PathBuf>,
+        jobs: Vec<PathBuf>,
         schema: Option<PathBuf>,
         view: LineageView,
     },
@@ -1721,6 +1729,10 @@ pub enum Request {
     Assets {
         kind: AssetKind,
         path: PathBuf,
+        /// The project of names in notebook SQL without one.
+        project: Option<String>,
+        /// The dataset of names in notebook SQL without one.
+        dataset: Option<String>,
     },
     /// Import local OpenMetadata entity files or folders into a `kumosql/catalog/v1` catalog.
     CatalogImport {
@@ -1938,6 +1950,8 @@ pub enum Request {
     /// [`catalog_check`].
     CatalogCheck {
         paths: Vec<PathBuf>,
+        /// The Malloy files and the project its names are compared with.
+        sources: CatalogSources,
         /// Exit with status 3 when the catalog has findings.
         fail_on_findings: bool,
     },
@@ -2236,7 +2250,7 @@ pub enum Request {
         project_dir: PathBuf,
         /// A compiled Dataform graph for `project_dir` (see [`Request::Actions`]).
         compiled: Option<PathBuf>,
-        jobs: Option<PathBuf>,
+        jobs: Option<JobHistory>,
         sizes: Option<PathBuf>,
         refresh_per_day: Option<FloatArg>,
         days: Option<FloatArg>,
@@ -2294,6 +2308,8 @@ pub enum Request {
         assets: Vec<PathBuf>,
         /// Folders of `.malloy` files whose measures are compared too.
         malloy: Vec<PathBuf>,
+        /// Usage exports whose readers count among the readers of the columns they name.
+        usage: Vec<PathBuf>,
         /// The loaded config file, for its `metrics` section.
         config: Option<LoadedConfig>,
         schema: Option<PathBuf>,
@@ -2913,7 +2929,6 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         }
         Request::CompiledLineage { jobs, view, .. }
         | Request::ProjectLineage { jobs, view, .. } => {
-            let jobs = jobs.as_deref();
             let result = match request {
                 Request::ProjectLineage {
                     project_dir,
@@ -2958,7 +2973,15 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             ),
             pretty,
         ),
-        Request::Assets { kind, path } => Output::document(scan_assets(*kind, path), pretty),
+        Request::Assets {
+            kind,
+            path,
+            project,
+            dataset,
+        } => Output::document(
+            scan_assets_with(*kind, path, project.as_deref(), dataset.as_deref()),
+            pretty,
+        ),
         Request::CatalogImport { paths } => Output::document(catalog_import(paths), pretty),
         Request::ChangeReport {
             base,
@@ -3182,8 +3205,9 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         Request::SavedAssets(inner) => inner.run(pretty),
         Request::CatalogCheck {
             paths,
+            sources,
             fail_on_findings,
-        } => catalog_files::run_check(paths, *fail_on_findings, pretty),
+        } => catalog_files::run_check(paths, sources, *fail_on_findings, pretty),
         Request::CatalogExport { paths } => Output::document(catalog_export(paths), pretty),
         Request::Rendered(_) => Output::error(&CliError::internal("unrendered request"), pretty),
         Request::TableProfile {
@@ -3681,7 +3705,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             parity_analysis::advisor_with_schema(
                 project_dir,
                 compiled.as_deref(),
-                jobs.as_deref(),
+                jobs.as_ref(),
                 sizes.as_deref(),
                 *refresh_per_day,
                 *days,
@@ -3754,6 +3778,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             assume_grain,
             assets,
             malloy,
+            usage,
             config,
             ..
         } => Output::document(
@@ -3771,6 +3796,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                     assume_grain: assume_grain.clone(),
                     assets: assets.clone(),
                     malloy: malloy.clone(),
+                    usage: usage.clone(),
                     config: config.as_ref().map(|c| c.settings.metrics.clone()),
                 },
                 schema,

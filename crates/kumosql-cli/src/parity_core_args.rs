@@ -220,9 +220,9 @@ pub enum ParityCore {
         target: Option<String>,
         /// Job history (an export, a manifest or a job folder) whose SQL joins the project's column
         /// lineage; its edges are labeled jobs. The tables an export records as read are listed in
-        /// observed and queried, also for jobs without query text.
+        /// observed and queried, also for jobs without query text. Repeatable.
         #[arg(long, value_name = "PATH")]
-        jobs: Option<PathBuf>,
+        jobs: Vec<PathBuf>,
         /// The stored procedures that the jobs call and do not define: .sql files or folders with
         /// their CREATE PROCEDURE statements, or an INFORMATION_SCHEMA.ROUTINES export (JSON, JSON
         /// lines or CSV); repeatable. A CALL is then read as the procedure's body.

@@ -1020,9 +1020,12 @@ pub enum ParityAnalysis {
         /// Dataform project folder.
         #[arg(value_name = "PROJECT_DIR")]
         project_dir: PathBuf,
-        /// Optional local job history export (JSON, JSONL, or CSV).
+        /// Optional local job history export (JSON, JSONL, or CSV); repeatable. A job in two files
+        /// counts once.
         #[arg(long, value_name = "FILE")]
-        jobs: Option<PathBuf>,
+        jobs: Vec<PathBuf>,
+        #[command(flatten)]
+        window: crate::cost_args::JobWindow,
         /// Optional table sizes JSON file.
         #[arg(long, value_name = "FILE")]
         sizes: Option<PathBuf>,
@@ -1171,6 +1174,10 @@ pub enum ParityAnalysis {
         /// Also compare the measures of the .malloy files in this folder; repeatable.
         #[arg(long = "malloy", value_name = "DIR")]
         malloy: Vec<PathBuf>,
+        /// A usage export naming readers outside the project (repeatable, also the `usage` config
+        /// key). Metrics that the same reports read are more likely to be one metric.
+        #[arg(long, value_name = "FILE")]
+        usage: Vec<PathBuf>,
         #[command(flatten)]
         compiled: CompiledArg,
         #[command(flatten)]
@@ -2306,6 +2313,7 @@ impl ParityAnalysis {
             Self::Advisor {
                 project_dir,
                 jobs,
+                window,
                 sizes,
                 refresh_per_day,
                 days,
@@ -2325,7 +2333,7 @@ impl ParityAnalysis {
                 Request::Advisor {
                     project_dir,
                     compiled: compiled.compiled,
-                    jobs,
+                    jobs: (!jobs.is_empty()).then(|| window.history(jobs)),
                     sizes,
                     refresh_per_day: parse_float(refresh_per_day)?,
                     days: parse_float(days)?,
@@ -2406,6 +2414,7 @@ impl ParityAnalysis {
                 assume_grain,
                 assets,
                 malloy,
+                usage,
                 compiled,
                 common,
             } => (
@@ -2422,6 +2431,7 @@ impl ParityAnalysis {
                     assume_grain,
                     assets,
                     malloy,
+                    usage,
                     // The loaded config file is added by the caller.
                     config: None,
                     schema: common.schema,

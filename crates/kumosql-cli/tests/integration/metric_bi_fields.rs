@@ -131,6 +131,7 @@ fn a_workbook_field_clusters_with_the_warehouse_column_and_the_diff_names_where_
     assert_eq!(out, again);
     let api = kumosql_cli::run(
         &Request::MetricCandidates {
+            usage: Vec::new(),
             project_dir: fixture().join("project"),
             compiled: None,
             select: Vec::new(),

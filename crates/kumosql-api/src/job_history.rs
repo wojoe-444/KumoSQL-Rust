@@ -8,12 +8,86 @@ use std::path::{Path, PathBuf};
 
 use kumosql_pipeline::pipeline::split_reference;
 use kumosql_pipeline::{ObservedRead, Pipeline};
+use kumosql_refactor::costs::{read_job_records, ObservedJob};
 use kumosql_sql::scripts::{expand_script_jobs, is_temporary_reference};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::parity_analysis::bad_input;
+use crate::parity_analysis::{bad_input, time_window};
 use crate::{display_name, require_file, CliError};
+
+/// The job history of a cost or usage report.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct JobHistory {
+    /// The exports (JSON, JSON lines or CSV), read as one history: a job that two files hold
+    /// counts once.
+    pub files: Vec<PathBuf>,
+    /// Only the jobs created at or after this time (a date or a timestamp).
+    pub from: Option<String>,
+    /// Only the jobs created before this time.
+    pub to: Option<String>,
+}
+
+impl From<PathBuf> for JobHistory {
+    fn from(file: PathBuf) -> Self {
+        JobHistory {
+            files: vec![file],
+            ..JobHistory::default()
+        }
+    }
+}
+
+impl From<&Path> for JobHistory {
+    fn from(file: &Path) -> Self {
+        file.to_path_buf().into()
+    }
+}
+
+impl JobHistory {
+    /// The rows of the history, in the order of the files.
+    pub(crate) fn records(&self) -> Result<Vec<Value>, CliError> {
+        let (from, to) = time_window(self.from.as_deref(), self.to.as_deref())?;
+        let mut rows = Vec::new();
+        let mut seen = BTreeSet::new();
+        for path in &self.files {
+            require_file(path, "--jobs file")?;
+            // The row that failed may hold SQL or a principal, so its text stays out of the message.
+            let read = read_job_records(path).map_err(|_| {
+                bad_input(format!(
+                    "--jobs {} is not a job history (JSON, JSON lines or CSV)",
+                    display_name(path)
+                ))
+            })?;
+            let mut here = BTreeSet::new();
+            for row in read {
+                let job = ObservedJob::from_record(&row);
+                if from.is_some() || to.is_some() {
+                    let Some(created) = &job.creation_time else {
+                        return Err(bad_input(format!(
+                            "--from and --to need the creation_time of every job; --jobs {} has a job without one",
+                            display_name(path)
+                        )));
+                    };
+                    if from.as_ref().is_some_and(|t| created < t)
+                        || to.as_ref().is_some_and(|t| created >= t)
+                    {
+                        continue;
+                    }
+                }
+                if !job.job_id.is_empty() {
+                    let id = (job.project, job.location, job.job_id);
+                    if seen.contains(&id) {
+                        continue;
+                    }
+                    here.insert(id);
+                }
+                rows.push(row);
+            }
+            seen.append(&mut here);
+        }
+        Ok(rows)
+    }
+}
 
 /// The reads recorded in job history exports.
 pub(crate) fn job_reads(paths: &[PathBuf]) -> Result<Vec<ObservedRead>, CliError> {
@@ -44,7 +118,7 @@ pub(crate) fn recorded_reads(path: &Path) -> Vec<ObservedRead> {
 
 /// Every job of a history file, or `None` when the file is not a job history.
 pub(crate) fn file_reads(path: &Path) -> Option<Vec<ObservedRead>> {
-    let rows = kumosql_refactor::costs::read_job_records(path).ok()?;
+    let rows = read_job_records(path).ok()?;
     if !rows.iter().all(Value::is_object) {
         return None;
     }

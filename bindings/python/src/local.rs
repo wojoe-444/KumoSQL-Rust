@@ -12,6 +12,8 @@ fn scan_tableau(py: Python<'_>, path: PathBuf) -> (i32, String) {
         Request::Assets {
             kind: AssetKind::Tableau,
             path,
+            project: None,
+            dataset: None,
         },
         None,
     )
@@ -24,6 +26,8 @@ fn scan_notebook(py: Python<'_>, path: PathBuf) -> (i32, String) {
         Request::Assets {
             kind: AssetKind::Notebook,
             path,
+            project: None,
+            dataset: None,
         },
         None,
     )
