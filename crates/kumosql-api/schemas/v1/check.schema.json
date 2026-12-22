@@ -8,6 +8,7 @@
     "kumosql_version",
     "findings",
     "gaps",
+    "cautions",
     "ties"
   ],
   "additionalProperties": false,
@@ -37,27 +38,14 @@
         }
       }
     },
+    "project": {
+      "$ref": "#/$defs/projectLocation"
+    },
     "findings": {
+      "description": "Problems. With a project, also joins that repeat rows, columns with different time zones or scales, and columns the deployed table lacks.",
       "type": "array",
       "items": {
-        "type": "object",
-        "required": [
-          "check",
-          "what",
-          "fix"
-        ],
-        "additionalProperties": false,
-        "properties": {
-          "check": {
-            "type": "string"
-          },
-          "what": {
-            "type": "string"
-          },
-          "fix": {
-            "type": "string"
-          }
-        }
+        "$ref": "#/$defs/finding"
       }
     },
     "gaps": {
@@ -69,6 +57,27 @@
         },
         "minItems": 2,
         "maxItems": 2
+      }
+    },
+    "cautions": {
+      "description": "What is right only when it is meant: a ratio averaged or summed again, and a date taken in the default time zone.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/finding"
+      }
+    },
+    "notes": {
+      "description": "Ratios averaged or summed at the grain they were computed at.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "assumptions": {
+      "description": "The unique keys that the check of joins relied on, with who states each.",
+      "type": "array",
+      "items": {
+        "type": "string"
       }
     },
     "ties": {
@@ -131,7 +140,7 @@
       }
     },
     "types": {
-      "description": "Present when --schema or --functions is given.",
+      "description": "Present when --schema, --functions or --project is given.",
       "type": "object",
       "required": [
         "columns",
@@ -318,7 +327,8 @@
         "gate": {
           "enum": [
             "findings",
-            "ties"
+            "ties",
+            "cautions"
           ]
         },
         "passed": {
@@ -336,6 +346,78 @@
         },
         "message": {
           "type": "string"
+        }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "required": [
+        "check",
+        "what",
+        "fix"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "check": {
+          "type": "string"
+        },
+        "what": {
+          "type": "string"
+        },
+        "fix": {
+          "type": "string"
+        }
+      }
+    },
+    "projectLocation": {
+      "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
+      "type": "object",
+      "required": [
+        "folder",
+        "ignored"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "folder": {
+          "description": "The project folder relative to the given folder, forward slashes; '.' is the given folder itself.",
+          "type": "string",
+          "minLength": 1
+        },
+        "ignored": {
+          "type": "object",
+          "required": [
+            "count",
+            "folders"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "folders": {
+              "description": "Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "path",
+                  "reason"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
         }
       }
     }

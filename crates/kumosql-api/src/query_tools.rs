@@ -33,7 +33,7 @@ use kumosql_rewrite::sql_simplify::{simpler_forms_with_limit, Columns};
 use kumosql_rewrite::{Catalog, EvalRunner, OptimizeOptions, DEFAULT_SEEDS};
 use serde::Serialize;
 
-use crate::sql::comparison_input;
+use crate::sql::{comparison_input, comparison_pair};
 use crate::{
     display_name, CategorySet, CliError, Command, Envelope, ErrorKind, FloatArg, JsonInput, Output,
 };
@@ -442,8 +442,7 @@ pub fn difference(args: &DifferenceArgs) -> Result<Envelope<DifferenceReport>, C
     if let Some(path) = &args.save_rule {
         check_rule_target(path)?;
     }
-    let left = comparison_input(&args.left)?;
-    let right = comparison_input(&args.right)?;
+    let (left, right) = comparison_pair(["LEFT", "RIGHT"], &args.left, &args.right)?;
     let options = prove_options(
         declared(args.tables.load(&[&left, &right])?),
         ProofChoices {
@@ -569,8 +568,7 @@ pub fn certificate(args: &CertificateArgs) -> Result<Envelope<CertificateReport>
     if args.check.is_some() && args.save.is_some() {
         return Err(bad_args("give either --check or --save, not both"));
     }
-    let before = comparison_input(&args.before)?;
-    let after = comparison_input(&args.after)?;
+    let (before, after) = comparison_pair(["BEFORE", "AFTER"], &args.before, &args.after)?;
     // Keys and other facts take no part, so there is no option for them.
     let tables = TableDeclarations {
         schema: args.schema.clone(),
@@ -710,8 +708,7 @@ pub fn sample_check(args: &SampleCheckArgs) -> Result<Envelope<SampleCheckReport
             "--seed takes at most {MAX_SAMPLE_SEEDS} seeds"
         )));
     }
-    let left = comparison_input(&args.left)?;
-    let right = comparison_input(&args.right)?;
+    let (left, right) = comparison_pair(["LEFT", "RIGHT"], &args.left, &args.right)?;
     let facts = args.tables.load(&[&left, &right])?;
     let seeds = if args.seeds.is_empty() {
         DEFAULT_SEEDS.to_vec()
@@ -1099,10 +1096,7 @@ pub fn prove_backend(args: &ProveBackendArgs) -> Result<Envelope<ProveBackendRep
         // The strict parser refuses this syntax, so the prover reads the text itself.
         (Cow::from(&args.left), Cow::from(&args.right))
     } else {
-        (
-            comparison_input(&args.left)?,
-            comparison_input(&args.right)?,
-        )
+        comparison_pair(["LEFT", "RIGHT"], &args.left, &args.right)?
     };
     let schema = declared(args.tables.load(&[&left, &right])?);
     let mut report = if let Some(external) = external {

@@ -228,6 +228,18 @@ impl Project {
         Project::with_saved(pipeline, settings, Saved::default())
     }
 
+    /// The context of one query that belongs to no project: the tables its caller declares and
+    /// the grains it states. No saved table observation is read.
+    pub fn for_query(pipeline: Pipeline, assume_grain: Vec<(String, Vec<String>)>) -> Self {
+        let mut project = Self::without_saved_profiles_and_equivalences(pipeline);
+        project.settings = Arc::new(Settings {
+            assume_grain,
+            ..Settings::default()
+        });
+        project.draft_only = true;
+        project
+    }
+
     /// Use only the pipeline for tools that normally supplement it with saved profiles
     /// or crosswalks. Callers must still select tools that need no other external inputs.
     pub fn without_saved_profiles_and_equivalences(pipeline: Pipeline) -> Self {

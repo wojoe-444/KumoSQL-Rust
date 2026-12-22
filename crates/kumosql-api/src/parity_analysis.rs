@@ -578,10 +578,15 @@ fn check_project_sql(sql: &str) -> Result<(), CliError> {
     check_bounded_text(sql, "SQL input")?;
     let trimmed = sql.trim();
     if kumosql_sql::parse_script(trimmed).is_err() {
-        let masked = kumosql_sql::mask_sqlx(trimmed)
-            .map_err(|_| bad_input("SQL input could not be parsed"))?;
+        let unparsed = || {
+            bad_input(match crate::sql::syntax_error(sql) {
+                Some(place) => format!("SQL input could not be parsed: {place}"),
+                None => "SQL input could not be parsed".to_string(),
+            })
+        };
+        let masked = kumosql_sql::mask_sqlx(trimmed).map_err(|_| unparsed())?;
         if kumosql_sql::parse_script(&masked.masked).is_err() {
-            return Err(bad_input("SQL input could not be parsed"));
+            return Err(unparsed());
         }
     }
     Ok(())

@@ -984,7 +984,7 @@ fn project_checks_level(f: &Value) -> &'static str {
         Some(_) => "warning",
         None => match text(f, "check") {
             "partition_filter_required" | "declared_and_built" | "defined_twice" => "error",
-            "ratio_reaggregated" | "partition_check_incomplete" => "note",
+            "ratio_reaggregated" | "partition_check_incomplete" | "time_zone_default" => "note",
             _ => "warning",
         },
     }

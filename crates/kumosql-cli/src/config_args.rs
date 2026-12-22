@@ -166,6 +166,9 @@ fn compiled_arg(command: &str) -> Option<&'static str> {
         | "serve"
         | "to-sqlx"
         | "cube-plan"
+        | "types"
+        | "check"
+        | "snapshot-check"
         | "mcp call" => Some("compiled"),
         "verify" => Some("base_compiled"),
         "change-report" | "ci-check" => Some("head_compiled"),

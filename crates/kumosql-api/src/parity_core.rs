@@ -449,10 +449,12 @@ pub struct SqlComplexityOutput {
 /// Structural complexity score and breakdown for SQL or SQLX.
 pub fn sql_complexity(sql: &str) -> Result<Envelope<SqlComplexityOutput>, CliError> {
     let result = kumosql_sql::complexity(sql).map_err(|_| {
-        CliError::new(
-            ErrorKind::BadInput,
-            "expected parseable SQL or SQLX for complexity analysis",
-        )
+        let expected = "expected parseable SQL or SQLX for complexity analysis";
+        let message = match crate::sql::syntax_error(sql) {
+            Some(place) => format!("{expected}: {place}"),
+            None => expected.to_string(),
+        };
+        CliError::new(ErrorKind::BadInput, message)
     })?;
     Ok(Envelope::new(
         Command::SqlComplexity,
@@ -503,8 +505,7 @@ fn validate_sqlx_query_body(body: &str, max_chars: usize) -> Result<(), &'static
         }
         expected_tokens.insert(r.token.clone(), idx);
     }
-    let mut stmts =
-        parse_statements(&masked.masked).map_err(|_| "query could not be parsed strictly")?;
+    let mut stmts = parse_statements(&masked.masked).map_err(|_| NOT_STRICT)?;
     if stmts.len() != 1 {
         return Err("expected exactly one statement");
     }
@@ -533,7 +534,7 @@ fn validate_sqlx_query_body(body: &str, max_chars: usize) -> Result<(), &'static
         return Err("query contains dynamic SQLX interpolation; supply compiled SQL");
     }
     match parse_statements_strict(&concrete) {
-        Err(_) => Err("query could not be parsed strictly"),
+        Err(_) => Err(NOT_STRICT),
         Ok(checked) if checked.len() != 1 => Err("expected exactly one statement"),
         Ok(checked) => match &checked[0] {
             Statement::Query(query) => {
@@ -601,6 +602,16 @@ fn validate_sqlx_ops_readonly(body: &str) -> bool {
         }
     }
     true
+}
+
+const NOT_STRICT: &str = "query could not be parsed strictly";
+
+/// The reason for SQL that does not parse, with the place when it is known.
+fn not_strict(place: Option<String>) -> String {
+    match place {
+        Some(place) => format!("{NOT_STRICT}: {place}"),
+        None => NOT_STRICT.to_string(),
+    }
 }
 
 fn sqlx_validate_reasons(sql: &str, max_chars: usize) -> Vec<String> {
@@ -681,6 +692,8 @@ fn sqlx_validate_reasons(sql: &str, max_chars: usize) -> Vec<String> {
     if let Err(reason) = validate_sqlx_query_body(body, max_chars) {
         if reason == "query exceeds the character limit" {
             reasons.push(format!("query exceeds the {max_chars}-character limit"));
+        } else if reason == NOT_STRICT {
+            reasons.push(not_strict(crate::sql::syntax_error(sql)));
         } else {
             reasons.push(reason.to_string());
         }
@@ -732,7 +745,7 @@ pub fn sql_validate(
     }
     if reasons.is_empty() {
         match parse_statements_strict(sql) {
-            Err(_) => reasons.push("query could not be parsed strictly".to_string()),
+            Err(e) => reasons.push(not_strict(crate::sql::error_place(&e))),
             Ok(stmts) if stmts.len() != 1 => {
                 reasons.push("expected exactly one statement".to_string());
             }
@@ -1015,7 +1028,10 @@ pub fn translate_duckdb(
             dialect: "duckdb",
             supported: false,
             sql: None,
-            unsupported_reason: Some(sanitize_duckdb_reason(&reason)),
+            unsupported_reason: Some(match crate::sql::syntax_error(sql) {
+                Some(_) => crate::sql::unparsed(sql).message,
+                None => sanitize_duckdb_reason(&reason),
+            }),
         },
     };
     Ok(Envelope::new(Command::TranslateDuckdb, output))
@@ -1391,6 +1407,9 @@ pub fn eval_sql(
         options = options.with_param(&param_name, ty, val);
     }
     let result = evaluate(sql, &db, &options).map_err(|err| match err {
+        EvalFailure::Unsupported(_) if crate::sql::syntax_error(sql).is_some() => {
+            crate::sql::unparsed(sql)
+        }
         EvalFailure::Unsupported(_) => CliError::new(
             ErrorKind::BadInput,
             "query uses a construct not supported by the offline evaluator",
@@ -1937,12 +1956,7 @@ pub(crate) fn simplify_fd_with_schema(
         canonical_aggregates: defaults.canonical_aggregates,
         comparison_only: defaults.comparison_only,
     };
-    let result = simplify_sql(sql, &prover_schema, &opts).map_err(|_| {
-        CliError::new(
-            ErrorKind::BadInput,
-            "expected one parseable SQL or SQLX query",
-        )
-    })?;
+    let result = simplify_sql(sql, &prover_schema, &opts).map_err(|_| crate::sql::unparsed(sql))?;
     Ok(Envelope::new(
         Command::SimplifyFd,
         SimplifyFdOutput {
@@ -2126,7 +2140,7 @@ pub(crate) fn ties_with_schema(
     let report = check_tie_determinism_with(sql, &facts);
     let unsupported = report.unsupported.as_deref().map(|msg| {
         if msg.starts_with("parse error:") {
-            "expected one parseable SQL or SQLX query".to_string()
+            crate::sql::unparsed(sql).message
         } else {
             "unsupported SQL or SQLX construct for tie analysis".to_string()
         }
@@ -2662,14 +2676,179 @@ pub(crate) fn schema_change_compiled(
 
 // ================================================================================ 13. project-checks
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ProjectChecksOutput {
     pub findings: Vec<Finding>,
     pub summary: Vec<CheckSummary>,
     pub unread: Vec<ActionUnknown>,
+    /// What the checks could not decide, with the reason.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_checked: Vec<(String, String)>,
     /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
     /// files.
     pub resolution: InputResolution,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gates: Vec<kumosql_analysis::baseline::GateResult>,
+}
+
+/// What [`project_checks`] reads beside the project, and its gate.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectCheckOptions {
+    /// The checks use the column attributes, assumed grains, docs, Malloy folders and saved
+    /// profiles.
+    pub inputs: crate::McpCallInputs,
+    /// Fail when a finding is listed.
+    pub fail_on_findings: bool,
+}
+
+const LOADER: (&str, &str, &str) = (
+    "loader_diagnostics",
+    "the loader could not read a file, a reference or a query in full",
+    "Open the file it names. What the loader cannot read is left out of every report that needs it.",
+);
+
+/// The lint of declared time zones and scales over the project's models: check, meaning, fix.
+const LINT: [(&str, &str, &str); 3] = [
+    (
+        "zones",
+        "a model compares two columns whose declared time zones differ",
+        "Convert one side to the other's zone, or correct the declaration.",
+    ),
+    (
+        "scale",
+        "a model scales a column that is declared on a 0-100 scale by 100 again",
+        "Remove the factor, or correct the declaration.",
+    ),
+    (
+        TIME_ZONE_DEFAULT,
+        "a model takes a date in the default time zone, UTC (only listed when asked for)",
+        "Pass the time zone.",
+    ),
+];
+const TIME_ZONE_DEFAULT: &str = "time_zone_default";
+
+/// Every name that `project-checks --check` takes.
+pub fn project_check_names() -> Vec<&'static str> {
+    let lint = LINT.iter().map(|(name, _, _)| *name);
+    let mut names: Vec<_> = kumosql_pipeline::project_checks::CHECKS
+        .iter()
+        .map(|(name, _, _)| *name)
+        .chain(lint)
+        .collect();
+    names.push(LOADER.0);
+    names
+}
+
+/// Findings of [`LINT`] in the queries of the project's models. The default time zone is a habit
+/// in many projects, so it is only looked for when `wanted` names it.
+fn lint_findings(pipeline: &Pipeline, wanted: Option<&str>) -> Vec<Finding> {
+    let declared = |attribute: &str| {
+        pipeline
+            .column_docs
+            .values()
+            .flat_map(|columns| columns.values())
+            .any(|attributes| attributes.contains_key(attribute))
+    };
+    let runs = |check: &str| match check {
+        TIME_ZONE_DEFAULT => wanted == Some(check),
+        _ => {
+            wanted.is_none_or(|w| w == check)
+                && declared(if check == "zones" {
+                    "timezone"
+                } else {
+                    "scale"
+                })
+        }
+    };
+    if !LINT.iter().any(|(check, _, _)| runs(check)) {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    for (key, model) in &pipeline.models {
+        let Some(query) = pipeline.model_query(key) else {
+            continue;
+        };
+        let sql = kumosql_sql::printer::query_to_sql(query);
+        for lint in kumosql_pipeline::lint_query(pipeline, &sql).findings {
+            if runs(&lint.rule) {
+                found.push(Finding {
+                    line: format!(
+                        "{}: {} ({})",
+                        kumosql_pipeline::project_checks::short(key),
+                        lint.message,
+                        kumosql_core::clip_ellipsis(&lint.at, 80)
+                    ),
+                    check: lint.rule,
+                    table: key.clone(),
+                    related: Vec::new(),
+                    join_key: None,
+                    file: model.path.clone(),
+                });
+            }
+        }
+    }
+    found
+}
+
+/// What the loader and the lineage could not read, as findings.
+fn loader_findings(pipeline: &Pipeline, project_dir: &Path) -> Vec<Finding> {
+    pipeline
+        .all_diagnostics()
+        .into_iter()
+        // reading a table that the project does not build is not a fault
+        .filter(|d| d.code != "external_tables")
+        .map(|d| {
+            let model = pipeline.models.get(&d.model);
+            // what was not read as an action is named by its file
+            let is_file = model.is_none()
+                && d.model.contains(['/', '.'])
+                && project_dir.join(&d.model).exists();
+            let subject = match model {
+                Some(_) => kumosql_pipeline::project_checks::short(&d.model),
+                None => d.model.clone(),
+            };
+            Finding {
+                check: LOADER.0.into(),
+                line: format!("{subject}: {} ({})", d.message, d.code),
+                related: Vec::new(),
+                join_key: None,
+                file: match model {
+                    Some(model) => model.path.clone(),
+                    None => is_file.then(|| d.model.clone()),
+                },
+                table: if is_file { String::new() } else { d.model },
+            }
+        })
+        .collect()
+}
+
+/// The engine names its MCP tools in a fix; here the commands that do the same.
+fn fix_with_commands(fix: &str) -> String {
+    fix.replace(
+        "find_existing term=NAME shows",
+        "`kumosql definition-conflicts` shows",
+    )
+    .replace("check_query on", "`kumosql check` on")
+}
+
+/// The summary row of a check that is not one of the engine's.
+fn own_summary(
+    (check, what, fix): (&str, &str, &str),
+    findings: &[Finding],
+    examples: usize,
+) -> Option<CheckSummary> {
+    let about: Vec<&Finding> = findings.iter().filter(|f| f.check == check).collect();
+    (!about.is_empty()).then(|| CheckSummary {
+        check: check.into(),
+        count: about.len(),
+        what: what.into(),
+        examples: about
+            .iter()
+            .take(examples)
+            .map(|f| kumosql_core::clip_ellipsis(&f.line, 150))
+            .collect(),
+        fix: fix.into(),
+    })
 }
 
 /// Static repository checks for a Dataform project.
@@ -2680,17 +2859,33 @@ pub fn project_checks(
 ) -> Result<Envelope<ProjectChecksOutput>, CliError> {
     let loaded = load_schema(schema)?;
     let layout = crate::schema_layout(schema, None);
-    project_checks_with_schema(project_dir, None, check, loaded.as_ref(), &layout)
+    let options = ProjectCheckOptions::default();
+    project_checks_with_schema(project_dir, check, loaded.as_ref(), &layout, &options)
 }
 
+/// `options.inputs.compiled` is the compiled graph of the project.
 pub(crate) fn project_checks_with_schema(
     project_dir: &Path,
-    compiled: Option<&Path>,
     check: Option<&str>,
     schema: Option<&SchemaFile>,
     layout: &BTreeMap<String, Partitioning>,
+    options: &ProjectCheckOptions,
 ) -> Result<Envelope<ProjectChecksOutput>, CliError> {
-    let pipeline = load_project_with(project_dir, schema, compiled)?;
+    let names = project_check_names();
+    if check.is_some_and(|c| !names.contains(&c)) {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            format!("unknown check: use one of {}", names.join(", ")),
+        ));
+    }
+    let project = crate::local::call_project(
+        project_dir,
+        schema,
+        &crate::SemanticPaths::default(),
+        &options.inputs,
+    )?;
+    let pipeline = &project.pipeline;
+    let ratios = kumosql_mcp::context::ratio_context(&project);
     // the schema file's partitioning by table key: it knows tables no config describes
     let snapshot: BTreeMap<String, &Partitioning> = layout
         .iter()
@@ -2703,14 +2898,30 @@ pub(crate) fn project_checks_with_schema(
                 partition_pruning::combine(
                     snapshot.get(key).map(|found| (*found).clone()),
                     false,
-                    kumosql_pipeline::project_checks::config_partitioning(&pipeline, key),
+                    kumosql_pipeline::project_checks::config_partitioning(pipeline, key),
                     None,
                 )
             })
         }),
+        ratio_context: Some(&ratios),
         ..Default::default()
     };
-    let mut all = kumosql_pipeline::project_checks::findings_with(&pipeline, &facts);
+    let mut all = kumosql_pipeline::project_checks::findings_with(pipeline, &facts);
+    let mut not_checked = Vec::new();
+    if check.is_none_or(|c| c == "definition_conflicts") {
+        let report = kumosql_mcp::context::definition_report(&project);
+        all.extend(kumosql_pipeline::project_checks::conflict_findings(&report));
+        not_checked.extend(report.unknown.iter().cloned());
+        let uncompared = report.counts()["unchecked"].as_u64().unwrap_or(0);
+        if uncompared > 0 {
+            not_checked.push((
+                format!("definition conflicts of {uncompared} column name(s) in several tables"),
+                "the meaning of at least one of the columns is unknown".into(),
+            ));
+        }
+    }
+    all.extend(lint_findings(pipeline, check));
+    all.extend(loader_findings(pipeline, project_dir));
     for finding in &mut all {
         if finding.file.is_none() {
             finding.file = pipeline
@@ -2719,18 +2930,33 @@ pub(crate) fn project_checks_with_schema(
                 .and_then(|m| m.path.clone());
         }
     }
-    let summary = summarize_findings(&all, check);
-    let findings = match check {
-        Some(wanted) => all.into_iter().filter(|f| f.check == wanted).collect(),
-        None => all,
-    };
+    if let Some(wanted) = check {
+        all.retain(|f| f.check == wanted);
+    }
+    let mut summary = summarize_findings(&all, check);
+    for row in &mut summary {
+        row.fix = fix_with_commands(&row.fix);
+    }
+    let examples = if check.is_some() { 20 } else { 3 };
+    summary.extend(
+        LINT.into_iter()
+            .chain([LOADER])
+            .filter_map(|row| own_summary(row, &all, examples)),
+    );
+    let gates = options
+        .fail_on_findings
+        .then(|| crate::gates::count_gate("findings", all.len(), "finding(s) in the project"))
+        .into_iter()
+        .collect();
     Ok(Envelope::new(
         Command::ProjectChecks,
         ProjectChecksOutput {
-            findings,
+            findings: all,
             summary,
-            unread: read_gaps(&pipeline),
+            unread: read_gaps(pipeline),
+            not_checked,
             resolution: pipeline.input_resolution(),
+            gates,
         },
     ))
 }
@@ -3468,10 +3694,10 @@ pub enum ParityCoreRequest {
     },
     ProjectChecks {
         project_dir: PathBuf,
-        /// Compiled Dataform graph (`dataform compile --json`) of the project.
-        compiled: Option<PathBuf>,
         check: Option<String>,
         schema: Option<PathBuf>,
+        /// Among them the compiled graph (`dataform compile --json`) of the project.
+        options: Box<ProjectCheckOptions>,
     },
     ColumnDocs {
         project_dir: PathBuf,
@@ -3695,17 +3921,18 @@ impl ParityCoreRequest {
             ),
             ParityCoreRequest::ProjectChecks {
                 project_dir,
-                compiled,
                 check,
+                options,
                 ..
-            } => Output::document(
+            } => crate::gates::gated(
                 project_checks_with_schema(
                     project_dir,
-                    compiled.as_deref(),
                     check.as_deref(),
                     schema,
                     &crate::schema_layout(self.schema_path().0, schema_text),
+                    options,
                 ),
+                |r| &r.gates,
                 pretty,
             ),
             ParityCoreRequest::ColumnDocs {

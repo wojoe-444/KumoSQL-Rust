@@ -373,10 +373,10 @@ fn checks_project(s: &Scratch) -> (PathBuf, PathBuf) {
 
 fn project_checks(dir: &Path, schema: &Path) -> Request {
     Request::ParityCore(ParityCoreRequest::ProjectChecks {
-        compiled: None,
         project_dir: dir.to_path_buf(),
         check: None,
         schema: Some(schema.to_path_buf()),
+        options: Default::default(),
     })
 }
 

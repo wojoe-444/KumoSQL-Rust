@@ -1017,7 +1017,7 @@ pub fn mcp_cube_planner(call: &kumosql_mcp::CubePlanCall) -> Result<Value, Strin
 
 /// The project of one call, joined with the inputs beside it. The loaders' own errors can quote
 /// what a file holds, so an unreadable input is named by its flag only.
-fn call_project(
+pub(crate) fn call_project(
     project_dir: &Path,
     schema: Option<&SchemaFile>,
     semantic: &crate::SemanticPaths,
@@ -1054,12 +1054,36 @@ fn call_project(
         crate::parity_core::apply_column_attributes(&mut pipeline, path)?;
     }
     kumosql_mcp::index::apply_docs(&mut pipeline, &inputs.docs);
+    check_assumed_grain(&pipeline, &settings.assume_grain)?;
     Ok(Project::for_one_call(
         pipeline,
         settings,
         mcp_inputs,
         inputs.reads_data_folder(),
     ))
+}
+
+/// Refuse an assumed key that no table would use: the server only logs it. A name with a dataset
+/// may be a warehouse table outside the project.
+fn check_assumed_grain(
+    pipeline: &kumosql_pipeline::Pipeline,
+    assumed: &[(String, Vec<String>)],
+) -> Result<(), CliError> {
+    let refuse = |what: &str| Err(CliError::new(ErrorKind::BadArguments, what));
+    for (table, keys) in assumed {
+        let Some(key) = pipeline.resolve(table) else {
+            if table.contains('.') {
+                continue;
+            }
+            return refuse("--assume-grain names a table that the project does not have");
+        };
+        let columns = pipeline.output_columns(&key);
+        let has = |key: &String| columns.iter().any(|c| c.eq_ignore_ascii_case(key));
+        if !columns.is_empty() && !keys.iter().all(has) {
+            return refuse("--assume-grain names a column that its table does not have");
+        }
+    }
+    Ok(())
 }
 
 /// Check the tool and its arguments before reading the project or a schema path.

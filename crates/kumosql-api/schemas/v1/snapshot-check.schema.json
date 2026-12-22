@@ -44,6 +44,9 @@
         }
       }
     },
+    "project": {
+      "$ref": "#/$defs/projectLocation"
+    },
     "file": {
       "type": "string",
       "minLength": 1
@@ -133,8 +136,42 @@
         }
       ]
     },
+    "deployed": {
+      "description": "With --project: the tables of the project next to the export.",
+      "type": "object",
+      "required": [
+        "compared",
+        "differing",
+        "missing",
+        "tables"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "compared": {
+          "description": "Tables whose columns were compared.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "differing": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "missing": {
+          "description": "Tables that the project builds and the export lacks.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "tables": {
+          "description": "The tables that differ, are missing or were not compared.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/deployedTable"
+          }
+        }
+      }
+    },
     "gates": {
-      "description": "With --max-age-days. A failed gate sets exit status 3.",
+      "description": "With --max-age-days or --fail-on. A failed gate sets exit status 3.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/gateResult"
@@ -159,7 +196,11 @@
       "additionalProperties": false,
       "properties": {
         "gate": {
-          "const": "stale"
+          "enum": [
+            "stale",
+            "drift",
+            "missing"
+          ]
         },
         "passed": {
           "type": "boolean"
@@ -176,6 +217,178 @@
         },
         "message": {
           "type": "string"
+        }
+      }
+    },
+    "column": {
+      "type": "object",
+      "required": [
+        "column",
+        "type"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "column": {
+          "type": "string"
+        },
+        "type": {
+          "description": "Null when it is not known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "deployedTable": {
+      "type": "object",
+      "required": [
+        "table",
+        "built_by_project",
+        "state",
+        "only_in_project",
+        "only_deployed",
+        "possible_renames",
+        "type_differences",
+        "layout"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "table": {
+          "type": "string"
+        },
+        "file": {
+          "description": "Its file in the project.",
+          "type": "string"
+        },
+        "built_by_project": {
+          "description": "False for a declared source.",
+          "type": "boolean"
+        },
+        "state": {
+          "enum": [
+            "differs",
+            "not_in_snapshot",
+            "not_compared"
+          ]
+        },
+        "reason": {
+          "description": "Why it was not compared.",
+          "type": "string"
+        },
+        "only_in_project": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/column"
+          }
+        },
+        "only_deployed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/column"
+          }
+        },
+        "possible_renames": {
+          "description": "A column of each side with one type and a close name.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "deployed",
+              "project"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "deployed": {
+                "type": "string"
+              },
+              "project": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "type_differences": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "column",
+              "project",
+              "deployed"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "column": {
+                "type": "string"
+              },
+              "project": {
+                "type": "string"
+              },
+              "deployed": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "layout": {
+          "description": "Partitioning and clustering of both sides, when they differ.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "projectLocation": {
+      "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
+      "type": "object",
+      "required": [
+        "folder",
+        "ignored"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "folder": {
+          "description": "The project folder relative to the given folder, forward slashes; '.' is the given folder itself.",
+          "type": "string",
+          "minLength": 1
+        },
+        "ignored": {
+          "type": "object",
+          "required": [
+            "count",
+            "folders"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "folders": {
+              "description": "Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "path",
+                  "reason"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
         }
       }
     }

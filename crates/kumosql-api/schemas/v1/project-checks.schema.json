@@ -110,6 +110,28 @@
           "reason": {"type": "string"}
         }
       }
+    },
+    "not_checked": {
+      "description": "What the checks could not decide, with the reason.",
+      "type": "array",
+      "items": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 2}
+    },
+    "gates": {
+      "description": "With --fail-on. A failed gate sets exit status 3.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["gate", "passed", "measured", "threshold", "offenders", "message"],
+        "additionalProperties": false,
+        "properties": {
+          "gate": {"const": "findings"},
+          "passed": {"type": "boolean"},
+          "measured": {"type": "number"},
+          "threshold": {"type": "number"},
+          "offenders": {"type": "array", "maxItems": 0},
+          "message": {"type": "string"}
+        }
+      }
     }
   }
 }
