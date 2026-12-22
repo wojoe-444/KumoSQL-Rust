@@ -345,7 +345,7 @@ fn build_prover_schema(
         let applied = bridge.apply(&mut tables);
         let notes = bridge.notes(&applied);
         contract_notes = notes.assumptions;
-        excluded = crate::parity_core::excluded_contract_lines(&bridge);
+        excluded = crate::parity_core::excluded_contract_lines(&set, &bridge);
     } else if now.is_some() {
         return Err(CliError::new(
             ErrorKind::BadArguments,

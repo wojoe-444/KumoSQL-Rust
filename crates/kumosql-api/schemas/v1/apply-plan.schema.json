@@ -46,6 +46,7 @@
     },
     "project": { "$ref": "#/$defs/projectLocation" },
     "projects": { "description": "Several project folders were read (a comparison): one entry per folder, in load order.", "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/projectLocation" } },
+    "unused_contracts": {"description": "Contracts of --contracts that were not used, and why. A contract with an expires_at needs --now.", "type": "array", "minItems": 1, "items": {"type": "object", "required": ["fact", "labels", "contract", "reasons"], "additionalProperties": false, "properties": {"fact": {"type": "string"}, "labels": {"type": "array", "items": {"type": "string"}}, "contract": {"description": "What it states: the kind, the table and the columns.", "type": "string"}, "reasons": {"type": "array", "minItems": 1, "items": {"type": "string"}}}}},
     "config": {
       "type": "object",
       "required": [

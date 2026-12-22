@@ -290,6 +290,38 @@ fn the_config_key_reaches_only_the_commands_with_the_flag() {
     assert_eq!(answer["result"]["counts"]["affected"], 3, "{answer:#}");
 }
 
+/// A model over a view and a model over the table of the view are the same query.
+#[test]
+fn a_proof_reads_through_a_view_outside_the_project() {
+    let folder = project("views-proof");
+    folder.write(
+        "views/nested/all.sql",
+        "CREATE VIEW ops.daily AS SELECT id, amount AS total FROM shop.stg",
+    );
+    folder.write(
+        "definitions/through.sqlx",
+        "config { type: \"table\" }\nselect id, total from ops.daily\n",
+    );
+    folder.write(
+        "definitions/direct.sqlx",
+        "config { type: \"table\" }\nselect id, amount as total from ${ref(\"stg\")}\n",
+    );
+    let status = |more: &[&str]| {
+        let models = [".", "through", "direct"];
+        folder.report(Command::ProveModels, &models, more)["status"].take()
+    };
+    assert_ne!(status(&[]), "equivalent");
+    assert_eq!(status(&["--views", "views"]), "equivalent");
+    let metric = |more: &[&str]| {
+        let pair = [".", "--left", "through.total", "--right", "direct.total"];
+        folder.report(Command::MetricProof, &pair, more)["verdict"].take()
+    };
+    let through = metric(&["--views", "views"]);
+    folder.write("kumosql.yaml", "views: [views]\n");
+    assert_eq!(status(&[]), "equivalent");
+    assert_eq!(metric(&[]), through);
+}
+
 #[test]
 fn warehouse_lineage_follows_a_view_between_jobs() {
     let folder = project("views-jobs");

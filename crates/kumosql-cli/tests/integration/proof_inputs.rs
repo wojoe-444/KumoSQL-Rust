@@ -211,6 +211,150 @@ fn an_expiring_contract_needs_a_moment() {
     assert_eq!(status(&["--now", "1700000100"]), "not_equivalent");
 }
 
+/// The commands whose report had no word about a contract that they left out.
+#[test]
+fn every_command_says_which_contract_it_did_not_use() {
+    let folder = Folder::new("unused-contracts");
+    let document = json!({"schema": "kumosql/contracts/v1", "contracts": [
+        {"id": "customers_key", "expires_at": 1_700_000_000,
+         "fact": {"kind": "unique", "relation": "shop.customers", "columns": ["id"]}},
+        {"id": "west", "expires_at": 5, "fact": {"kind": "row_predicate",
+            "relation": "shop.customers", "predicate": {"op": "compare", "cmp": "eq",
+                "left": {"term": "column", "name": "area"},
+                "right": {"term": "value", "value": {"type": "str", "value": "SECRET"}}}}},
+        {"id": "off", "disabled": true,
+         "fact": {"kind": "not_null", "relation": "shop.customers", "column": "id"}}]});
+    folder.write("contracts.json", &document.to_string());
+    folder.write("schema.sql", "CREATE TABLE shop.customers (id INT64);");
+    let (left, right) = (
+        "SELECT DISTINCT id FROM shop.customers",
+        "SELECT id FROM shop.customers",
+    );
+    let given = ["--contracts", "contracts.json"];
+    for (command, args) in [
+        (Command::ProveBackend, &[left, right][..]),
+        (Command::QueryContainment, &[right, left]),
+        (Command::Difference, &[left, right]),
+        (
+            Command::SampleCheck,
+            &[left, right, "--schema", "schema.sql"],
+        ),
+        (Command::Optimize, &[left]),
+        (Command::Rewrite, &[left]),
+        (Command::Canonicalize, &[left]),
+        (Command::SampleData, &["--schema", "schema.sql"]),
+    ] {
+        let report = folder.report(command, args, &given);
+        let unused = &report["unused_contracts"];
+        assert_eq!(unused.as_array().map(Vec::len), Some(2), "{report:#}");
+        let key = unused.as_array().unwrap().iter();
+        let key = key
+            .clone()
+            .find(|c| c["labels"][0] == "customers_key")
+            .unwrap();
+        assert_eq!(key["contract"], "unique shop.customers (id)");
+        assert!(key["reasons"][0].as_str().unwrap().contains("--now"));
+        assert!(!report.to_string().contains("SECRET"), "{report:#}");
+        let now = [&given[..], &["--now", "1600000000"]].concat();
+        let report = folder.report(command, args, &now);
+        assert_eq!(report["unused_contracts"].as_array().unwrap().len(), 1);
+    }
+    let verdict = |more: &[&str]| {
+        let more = [&given[..], more].concat();
+        folder.report(Command::ProveBackend, &[left, right], &more)["status"].take()
+    };
+    assert_eq!(verdict(&[]), "not_equivalent");
+    assert_eq!(verdict(&["--now", "1600000000"]), "proven");
+    folder.refused(&["optimize", left, "--now", "1600000000"]);
+
+    // a proof recorded at a moment is replayed at it
+    let more = [
+        &given[..],
+        &["--now", "1600000000", "--record", "record.json"],
+    ]
+    .concat();
+    prove(&folder, left, right, &more);
+    let replay = |more: &[&str]| folder.report(Command::Replay, &["record.json"], more);
+    assert_eq!(replay(&["--now", "1600000000"])["verdict"], "still_holds");
+    let without = replay(&[]);
+    assert_eq!(without["verdict"], "invalidated", "{without:#}");
+    let labels = &without["unused_contracts"];
+    assert!(labels.to_string().contains("customers_key"), "{without:#}");
+}
+
+#[test]
+fn a_contract_report_names_what_each_contract_states() {
+    let folder = Folder::new("contract-names");
+    let fact = json!({"kind": "unique", "relation": "acme.raw.orders", "columns": ["id"]});
+    let document = json!({"schema": "kumosql/contracts/v1", "contracts": [
+        {"id": "orders_key", "fact": fact}]});
+    folder.write("contracts.json", &document.to_string());
+    let report = folder.report(Command::ContractsAdmit, &["contracts.json"], &[]);
+    let excluded = &report["excluded"][0];
+    assert_eq!(excluded["contract"], "unique acme.raw.orders (id)");
+    assert_eq!(excluded["labels"], json!(["orders_key"]));
+    let why = excluded["reasons"][0].as_str().unwrap();
+    assert!(why.starts_with("not_verified: "), "{why}");
+
+    folder.write(
+        "definitions/kept.sqlx",
+        "config { type: \"table\" }\nselect id, amount from ${ref(\"raw\", \"orders\")}\n",
+    );
+    let args = ["--contracts", "contracts.json"];
+    let report = folder.report(Command::FactsPropagate, &["."], &args);
+    let facts = report["facts"].as_object().unwrap();
+    let states = |text: &str| facts.values().any(|fact| fact == text);
+    assert!(states("unique acme.raw.orders (id)"), "{report:#}");
+    assert!(states("unique acme.shop.kept (id)"), "{report:#}");
+    assert_eq!(report.get("lost"), None);
+    let args = [&args[..], &["--without", "orders_key"]].concat();
+    let report = folder.report(Command::FactsPropagate, &["."], &args);
+    let lost = report["lost"].as_array().unwrap();
+    let kept = |id: &Value| facts[id.as_str().unwrap()] == "unique acme.shop.kept (id)";
+    assert!(lost.iter().any(kept), "{report:#}");
+    let args = [&args[..3], &["no_such_contract"]].concat();
+    folder.refused(&[&["facts-propagate", "."], &args[..]].concat());
+
+    // a mistake in the file is placed
+    let typo = json!({"schema": "kumosql/contracts/v1", "contracts": [
+        {"id": "a", "fact": {"kind": "unique", "relatio": "SECRET", "columns": ["id"]}}]});
+    folder.write("typo.json", &typo.to_string());
+    let message = folder.refused(&["contracts-admit", "typo.json"]);
+    assert!(message.contains("contracts[0].fact.relatio"), "{message}");
+    assert!(!message.contains("SECRET"), "{message}");
+}
+
+#[test]
+fn a_proof_says_why_it_kept_a_join() {
+    let folder = Folder::new("skipped-join");
+    let agreement = json!({"kind": "column_agreement",
+        "source": {"relation": "orders", "keys": ["customer_id"], "columns": ["region"]},
+        "reference": {"relation": "customers", "keys": ["id"], "columns": ["area"]}});
+    let key = json!({"kind": "unique", "relation": "customers", "columns": ["id"]});
+    let found = json!({"kind": "inclusion",
+        "child": {"relation": "orders", "columns": ["customer_id"]},
+        "parent": {"relation": "customers", "columns": ["id"]}});
+    let filled = json!({"kind": "not_null", "relation": "orders", "column": "customer_id"});
+    let status = |facts: &[&Value]| {
+        let contracts: Vec<Value> = facts.iter().map(|fact| json!({"fact": fact})).collect();
+        let document = json!({"schema": "kumosql/contracts/v1", "contracts": contracts});
+        folder.write("contracts.json", &document.to_string());
+        let left =
+            "SELECT o.id, c.area FROM orders o LEFT JOIN customers c ON o.customer_id = c.id";
+        let right = "SELECT o.id, o.region AS area FROM orders o";
+        prove(&folder, left, right, &["--contracts", "contracts.json"])
+    };
+    let kept = status(&[&agreement, &key, &found]);
+    let skipped = &kept["skipped_joins"][0];
+    assert_eq!(skipped["side"], "left", "{kept:#}");
+    assert_eq!(skipped["reference"], "customers");
+    let reason = skipped["reason"].as_str().unwrap();
+    assert!(reason.contains("customer_id") && reason.contains("NOT NULL"));
+    let removed = status(&[&agreement, &key, &found, &filled]);
+    assert_eq!(removed["status"], "proven", "{removed:#}");
+    assert_eq!(removed.get("skipped_joins"), None);
+}
+
 #[test]
 fn join_order_collects_statistics_from_data_files() {
     let folder = Folder::new("join-order");

@@ -443,8 +443,9 @@ pub fn ingest_dataform(
     }
     let schema = match source_schema {
         Some(path) => Some(
-            kumosql_pipeline::loader::read_source_schema(path)
-                .map_err(|e| IngestError(format!("the source schema file cannot be read: {e}")))?,
+            kumosql_pipeline::SchemaFile::load(path)
+                .map_err(|e| IngestError(format!("the source schema file cannot be read: {e}")))?
+                .to_source_schema(),
         ),
         None => None,
     };

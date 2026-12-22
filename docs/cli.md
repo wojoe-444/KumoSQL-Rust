@@ -361,7 +361,7 @@ kumosql change-report v1.2.0 ./analytics
 
 **Folder or revision.** A value starting with `git:` is a revision (`git:main` is the branch even when a folder `main` exists). Otherwise an existing folder is a folder. Anything else is tried as a revision that names a commit (a branch, tag, remote-tracking branch such as `origin/main`, `HEAD~2`, or a full or abbreviated commit id). A value that is neither is a `not_found` error that says so; nothing is guessed. A branch that shares its name with a folder is reached with `git:<name>` or `refs/heads/<name>`.
 
-**Which repository, and `--project-dir` subfolders.** `--repo DIR` names a folder inside the repository. Without it the repository holding the folder side is used (the first, when both are folders), else the one holding the current folder. The folder the repository is entered at is also the project folder inside every revision: `--repo analytics` reads `analytics/` of each commit. Project discovery then runs below it exactly as for a folder, with the same `node_modules`, hidden-folder and `ignore` rules, so a repository root with one Dataform project works, and one with several asks you to name the folder. A subfolder that does not exist in a commit is an error that names it.
+**Which repository, and which folder of it.** `--repo DIR` names a folder inside the repository. Without it the repository holding the folder side is used (the first, when both are folders), else the one holding the current folder. The folder the repository is entered at is also the project folder inside every revision: `--repo analytics` reads `analytics/` of each commit. Project discovery then runs below it exactly as for a folder, with the same `node_modules`, hidden-folder and `ignore` rules, so a repository root with one Dataform project works, and one with several asks you to name the folder. A subfolder that does not exist in a commit is an error that names it.
 
 **What is read.** Only committed files: the working tree, the index, and untracked and ignored files are never read, so they cannot leak into a comparison. The files are read with the same filters and limits as a folder (`.sqlx`, `.sql`, `.js`, Dataform settings; 20,000 files and 256 MiB at most, checked before any file is read). Symbolic links (mode `120000`) and submodules (`160000`) are never followed or read: each is reported as a gap (`linked_path`, `submodule_path`) in `diagnostics`. Paths that could not be written safely are skipped as `path_rejected`.
 
@@ -1068,7 +1068,7 @@ A column is listed only when every known reader of its table could be read. The 
 
 Lineage follows a call of a scalar SQL function [through its body](scalar-udfs.md). `--functions PATH` (repeatable) gives the functions that the project calls and does not define: `.sql` files or folders with `CREATE FUNCTION` statements, or an `INFORMATION_SCHEMA.ROUTINES` export with its `ddl` column. Without it, the value is traced to every argument of the call.
 
-`lineage`, `impact`, `unused-columns`, `schema-change`, `warehouse-lineage`, `job-lineage-compare`, `change-report`, `ci-check`, `metric-definition`, `metric-diff`, `metric-candidates`, `metrics consistency`, `mcp serve` and `mcp call` take the option. The `functions` key of [`kumosql.yaml`](config.md) reaches every command that loads a project. The functions are read, never run.
+`lineage`, `impact`, `unused-columns`, `schema-change`, `warehouse-lineage`, `job-lineage-compare`, `change-report`, `ci-check`, `metric-definition`, `metric-diff`, `metric-candidates`, `metrics consistency`, `mcp serve` and `mcp call` take the option. The `functions` key of [`kumosql.yaml`](config.md) reaches every command that loads a project. Only lineage reads the bodies, so a command that proves or plans changes gives the same answer with and without it. The functions are read, never run.
 
 ### Views defined outside the project
 
@@ -1083,7 +1083,7 @@ A view is used when it reads a table that the project (or a job of `--jobs`) bui
 
 These views appear in the answer like models. `lineage` and `impact` give their edges the source `views`, and `impact` marks them `owned: false`. `change-report` and `ci-check` list them as consumers, never as changes, and `unused-columns` counts them as readers and does not check their own columns.
 
-The commands of the last section take the option, except `job-lineage-compare`, which compares the project's own reads. The `views` key of [`kumosql.yaml`](config.md) reaches the same commands. Commands that plan changes, such as `reduce`, do not use it.
+The commands of the last section take the option, except `job-lineage-compare`, which compares the project's own reads. `prove-models` and `metric-proof` take it too: a model that reads the view is compared with the query of the view in its place. The `views` key of [`kumosql.yaml`](config.md) reaches the same commands. Commands that plan changes, such as `reduce`, do not use it.
 
 ### Job history reports
 
@@ -1142,7 +1142,10 @@ kumosql contracts-withdraw manifest.json --contract orders_key --schema schema.s
 - `contracts-admit --nonempty TABLE` says that a table has rows. Contracts that no row can satisfy together are then `conflicts`. Without it they are `only_when_empty`, because an empty table satisfies them. The search covers common contradictions only, so an empty list does not prove that the contracts agree.
 - `--trust-checks CONTRACT` and `--trust-enforcement CONTRACT` of `contracts-admit`, `contracts-withdraw` and `facts-propagate` say that a claim in the file is true: that its recorded checks passed, or that BigQuery enforces it. Name a contract by label or fact id, or give `all`. A file cannot vouch for itself, so the `strict` and `snapshot` policies admit nothing without these flags. KumoSQL does not repeat the check. See [claims and authorization](contracts.md#claims-and-authorization).
 - `--policy snapshot --snapshot ID` admits only facts that a trusted check verified on that table snapshot. The ID is the `snapshot` of the recorded check.
-- `--now SECONDS` is the moment to judge at. `--trust-checks` needs it, and so does a contract with an `expires_at`, in `prove --contracts` too. KumoSQL does not read the clock.
+- `--now SECONDS` is the moment to judge at. `--trust-checks` needs it, and so does a contract with an `expires_at`: without it such a contract is not used. KumoSQL does not read the clock. Every command that proves something with `--contracts` takes it.
+- A contract that a command did not use is listed with the reason: in `excluded` (`contracts-admit`), `excluded_contracts` (`prove`, `prove-models`, `semantic-parity`, `facts-propagate`) or `unused_contracts` (the others). It says what the contract states, never a value it compares with.
+- `prove --contracts` lists in `skipped_joins` each join that a `column_agreement` contract could have removed and the premise that is missing.
+- `facts-propagate` says in `facts` what each fact id states, for the contracts and for what follows from them in each model. `--without CONTRACT` lists the facts that are `lost` when you drop that contract.
 - `contracts-withdraw` proves each pair of queries twice, with all contracts and without the named one. `changed` means that the verdict rests on the contract. `--pairs` takes a JSON list of `{"name", "left", "right"}`, at most 16. For one pair, use `--left` and `--right`.
 
 `fd-contracts`, `stand-ins` and `semantic-coverage` take their files from the `semantic` section of [`kumosql.yaml`](config.md) when you give none. A document of another kind in the same folder is skipped and counted.

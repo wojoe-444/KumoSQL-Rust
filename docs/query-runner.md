@@ -1,7 +1,7 @@
 # Run a query from Rust
 
-- For local GoogleSQL, build an in-memory `kumosql::eval::Database` and call `evaluate`. See [evaluation and types](gsql-eval.md).
-- For a local DuckDB database, use `kumosql::duckdb::DuckDb` with an installed DuckDB 1.0 or newer. This backend translates supported SELECT statements and uses read-only operation with external access disabled.
+- For local GoogleSQL, build an in-memory `kumosql::eval::Database` and call `evaluate`. See [evaluation and types](gsql-eval.md). On the command line, use `kumosql eval`.
+- For a local DuckDB database, use `kumosql::duckdb::DuckDb` with an installed DuckDB 1.0 or newer. This backend translates supported SELECT statements and uses read-only operation with external access disabled. On the command line, `kumosql translate-duckdb` prints the translated query.
 - For BigQuery, enable the built-in HTTPS transport with `cargo add kumosql@0.3 --features bigquery`. Initialize a `kumosql::bq::ReqwestTransport` and an `Authenticator` for your credentials, then call `dry_run` or `run_bounded_query` with your billing project and optional location.
 
 KumoSQL exchanges OAuth credentials at `https://oauth2.googleapis.com/token`, and the built-in transport disables redirects. If you need custom HTTP settings such as a proxy or TLS certificates for OAuth, supply them through `ReqwestTransport::with_client_builder`.

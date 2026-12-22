@@ -756,6 +756,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "table-schema",
                 "contracts",
                 "crosswalk",
+                "sql-definitions",
             ],
         ),
         Command::SharedModels => e(
@@ -851,7 +852,12 @@ fn entry(command: Command) -> Option<Entry> {
             "metric-proof",
             "metric_proof",
             "kumosql_refactor::metric_proof",
-            &["dataform-project", "compiled-graph-json", "table-schema"],
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "sql-definitions",
+            ],
         ),
         Command::MetricConsistency => e(
             "metrics consistency",

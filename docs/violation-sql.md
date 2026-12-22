@@ -6,6 +6,8 @@
 cargo run -p kumosql-checks --example orders_checks
 ```
 
+On the command line, `kumosql checks --contracts FILE` writes the query and the assertion of each contract, and `kumosql contracts-check` runs the queries on local rows.
+
 ```rust
 use kumosql::checks::{dataform_assertion, violation_sql, CheckOptions, TableRef};
 use kumosql::facts::Fact;

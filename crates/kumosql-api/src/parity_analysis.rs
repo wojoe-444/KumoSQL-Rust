@@ -1040,8 +1040,8 @@ fn reuse_facts(
     not_null: &mut BTreeMap<String, Vec<String>>,
     admission: &crate::refactor_admission::ResolvedAdmission,
 ) -> kumosql_refactor::assumed_facts::AssumedSchema {
-    use kumosql_contracts::{ProverBridge, ProverFact, Support};
-    use kumosql_facts::admission::{AdmissionContext, SelectionPolicy};
+    use kumosql_contracts::{ProverFact, Support};
+    use kumosql_facts::admission::SelectionPolicy;
     use kumosql_refactor::assumed_facts::{fact_check_sql, same_table, AssumedSchema, FactOutcome};
 
     let lower = |v: &[String]| v.iter().map(|c| c.to_lowercase()).collect::<Vec<_>>();
@@ -1054,11 +1054,8 @@ fn reuse_facts(
     let mut asserted: Vec<(String, bool, Vec<String>, Vec<String>)> = Vec::new();
     if admission.assume {
         if let Some(set) = &admission.contracts {
-            let bridge = ProverBridge::from_contracts(
-                set,
-                SelectionPolicy::active_assertions(),
-                &AdmissionContext::new(),
-            );
+            let policy = SelectionPolicy::active_assertions();
+            let bridge = crate::unused_contracts::admit(set, policy);
             for c in bridge.converted() {
                 if c.support != Support::Contract {
                     continue;
@@ -5127,7 +5124,7 @@ pub(crate) fn metric_proof_with_schema(
         Some(n) if n > MAX_TOP => return Err(bad_args(format!("--top must be at most {MAX_TOP}"))),
         Some(n) => n,
     };
-    let pipeline = load_project_with(project_dir, schema, compiled)?;
+    let pipeline = load_project_and_views(project_dir, schema, compiled)?;
     let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain, None)?;
     options.definition = MetricDefinitionOptions {
         declared_grains: declared,

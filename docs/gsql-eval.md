@@ -1,5 +1,7 @@
 # GoogleSQL evaluation and types
 
+`kumosql eval` runs a query on rows you give it. The same evaluator is a Rust library:
+
 ```rust
 use kumosql::eval::{evaluate, Database, EvalOptions, EvalType, Table, Value};
 

@@ -29,6 +29,7 @@
     "kumosql_version": {
       "$ref": "#/$defs/version"
     },
+    "unused_contracts": {"description": "Contracts of --contracts that were not used, and why. A contract with an expires_at needs --now.", "type": "array", "minItems": 1, "items": {"type": "object", "required": ["fact", "labels", "contract", "reasons"], "additionalProperties": false, "properties": {"fact": {"type": "string"}, "labels": {"type": "array", "items": {"type": "string"}}, "contract": {"description": "What it states: the kind, the table and the columns.", "type": "string"}, "reasons": {"type": "array", "minItems": 1, "items": {"type": "string"}}}}},
     "config": {
       "type": "object",
       "required": [

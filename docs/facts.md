@@ -6,6 +6,17 @@
 cargo run -p kumosql-facts --example standalone
 ```
 
+On the command line:
+
+| Command | Does |
+| --- | --- |
+| `kumosql facts <project-dir>` | Reads the assertions of a Dataform project as facts |
+| `kumosql mine-facts [SQL]` | Reads one check query as facts |
+| `kumosql contracts-admit <contracts>` | Says which facts of a [contract file](contracts.md) a policy admits, and why not |
+| `kumosql facts-propagate <project-dir> --contracts FILE` | Follows the facts through the models; `--without CONTRACT` lists what is lost without one |
+| `kumosql checks --contracts FILE` | Writes the [check query](violation-sql.md) and the assertion of each fact |
+| `kumosql contracts-check --contracts FILE --table NAME=FILE` | Checks the facts on local rows |
+
 ## Fact kinds
 
 Every fact is about the **bag** of rows of one or more relations, restricted by a **scope**: the rows of a relation for which the scope filter is `TRUE` (the `WHERE` rule, so `FALSE` and `UNKNOWN` rows are out of scope).

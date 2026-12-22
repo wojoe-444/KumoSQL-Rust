@@ -38,6 +38,7 @@ use shared_args::{
 
 mod baseline_args;
 mod contract_args;
+mod contract_clock;
 mod local_args;
 mod metrics_args;
 mod parity_analysis_args;
@@ -2172,7 +2173,8 @@ fn cli_main() -> ExitCode {
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let (explicit, no_config) = config_args::scan_flags(&args);
     let loaded = config_args::load(explicit.as_deref(), no_config);
-    let mut parser = proof_limit::add(project_definitions::add(Cli::command()));
+    let parser = contract_clock::add(project_definitions::add(Cli::command()));
+    let mut parser = proof_limit::add(parser);
     if let Ok(Some(config)) = &loaded {
         parser = config_args::apply(parser, config);
     }
@@ -2181,10 +2183,11 @@ fn cli_main() -> ExitCode {
             cube_plan_project_flags(&matches),
             Definitions::given(&matches),
             proof_limit::given(&matches),
+            contract_clock::given(&matches),
         );
         Cli::from_arg_matches(&matches).map(|cli| (cli, given))
     });
-    let (mut cli, (cube_plan_flags, definitions, proof_limit)) = match parsed {
+    let (mut cli, (cube_plan_flags, definitions, proof_limit, contracts_now)) = match parsed {
         Ok(parsed) => parsed,
         Err(e) => {
             if matches!(
@@ -2299,6 +2302,7 @@ fn cli_main() -> ExitCode {
                     .map(|c| c.settings.metrics.clone())
                     .unwrap_or_default(),
                 proof_timeout_seconds,
+                contracts_now,
             };
             let output = run_with_options(&request, pretty, schema.as_deref(), &options);
             if let Some(cache) = &cache {

@@ -406,6 +406,84 @@ fn project_commands_read_the_compiled_graph_from_the_file() {
     assert_eq!(explained["origins"]["compiled"], "file");
 }
 
+/// The `schema` key is the default of `--schema` wherever a command has the option.
+#[test]
+fn every_command_with_the_option_reads_the_schema_from_the_file() {
+    let repo = Repo::new("schema-key-all");
+    repo.write("kumosql.yaml", "project_dir: proj\nschema: snap.sql\n");
+    repo.write(
+        "snap.sql",
+        "CREATE TABLE p.raw.orders (id INT64, customer_id INT64, amount NUMERIC);",
+    );
+    let select = "SELECT DISTINCT * FROM p.raw.orders";
+    let named = "SELECT DISTINCT id, customer_id, amount FROM p.raw.orders";
+    let cases: [(&str, &[&str], &str, &str); 4] = [
+        ("prove", &[select, named], "status", "proven"),
+        ("query-containment", &[select, named], "status", "contained"),
+        ("difference", &[select, named], "status", "equivalent"),
+        ("semantic-parity", &[select, named], "status", "equivalent"),
+    ];
+    for (command, args, member, value) in cases {
+        let run = |first: &[&str]| {
+            let args = [first, &[command], args].concat();
+            valid(&repo.run(".", &args), command)[member].take()
+        };
+        assert_eq!(run(&[]), value, "{command}");
+        assert_ne!(run(&["--no-config"]), value, "{command}");
+    }
+    // the option is required, and the file has it
+    let args = [
+        "certificate",
+        named,
+        "SELECT DISTINCT customer_id, id, amount FROM p.raw.orders",
+    ];
+    assert!(!repo.run(".", &args).stderr.contains("--schema"));
+
+    // a file that is not there stops every one of them, so none ignores the key
+    repo.write("kumosql.yaml", "project_dir: proj\nschema: gone.sql\n");
+    let project: [&[&str]; 12] = [
+        &["lineage", "--project", "proj"],
+        &["prove-models", "sales", "sales", "proj"],
+        &["reduce", "--keep", "sales"],
+        &["impact", "--table", "sales"],
+        &["unused-columns"],
+        &["pipeline-graph"],
+        &["advisor"],
+        &["overlap", "--model", "sales"],
+        &["metrics", "consistency"],
+        &["mcp", "call", "proj", "list_tables"],
+        &["change-report", "proj", "proj"],
+        &["warehouse-lineage"],
+    ];
+    for args in project {
+        let run = repo.run(".", args);
+        assert_eq!(run.code, 2, "{args:?}: {}", run.stdout);
+        assert!(run.stdout.contains("gone.sql"), "{args:?}: {}", run.stdout);
+    }
+    // a catalog has columns to compare only with a project
+    repo.write("catalog.yaml", "schema: kumosql/catalog/v1\ntables: []\n");
+    valid(
+        &repo.run(".", &["catalog", "check", "catalog.yaml"]),
+        "catalog-check",
+    );
+}
+
+#[test]
+fn the_metric_report_reads_the_usage_key() {
+    let repo = Repo::new("usage-metrics");
+    repo.write("kumosql.yaml", BASIC);
+    let doc = valid(
+        &repo.run(".", &["metrics", "consistency"]),
+        "metric-consistency",
+    );
+    assert!(doc.get("usage").is_some(), "{doc:#}");
+    let doc = valid(
+        &repo.run(".", &["--no-config", "metrics", "consistency", "proj"]),
+        "metric-consistency",
+    );
+    assert_eq!(doc.get("usage"), None);
+}
+
 /// Every project command that takes a compiled graph reads the file's `compiled` key; a flag
 /// beats it and `--no-config` ignores it.
 #[test]
@@ -426,7 +504,8 @@ fn every_project_command_reads_the_compiled_graph_from_the_file() {
     );
     // `table-profile`, `view-candidates` and `incremental` take the folder as an alternative to a
     // query, so the file's `project_dir` does not fill it: they get it on the command line.
-    let commands: [(&str, bool, &[&str]); 16] = [
+    let commands: [(&str, bool, &[&str]); 17] = [
+        ("unused-columns", false, &[]),
         ("shared-models", false, &[]),
         ("overlap", false, &["--model", "sales"]),
         ("rollups", false, &["--model", "sales"]),

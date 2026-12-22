@@ -132,6 +132,7 @@ fn facts_propagate(
             now,
             max_age_seconds,
             evidence: Default::default(),
+            without: Vec::new(),
             schema,
         }),
         schema_text,
