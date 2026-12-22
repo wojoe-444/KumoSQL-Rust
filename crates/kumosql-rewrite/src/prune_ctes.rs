@@ -250,7 +250,7 @@ fn names_read(query: &Query, index: usize, name: &str) -> Option<BTreeSet<String
     }
 
     let mut outside = query.clone();
-    outside.with.as_mut()?.ctes.remove(index);
+    outside.with.as_mut()?.ctes.drain(..=index);
 
     struct Readers<'a> {
         name: &'a str,
@@ -418,7 +418,11 @@ fn has_window(expr: &Expr) -> bool {
 
 /// When no kept column satisfies `test` but some column does, keep the first that does.
 fn keep_one(keep: &mut [bool], columns: &[(Option<String>, &Expr)], test: fn(&Expr) -> bool) {
-    if columns.iter().zip(keep.iter()).any(|(c, k)| *k && test(c.1)) {
+    if columns
+        .iter()
+        .zip(keep.iter())
+        .any(|(c, k)| *k && test(c.1))
+    {
         return;
     }
     if let Some(i) = columns.iter().position(|c| test(c.1)) {

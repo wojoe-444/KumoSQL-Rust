@@ -1633,9 +1633,9 @@ pub fn canonical_rule_order_in(registry: &RuleRegistry) -> Vec<String> {
             "remove_unused_ctes",
             "prune_unused_cte_columns",
         ]
-            .iter()
-            .filter_map(|n| names.iter().position(|x| x == n))
-            .max();
+        .iter()
+        .filter_map(|n| names.iter().position(|x| x == n))
+        .max();
         let at = after.map_or(0, |i| i + 1);
         names.insert(at, inliner);
     }

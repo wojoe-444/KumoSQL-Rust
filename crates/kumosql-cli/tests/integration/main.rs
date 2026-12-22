@@ -22,6 +22,7 @@ mod malloy_text;
 mod parity_core;
 mod project_reports;
 mod proof_decisions;
+mod prune_cte_columns;
 mod refactor_admission;
 mod repo_root;
 mod rewrite_admit;
