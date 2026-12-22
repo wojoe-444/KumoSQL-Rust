@@ -176,6 +176,7 @@ pub fn options(f: &Fixture) -> Options {
         no_cache: false,
         refresh_interval: Duration::ZERO,
         warm_wait: Duration::from_secs(30),
+        ..Options::default()
     }
 }
 

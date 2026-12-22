@@ -1,6 +1,52 @@
-# Embed the MCP protocol
+# The MCP server
 
-In brief: KumoSQL includes an optional library for applications that speak the Model Context Protocol. Pass SQL or Dataform SQLX directly to check, compare, clean, rewrite or format queries. Load a project to ask where a column comes from or what depends on a table.
+`kumosql mcp serve` gives an agent bounded answers about SQL and a Dataform project over the [Model Context Protocol](https://modelcontextprotocol.io). It checks, compares, cleans, rewrites and formats queries, traces where a column comes from, and lists what depends on a table. The same server is a library for applications that own the streams.
+
+## Start the server
+
+```sh
+kumosql mcp serve dataform --schema schema.sql
+```
+
+Most clients take the command in a configuration file:
+
+```json
+{
+  "mcpServers": {
+    "kumosql": {
+      "command": "kumosql",
+      "args": ["mcp", "serve", "/path/to/repository/dataform"]
+    }
+  }
+}
+```
+
+`PROJECT` is a Dataform project folder, a folder of `.sql` files, or the JSON of `dataform compile --json`. Without one, the server uses `project_dir` of `kumosql.yaml`, and without that it answers questions about inline SQL and serves the saved data profiles. `initialize` is answered at once while the project is analysed in the background; a question asked too early gets `index warming` with a time to ask again. After an edit the project is loaded again. The server ends when its input closes.
+
+| Flag | What it adds |
+| --- | --- |
+| `--compiled FILE` | The compiled graph of the `PROJECT` folder, as for the [project commands](cli.md#compiled-dataform-input) |
+| `--schema FILE` | Schemas of tables the project only reads |
+| `--schema-snapshot FILE` | The deployed columns (an `INFORMATION_SCHEMA.COLUMNS` export) for `deployed_status` and `check_query` |
+| `--assume-grain TABLE=COL[,COL]` | Columns to assume identify a row; repeatable |
+| `--column-attributes FILE`, `--docs DIR` | Column descriptions, tags and Markdown docs kept outside the project |
+| `--malloy DIR` | Malloy models for `find_existing` and `check_malloy`; repeatable |
+| `--boundary FILE` | Producers and consumers outside the project |
+| `--job-sql PATH` | Scheduled job SQL or a job-history export, loaded as models; repeatable |
+| `--asset-index FILE`, `--principals show\|redact\|hide` | A saved asset index for `writers`, `readers`, `freshness`, `owner`, `where_defined` and `references`, and how it shows people (default `redact`) |
+| `--rules PATH`, `--reconcile-results PATH` | Known-difference rules and saved results for `rules_list` and `reconcile_summary`; repeatable |
+| `--data-dir DIR`, `--profiles DIR` | The KumoSQL data folder and the folder of saved data profiles |
+| `--profiles-only` | Only the saved data profiles, as resources, with no tools |
+
+`ignore`, `generated_marker`, `schema`, `compiled` and `semantic` of `kumosql.yaml` apply as they do to other commands. Bad input stops the server before it starts, with one line on stderr and exit status 2: stdout carries only protocol messages.
+
+### Files it reads and writes
+
+The server makes no network connection. A call that asks for BigQuery (`dry_run=true`, `project=...`, `run=true`) is answered with what was not checked. It reads the project, the files named by its flags, and the data folder (`KUMOSQL_HOME`, else the platform's): saved profiles, the [crosswalk](cli.md#kumosql-equivalence-listaddremovesuggest) and the saved catalog. A tool can also read a data file that a call names inside the project folder, and `profile_table` and `join_profile` with `duckdb=...` start the local DuckDB program (`KUMOSQL_DUCKDB_CLI`, else `duckdb` on `PATH`) on a database inside the project folder.
+
+It never writes inside the project. With `--cache`, `--cache-dir DIR` or `cache: true` it saves the analysed project in `mcp-cache` of the data folder (or `DIR`) and replays it at the next start; the file holds SQL text and column names. An unexpected failure adds a redacted line to `ui.log` in the data folder. Nothing else is written.
+
+## Embed the protocol
 
 Enable the optional `mcp` Cargo feature.
 
@@ -8,7 +54,7 @@ Enable the optional `mcp` Cargo feature.
 cargo add kumosql@0.3 --features mcp
 ```
 
-## Start with inline SQL or SQLX
+### Start with inline SQL or SQLX
 
 The default session needs no project folder, schema snapshot, repository or index. Send a JSON-RPC request directly or call `serve` with your own streams.
 

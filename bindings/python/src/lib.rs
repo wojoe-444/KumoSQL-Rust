@@ -479,6 +479,7 @@ fn rewrite(
             schema,
             facts,
             contracts,
+            admit: Default::default(),
         },
         schema_text,
     )

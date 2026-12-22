@@ -229,32 +229,17 @@ pub fn unparen(e: &Expr) -> &Expr {
 
 /// The conjuncts of a condition, through parentheses.
 pub fn split_and(e: &Expr) -> Vec<&Expr> {
-    let e = e.unnested();
-    if let Expr::BinaryOp {
-        left,
-        op: BinaryOperator::And,
-        right,
-    } = e
-    {
-        let mut out = split_and(left);
-        out.extend(split_and(right));
-        return out;
-    }
-    vec![e]
+    e.split_conjuncts()
 }
 
 /// The conjuncts of an optional condition.
 pub fn split_and_opt(e: Option<&Expr>) -> Vec<&Expr> {
-    e.map(split_and).unwrap_or_default()
+    e.map(Expr::split_conjuncts).unwrap_or_default()
 }
 
 /// `a AND b AND ...` (left-deep), `None` for no items.
 pub fn and_all(items: Vec<Expr>) -> Option<Expr> {
-    let mut iter = items.into_iter();
-    let first = iter.next()?;
-    Some(iter.fold(first, |acc, item| {
-        Expr::binary(acc, BinaryOperator::And, item)
-    }))
+    Expr::and_all(items)
 }
 
 /// The name parts of a column reference: `a`, `t.a`, `t.s.f`, and `(t.s).f` field accesses on
@@ -966,7 +951,7 @@ impl<'a, 'o> SiteWalker<'a, 'o> {
                 self.query(q, "subquery:<anonymous>".to_string());
             }
             other => {
-                for child in children(other) {
+                for child in other.children() {
                     self.expr(child);
                 }
             }
@@ -1113,14 +1098,19 @@ pub fn query_expr_nodes(e: &Expr) -> usize {
             ..
         } => 1 + query_expr_nodes(expr) + query_nodes(q),
         Expr::Function(f) => {
-            1 + children(e).into_iter().map(query_expr_nodes).sum::<usize>()
+            1 + e
+                .children()
+                .into_iter()
+                .map(query_expr_nodes)
+                .sum::<usize>()
                 + f.args
                     .iter()
                     .filter(|a| !matches!(a, FunctionArg::Expr(_)))
                     .count()
         }
         other => {
-            1 + children(other)
+            1 + other
+                .children()
                 .into_iter()
                 .map(query_expr_nodes)
                 .sum::<usize>()

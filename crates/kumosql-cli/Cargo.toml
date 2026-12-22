@@ -28,6 +28,7 @@ kumosql-api = { workspace = true, features = ["cli"] }
 clap.workspace = true
 
 [dev-dependencies]
+kumosql-mcp.workspace = true
 kumosql-prover.workspace = true
 kumosql-analysis.workspace = true
 kumosql-eval.workspace = true

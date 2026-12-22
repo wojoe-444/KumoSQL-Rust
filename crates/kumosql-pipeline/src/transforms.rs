@@ -1770,14 +1770,12 @@ impl Reader<'_> {
             }
             JoinConstraint::On(expr) => {
                 let scope = &items[..=j];
-                let mut conjuncts = Vec::new();
-                split_and(expr, &mut conjuncts);
-                for c in conjuncts {
+                for c in expr.split_conjuncts() {
                     let Expr::BinaryOp {
                         left,
                         op: BinaryOperator::Eq,
                         right,
-                    } = c.unnested()
+                    } = c
                     else {
                         continue;
                     };
@@ -2561,21 +2559,6 @@ fn is_aggregate(f: &Function) -> bool {
 fn function_name(f: &Function) -> String {
     let name = f.upper_name();
     name.strip_prefix("SAFE.").unwrap_or(&name).to_string()
-}
-
-/// The top-level `AND` conjuncts of a condition.
-fn split_and<'e>(expr: &'e Expr, out: &mut Vec<&'e Expr>) {
-    match expr.unnested() {
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::And,
-            right,
-        } => {
-            split_and(left, out);
-            split_and(right, out);
-        }
-        other => out.push(other),
-    }
 }
 
 fn group_exprs<'e>(item: &'e GroupByItem, out: &mut Vec<&'e Expr>) {

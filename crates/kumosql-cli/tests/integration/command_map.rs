@@ -191,7 +191,8 @@ fn the_binary_has_exactly_the_listed_commands() {
     }
     for other in document["other_commands"].as_array().unwrap() {
         if other["available"] == true {
-            expected.insert(other["invocation"].as_str().unwrap().to_string());
+            let invocation = other["invocation"].as_str().unwrap();
+            expected.insert(invocation.split(' ').next().unwrap().to_string());
         }
     }
 

@@ -246,7 +246,7 @@ impl Rollup<'_> {
             return None;
         }
         let mut copy = e.clone();
-        for child in children_mut(&mut copy) {
+        for child in copy.children_mut() {
             let new = self.expr(child)?;
             *child = new;
         }
@@ -329,7 +329,7 @@ fn aggregate_calls(e: &Expr, out: &mut Vec<Function>) {
             return;
         }
     }
-    for c in crate::util::children(e) {
+    for c in e.children() {
         aggregate_calls(c, out);
     }
 }

@@ -1929,3 +1929,27 @@ fn admit_execution_lets_minimize_rely_on_stable_calls_and_bad_categories_are_ref
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn an_asserted_unique_key_is_not_read_as_the_incremental_merge_key() {
+    // every run reads the whole source again, so appending and merging differ
+    let body = "SELECT order_id, amount FROM ${ref(\"orders\")}\n";
+    let run = |config: &str| {
+        let sqlx = format!("config {{ type: \"incremental\"{config} }}\n{body}");
+        let (out, err, code) = cli(&[
+            "incremental",
+            "--sqlx",
+            &sqlx,
+            "--seeds",
+            "3",
+            "--batches",
+            "2",
+        ]);
+        assert_eq!(code, Some(0), "{err}\n{out}");
+        assert_valid(Command::Incremental, &out)["models"].clone()
+    };
+    // Dataform appends without a top-level `uniqueKey`; an assertion only checks afterwards
+    let appended = run("");
+    assert_eq!(run(", assertions: { uniqueKey: [\"order_id\"] }"), appended);
+    assert_ne!(run(", uniqueKey: [\"order_id\"]"), appended);
+}

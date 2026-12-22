@@ -183,32 +183,6 @@ fn range_and_cte_names(query: &Query) -> BTreeSet<String> {
     n.0
 }
 
-fn flatten_and(expr: &Expr) -> Vec<Expr> {
-    match expr {
-        Expr::Nested(inner)
-            if !matches!(
-                **inner,
-                Expr::BinaryOp {
-                    op: BinaryOperator::Or,
-                    ..
-                }
-            ) =>
-        {
-            flatten_and(inner)
-        }
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::And,
-            right,
-        } => {
-            let mut out = flatten_and(left);
-            out.extend(flatten_and(right));
-            out
-        }
-        other => vec![other.clone()],
-    }
-}
-
 fn tidy_condition(condition: &mut Option<Expr>) {
     let Some(c) = condition.as_ref() else { return };
     if !matches!(
@@ -220,7 +194,11 @@ fn tidy_condition(condition: &mut Option<Expr>) {
     ) {
         return;
     }
-    let parts = flatten_and(c);
+    let parts: Vec<Expr> = c
+        .split_conjuncts()
+        .into_iter()
+        .map(|part| part.clone().parenthesized_if_or())
+        .collect();
     if parts.len() < 2 {
         return;
     }

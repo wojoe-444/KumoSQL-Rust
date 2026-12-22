@@ -846,7 +846,8 @@ impl Interp {
             .collect();
         let (update_key, key_only) = match (&from_table, &u.selection) {
             (Some((table, salias)), Some(w)) => {
-                let k = crate::query::conjuncts(w)
+                let k = w
+                    .split_conjuncts()
                     .into_iter()
                     .find_map(|c| key_equality(c, &talias, salias))
                     .map(|(tc, sc)| (tc, table.clone(), sc));

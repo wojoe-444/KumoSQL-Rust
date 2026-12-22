@@ -1599,7 +1599,7 @@ fn replace_children(
 pub(crate) fn unsatisfiable(e: &Expr) -> bool {
     use std::collections::BTreeMap;
     let mut bounds: BTreeMap<String, (i128, i128, bool, bool)> = BTreeMap::new();
-    for c in crate::query::conjuncts(e) {
+    for c in e.split_conjuncts() {
         match c {
             Expr::BinaryOp { left, op, right } => {
                 let (x, n, op) = match (&**left, &**right) {
@@ -1761,7 +1761,7 @@ fn negate(op: BinaryOperator) -> Option<BinaryOperator> {
 /// when it does not hold (it is FALSE or NULL).
 pub(crate) fn cond_facts(cond: &Expr, positive: bool) -> Vec<(&Expr, Fact)> {
     let atoms: Vec<&Expr> = if positive {
-        crate::query::conjuncts(cond)
+        cond.split_conjuncts()
     } else {
         vec![cond]
     };

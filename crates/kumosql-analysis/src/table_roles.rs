@@ -558,7 +558,7 @@ fn find_aggregates<'e>(e: &'e Expr, out: &mut Vec<&'e Expr>) {
             return;
         }
     }
-    for child in sqlutil::children(e) {
+    for child in e.children() {
         find_aggregates(child, out);
     }
 }

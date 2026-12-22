@@ -20,7 +20,7 @@ pub struct InputFormat {
 }
 
 /// The input formats a command can read, by [`InputFormat::id`].
-pub const INPUT_FORMATS: [InputFormat; 29] = [
+pub const INPUT_FORMATS: [InputFormat; 30] = [
     InputFormat {
         id: "sql",
         description: "SQL or SQLX text, a local file, or - for stdin",
@@ -136,6 +136,10 @@ pub const INPUT_FORMATS: [InputFormat; 29] = [
     InputFormat {
         id: "boundary-file",
         description: "A YAML or JSON file naming the producers and consumers outside the repository, with the local files that hold their SQL, Malloy or other text (paths relative to the file)",
+    },
+    InputFormat {
+        id: "crosswalk",
+        description: "The saved crosswalk: equivalences.json (equal) and crosswalk.json (differs, missing) in the KumoSQL data folder or the folder given with --data-dir",
     },
 ];
 
@@ -588,13 +592,18 @@ fn entry(command: Command) -> Option<Entry> {
             "metrics consistency",
             "metric_consistency",
             "kumosql_analysis::metrics",
-            &["dataform-project", "table-schema", "tableau-workbook"],
+            &[
+                "dataform-project",
+                "table-schema",
+                "tableau-workbook",
+                "crosswalk",
+            ],
         ),
         Command::MetricAcknowledge => e(
             "metrics acknowledge",
             "metric_acknowledge",
             "kumosql_analysis::metrics",
-            &["dataform-project", "table-schema"],
+            &["dataform-project", "table-schema", "crosswalk"],
         ),
         Command::DuplicateDrift => e(
             "duplicate-drift",
@@ -732,6 +741,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "compiled-graph-json",
                 "table-schema",
                 "malloy-dir",
+                "crosswalk",
             ],
         ),
         Command::PolicyTags => e(
@@ -782,6 +792,35 @@ fn entry(command: Command) -> Option<Entry> {
                 "compiled-graph-json",
                 "table-schema",
                 "malloy-dir",
+            ],
+        ),
+        Command::EquivalenceList => e(
+            "equivalence list",
+            "equivalence_list",
+            "kumosql_analysis::equivalences",
+            &["crosswalk"],
+        ),
+        Command::EquivalenceAdd => e(
+            "equivalence add",
+            "equivalence_add",
+            "kumosql_analysis::equivalences",
+            &["crosswalk"],
+        ),
+        Command::EquivalenceRemove => e(
+            "equivalence remove",
+            "equivalence_remove",
+            "kumosql_analysis::equivalences",
+            &["crosswalk"],
+        ),
+        Command::EquivalenceSuggest => e(
+            "equivalence suggest",
+            "equivalence_suggest",
+            "kumosql_analysis::crosswalk",
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "crosswalk",
             ],
         ),
         Command::RepeatedWork => e(
@@ -851,7 +890,8 @@ pub struct Capabilities {
     pub features: Vec<String>,
     /// Every command that prints a versioned report, in the order of [`Command::ALL`].
     pub commands: Vec<CommandCapability>,
-    /// Commands without a report schema (`schema` prints one; `lsp` serves an editor).
+    /// Commands without a report schema (`schema` prints one; `lsp` serves an editor and
+    /// `mcp serve` an agent).
     pub other_commands: Vec<OtherCommand>,
     /// The input format ids the `commands` use.
     pub input_formats: Vec<InputFormat>,
@@ -918,6 +958,12 @@ pub fn capabilities(features: &[&str]) -> Envelope<Capabilities> {
             invocation: "lsp",
             feature: Some("lsp"),
             available: have.iter().any(|f| f == "lsp"),
+        },
+        OtherCommand {
+            name: "mcp-serve",
+            invocation: "mcp serve",
+            feature: None,
+            available: true,
         },
     ];
     Envelope::new(

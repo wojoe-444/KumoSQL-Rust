@@ -1088,7 +1088,11 @@ impl<'c> Tracer<'c> {
         join: Option<usize>,
         split: bool,
     ) -> R<()> {
-        let parts: Vec<&Expr> = if split { conjuncts(expr) } else { vec![expr] };
+        let parts: Vec<&Expr> = if split {
+            expr.split_chain_as_written(BinaryOperator::And)
+        } else {
+            vec![expr]
+        };
         for part in parts {
             let part_kind = match (kind, part.unnested()) {
                 (FilterKind::Join, _) => FilterKind::Join,
@@ -3048,33 +3052,6 @@ impl Visitor for NameFinder<'_> {
                 *self.found = true;
             }
         }
-    }
-}
-
-/// The top-level `AND` parts of a condition.
-pub(crate) fn conjuncts(expr: &Expr) -> Vec<&Expr> {
-    match expr {
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::And,
-            right,
-        } => {
-            let mut out = conjuncts(left);
-            out.extend(conjuncts(right));
-            out
-        }
-        Expr::Nested(inner)
-            if matches!(
-                inner.as_ref(),
-                Expr::BinaryOp {
-                    op: BinaryOperator::And,
-                    ..
-                }
-            ) =>
-        {
-            conjuncts(inner)
-        }
-        other => vec![other],
     }
 }
 

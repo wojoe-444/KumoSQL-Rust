@@ -385,7 +385,7 @@ fn constant(c: &Compiler, e: &Expr, what: &str) -> R<(CExpr, Value)> {
         {
             return Err(unsup(format!("{what} that is not deterministic")));
         }
-        for k in au::children(e) {
+        for k in e.children() {
             walk(k, what)?;
         }
         Ok(())
