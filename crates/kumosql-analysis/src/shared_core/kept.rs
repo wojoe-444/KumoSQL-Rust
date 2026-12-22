@@ -55,15 +55,10 @@ impl Engine<'_> {
             return false;
         };
         let model = &self.models[at];
-        let masked = self
-            .pipeline
-            .models
-            .get(&model.key)
-            .is_some_and(|m| !m.masked_expressions.is_empty());
-        // a base that drops rows cannot stand for the rows of a table
+        // a base that drops rows only stands for the rows of a table where nothing else can
         let base = &serving.base;
         let filtered = !base.filters.is_empty() || base.nodes.iter().any(|n| !n.filters.is_empty());
-        if masked || filtered {
+        if filtered && base.blockers.is_empty() && !base.reshapes_rows() {
             return false;
         }
         let consumers: Vec<usize> = serving.fits.keys().copied().collect();
@@ -99,7 +94,14 @@ impl Engine<'_> {
                 self.table_by_table(i, &mut wider, Gains::Columns, facts, why)
             });
             match found {
-                Ok(found) => {
+                Ok(mut found) => {
+                    if filtered {
+                        found.notes.insert(
+                            "the base lacks rows of its own tables that it filters out: do not \
+                             use the rewrite unless its check finds none"
+                                .into(),
+                        );
+                    }
                     rows = wider;
                     scoped.insert(i, found);
                 }

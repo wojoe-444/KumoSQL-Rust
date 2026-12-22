@@ -15,9 +15,11 @@ use kumosql_sql::ast::*;
 use super::plan::{grain_node, Base, Facts};
 use super::rewrite::{parts_of, Rewrite};
 use super::trace::{
-    column_of, nodes_of, plain_text, renumber, unresolved, Env, Naming, Node, Rel, Source,
+    column, column_of, nodes_of, plain_text, renumber, unresolved, Env, Naming, Node, Rel, Source,
+    WHOLE_ROW,
 };
 use super::Engine;
+use crate::stand_in_discovery::singular;
 
 /// Starts the note on every such rewrite.
 pub(super) const BY_TABLE: &str = "reads its tables from the base one at a time";
@@ -256,7 +258,8 @@ fn matched(items: &[Item], k: usize) -> BTreeSet<String> {
 struct Found {
     node: usize,
     rel: Rel,
-    columns: BTreeSet<String>,
+    /// `None` when they cannot be told: the row is read whole.
+    columns: Option<BTreeSet<String>>,
     /// Tables without whose match the base lacks rows this model may read.
     lost: BTreeSet<String>,
 }
@@ -293,7 +296,7 @@ impl Engine<'_> {
             let Some((node, rel)) = self.held_table(factor, base, facts) else {
                 continue;
             };
-            let Some(columns) = self.columns_of_read(read, &rel, &model.rel, &uses) else {
+            let Ok(columns) = self.columns_of_read(read, &rel, &model.rel, &uses) else {
                 continue;
             };
             let needs: BTreeSet<String> = required(&base.nodes, node)
@@ -322,6 +325,10 @@ impl Engine<'_> {
         // rows the model may need are only given up when nothing can be read without that
         let least = found.values().map(|f| f.lost.len()).min();
         found.retain(|_, f| Some(f.lost.len()) == least);
+        // and so are whole rows, which a base would hold as one column
+        if found.values().any(|f| f.columns.is_some()) {
+            found.retain(|_, f| f.columns.is_some());
+        }
 
         let mut notes = BTreeSet::new();
         let mut held = BTreeSet::new();
@@ -403,14 +410,15 @@ impl Engine<'_> {
             })
     }
 
-    /// The columns the query reads of one table; `None` when that cannot be told.
+    /// The columns the query reads of one table; `Ok(None)` when they cannot be told, and `Err`
+    /// when it reads something that is no column of it.
     fn columns_of_read(
         &self,
         read: &Read,
         rel: &Rel,
         model: &Rel,
         uses: &Uses,
-    ) -> Option<BTreeSet<String>> {
+    ) -> Result<Option<BTreeSet<String>>, ()> {
         let (_, alias) = read;
         let whole = uses.everything || uses.rows.contains(alias);
         let named = uses.qualified.get(alias).cloned().unwrap_or_default();
@@ -418,17 +426,30 @@ impl Engine<'_> {
         if rel.open.iter().all(|o| o.known) {
             let all: BTreeSet<String> = rel.columns.iter().map(|(n, _)| n.clone()).collect();
             if whole {
-                return Some(all);
+                return Ok(Some(all));
             }
             // a pseudo-column is not in the base
             if !shared && !named.is_subset(&all) {
-                return None;
+                return Err(());
             }
             let wanted: BTreeSet<String> = named.union(&uses.bare).cloned().collect();
-            return Some(all.intersection(&wanted).cloned().collect());
+            return Ok(Some(all.intersection(&wanted).cloned().collect()));
+        }
+        let pseudo = [
+            "_partitiontime",
+            "_partitiondate",
+            "_table_suffix",
+            "_file_name",
+        ];
+        if named
+            .iter()
+            .chain(&uses.bare)
+            .any(|n| pseudo.contains(&n.as_str()))
+        {
+            return Err(()); // no row holds it
         }
         if whole {
-            return None;
+            return Ok(None);
         }
         // which table a bare name belongs to is only known where the model could be followed
         let traced = |table: &dyn Fn(&str) -> bool| -> BTreeSet<String> {
@@ -443,7 +464,7 @@ impl Engine<'_> {
         let others = traced(&|t| t != table);
         let mut out = named;
         if shared && !out.is_subset(&own) {
-            return None;
+            return Ok(None);
         }
         let alone = uses.alone(read);
         for name in &uses.bare {
@@ -457,10 +478,10 @@ impl Engine<'_> {
                     .iter()
                     .any(|s| self.owned_elsewhere(name, read, s, uses))
             {
-                return None;
+                return Ok(None);
             }
         }
-        Some(out)
+        Ok(Some(out))
     }
 
     /// Whether `name` is written in a `SELECT` that reads one other table and nothing else.
@@ -588,6 +609,8 @@ impl Engine<'_> {
         };
 
         // in the table's own order, which `SELECT *` and a whole row show
+        let whole = columns.is_none();
+        let columns = &columns.clone().unwrap_or_default();
         let listed = rel.columns.iter().map(|(n, _)| n);
         let ordered: Vec<&String> = listed
             .filter(|n| columns.contains(*n))
@@ -601,6 +624,15 @@ impl Engine<'_> {
         for name in ordered {
             let sql = read(base, name, &on_base(name)?)?;
             projection.push(format!("{sql} AS {}", quoted(name)));
+        }
+        if whole {
+            let row = singular(&short.to_lowercase()) + "_row";
+            let sql = read(base, &row, &column(at, WHOLE_ROW))?;
+            projection.push(format!("{sql}.*"));
+            notes.insert(format!(
+                "the base holds rows of {short} whole, as {row}, because its columns are not \
+                 known: with a schema only those read would be added"
+            ));
         }
 
         // rows of the base that hold no row of this table
@@ -629,7 +661,7 @@ impl Engine<'_> {
                 Some(key) => {
                     let mut keys = Vec::new();
                     for name in &key {
-                        keys.push(read(base, name, &super::trace::column(at, name))?);
+                        keys.push(read(base, name, &column(at, name))?);
                     }
                     let keys = keys.join(", ");
                     tail = format!(
