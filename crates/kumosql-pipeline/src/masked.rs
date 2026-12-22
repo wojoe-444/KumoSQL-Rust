@@ -248,6 +248,23 @@ mod tests {
     }
 
     #[test]
+    fn an_unchanged_javascript_action_keeps_its_placeholder_in_an_edited_project() {
+        let built = (
+            "built.js",
+            "const table = helpers.pick(\"a\");\n\
+             publish(\"built\").query(ctx => `SELECT id FROM ${table}`);\n",
+        );
+        let base = load(&[built, ("other.sqlx", "SELECT 1 AS id\n")]);
+        let head = load(&[built, ("other.sqlx", "SELECT 2 AS id\n")]);
+        assert!(!base.models["p.d.built"].masked_tokens.is_empty());
+        assert_eq!(base.models["p.d.built"].sql, head.models["p.d.built"].sql);
+        assert_eq!(
+            base.models["p.d.built"].masked_tokens,
+            head.models["p.d.built"].masked_tokens
+        );
+    }
+
+    #[test]
     fn a_name_bound_by_any_statement_of_a_js_block_is_the_files_own() {
         for binding in [
             "const { table } = helpers.pick(\"NAME\");",
