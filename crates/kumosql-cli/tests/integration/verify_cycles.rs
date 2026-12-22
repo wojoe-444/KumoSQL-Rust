@@ -209,6 +209,39 @@ fn a_changed_action_kept_as_written_fails_only_the_outputs_that_read_it() {
     assert_eq!(label(&doc, "event_watermark"), "unknown");
 }
 
+/// An incremental table keeps the same full-refresh query while later runs filter or merge
+/// differently: that is not `unchanged`.
+#[test]
+fn changed_run_settings_of_a_kept_table_are_not_claimed_proven() {
+    let table = |config: &str, comparison: &str| {
+        format!(
+            "config {{ type: \"incremental\"{config} }}\nSELECT event_id, ts FROM ${{ref(\"stg_events\")}}\n\
+             ${{when(incremental(), `WHERE ts {comparison} (SELECT MAX(ts) FROM ${{self()}})`)}}\n"
+        )
+    };
+    let path = "definitions/event_history.sqlx";
+    let start = table("", ">");
+    let base = project("settings-base", &[(path, &start)]);
+    let keep = ["report", "event_history"];
+    for (name, edited) in [
+        ("filter", table("", ">=")),
+        ("key", table(", uniqueKey: [\"event_id\"]", ">")),
+        (
+            "post",
+            format!("{start}\npost_operations {{ DELETE FROM ${{self()}} WHERE ts IS NULL }}\n"),
+        ),
+    ] {
+        let doc = verify_from(&base, name, &[(path, &edited)], &keep);
+        assert_eq!(doc["verified"], false, "{name}: {doc:#}");
+        assert_eq!(label(&doc, "event_history"), "unknown", "{name}");
+        assert_eq!(label(&doc, "report"), "unchanged", "{name}");
+    }
+    // a comment is not a change
+    let commented = format!("{start}-- later rows only\n");
+    let doc = verify_from(&base, "comment", &[(path, &commented)], &keep);
+    assert_eq!(doc["verified"], true, "{doc:#}");
+}
+
 /// The cycle is unchanged, but the head's output starts reading it. Nothing was established about
 /// the cycle, so the output is not proven, even through a read that changes no rows.
 #[test]
