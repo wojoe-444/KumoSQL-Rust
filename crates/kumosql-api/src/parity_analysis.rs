@@ -2946,6 +2946,8 @@ pub(crate) fn ci_check_with_schema(
     let mut head_side = crate::git_input::load_side(head, &anchors, schema, head_compiled)?;
     crate::project_scan::add_views(&mut base_side.pipeline)?;
     crate::project_scan::add_views(&mut head_side.pipeline)?;
+    crate::project_scan::add_known_lineage(&mut base_side.pipeline)?;
+    crate::project_scan::add_known_lineage(&mut head_side.pipeline)?;
     let options = ReportOptions {
         base_root: base_side.root.as_deref(),
         head_root: head_side.root.as_deref(),

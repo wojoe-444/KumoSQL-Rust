@@ -157,10 +157,19 @@ pub fn assess_schema_change(
     schema.insert(key.to_lowercase(), changed);
 
     let downstream = pipeline.downstream();
+    // a table that the project does not declare has readers too
+    let readers = crate::impact::readers_index(pipeline);
     let mut distance: BTreeMap<String, usize> = BTreeMap::new();
     let mut queue: VecDeque<(String, usize)> = VecDeque::from([(key.clone(), 0)]);
+    // a query may spell the table otherwise than the schema does (`acme.raw.t` for `raw.t`)
+    let listed_as = |name: &str| pipeline.schema_table(name).map(|t| t.key.to_lowercase());
+    let spelled = readers.keys().filter(|name| {
+        !pipeline.models.contains_key(*name) && listed_as(name) == Some(key.to_lowercase())
+    });
+    queue.extend(spelled.map(|name| (name.clone(), 0)));
     while let Some((node, d)) = queue.pop_front() {
-        for reader in downstream.get(&node).into_iter().flatten() {
+        let known = downstream.get(&node).into_iter().flatten();
+        for reader in known.chain(readers.get(&node).into_iter().flatten()) {
             if !distance.contains_key(reader) && reader != &key {
                 distance.insert(reader.clone(), d + 1);
                 queue.push_back((reader.clone(), d + 1));
@@ -228,7 +237,9 @@ pub fn assess_schema_change(
                     || rec.column.column == "*"
                     || rec.sources.iter().any(|s| s.column == "*")
                 {
-                    let reason = if rec.column.column == "*"
+                    let reason = if a.partly_stated(model) {
+                        crate::analysis::NOT_STATED.to_string()
+                    } else if rec.column.column == "*"
                         || rec.sources.iter().any(|s| s.column == "*")
                     {
                         "unexpanded_star".to_string()
@@ -263,7 +274,9 @@ pub fn assess_schema_change(
                     }
                 }
             }
-            if let Some(reason) = manual_unknown {
+            // a stated column that breaks says enough about the table
+            let broken_as_stated = !broken.is_empty() && a.partly_stated(model);
+            if let Some(reason) = manual_unknown.filter(|_| !broken_as_stated) {
                 unknown.insert(model.clone(), reason);
             }
             let distance_of = distance.get(model).copied().unwrap_or(1);

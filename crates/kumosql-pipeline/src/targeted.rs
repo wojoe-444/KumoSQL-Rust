@@ -133,6 +133,8 @@ pub enum EdgeSource {
     Jobs,
     /// The definition of a view outside the project ([`crate::view_definitions`]).
     Views,
+    /// Stated by the caller ([`crate::known_lineage`]).
+    KnownLineage,
 }
 
 impl EdgeSource {
@@ -141,6 +143,7 @@ impl EdgeSource {
             EdgeSource::Project => "project",
             EdgeSource::Jobs => "jobs",
             EdgeSource::Views => "views",
+            EdgeSource::KnownLineage => "known_lineage",
         }
     }
 }
@@ -333,9 +336,17 @@ impl Pipeline {
     }
 }
 
-fn edge_source(pipeline: &Pipeline, table: &str) -> EdgeSource {
+fn edge_source(pipeline: &Pipeline, built: &ColumnRef) -> EdgeSource {
+    let table = &built.table;
     let model = pipeline.models.get(table);
-    if pipeline.job_writers.contains_key(table) || model.is_some_and(|m| m.job_id.is_some()) {
+    let stated = |record: &crate::ColumnLineage| {
+        let column = &record.column.column;
+        column.eq_ignore_ascii_case(&built.column)
+    };
+    if (pipeline.manual_lineage.get(table)).is_some_and(|records| records.iter().any(stated)) {
+        EdgeSource::KnownLineage
+    } else if pipeline.job_writers.contains_key(table) || model.is_some_and(|m| m.job_id.is_some())
+    {
         EdgeSource::Jobs
     } else if model.is_some_and(|m| !m.fetched_from.is_empty()) {
         EdgeSource::Views
@@ -390,7 +401,7 @@ fn walk_up(
                     to: column.clone(),
                     transform: record.transform,
                     status: record.status,
-                    source: edge_source(pipeline, &column.table),
+                    source: edge_source(pipeline, column),
                     direction: EdgeDirection::Upstream,
                     distance: level,
                 });
@@ -427,7 +438,7 @@ fn walk_down(
                     to: built.clone(),
                     transform: record.transform,
                     status: record.status,
-                    source: edge_source(pipeline, &built.table),
+                    source: edge_source(pipeline, &built),
                     direction: EdgeDirection::Downstream,
                     distance: level,
                 });

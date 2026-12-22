@@ -13,6 +13,7 @@ use kumosql_lineage::{
     TableLineage,
 };
 use kumosql_pipeline::job_sql::{load_jobs, read_export};
+use kumosql_pipeline::known_lineage::KnownLineage;
 use kumosql_pipeline::view_definitions::SavedViews;
 use kumosql_pipeline::ProcedureSet;
 use kumosql_pipeline::{SchemaField, SchemaFile};
@@ -457,6 +458,29 @@ pub(crate) fn load_views(paths: &[PathBuf]) -> Result<SavedViews, CliError> {
         all = all.with_fallback(here);
     }
     Ok(all)
+}
+
+/// The column lineage that the files of `--known-lineage` state: a `tables` mapping (YAML or JSON)
+/// or rows of `table, column, source_table, source_column` (CSV, JSON array or JSON lines).
+pub(crate) fn load_known_lineage(paths: &[PathBuf]) -> Result<KnownLineage, CliError> {
+    const ARGUMENT: &str = "--known-lineage";
+    let mut known = KnownLineage::new();
+    for path in paths {
+        let text = read_text(path, ARGUMENT)?;
+        let rows = ["csv", "jsonl", "ndjson"]
+            .iter()
+            .any(|extension| has_extension(path, extension))
+            || text.trim_start().starts_with('[');
+        let added = if rows {
+            read_export(path, "a list of lineage rows")
+                .map_err(|_| "is not a list of rows (JSON, JSON lines or CSV)".to_string())
+                .and_then(|rows| known.add_rows(&rows))
+        } else {
+            known.add_text(&text)
+        };
+        added.map_err(|why| bad_input(format!("{ARGUMENT} {}: {why}", display_name(path))))?;
+    }
+    Ok(known)
 }
 
 fn no_routine(argument: &str, path: &Path, kind: &str, keyword: &str) -> CliError {

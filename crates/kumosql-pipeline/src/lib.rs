@@ -82,6 +82,7 @@ pub mod join_types;
 pub mod js_project;
 mod js_regex;
 pub mod js_tokens;
+pub mod known_lineage;
 pub mod lineage;
 pub mod lineage_filters;
 mod lineage_input;

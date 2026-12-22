@@ -123,7 +123,9 @@ impl Analysis {
                 self.records
                     .get(&ColumnRef::new(column.table.clone(), "*"))
                     .and_then(|r| r.reason.clone())
-                    .filter(|r| r == MISSING_TABLE || r == "temporary_table")
+                    .filter(|r| {
+                        [MISSING_TABLE, "temporary_table", NOT_STATED].contains(&r.as_str())
+                    })
                     .unwrap_or_else(|| "unexpanded_star".to_string())
             } else {
                 "unknown_column".to_string()
@@ -133,6 +135,14 @@ impl Analysis {
             return Some("unparsed_model".to_string());
         }
         None
+    }
+
+    /// Whether the caller stated the lineage of some columns of this table, and nothing says which
+    /// others it has.
+    pub(crate) fn partly_stated(&self, table: &str) -> bool {
+        self.records
+            .get(&ColumnRef::new(table.to_string(), "*"))
+            .is_some_and(|star| star.reason.as_deref() == Some(NOT_STATED))
     }
 
     /// Whether lineage ends at this column of a model because only the schema lists it.
@@ -1005,6 +1015,9 @@ fn apply_row_scope(a: &mut Analysis, pipeline: &Pipeline, schema: &HashMap<Strin
     }
 }
 
+/// Why a column is unknown when the caller stated the lineage of others of its table.
+pub(crate) const NOT_STATED: &str = "not_stated";
+
 fn apply_manual_lineage(
     a: &mut Analysis,
     schema: &mut HashMap<String, Vec<String>>,
@@ -1016,6 +1029,19 @@ fn apply_manual_lineage(
         return;
     }
     let mut outputs = a.outputs.get(key).cloned().unwrap_or_default();
+    if outputs.is_empty() && pipeline.partial_lineage.contains(key) {
+        outputs.push("*".into());
+        let star = ColumnRef::new(key.to_string(), "*");
+        let unknown = ColumnLineage::new(
+            star.clone(),
+            BTreeSet::new(),
+            LineageStatus::Unknown,
+            Transform::Unknown,
+            Some(NOT_STATED.into()),
+            None,
+        );
+        a.records.insert(star, unknown);
+    }
     let mut consumed = a.consumed.remove(key).unwrap_or_default();
     let had_conditions = a.conditions.contains_key(key);
     let mut conditions = a.conditions.remove(key).unwrap_or_default();
@@ -2592,6 +2618,12 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             origins.insert(key.to_lowercase(), SchemaOrigin::Script);
         }
         if let Some(records) = manual_records {
+            if let Some(columns) = listed
+                .get(&key)
+                .filter(|_| shape.is_none() && pipeline.partial_lineage.contains(&key))
+            {
+                end_at_listed_columns(&mut a, &mut schema, &key, columns);
+            }
             apply_manual_lineage(&mut a, &mut schema, pipeline, &key, records);
             origins.insert(key.to_lowercase(), SchemaOrigin::Declared);
         } else if let Some(columns) = listed.get(&key) {

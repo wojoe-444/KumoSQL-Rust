@@ -1,5 +1,5 @@
-//! `--functions` and `--views` of the commands that trace columns through a project: scalar SQL
-//! functions and views defined outside it. The flags say how the project is read, so they go into
+//! `--functions`, `--views` and `--known-lineage` of the commands that trace columns through a
+//! project: scalar SQL functions and views defined outside it, and lineage the caller states. The flags say how the project is read, so they go into
 //! the run's options ([`kumosql_cli::RunOptions`]) and not into the request of each command.
 
 use std::path::PathBuf;
@@ -9,6 +9,7 @@ use kumosql_cli::LoadedConfig;
 
 const FUNCTIONS: &str = "project_functions";
 const VIEWS: &str = "project_views";
+const KNOWN_LINEAGE: &str = "project_known_lineage";
 
 /// The commands that take these flags. The `functions` key of `kumosql.yaml` reaches every
 /// command that loads a project.
@@ -37,6 +38,18 @@ const WITHOUT_VIEWS: &str = "job-lineage-compare";
 
 /// The ones that prove queries equal. A proof does not open the body of a function.
 const WITHOUT_FUNCTIONS: [&str; 2] = ["metric-proof", "prove-models"];
+
+/// The ones that take `--known-lineage`: they follow columns and prove nothing.
+const WITH_KNOWN_LINEAGE: [&str; 8] = [
+    "lineage",
+    "impact",
+    "unused-columns",
+    "schema-change",
+    "change-report",
+    "ci-check",
+    "mcp serve",
+    "mcp call",
+];
 
 /// Add the flags to each of their commands.
 pub fn add(root: Command) -> Command {
@@ -93,6 +106,17 @@ fn flags(command: &str) -> Vec<Arg> {
     if WITHOUT_FUNCTIONS.contains(&command) {
         flags.remove(0);
     }
+    if WITH_KNOWN_LINEAGE.contains(&command) {
+        flags.push(flag(
+            KNOWN_LINEAGE,
+            "known-lineage",
+            "Column lineage you state for tables whose code KumoSQL cannot read (Spark, Python, an \
+             outside tool): a YAML or JSON file with tables: {TABLE: {columns: {COLUMN: \
+             [dataset.table.column, ...]}}}, or CSV or JSON lines rows of table, column, \
+             source_table, source_column; repeatable (default: known_lineage of kumosql.yaml). It \
+             is not checked, and it replaces what the SQL of a model says about the same column",
+        ));
+    }
     flags
 }
 
@@ -101,6 +125,7 @@ fn flags(command: &str) -> Vec<Arg> {
 pub struct Definitions {
     pub functions: Vec<PathBuf>,
     pub views: Vec<PathBuf>,
+    pub known_lineage: Vec<PathBuf>,
 }
 
 impl Definitions {
@@ -117,6 +142,7 @@ impl Definitions {
         Definitions {
             functions: paths(FUNCTIONS),
             views: paths(VIEWS),
+            known_lineage: paths(KNOWN_LINEAGE),
         }
     }
 
@@ -128,6 +154,9 @@ impl Definitions {
             }
             if self.views.is_empty() {
                 self.views = config.view_paths();
+            }
+            if self.known_lineage.is_empty() {
+                self.known_lineage = config.known_lineage_paths();
             }
         }
         self

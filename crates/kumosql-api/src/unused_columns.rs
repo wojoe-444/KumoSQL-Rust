@@ -87,11 +87,13 @@ pub fn unused_columns(
     let mut outside = BTreeMap::new();
     let mut pipeline = project.clone();
     crate::project_scan::add_views(&mut pipeline)?;
+    crate::project_scan::add_known_lineage(&mut pipeline)?;
     let mut complete = pipeline.completeness().view("dead_columns");
     if !args.jobs.is_empty() {
         (pipeline, _, _) =
             crate::lineage::attach_recorded_jobs(&project, &args.jobs, &args.procedures)?;
         crate::project_scan::add_views(&mut pipeline)?;
+        crate::project_scan::add_known_lineage(&mut pipeline)?;
         let (files, folders): (Vec<_>, Vec<_>) = args.jobs.iter().partition(|path| path.is_file());
         if !files.is_empty() {
             let reads = files

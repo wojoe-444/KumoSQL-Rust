@@ -383,6 +383,8 @@ pub(crate) fn change_report_with_schema(
     let mut head_side = git_input::load_side(head, &anchors, schema, head_compiled)?;
     crate::project_scan::add_views(&mut base_side.pipeline)?;
     crate::project_scan::add_views(&mut head_side.pipeline)?;
+    crate::project_scan::add_known_lineage(&mut base_side.pipeline)?;
+    crate::project_scan::add_known_lineage(&mut head_side.pipeline)?;
     let snapshots = Snapshots {
         base: base_side.source.clone(),
         head: head_side.source.clone(),
@@ -1060,6 +1062,7 @@ pub(crate) fn call_project(
         pipeline = kumosql_pipeline::job_sql::with_jobs(&pipeline, &jobs);
     }
     crate::project_scan::add_views(&mut pipeline)?;
+    crate::project_scan::add_known_lineage(&mut pipeline)?;
     if let Some(path) = &inputs.boundary {
         // a tool would answer with the problem only when it needs the file
         kumosql_pipeline::boundary::read_boundary_file(path)

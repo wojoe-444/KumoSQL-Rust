@@ -320,7 +320,9 @@ pub struct Model {
     #[serde(default, skip_serializing_if = "TableLifecycle::is_persistent")]
     pub lifecycle: TableLifecycle,
     /// A definition read from BigQuery rather than the project ([`crate::view_definitions`]):
-    /// where it came from (`tables.get` or `INFORMATION_SCHEMA.VIEWS`) and when (ISO 8601).
+    /// where it came from (`tables.get` or `INFORMATION_SCHEMA.VIEWS`) and when (ISO 8601). Also
+    /// set for a view with a saved definition and a table with only [stated
+    /// lineage](crate::known_lineage).
     #[serde(default)]
     pub fetched_from: String,
     #[serde(default)]

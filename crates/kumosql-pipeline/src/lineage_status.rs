@@ -119,6 +119,7 @@ const REASON_KINDS: &[(&str, IncompleteKind)] = &[
     ("unexpanded_star", IncompleteKind::UnexpandedStar),
     ("unknown_column", IncompleteKind::UnknownColumn),
     ("not_written", IncompleteKind::UnknownColumn),
+    ("not_stated", IncompleteKind::UnknownColumn),
     ("unresolved_column", IncompleteKind::Unresolved),
     ("ambiguous_column", IncompleteKind::Unresolved),
     ("ambiguous_reference", IncompleteKind::Unresolved),

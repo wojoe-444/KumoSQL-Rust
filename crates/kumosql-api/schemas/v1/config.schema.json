@@ -108,7 +108,8 @@
         "max_sql_bytes": { "description": "The most bytes of SQL one table may reach in the rewrite search of minimize and reduce; absent when the file does not set it (the built-in default applies).", "type": "integer", "minimum": 1, "maximum": 67108864 },
         "refactor_admission": { "description": "reduce, verify, apply-plan, consolidate and model-reuse: active_assertions (the default) admits a declared key or NOT NULL column an enabled, retained assertion states, as a conditional premise; strict accepts only unconditional proofs. Absent when the file does not set it.", "enum": ["active_assertions", "strict"] },
         "functions": { "description": "Scalar SQL functions defined outside the project (--functions): .sql files or folders, or INFORMATION_SCHEMA.ROUTINES exports; absent when the file does not set it.", "type": "array", "items": { "type": "string" } },
-        "views": { "description": "Definitions of views the project does not define (--views): .sql files or folders, or INFORMATION_SCHEMA.VIEWS exports; absent when the file does not set it.", "type": "array", "items": { "type": "string" } }
+        "views": { "description": "Definitions of views the project does not define (--views): .sql files or folders, or INFORMATION_SCHEMA.VIEWS exports; absent when the file does not set it.", "type": "array", "items": { "type": "string" } },
+        "known_lineage": { "description": "Column lineage stated for tables whose code KumoSQL cannot read (--known-lineage): YAML or JSON files with a tables mapping, or CSV or JSON lines rows; absent when the file does not set it.", "type": "array", "items": { "type": "string" } }
       }
     },
     "origins": {
@@ -143,7 +144,8 @@
         "max_sql_bytes": { "$ref": "#/$defs/origin" },
         "refactor_admission": { "$ref": "#/$defs/origin" },
         "functions": { "$ref": "#/$defs/origin" },
-        "views": { "$ref": "#/$defs/origin" }
+        "views": { "$ref": "#/$defs/origin" },
+        "known_lineage": { "$ref": "#/$defs/origin" }
       }
     }
   },

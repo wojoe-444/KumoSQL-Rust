@@ -87,6 +87,26 @@ fn a_schema_change_names_tables_fields_and_renames() {
 }
 
 #[test]
+fn a_schema_change_reaches_the_readers_of_a_table_the_project_does_not_declare() {
+    let folder = Folder::new("schema-change-undeclared");
+    folder.write(
+        "definitions/stg.sqlx",
+        "config { type: \"table\" }\nselect id, amount from acme.raw.events\n",
+    );
+    // the schema may leave out the project
+    for name in ["acme.raw.events", "raw.events"] {
+        let schema = |columns: &str| format!("CREATE TABLE `{name}` ({columns});");
+        folder.write("before.sql", &schema("id INT64, amount INT64"));
+        folder.write("after.sql", &schema("id INT64"));
+        let args = [".", "--before", "before.sql", "--after", "after.sql"];
+        let report = folder.report(Command::SchemaChange, &args, &[]);
+        let breaks = &report["effects"][0]["breaks"];
+        assert_eq!(breaks[0]["model"], "acme.shop.stg", "{name}: {report:#}");
+        assert_eq!(breaks[0]["broken"], json!(["amount"]), "{name}");
+    }
+}
+
+#[test]
 fn fingerprints_follow_the_tables_to_where_they_are() {
     let folder = Folder::new("fingerprint-places");
     let table = |name: &str, body: &str| {
