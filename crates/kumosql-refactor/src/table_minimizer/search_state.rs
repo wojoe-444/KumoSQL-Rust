@@ -52,6 +52,11 @@ pub struct SearchState {
     pub tried: usize,
     pub rejected: usize,
     pub rejected_moves: Vec<Value>,
+    /// Rejected moves worth offering unproven, `(move, tables with it)`, by a digest of the
+    /// tables each was tried from. Saved so that a resumed search, which does not try them
+    /// again, still reports them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub offers: BTreeMap<String, Vec<(String, BTreeMap<String, String>)>>,
     /// Rejected moves by reason code (see [`Rejections`]). A state saved before reasons were
     /// counted has none; its rejections are counted as `unclassified` when it is resumed.
     #[serde(default)]
@@ -90,6 +95,11 @@ impl SearchState {
 }
 
 /// A digest of everything that shapes the search except its budgets.
+/// A digest of one set of tables.
+pub(super) fn state_digest(state: &BTreeMap<String, String>) -> String {
+    hex::encode(Sha256::digest(json!(state).to_string().as_bytes()))
+}
+
 pub(super) fn problem_digest(setup: &Setup, options: &MinimizeOptions) -> String {
     let sources: BTreeMap<&String, &Value> = options.sources.iter().collect();
     let mut description = json!({

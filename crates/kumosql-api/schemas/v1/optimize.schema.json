@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/optimize.schema.json",
+  "title": "kumosql optimize",
+  "description": "A simpler form of one query, proven to return the same rows.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "changed",
+    "sql",
+    "steps",
+    "reason"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/optimize/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "changed": {
+      "description": "Whether a proven simpler form was found.",
+      "type": "boolean"
+    },
+    "sql": {
+      "description": "The proven form, or the query as given.",
+      "type": "string"
+    },
+    "steps": {
+      "description": "The rules and deletions that led to it, in order.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "candidates": {
+      "description": "With --candidates: every form that was tried.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "sql",
+          "source",
+          "steps",
+          "proven"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "sql": {
+            "type": "string"
+          },
+          "source": {
+            "description": "The relational rules, or folding and tidying.",
+            "enum": [
+              "rules",
+              "simplify"
+            ]
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "proven": {
+            "description": "Never use a form that is not proven.",
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    }
+  }
+}

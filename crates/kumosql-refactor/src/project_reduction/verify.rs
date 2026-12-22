@@ -257,21 +257,43 @@ pub fn file_changes(
 
 /// Prove every kept output of `head` equal to `base`. `keep` and `options` are those of
 /// [`reduce_files`]; only the keep rules, the assertion mode, the source columns, the admission
-/// policy, the time limit and the proof cache matter here.
+/// policy, the time limit, the proof cache and the two compiled graphs matter here.
+///
+/// The base's graph alone adds to what its files say it reads. With the head's graph
+/// ([`ReduceOptions::head_compiled_graph`]), each side given a graph is compared as the graph
+/// compiles it, so what its files leave unevaluated is known; a side without one keeps it unknown.
+/// Stand-in contracts are not applied then.
 pub fn verify_states(
     base: BTreeMap<String, String>,
     head: BTreeMap<String, String>,
     keep: &[String],
     options: &ReduceOptions,
 ) -> Result<Verification, ReductionError> {
-    let project = load_project_with_graph(
-        base,
-        None,
-        options.compiled_graph.as_ref(),
-        options.generated_marker.as_deref(),
-        options.generated_header_lines,
-    )?;
+    let project = match (&options.compiled_graph, &options.head_compiled_graph) {
+        (Some(graph), Some(_)) => load_compiled(base, graph, options)?,
+        _ => load_project_as(base, None, options)?,
+    };
     verify_against(&project, head, keep, options, Head::Supplied)
+}
+
+/// A state whose actions are those its compiled graph lists, with the SQL the graph gives them,
+/// and whatever only the files define.
+fn load_compiled(
+    files: BTreeMap<String, String>,
+    graph: &Value,
+    options: &ReduceOptions,
+) -> Result<Project, ReductionError> {
+    let pipeline = kumosql_pipeline::loader::load_from_files_with(
+        &files,
+        &kumosql_pipeline::LoadOptions {
+            compiled_graph: Some(graph.clone()),
+            generated_marker: options.generated_marker.clone(),
+            generated_header_lines: options.generated_header_lines,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| ReductionError(e.to_string()))?;
+    load_project(files, Some(pipeline))
 }
 
 /// [`verify_states`] on a loaded base. With stand-in contracts, an output that does not hold
@@ -296,6 +318,22 @@ enum Head {
     Supplied,
 }
 
+/// The head's compiled graph, which only a head the caller supplies can have.
+fn head_graph(options: &ReduceOptions, from: Head) -> Option<&Value> {
+    (from == Head::Supplied)
+        .then_some(options.head_compiled_graph.as_ref())
+        .flatten()
+}
+
+/// Whether the two sides' compiled graphs, when both are given, are the same. Different ones are a
+/// change even between identical files.
+fn same_graphs(options: &ReduceOptions, from: Head) -> bool {
+    match (&options.compiled_graph, head_graph(options, from)) {
+        (Some(base), Some(head)) => base == head,
+        _ => true,
+    }
+}
+
 fn verify_against(
     project: &Project,
     head: BTreeMap<String, String>,
@@ -305,9 +343,15 @@ fn verify_against(
 ) -> Result<Verification, ReductionError> {
     let _budget = options.deadline_scope();
     // against the given base, also for the verdicts proved against its stand-in rewrite
-    let identical = file_changes(&project.files, &head).is_empty();
+    let identical = same_graphs(options, from) && file_changes(&project.files, &head).is_empty();
     let mut direct = verify_base(project, head.clone(), keep, options, from, identical)?;
     if options.stand_ins.is_empty() {
+        return Ok(direct);
+    }
+    if head_graph(options, from).is_some() {
+        direct
+            .notes
+            .push("stand-in contracts are not applied when the head has a compiled graph".into());
         return Ok(direct);
     }
     let pass = stand_in::run(project, &options.stand_ins, options);
@@ -379,11 +423,16 @@ fn verify_base(
     identical: bool,
 ) -> Result<Verification, ReductionError> {
     let files = file_changes(&project.files, &head);
-    let unchanged_project = !project.files.is_empty() && files.is_empty();
+    let head_graph = head_graph(options, from);
+    let unchanged_project =
+        !project.files.is_empty() && files.is_empty() && same_graphs(options, from);
     let loaded = if unchanged_project {
         None
     } else {
-        Some(load_project(head, None))
+        Some(match head_graph {
+            Some(graph) => load_compiled(head, graph, options),
+            None => load_project(head, None),
+        })
     };
     // a fact is assumed only when an assertion that states it also runs in the head
     let head_assertions = if unchanged_project {
@@ -449,6 +498,7 @@ fn verify_base(
         if let Some(d) = reloaded.pipeline.diagnostics.iter().find(|d| {
             !before_codes.contains(&(d.code.clone(), d.model.clone()))
                 && d.code != "duplicate_model"
+                && d.code != "compiled_graph_read"
         }) {
             fail_all(
                 &mut out,
@@ -461,9 +511,10 @@ fn verify_base(
         }
     }
     // a compiled graph gives the base more than its files say: compare file with file
-    let base_files = (!unchanged_project && !project.pipeline.compiled_keys.is_empty())
-        .then(|| load_project(project.files.clone(), None).ok())
-        .flatten();
+    let base_files =
+        (!unchanged_project && head_graph.is_none() && !project.pipeline.compiled_keys.is_empty())
+            .then(|| load_project(project.files.clone(), None).ok())
+            .flatten();
     let base_view = base_files.as_ref().unwrap_or(project);
     out.skipped_cycles = skipped_cycles(project, base_view, reloaded, &plan.needed);
     if unchanged_project && unchanged_fast_path(project, &plan, &mut out) {

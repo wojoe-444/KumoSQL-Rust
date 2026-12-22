@@ -27,7 +27,7 @@
   },
   "$defs": {
     "unproven": {
-      "description": "A replacement that is not proven, offered when the model LEFT JOINs relations the query does not read and nothing establishes that they never repeat a row. Run the checks before using it.",
+      "description": "A replacement that may not be used as it is, with the checks to run first. Given for every proven_not_admitted result, and when the model LEFT JOINs relations the query does not read and nothing establishes that they never repeat a row.",
       "type": "object",
       "required": ["sql", "inlined_sql", "premise", "assumptions", "checks"],
       "additionalProperties": false,
@@ -36,7 +36,8 @@
         "inlined_sql": { "type": "string" },
         "premise": { "type": "string" },
         "assumptions": { "type": "array", "items": { "type": "string" } },
-        "checks": { "description": "Queries whose `violations` is zero when the premise holds on the current data.", "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "missing": { "description": "The premises of a proof that was found and not admitted, each with the --admit categories that grant it (null when none does).", "type": "array", "items": { "type": "object", "required": ["premise", "admit"], "additionalProperties": false, "properties": { "premise": { "type": "string" }, "admit": { "type": ["string", "null"] } } } },
+        "checks": { "description": "Queries whose `violations` is zero when the replacement agrees with the query, or the unestablished premise holds, on the current data.", "type": "array", "minItems": 1, "items": { "type": "string" } },
         "not_admitted": { "description": "Why the rest of the replacement is not admitted under the given flags either.", "type": "string" }
       }
     },

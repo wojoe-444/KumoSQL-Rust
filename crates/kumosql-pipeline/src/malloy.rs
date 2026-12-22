@@ -24,7 +24,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::Path;
 
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 /// Bytes per file read at most.
@@ -121,7 +120,7 @@ pub(crate) const WORDS: &[&str] = &[
 /// serialized, and ignored when records are compared (a record read back from JSON has none).
 #[derive(Debug, Clone, Default)]
 pub struct JoinCondition {
-    /// The tokens in order (numbers are not kept).
+    /// The tokens in order.
     pub tokens: Vec<String>,
     /// The condition follows `with` (the joined source's primary key), not `on`.
     pub with_key: bool,
@@ -262,14 +261,24 @@ impl MalloyToken {
 }
 
 const PUNCT2: [&str; 8] = ["->", "::", "!=", ">=", "<=", "!~", "=>", "<>"];
-const CONTINUES_AFTER: [&str; 26] = [
+const CONTINUES_AFTER: [&str; 29] = [
     ",", "=", "!=", "~", "!~", "|", "&", ">", "<", ">=", "<=", "+", "-", "*", "/", "%", "(", "and",
-    "or", "not", "is", "when", "else", "pick", "?", "::",
+    "or", "not", "is", "when", "else", "pick", "?", "::", "on", "with", "->",
 ];
-const CONTINUES_BEFORE: [&str; 24] = [
+const CONTINUES_BEFORE: [&str; 27] = [
     "=", "!=", "~", "!~", "|", "&", ">", "<", ">=", "<=", "+", "-", "*", "/", "%", "and", "or",
-    "when", "else", "pick", "?", "::", "{", ".",
+    "when", "else", "pick", "?", "::", "{", ".", "on", "with", "->",
 ];
+
+/// Whether the line break between `prev` and `next` continues an expression rather than ending
+/// an item; each is the text of a word or punctuation token, `None` of anything else. Every
+/// Malloy reader breaks lines with this one rule.
+fn continues_line(prev: Option<&str>, next: Option<&str>) -> bool {
+    let listed = |list: &[&str], text: Option<&str>| {
+        text.is_some_and(|t| list.contains(&t.to_ascii_lowercase().as_str()))
+    };
+    listed(&CONTINUES_AFTER, prev) || listed(&CONTINUES_BEFORE, next)
+}
 
 /// Tokenize Malloy source text char-by-char, preserving strings (unescaped), backticked names,
 /// numbers (with decimals and exponents), `@` time literals, and two-character punctuation.
@@ -280,6 +289,13 @@ pub fn lex_malloy(text: &str) -> Result<Vec<MalloyToken>, String> {
 /// [`lex_malloy`], with the bytes of `text` each token was read from, for a reader that keeps
 /// part of the text as written.
 pub fn lex_malloy_spans(text: &str) -> Result<(Vec<MalloyToken>, Vec<Range<usize>>), String> {
+    scan(text, false)
+}
+
+/// The lexer. A comment, string or backticked name that never closes is an error, unless
+/// `tolerant`: then its opening character is punctuation and reading goes on, for the source
+/// reader, which keeps what came before.
+fn scan(text: &str, tolerant: bool) -> Result<(Vec<MalloyToken>, Vec<Range<usize>>), String> {
     let chars: Vec<char> = text.chars().collect();
     let bytes: Vec<usize> = text
         .char_indices()
@@ -304,129 +320,66 @@ pub fn lex_malloy_spans(text: &str) -> Result<(Vec<MalloyToken>, Vec<Range<usize
                 i += 1;
             }
         } else if c == '/' && next == Some('*') {
-            let start = line;
-            i += 2;
-            loop {
-                if i + 1 >= chars.len() {
-                    return Err(format!("a comment opened on line {start} never closes"));
-                }
-                if chars[i] == '\n' {
-                    line += 1;
-                }
-                if chars[i] == '*' && chars[i + 1] == '/' {
-                    i += 2;
-                    break;
-                }
+            let close = (i + 2..chars.len().saturating_sub(1))
+                .find(|&k| chars[k] == '*' && chars[k + 1] == '/');
+            if let Some(k) = close {
+                line += chars[i..k].iter().filter(|&&c| c == '\n').count();
+                i = k + 2;
+            } else if tolerant {
+                out.push(punct(c.to_string(), line));
                 i += 1;
+            } else {
+                return Err(format!("a comment opened on line {line} never closes"));
             }
-        } else if c == '\'' || c == '"' {
-            let start = line;
-            let triple = next == Some(c) && chars.get(i + 2) == Some(&c);
-            let mut value = String::new();
-            i += if triple { 3 } else { 1 };
-            loop {
-                if i >= chars.len() || (!triple && chars[i] == '\n') {
-                    return Err(format!("a string opened on line {start} never closes"));
-                }
-                let ch = chars[i];
-                if triple {
-                    if ch == c && chars.get(i + 1) == Some(&c) && chars.get(i + 2) == Some(&c) {
-                        i += 3;
-                        break;
-                    }
-                } else if ch == c {
-                    i += 1;
-                    break;
-                }
-                if ch == '\\' && i + 1 < chars.len() {
-                    let e = chars[i + 1];
-                    value.push(match e {
-                        'n' => '\n',
-                        't' => '\t',
-                        'r' => '\r',
-                        other => other,
+        } else if matches!(c, '\'' | '"')
+            || (matches!(c, 'r' | 'R') && matches!(next, Some('\'' | '"')))
+        {
+            // `r'...'` is the word `r` and a string that keeps its backslashes
+            let raw = !matches!(c, '\'' | '"');
+            if raw {
+                out.push(MalloyToken {
+                    kind: MalloyTokenKind::Word,
+                    text: c.to_string(),
+                    line,
+                });
+                spans.push(bytes[i]..bytes[i + 1]);
+                i += 1;
+                from = i;
+            }
+            match string_literal(&chars, i, raw) {
+                Some((value, end)) => {
+                    out.push(MalloyToken {
+                        kind: MalloyTokenKind::Str,
+                        text: value,
+                        line,
                     });
-                    i += 2;
-                    continue;
+                    line += chars[i..end].iter().filter(|&&c| c == '\n').count();
+                    i = end;
                 }
-                if ch == '\n' {
-                    line += 1;
+                None if tolerant => {
+                    out.push(punct(chars[i].to_string(), line));
+                    i += 1;
                 }
-                value.push(ch);
-                i += 1;
+                None => return Err(format!("a string opened on line {line} never closes")),
             }
-            out.push(MalloyToken {
-                kind: MalloyTokenKind::Str,
-                text: value,
-                line: start,
-            });
         } else if c == '`' {
             let start = i + 1;
-            let mut j = start;
-            while j < chars.len() && chars[j] != '`' && chars[j] != '\n' {
-                j += 1;
-            }
-            if j >= chars.len() || chars[j] != '`' {
+            let close = (start..chars.len())
+                .find(|&k| matches!(chars[k], '`' | '\n'))
+                .filter(|&k| chars[k] == '`');
+            if let Some(j) = close {
+                out.push(MalloyToken {
+                    kind: MalloyTokenKind::Quoted,
+                    text: chars[start..j].iter().collect(),
+                    line,
+                });
+                i = j + 1;
+            } else if tolerant {
+                out.push(punct(c.to_string(), line));
+                i += 1;
+            } else {
                 return Err(format!("a backticked name on line {line} never closes"));
             }
-            out.push(MalloyToken {
-                kind: MalloyTokenKind::Quoted,
-                text: chars[start..j].iter().collect(),
-                line,
-            });
-            i = j + 1;
-        } else if matches!(c, 'r' | 'R') && matches!(next, Some('\'' | '"')) {
-            let start = line;
-            out.push(MalloyToken {
-                kind: MalloyTokenKind::Word,
-                text: c.to_string(),
-                line: start,
-            });
-            spans.push(bytes[i]..bytes[i + 1]);
-            i += 1;
-            from = i;
-            let quote = chars[i];
-            let triple = chars.get(i + 1) == Some(&quote) && chars.get(i + 2) == Some(&quote);
-            let mut value = String::new();
-            i += if triple { 3 } else { 1 };
-            loop {
-                if i >= chars.len() || (!triple && chars[i] == '\n') {
-                    return Err(format!("a string opened on line {start} never closes"));
-                }
-                let ch = chars[i];
-                if triple {
-                    if ch == quote
-                        && chars.get(i + 1) == Some(&quote)
-                        && chars.get(i + 2) == Some(&quote)
-                    {
-                        i += 3;
-                        break;
-                    }
-                } else if ch == quote {
-                    i += 1;
-                    break;
-                }
-                if ch == '\\' && i + 1 < chars.len() {
-                    let e = chars[i + 1];
-                    if e == '\n' {
-                        line += 1;
-                    }
-                    value.push('\\');
-                    value.push(e);
-                    i += 2;
-                    continue;
-                }
-                if ch == '\n' {
-                    line += 1;
-                }
-                value.push(ch);
-                i += 1;
-            }
-            out.push(MalloyToken {
-                kind: MalloyTokenKind::Str,
-                text: value,
-                line: start,
-            });
         } else if c.is_ascii_alphabetic() || c == '_' {
             let start = i;
             while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
@@ -482,18 +435,10 @@ pub fn lex_malloy_spans(text: &str) -> Result<(Vec<MalloyToken>, Vec<Range<usize
         } else {
             let two: String = chars[i..(i + 2).min(chars.len())].iter().collect();
             if PUNCT2.contains(&two.as_str()) {
-                out.push(MalloyToken {
-                    kind: MalloyTokenKind::Punct,
-                    text: two,
-                    line,
-                });
+                out.push(punct(two, line));
                 i += 2;
             } else {
-                out.push(MalloyToken {
-                    kind: MalloyTokenKind::Punct,
-                    text: c.to_string(),
-                    line,
-                });
+                out.push(punct(c.to_string(), line));
                 i += 1;
             }
         }
@@ -502,6 +447,48 @@ pub fn lex_malloy_spans(text: &str) -> Result<(Vec<MalloyToken>, Vec<Range<usize
         }
     }
     Ok((out, spans))
+}
+
+fn punct(text: String, line: usize) -> MalloyToken {
+    MalloyToken {
+        kind: MalloyTokenKind::Punct,
+        text,
+        line,
+    }
+}
+
+/// The string literal opening at `chars[at]`, single or triple quoted: its value and the index
+/// past its end; `None` when it never closes. A `raw` string keeps its backslashes.
+fn string_literal(chars: &[char], at: usize, raw: bool) -> Option<(String, usize)> {
+    let quote = chars[at];
+    let closes = |i: usize, len: usize| (i..i + len).all(|k| chars.get(k) == Some(&quote));
+    let marks = if closes(at, 3) { 3 } else { 1 };
+    let mut value = String::new();
+    let mut i = at + marks;
+    while i < chars.len() && (marks == 3 || chars[i] != '\n') {
+        if closes(i, marks) {
+            return Some((value, i + marks));
+        }
+        if chars[i] == '\\' && i + 1 < chars.len() {
+            let escaped = chars[i + 1];
+            if raw {
+                value.push('\\');
+                value.push(escaped);
+            } else {
+                value.push(match escaped {
+                    'n' => '\n',
+                    't' => '\t',
+                    'r' => '\r',
+                    other => other,
+                });
+            }
+            i += 2;
+        } else {
+            value.push(chars[i]);
+            i += 1;
+        }
+    }
+    None
 }
 
 fn bracket_depths<T>(tokens: &[T], punct: impl Fn(&T) -> Option<&str>) -> Option<Vec<i32>> {
@@ -565,11 +552,12 @@ pub fn split_malloy_items(tokens: &[MalloyToken]) -> Vec<Vec<MalloyToken>> {
         }
         if depth[i] == 0 && !current.is_empty() {
             let prev = &tokens[i - 1];
-            let breaks = t.line > prev.line
-                && !(matches!(prev.kind, MalloyTokenKind::Punct | MalloyTokenKind::Word)
-                    && CONTINUES_AFTER.contains(&prev.text.to_ascii_lowercase().as_str()))
-                && !(matches!(t.kind, MalloyTokenKind::Punct | MalloyTokenKind::Word)
-                    && CONTINUES_BEFORE.contains(&t.text.to_ascii_lowercase().as_str()));
+            let text = |t: &'_ MalloyToken| {
+                matches!(t.kind, MalloyTokenKind::Punct | MalloyTokenKind::Word)
+                    .then(|| t.text.clone())
+            };
+            let breaks =
+                t.line > prev.line && !continues_line(text(prev).as_deref(), text(t).as_deref());
             if breaks {
                 items.push(std::mem::take(&mut current));
             }
@@ -789,80 +777,59 @@ impl Token {
     }
 }
 
-pub(crate) fn token_re() -> Regex {
-    Regex::new(
-        r#"(?P<ws>\s+)|(?P<comment>//[^\n]*|--[^\n]*|\#[^\n]*|/\*(?s:.*?)\*/)|(?P<tstring>'''(?s:.*?)'''|"""(?s:.*?)""")|(?P<string>'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*")|(?P<quoted>`[^`\n]*`)|(?P<word>[A-Za-z_][A-Za-z0-9_]*)|(?P<number>\d+(?:\.\d+)?)|(?P<punct>(?s:.))"#,
-    )
-    .expect("valid regex")
-}
-
+/// [`lex_malloy`]'s tokens as the source reader takes them: punctuation one character at a time,
+/// strings as written between their quotes, numbers and time literals under kinds of their own.
+/// A comment or string that never closes is reported in `unknown`, and the rest is not read.
 pub(crate) fn tokens(text: &str, unknown: &mut Vec<(String, String)>) -> Vec<Token> {
-    let re = token_re();
+    let (lexed, spans) = scan(text, true).unwrap_or_default();
     let mut found = Vec::new();
-    let mut pos = 0;
-    let mut line = 1;
-    while pos < text.len() {
-        let Some(caps) = re.captures_at(text, pos) else {
-            break;
+    for (t, span) in lexed.into_iter().zip(spans) {
+        let written = &text[span.clone()];
+        let line = t.line;
+        let mut push = |kind, text: String, start, end| {
+            found.push(Token {
+                kind,
+                text,
+                line,
+                start,
+                end,
+            })
         };
-        let whole = caps.get(0).expect("match");
-        if whole.start() != pos {
-            break;
-        }
-        let chunk = whole.as_str();
-        let kind = [
-            "ws", "comment", "tstring", "string", "quoted", "word", "number", "punct",
-        ]
-        .into_iter()
-        .find(|k| caps.name(k).is_some())
-        .unwrap_or("punct");
-        match kind {
-            "ws" | "comment" | "number" => {}
-            "punct" if chunk == "'" || chunk == "\"" => {
-                unknown.push((
-                    format!("line {line}"),
-                    "a string that never closes; the rest of the file was not read".into(),
-                ));
-                break;
+        match t.kind {
+            MalloyTokenKind::Punct => {
+                let never_closes = if t.text == "'" || t.text == "\"" {
+                    Some("string")
+                } else if t.text == "/" && text[span.start..].starts_with("/*") {
+                    Some("comment")
+                } else {
+                    None
+                };
+                if let Some(what) = never_closes {
+                    unknown.push((
+                        format!("line {line}"),
+                        format!("a {what} that never closes; the rest of the file was not read"),
+                    ));
+                    break;
+                }
+                for (at, c) in written.char_indices() {
+                    let start = span.start + at;
+                    push("punct", c.to_string(), start, start + c.len_utf8());
+                }
             }
-            "punct" if chunk == "/" && text[pos..].starts_with("/*") => {
-                unknown.push((
-                    format!("line {line}"),
-                    "a comment that never closes; the rest of the file was not read".into(),
-                ));
-                break;
+            MalloyTokenKind::Str => {
+                let marks = match written.get(..3) {
+                    Some("'''" | "\"\"\"") => 3,
+                    _ => 1,
+                };
+                let inside = written[marks..written.len() - marks].to_string();
+                push("string", inside, span.start, span.end);
             }
-            "tstring" => found.push(Token {
-                kind: "string",
-                text: chunk[3..chunk.len() - 3].to_string(),
-                line,
-                start: whole.start(),
-                end: whole.end(),
-            }),
-            "string" => found.push(Token {
-                kind: "string",
-                text: chunk[1..chunk.len() - 1].to_string(),
-                line,
-                start: whole.start(),
-                end: whole.end(),
-            }),
-            "quoted" => found.push(Token {
-                kind: "word",
-                text: chunk[1..chunk.len() - 1].to_string(),
-                line,
-                start: whole.start(),
-                end: whole.end(),
-            }),
-            other => found.push(Token {
-                kind: if other == "word" { "word" } else { "punct" },
-                text: chunk.to_string(),
-                line,
-                start: whole.start(),
-                end: whole.end(),
-            }),
+            MalloyTokenKind::Word | MalloyTokenKind::Quoted => {
+                push("word", t.text, span.start, span.end)
+            }
+            MalloyTokenKind::Num => push("number", t.text, span.start, span.end),
+            MalloyTokenKind::At => push("time", t.text, span.start, span.end),
         }
-        line += chunk.matches('\n').count();
-        pos = whole.end();
     }
     found
 }
@@ -1150,13 +1117,9 @@ pub(crate) fn starts_line(tokens: &[Token], i: usize) -> bool {
     if i == 0 {
         return true;
     }
-    let prev = &tokens[i - 1];
-    if tokens[i].line == prev.line {
-        return false;
-    }
-    !(prev.kind == "punct" && ",=<>+-*/(&|!".contains(prev.text.as_str()))
-        && !(prev.kind == "word"
-            && ["on", "with", "and", "or", "not", "is"].contains(&prev.text.as_str()))
+    let text = |t: &'_ Token| matches!(t.kind, "punct" | "word").then(|| t.text.clone());
+    let (prev, next) = (&tokens[i - 1], &tokens[i]);
+    next.line != prev.line && !continues_line(text(prev).as_deref(), text(next).as_deref())
 }
 
 pub(crate) fn split(keyword: &str, body: &[Token]) -> Vec<(Option<String>, Vec<Token>)> {
@@ -1329,25 +1292,15 @@ fn condition_paths(condition: &[Token]) -> Vec<String> {
 /// trailing separator dropped.
 fn written(source: &str, start: usize, stop: usize) -> String {
     let piece = source.get(start..stop.min(source.len())).unwrap_or("");
-    let re = token_re();
+    let (_, spans) = scan(piece, true).unwrap_or_default();
     let mut out = String::new();
-    let mut pos = 0;
-    while pos < piece.len() {
-        let Some(caps) = re.captures_at(piece, pos) else {
-            break;
-        };
-        let whole = caps.get(0).expect("match");
-        if whole.start() != pos {
-            break;
+    let mut end = 0;
+    for span in spans {
+        if span.start > end && !out.is_empty() {
+            out.push(' ');
         }
-        if caps.name("ws").is_some() || caps.name("comment").is_some() {
-            if !out.is_empty() && !out.ends_with(' ') {
-                out.push(' ');
-            }
-        } else {
-            out.push_str(whole.as_str());
-        }
-        pos = whole.end();
+        end = span.end;
+        out.push_str(&piece[span]);
     }
     out.trim().trim_end_matches([',', ';']).trim().to_string()
 }
@@ -2018,6 +1971,30 @@ source: customers is bigquery.table('shop:ds.customers') extend { primary_key: i
             .map(|k| (k.table.as_str(), k.column.as_str()))
             .collect();
         assert_eq!(pairs, [("ds.orders", "order_id"), ("ds.customers", "id")]);
+    }
+
+    #[test]
+    fn numbers_time_literals_and_condition_lines_are_lexed_as_serve_lexes_them() {
+        let text = r#"
+source: orders is bigquery.table('ds.orders') extend {
+  join_many: items is bigquery.table('ds.items')
+    on id = items.order_id and items.line > 1
+  dimension:
+    big is amount > 100 and amount < 1e3 + 1
+    recent is placed_at > @2024-01-01T00:00:00
+    next_one is region
+}
+"#;
+        let read = read_malloy(text, &BTreeMap::new());
+        let source = &read.sources[0];
+        assert_eq!(source.columns, ["amount", "id", "placed_at", "region"]);
+        assert_eq!(source.joins.len(), 1, "{:?}", source.joins);
+        let names: Vec<&str> = source.fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["big", "recent", "next_one"]);
+        assert!(source.joins[0]
+            .condition
+            .tokens
+            .ends_with(&[">".to_string(), "1".to_string()]));
     }
 
     #[test]

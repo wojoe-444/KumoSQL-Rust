@@ -48,6 +48,7 @@ use std::io::Read;
 use std::path::{Component as PathComponent, Path};
 use std::rc::Rc;
 
+use kumosql_pipeline::malloy::{lex_malloy, MalloyTokenKind};
 use kumosql_pipeline::malloy_model::{MalloyJoinRecord, MalloyModel, MalloySourceRecord};
 use kumosql_pipeline::schema_file::SchemaFile;
 use kumosql_sql::ast::{Query, SelectItem, SetExpr, Statement, Visitor};
@@ -1118,68 +1119,18 @@ impl Tok {
     }
 }
 
+/// [`lex_malloy`]'s tokens, the lexer `serve` reads with, as this planner takes them: names with
+/// backticks removed, and punctuation one character at a time.
 fn lex(text: &str) -> Result<Vec<Tok>, ()> {
-    let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if c.is_whitespace() {
-            i += 1;
-        } else if c.is_ascii_alphabetic() || c == '_' {
-            let start = i;
-            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
-                i += 1;
-            }
-            out.push(Tok::Id(chars[start..i].iter().collect()));
-        } else if c == '`' {
-            let start = i + 1;
-            i += 1;
-            while i < chars.len() && chars[i] != '`' {
-                i += 1;
-            }
-            if i >= chars.len() {
-                return Err(());
-            }
-            out.push(Tok::Id(chars[start..i].iter().collect()));
-            i += 1;
-        } else if c.is_ascii_digit() {
-            let start = i;
-            while i < chars.len() && chars[i].is_ascii_digit() {
-                i += 1;
-            }
-            if i + 1 < chars.len() && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
-                i += 1;
-                while i < chars.len() && chars[i].is_ascii_digit() {
-                    i += 1;
-                }
-            }
-            out.push(Tok::Num(chars[start..i].iter().collect()));
-        } else if c == '\'' || c == '"' {
-            let quote = c;
-            i += 1;
-            let mut s = String::new();
-            loop {
-                match chars.get(i) {
-                    None => return Err(()),
-                    Some('\\') if i + 1 < chars.len() => {
-                        s.push(chars[i + 1]);
-                        i += 2;
-                    }
-                    Some(&q) if q == quote => {
-                        i += 1;
-                        break;
-                    }
-                    Some(&ch) => {
-                        s.push(ch);
-                        i += 1;
-                    }
-                }
-            }
-            out.push(Tok::Str(s));
-        } else {
-            out.push(Tok::P(c));
-            i += 1;
+    for t in lex_malloy(text).map_err(drop)? {
+        match t.kind {
+            MalloyTokenKind::Word | MalloyTokenKind::Quoted => out.push(Tok::Id(t.text)),
+            MalloyTokenKind::Num => out.push(Tok::Num(t.text)),
+            MalloyTokenKind::Str => out.push(Tok::Str(t.text)),
+            MalloyTokenKind::Punct => out.extend(t.text.chars().map(Tok::P)),
+            // no expression here takes a time literal; `@` is what refuses it
+            MalloyTokenKind::At => out.extend([Tok::P('@'), Tok::Num(t.text[1..].to_string())]),
         }
     }
     Ok(out)

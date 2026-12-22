@@ -72,6 +72,20 @@ fn each_model_malloy_rejects_has_one_contradicted_structural_finding() {
 }
 
 #[test]
+fn a_line_ending_in_a_number_does_not_join_the_next_definition_onto_it() {
+    let model = "source: orders is duckdb.table('wh.orders') extend {\n  dimension:\n    a is amount + 1\n    a is region\n}\n";
+    let report = run(model, &Evidence::default());
+    assert_eq!(only(&report, "duplicate_name").len(), 1, "{report:#?}");
+}
+
+#[test]
+fn a_join_condition_on_its_own_line_is_part_of_the_join() {
+    let model = format!("{CUSTOMERS}source: orders is duckdb.table('wh.orders') extend {{\n  join_one: customers\n    with customer_id\n}}\n");
+    let report = run(&model, &Evidence::default());
+    assert!(contradicted(&report).is_empty(), "{report:#?}");
+}
+
+#[test]
 fn a_two_source_cycle_is_one_finding() {
     let model = "source: a is duckdb.table('wh.orders') extend { primary_key: order_id\n  join_one: b with customer_id }\nsource: b is duckdb.table('wh.customers') extend { primary_key: id\n  join_one: a with id }\n";
     let report = run(model, &Evidence::default());

@@ -392,7 +392,8 @@ pub fn plain_query_sql(q: &Query) -> String {
     query_to_sql_compact(&copy)
 }
 
-fn normalize_identifiers(x: &mut Expr) {
+/// Lower-case unquoted column and field names and upper-case unquoted function names.
+pub fn normalize_identifiers(x: &mut Expr) {
     match x {
         Expr::Identifier(i) if !i.quoted => i.value = i.value.to_lowercase(),
         Expr::CompoundIdentifier(parts) => {

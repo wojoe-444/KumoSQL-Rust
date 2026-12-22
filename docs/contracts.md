@@ -270,7 +270,7 @@ Use one spelling for each table and column throughout the manifest. Mixing `ds.o
 
 ### What a rule changes
 
-To see what one contract is worth, supply a few query pairs and compare their verdicts with and without it. `compare_withdrawal` proves every pair twice, once with the set as given and once with the selected contract disabled. Both runs share the `SelectionPolicy`, the `AdmissionContext`, the `ProveOptions` (the base schema with types and columns, the timeout, counterexample search) and the `AdmissionPolicy` that decides whether a proof may be applied. Only the selected contract differs.
+To see what one contract is worth, supply a few query pairs and compare their verdicts with and without it. On the command line, use [`kumosql contracts-withdraw`](cli.md#checking-contracts). `compare_withdrawal` proves every pair twice, once with the set as given and once with the selected contract disabled. Both runs share the `SelectionPolicy`, the `AdmissionContext`, the `ProveOptions` (the base schema with types and columns, the timeout, counterexample search) and the `AdmissionPolicy` that decides whether a proof may be applied. Only the selected contract differs.
 
 ```rust
 use kumosql::contracts::{compare_withdrawal, QueryComparison, WithdrawalEffect, WithdrawalQuestion};

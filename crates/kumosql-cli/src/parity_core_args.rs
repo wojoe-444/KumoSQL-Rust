@@ -24,6 +24,13 @@ pub struct SqlArgs {
     pretty: bool,
 }
 
+/// The gates of `contracts-admit --fail-on`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum AdmitGate {
+    /// Contracts contradict each other.
+    Conflicts,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum ParityCore {
     /// Structural complexity score and breakdown for SQL or SQLX.
@@ -108,6 +115,13 @@ pub enum ParityCore {
         /// NULL fact that is not authorized.
         #[arg(long, value_name = "RULE")]
         data: Option<String>,
+        /// A table known to have rows; repeatable. Contracts that no row can satisfy together are
+        /// then listed under `conflicts`.
+        #[arg(long, value_name = "TABLE")]
+        nonempty: Vec<String>,
+        /// Exit with status 3 on this.
+        #[arg(long = "fail-on", value_enum, value_name = "GATE")]
+        fail_on: Vec<AdmitGate>,
         /// Caller-supplied Unix timestamp in seconds.
         #[arg(long, value_name = "SECONDS")]
         now: Option<i64>,
@@ -470,6 +484,8 @@ impl ParityCore {
                 policy,
                 assume_assertions,
                 data,
+                nonempty,
+                fail_on,
                 now,
                 max_age_seconds,
                 common,
@@ -484,6 +500,8 @@ impl ParityCore {
                     now,
                     max_age_seconds,
                     data,
+                    nonempty,
+                    fail_on_conflicts: fail_on.contains(&AdmitGate::Conflicts),
                     schema: common.schema,
                 },
                 common.pretty,

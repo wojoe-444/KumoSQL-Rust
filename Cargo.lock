@@ -1088,6 +1088,7 @@ dependencies = [
 name = "kumosql-api"
 version = "0.4.4"
 dependencies = [
+ "chrono",
  "clap",
  "kumosql-analysis",
  "kumosql-assets",

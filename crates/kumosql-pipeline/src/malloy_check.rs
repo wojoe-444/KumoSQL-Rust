@@ -1458,6 +1458,7 @@ fn with_text(join: &Join) -> String {
     let text = join
         .condition
         .iter()
+        .filter(|t| !matches!(t.kind, "number" | "time"))
         .take(3)
         .map(|t| t.text.clone())
         .collect::<Vec<_>>()
@@ -2535,42 +2536,20 @@ fn text_of(tokens: &[Token]) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// `tokens` with `number` wherever an operand is missing (the reader drops number literals).
-fn numbers_back(tokens: &[Token], number: &str) -> Vec<Token> {
-    let mut out: Vec<Token> = Vec::new();
-    let mut expect = true;
-    let mut prev: Option<&Token> = None;
-    let placeholder = |line: usize| Token {
-        kind: "word",
-        text: number.to_string(),
-        line,
-        start: 0,
-        end: 0,
-    };
-    for t in tokens {
-        let punct = t.kind == "punct";
-        let closes = punct && (t.text == ")" || t.text == ",");
-        if expect
-            && ((punct && "*/%".contains(t.text.as_str()))
-                || (closes && !prev.is_some_and(|p| p.is("("))))
-        {
-            out.push(placeholder(t.line));
-        }
-        out.push(t.clone());
-        if punct && "*/%+-(,=<>!&|".contains(t.text.as_str()) {
-            expect = true;
-        } else if !punct || t.text == ")" {
-            expect = false;
-        }
-        prev = Some(t);
-    }
-    if expect {
-        if let Some(last) = out.last() {
-            let line = last.line;
-            out.push(placeholder(line));
-        }
-    }
-    out
+/// `tokens` with every number and time literal written as `number`, so that no finding shows a
+/// value of the model.
+fn literals_as(tokens: &[Token], number: &str) -> Vec<Token> {
+    tokens
+        .iter()
+        .map(|t| match t.kind {
+            "number" | "time" => Token {
+                kind: "word",
+                text: number.to_string(),
+                ..t.clone()
+            },
+            _ => t.clone(),
+        })
+        .collect()
 }
 
 fn divides(tokens: &[Token]) -> bool {
@@ -2586,8 +2565,8 @@ fn divides(tokens: &[Token]) -> bool {
 /// [`kumosql_types::ratio_check::expression_ratio`]; text SQL cannot read falls back to a
 /// top-level `/`.
 fn malloy_ratio(tokens: &[Token]) -> Option<(String, Option<String>, Option<String>, String)> {
-    let written = text_of(&numbers_back(tokens, "<number>"));
-    let Ok(tree) = kumosql_sql::parse_expr(&text_of(&numbers_back(tokens, "1"))) else {
+    let written = text_of(&literals_as(tokens, "<number>"));
+    let Ok(tree) = kumosql_sql::parse_expr(&text_of(&literals_as(tokens, "1"))) else {
         return divides(tokens).then(|| (written, None, None, String::new()));
     };
     let (_op, numerator, denominator, scale) = kumosql_types::ratio_check::expression_ratio(&tree)?;

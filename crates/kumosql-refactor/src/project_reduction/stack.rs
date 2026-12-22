@@ -417,13 +417,7 @@ pub fn apply_plan_with(
     }
     // every prover call of the run, the final proof included, stops at the deadline
     let _budget = options.deadline_scope();
-    let original = load_project_with_graph(
-        files,
-        None,
-        options.compiled_graph.as_ref(),
-        options.generated_marker.as_deref(),
-        options.generated_header_lines,
-    )?;
+    let original = load_project_as(files, None, options)?;
     let mut runner = Runner {
         keep: &keep,
         options,

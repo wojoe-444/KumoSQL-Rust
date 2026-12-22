@@ -39,6 +39,9 @@ pub(super) struct Base {
     pub grain: Option<BTreeSet<Key>>,
     /// For an existing model, where each of its `existing` columns comes from on source tables.
     pub origins: Vec<Option<BTreeSet<Origin>>>,
+    /// The column holding the key of the first node, when rows without it are not that table's:
+    /// a rewrite requires it and the first node. See `kept.rs`.
+    pub anchor: Option<String>,
 }
 
 impl Base {
@@ -105,7 +108,8 @@ fn base_edge<'e>(
 pub(super) struct Fit {
     /// Each node's place in the base; the rest are numbered after the base's nodes.
     to: Vec<usize>,
-    residual: Vec<usize>,
+    /// The model's nodes the base does not hold.
+    pub residual: Vec<usize>,
     /// Base nodes the model inner joins and the base outer joins.
     must_match: BTreeSet<usize>,
     /// Equalities the model inner joins on, in base numbers.
@@ -811,41 +815,7 @@ pub(super) fn thin(
         filters.push(lookup.rewrite(c, &mut missing));
     }
 
-    // An inner join over the base's outer join: rows that matched. Read with the base's own
-    // equalities only, or the other side of the join would stand in for the matched column.
-    let strict = Lookup::new(base, Naming::strict(&base.nodes), BTreeMap::new());
-    for &node in &fit.must_match {
-        let Some(step) = &base.nodes[node].step else {
-            continue;
-        };
-        let Some((key, _)) = step.on.first() else {
-            continue;
-        };
-        let present = |e: &Expr| {
-            let mut lacks = Vec::new();
-            let found = strict.rewrite(e, &mut lacks);
-            lacks.is_empty().then_some(found)
-        };
-        let own_id = base.columns.iter().find(|(_, e)| {
-            matches!(column_of(e), Some((n, [c])) if n == node
-                && facts.looks_unique(&base.nodes[node].read, &BTreeSet::from([c.value.clone()])))
-        });
-        let expr = match (step.on.iter().find_map(|(a, _)| present(a)), own_id) {
-            (Some(e), _) => e,
-            (None, Some((name, _))) => {
-                notes.insert(format!(
-                    "takes {name} to be set on every row of {}",
-                    short(&base.nodes[node].table)
-                ));
-                Expr::compound(&[CORE, name])
-            }
-            (None, None) => strict.rewrite(key, &mut missing),
-        };
-        filters.push(Expr::IsNull {
-            expr: Box::new(expr),
-            negated: true,
-        });
-    }
+    filters.extend(matched_rows(base, fit, facts, &mut notes, &mut missing));
 
     let mut select = Select::new(projection);
     select.from = vec![from];
@@ -863,6 +833,55 @@ pub(super) fn thin(
         missing,
         notes,
     })
+}
+
+/// An inner join over the base's outer join keeps the rows that matched. Read with the base's
+/// own equalities only, or the other side of the join would stand in for the matched column.
+pub(super) fn matched_rows(
+    base: &Base,
+    fit: &Fit,
+    facts: &Facts<'_>,
+    notes: &mut BTreeSet<String>,
+    missing: &mut Vec<Expr>,
+) -> Vec<Expr> {
+    let mut filters = Vec::new();
+    let strict = Lookup::new(base, Naming::strict(&base.nodes), BTreeMap::new());
+    for &node in &fit.must_match {
+        let Some(step) = &base.nodes[node].step else {
+            continue;
+        };
+        let Some((key, _)) = step.on.first() else {
+            continue;
+        };
+        let present = |e: &Expr| {
+            let mut lacks = Vec::new();
+            let found = strict.rewrite(e, &mut lacks);
+            lacks.is_empty().then_some(found)
+        };
+        // a base that gains columns by joins can always be given the key itself
+        let guessable = base.anchor.is_none();
+        let own_id = base.columns.iter().find(|(_, e)| {
+            guessable
+                && matches!(column_of(e), Some((n, [c])) if n == node
+                && facts.looks_unique(&base.nodes[node].read, &BTreeSet::from([c.value.clone()])))
+        });
+        let expr = match (step.on.iter().find_map(|(a, _)| present(a)), own_id) {
+            (Some(e), _) => e,
+            (None, Some((name, _))) => {
+                notes.insert(format!(
+                    "takes {name} to be set on every row of {}",
+                    short(&base.nodes[node].table)
+                ));
+                Expr::compound(&[CORE, name])
+            }
+            (None, None) => strict.rewrite(key, missing),
+        };
+        filters.push(Expr::IsNull {
+            expr: Box::new(expr),
+            negated: true,
+        });
+    }
+    filters
 }
 
 impl Base {
@@ -889,6 +908,15 @@ impl Base {
                     format!("{table}_{name}")
                 };
             }
+        }
+        // on a base that keeps its own query a bare `id` would not say whose it is
+        if let (true, "id", Some((node, _))) = (
+            self.anchor.is_some(),
+            chosen.as_str(),
+            column_of(definition),
+        ) {
+            let table = singular(&short(&self.nodes[node].table).to_lowercase());
+            chosen = format!("{table}_id");
         }
         let stem = chosen.clone();
         let mut n = 2;

@@ -46,7 +46,7 @@ use kumosql_analysis::overlap::{find_overlaps, OverlapOptions, OverlapTarget};
 use kumosql_analysis::reconcile::{
     plan_reconcile_inputs, Column as ReconcileColumn, InputSpec, ReconcileOptions, SchemaExecutor,
 };
-use kumosql_analysis::rollups::{find_rollups, GrainMapping, RollupOptions, RollupTarget};
+use kumosql_analysis::rollups::{find_rollups, GrainMapping, RollupOptions};
 use kumosql_analysis::source_grain::{self, GrainClaim};
 use kumosql_analysis::table_profile::{profile_pipeline, profile_sql, DeclaredGrains};
 use kumosql_analysis::table_roles::{infer_roles, RoleOptions};
@@ -627,6 +627,21 @@ pub fn overlap(
     )
 }
 
+/// What `overlap` and `rollups` compare: exactly one of `--model` and `--sql`.
+fn scan_target<'a>(
+    model: Option<&'a str>,
+    sql: Option<&'a str>,
+) -> Result<OverlapTarget<'a>, CliError> {
+    match (model, sql) {
+        (Some(m), None) if !m.trim().is_empty() => Ok(OverlapTarget::Model(m.trim())),
+        (None, Some(s)) => {
+            check_project_sql(s)?;
+            Ok(OverlapTarget::Sql(s))
+        }
+        _ => Err(bad_args("give exactly one of --model and --sql")),
+    }
+}
+
 pub(crate) fn overlap_with_schema(
     project_dir: &Path,
     compiled: Option<&Path>,
@@ -639,14 +654,7 @@ pub(crate) fn overlap_with_schema(
     let min_coverage = check_min_coverage(min_coverage)?;
     let pipeline = load_project_with(project_dir, schema, compiled)?;
     let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
-    let target = match (model, sql) {
-        (Some(m), None) if !m.trim().is_empty() => OverlapTarget::Model(m.trim()),
-        (None, Some(s)) => {
-            check_project_sql(s)?;
-            OverlapTarget::Sql(s)
-        }
-        _ => return Err(bad_args("give exactly one of --model and --sql")),
-    };
+    let target = scan_target(model, sql)?;
     let result = find_overlaps(
         &pipeline,
         target,
@@ -729,14 +737,7 @@ pub(crate) fn rollups_with_schema(
     let pipeline = load_project_with(project_dir, schema, compiled)?;
     let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
     let parsed_mappings = parse_grain_mappings(mappings)?;
-    let target = match (model, sql) {
-        (Some(m), None) if !m.trim().is_empty() => RollupTarget::Model(m.trim()),
-        (None, Some(s)) => {
-            check_project_sql(s)?;
-            RollupTarget::Sql(s)
-        }
-        _ => return Err(bad_args("give exactly one of --model and --sql")),
-    };
+    let target = scan_target(model, sql)?;
     let result = find_rollups(
         &pipeline,
         target,
@@ -3058,6 +3059,11 @@ pub struct ReduceOutput {
     /// keeps a few examples with their text): `{total, by_reason: [{code, count}]}`, most frequent
     /// first, then by code.
     pub rejections: Rejections,
+    /// Changes that are not proven and not in the patch, each `{moves, unproved, files, diff,
+    /// checks}`: the files apply on top of the patch, and each check returns zero `violations`
+    /// when that output keeps its rows.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unproven: Vec<Value>,
     /// The cap on one table's SQL the rewrite search and the final proof ran under, in bytes
     /// (`--max-sql-bytes`; 200000 unless set).
     pub max_sql_bytes: usize,
@@ -3342,6 +3348,7 @@ pub(crate) fn reduce_with_schema(
         withheld_facts: withheld,
         fact_check_sql: check_sql,
         compiled_graph: compiled.map(crate::read_compiled_input).transpose()?,
+        head_compiled_graph: None,
         include_generated: *include_generated,
         generated_marker: crate::project_scan::configured_generated_marker(),
         generated_header_lines: crate::project_scan::configured_generated_header_lines(),
@@ -3413,6 +3420,7 @@ pub(crate) fn reduce_with_schema(
             tried: reduction.tried,
             rejected: reduction.rejected,
             rejections: reduction.rejections,
+            unproven: reduction.unproven,
             max_sql_bytes: reduction.max_sql_bytes,
             column_sources: json["column_sources"].take(),
             files: json["files"].as_array().cloned().unwrap_or_default(),

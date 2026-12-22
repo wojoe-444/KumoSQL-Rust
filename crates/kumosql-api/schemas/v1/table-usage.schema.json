@@ -1,0 +1,337 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/table-usage.schema.json",
+  "title": "kumosql table-usage",
+  "description": "How the readers in a job history use each table of a project. Readers are counted, never named, and no query text is reported.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "tables",
+    "not_read",
+    "records_total",
+    "records_examined",
+    "records_unexamined",
+    "readers_examined",
+    "readers_unexamined",
+    "temporary_references_ignored",
+    "sharded_references_folded",
+    "unread",
+    "resolution"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/table-usage/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "project": {
+      "$ref": "#/$defs/projectLocation"
+    },
+    "projects": {
+      "description": "Several project folders were read (a comparison): one entry per folder, in load order.",
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "$ref": "#/$defs/projectLocation"
+      }
+    },
+    "tables": {
+      "description": "The tables the history reads, most readers first.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/tableUsage"
+      }
+    },
+    "not_read": {
+      "description": "Tables and declared sources of the project that no record reads.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "records_total": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "records_examined": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "records_unexamined": {
+      "description": "Records that could not be examined, by reason.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "readers_examined": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "readers_unexamined": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "temporary_references_ignored": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "sharded_references_folded": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "unread": {
+      "description": "Actions the project loader could not read.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/unread"
+      }
+    },
+    "resolution": {
+      "description": "How many actions were resolved from a compiled graph (--compiled) and how many from raw files.",
+      "type": "object",
+      "required": [
+        "from_compiled_graph",
+        "from_sqlx",
+        "assertions"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "from_compiled_graph": {
+          "description": "Actions whose SQL, target, dependencies or declaration came from the compiled Dataform graph (--compiled).",
+          "type": "integer",
+          "minimum": 0
+        },
+        "from_sqlx": {
+          "description": "Actions read from the raw SQLX, SQL or JavaScript files.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "assertions": {
+          "description": "The assertions among those actions: the part of both counts above that is assertions, so the models and declarations are the difference.",
+          "type": "object",
+          "required": [
+            "from_compiled_graph",
+            "from_sqlx"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "from_compiled_graph": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "from_sqlx": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "projectLocation": {
+      "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
+      "type": "object",
+      "required": [
+        "folder",
+        "ignored"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "folder": {
+          "description": "The project folder relative to the given folder, forward slashes; '.' is the given folder itself.",
+          "type": "string",
+          "minLength": 1
+        },
+        "ignored": {
+          "type": "object",
+          "required": [
+            "count",
+            "folders"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "folders": {
+              "description": "Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "path",
+                  "reason"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "unread": {
+      "type": "object",
+      "required": [
+        "file",
+        "code",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "columnReaders": {
+      "type": "object",
+      "required": [
+        "column",
+        "readers"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "column": {
+          "type": "string",
+          "minLength": 1
+        },
+        "readers": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "tableUsage": {
+      "type": "object",
+      "required": [
+        "table",
+        "confidence",
+        "reason",
+        "readers_examined",
+        "readers_unexamined",
+        "unexamined_reasons",
+        "joined_as",
+        "join_columns",
+        "columns_grouped",
+        "columns_aggregated",
+        "columns_selected"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "table": {
+          "type": "string",
+          "minLength": 1
+        },
+        "confidence": {
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        "reason": {
+          "description": "Why the confidence is what it is.",
+          "type": "string"
+        },
+        "readers_examined": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "readers_unexamined": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unexamined_reasons": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "joined_as": {
+          "description": "Readers by how they join the table: lookup_side, driving_side or not_joined.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "join_columns": {
+          "description": "Columns readers join on.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/columnReaders"
+          }
+        },
+        "columns_grouped": {
+          "description": "Columns readers group by.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/columnReaders"
+          }
+        },
+        "columns_aggregated": {
+          "description": "Columns readers aggregate.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/columnReaders"
+          }
+        },
+        "columns_selected": {
+          "description": "Columns readers select.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/columnReaders"
+          }
+        }
+      }
+    }
+  }
+}

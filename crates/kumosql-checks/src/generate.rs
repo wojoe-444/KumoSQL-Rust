@@ -363,22 +363,9 @@ impl<'a> Gen<'a> {
         f: &UniqueFact,
         taken: &BTreeSet<String>,
     ) -> Result<(String, Vec<String>), CheckError> {
-        let t = fresh("_t", taken);
-        let keys = distinct_columns(&f.columns);
-        let count = fresh("violating_rows", &key_names(&keys));
-        let mut conds = self.scope_conditions(&f.scope, &t);
-        if f.matching == Matching::Sql {
-            // SQL UNIQUE: a key with a NULL component conflicts with nothing.
-            conds.extend(self.not_null_conditions(&t, &keys));
-        }
-        let (select, names) = self.keyed_select(&t, &keys, &count);
-        let group: Vec<String> = keys.iter().map(|c| self.column(&t, c)).collect();
-        let from = format!("{} AS {t}", self.table(&f.scope.relation)?);
-        // GROUP BY treats NULLs as equal, which is the null-safe reading.
-        Ok((
-            Self::assemble(&select, &from, &conds, &group, Some("COUNT(*) > 1")),
-            names,
-        ))
+        self.grouped(&f.scope, &f.columns, f.matching, taken, |_| {
+            "COUNT(*) > 1".into()
+        })
     }
 
     fn functional_dependency(
@@ -386,35 +373,48 @@ impl<'a> Gen<'a> {
         f: &FunctionalDependencyFact,
         taken: &BTreeSet<String>,
     ) -> Result<(String, Vec<String>), CheckError> {
-        let t = fresh("_t", taken);
-        let keys = distinct_columns(&f.determinant);
-        let count = fresh("violating_rows", &key_names(&keys));
-        let mut conds = self.scope_conditions(&f.scope, &t);
-        if f.determinant_matching == Matching::Sql {
-            conds.extend(self.not_null_conditions(&t, &keys));
-        }
         // Dependent agreement is null-safe. A group conflicts in column `d` when it holds two
         // distinct non-NULL values, or a mix of NULL and non-NULL values. COUNT(DISTINCT d) > 1
         // alone misses the mix.
-        let per_dependent: Vec<String> = distinct_columns(&f.dependent)
-            .iter()
-            .map(|d| {
-                let d = self.column(&t, d);
-                format!("COUNT(DISTINCT {d}) > 1 OR (COUNT({d}) > 0 AND COUNT({d}) < COUNT(*))")
-            })
-            .collect();
-        let having = if per_dependent.len() == 1 {
-            per_dependent[0].clone()
-        } else {
-            per_dependent
+        let having = |t: &str| {
+            let mut per_dependent: Vec<String> = distinct_columns(&f.dependent)
                 .iter()
-                .map(|c| format!("({c})"))
-                .collect::<Vec<_>>()
-                .join("\n  OR ")
+                .map(|d| {
+                    let d = self.column(t, d);
+                    format!("COUNT(DISTINCT {d}) > 1 OR (COUNT({d}) > 0 AND COUNT({d}) < COUNT(*))")
+                })
+                .collect();
+            if per_dependent.len() > 1 {
+                per_dependent = per_dependent.iter().map(|c| format!("({c})")).collect();
+            }
+            per_dependent.join("\n  OR ")
         };
+        let matching = f.determinant_matching;
+        self.grouped(&f.scope, &f.determinant, matching, taken, having)
+    }
+
+    /// The groups of `columns` that `having` (given the table alias) calls violations.
+    fn grouped(
+        &self,
+        scope: &Scope,
+        columns: &[Column],
+        matching: Matching,
+        taken: &BTreeSet<String>,
+        having: impl FnOnce(&str) -> String,
+    ) -> Result<(String, Vec<String>), CheckError> {
+        let t = fresh("_t", taken);
+        let keys = distinct_columns(columns);
+        let count = fresh("violating_rows", &key_names(&keys));
+        let mut conds = self.scope_conditions(scope, &t);
+        if matching == Matching::Sql {
+            // SQL UNIQUE: a key with a NULL component conflicts with nothing.
+            conds.extend(self.not_null_conditions(&t, &keys));
+        }
+        let having = having(&t);
         let (select, names) = self.keyed_select(&t, &keys, &count);
+        // GROUP BY treats NULLs as equal, which is the null-safe reading.
         let group: Vec<String> = keys.iter().map(|c| self.column(&t, c)).collect();
-        let from = format!("{} AS {t}", self.table(&f.scope.relation)?);
+        let from = format!("{} AS {t}", self.table(&scope.relation)?);
         Ok((
             Self::assemble(&select, &from, &conds, &group, Some(&having)),
             names,

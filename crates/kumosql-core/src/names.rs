@@ -32,6 +32,26 @@ where
     folded_hit
 }
 
+/// The name a table spelling finds: its key (backticks dropped, trimmed, folded) when `exact`
+/// holds it, else the one name in `names` that ends with `.key`; `None` when there is none or the
+/// spelling is ambiguous.
+pub fn resolve_table<'a>(
+    spelled: &str,
+    exact: impl FnOnce(&str) -> Option<&'a String>,
+    names: impl Iterator<Item = &'a String>,
+) -> Option<&'a str> {
+    let key = fold(spelled.replace('`', "").trim());
+    if let Some(found) = exact(&key) {
+        return Some(found);
+    }
+    let suffix = format!(".{key}");
+    let mut owners = names.filter(|name| name.ends_with(&suffix));
+    match (owners.next(), owners.next()) {
+        (Some(name), None) => Some(name),
+        _ => None,
+    }
+}
+
 /// `names` without a repeat under case folding: the first spelling of each name stays, in order.
 pub fn dedup<I, S>(names: I) -> Vec<String>
 where

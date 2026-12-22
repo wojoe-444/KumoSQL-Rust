@@ -760,6 +760,16 @@ fn width(query: &JoinQuery, alias: &str) -> f64 {
     columns_used(query, alias).len().max(1) as f64
 }
 
+/// Rows times used columns of each table of `query` outside `skip`.
+fn scan_work(query: &JoinQuery, rows: &BTreeMap<String, f64>, skip: &BTreeSet<String>) -> f64 {
+    query
+        .tables
+        .iter()
+        .filter(|(a, _)| !skip.contains(*a))
+        .map(|(a, t)| rows.get(t).copied().unwrap_or(0.0) * width(query, a))
+        .sum()
+}
+
 /// Scan and join work of `query` as written.
 pub fn query_features(
     query: &JoinQuery,
@@ -769,13 +779,8 @@ pub fn query_features(
     let mut card = |s: &BTreeSet<String>| estimator.estimate(query, s);
     let plan = optimize(query, &mut card, "cout")?;
     let join = plan_cost(&plan, &mut card, "cout");
-    let scan: f64 = query
-        .tables
-        .iter()
-        .map(|(a, t)| rows.get(t).copied().unwrap_or(0.0) * width(query, a))
-        .sum();
     Ok(BTreeMap::from([
-        ("scan".into(), scan),
+        ("scan".into(), scan_work(query, rows, &BTreeSet::new())),
         ("join".into(), join),
         ("query".into(), 1.0),
     ]))
@@ -844,12 +849,7 @@ pub fn query_over_view_features(
     let plan = optimize(&contracted, &mut card, "cout")?;
     let join = plan_cost(&plan, &mut card, "cout");
     let view_width: f64 = group.iter().map(|a| width(query, a)).sum::<f64>().max(1.0);
-    let scan: f64 = query
-        .tables
-        .iter()
-        .filter(|(a, _)| !group.contains(*a))
-        .map(|(a, t)| rows.get(t).copied().unwrap_or(0.0) * width(query, a))
-        .sum();
+    let scan = scan_work(query, rows, group);
     Ok(BTreeMap::from([
         ("scan".into(), scan + view_rows * view_width),
         ("join".into(), join),
@@ -863,21 +863,10 @@ pub fn build_features(
     estimator: &mut dyn Estimator,
     rows: &BTreeMap<String, f64>,
 ) -> Result<BTreeMap<String, f64>, String> {
+    let mut features = query_features(view, estimator, rows)?;
     let all: BTreeSet<String> = view.tables.keys().cloned().collect();
     let size = estimator.estimate(view, &all);
-    let mut card = |s: &BTreeSet<String>| estimator.estimate(view, s);
-    let plan = optimize(view, &mut card, "cout")?;
-    let join = plan_cost(&plan, &mut card, "cout");
-    let scan: f64 = view
-        .tables
-        .iter()
-        .map(|(a, t)| rows.get(t).copied().unwrap_or(0.0) * width(view, a))
-        .sum();
-    Ok(BTreeMap::from([
-        ("scan".into(), scan),
-        ("join".into(), join),
-        ("write".into(), size * view.select.len().max(1) as f64),
-        ("query".into(), 1.0),
-        ("rows".into(), size),
-    ]))
+    features.insert("write".into(), size * view.select.len().max(1) as f64);
+    features.insert("rows".into(), size);
+    Ok(features)
 }

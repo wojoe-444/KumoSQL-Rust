@@ -50,9 +50,10 @@ use crate::sqlutil::{self, Vars};
 mod ctes;
 mod shared_ctes;
 mod side_lookups;
+mod unproven;
 use ctes::inline_ctes;
 pub use shared_ctes::{SHARED_CTE_ASSUMPTION, SHARED_PREFIX};
-pub use side_lookups::UnprovenReuse;
+pub use unproven::{MissingPremise, UnprovenReuse};
 
 /// The assumption added when the query orders its rows.
 pub const ORDER_ASSUMPTION: &str =
@@ -208,13 +209,16 @@ pub struct ModelReuse {
     /// `kumosql_refactor::assumed_facts`). Set by the caller, never by [`rewrite_over_model`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fact_admission: Option<serde_json::Value>,
-    /// A replacement that is not proven, with the checks to run before using it. `sql` stays
-    /// absent and the status is not `rewritten`.
+    /// A replacement that is not proven, or proven and not admitted, with the checks to run
+    /// before using it. `sql` stays absent and the status is not `rewritten`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unproven: Option<Box<UnprovenReuse>>,
     /// The candidate behind a `proven_not_admitted` result.
     #[serde(skip)]
     pub(crate) candidate: Option<String>,
+    /// The premises behind a `proven_not_admitted` result.
+    #[serde(skip)]
+    pub(crate) missing: Vec<MissingPremise>,
 }
 
 impl ModelReuse {
@@ -235,6 +239,7 @@ impl ModelReuse {
             fact_admission: None,
             unproven: None,
             candidate: None,
+            missing: Vec::new(),
         }
     }
 
@@ -665,26 +670,6 @@ fn unsupported_in(e: &Expr, allow_window: bool) -> Option<Reject> {
     found
 }
 
-/// `QUALIFY` may hold window calls but no subquery or `UNNEST`.
-fn unsupported_in_qualify(e: &Expr) -> Option<Reject> {
-    if sqlutil::has_subquery(e) {
-        return Some(Reject::new(
-            ReasonCode::UnsupportedExpression,
-            "unsupported construct: Subquery",
-        ));
-    }
-    let mut found = None;
-    sqlutil::walk(e, &mut |n| {
-        if matches!(n, Expr::InUnnest { .. }) {
-            found = Some(Reject::new(
-                ReasonCode::UnsupportedExpression,
-                "unsupported construct: Unnest",
-            ));
-        }
-    });
-    found
-}
-
 fn block_of(q: &Query) -> Result<Block, Unsupported> {
     block_with(q, false)
 }
@@ -851,7 +836,12 @@ fn block_with(q: &Query, mining: bool) -> Result<Block, Unsupported> {
             return Err(problem);
         }
     }
-    if let Some(problem) = select.qualify.as_ref().and_then(unsupported_in_qualify) {
+    // QUALIFY may hold window calls
+    if let Some(problem) = select
+        .qualify
+        .as_ref()
+        .and_then(|e| unsupported_in(e, true))
+    {
         return Err(problem);
     }
     Ok(Block {
@@ -2259,10 +2249,16 @@ fn merge_derived(q: &Query) -> Option<Query> {
 /// relation, and the pair is tried again (see `shared_ctes`).
 pub fn rewrite_over_model(query_sql: &str, model_sql: &str, options: &ReuseOptions) -> ModelReuse {
     let shared = rewrite_shared(query_sql, model_sql, options);
-    if shared.rewritten() || shared.status == "proven_not_admitted" || options.identity {
-        return shared;
+    let mut reuse =
+        if shared.rewritten() || shared.status == "proven_not_admitted" || options.identity {
+            shared
+        } else {
+            side_lookups::answer(query_sql, model_sql, options, shared)
+        };
+    if reuse.status == "proven_not_admitted" {
+        reuse.unproven = unproven::not_admitted(query_sql, model_sql, options, &reuse);
     }
-    side_lookups::answer(query_sql, model_sql, options, shared)
+    reuse
 }
 
 /// The result of a candidate the prover proved: `rewritten`, or `proven_not_admitted` when the
@@ -2282,6 +2278,13 @@ fn proven(
     }
     let (outcome, admission) = admit(proof, options, ordered);
     let permitted = admission.permitted;
+    let missing = unproven::missing_premises(&admission, &options.admission, |admission| {
+        let options = ReuseOptions {
+            admission,
+            ..options.clone()
+        };
+        admit(proof, &options, ordered).1
+    });
     let reason = if permitted {
         "proven equivalent to the query with the model's definition substituted".into()
     } else {
@@ -2299,6 +2302,7 @@ fn proven(
     ModelReuse {
         sql: permitted.then(|| candidate.sql.clone()),
         candidate: Some(candidate.sql),
+        missing,
         strategy: Some(candidate.strategy),
         assumptions,
         model_columns,

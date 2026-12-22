@@ -20,13 +20,13 @@ use std::sync::OnceLock;
 
 use kumosql_pipeline::conventions::{Conventions, Violation};
 use kumosql_pipeline::table_profile::{profile_query, DeclaredGrains, GrainStatus};
-use kumosql_pipeline::{load_from_files, ModelKind, Pipeline};
+use kumosql_pipeline::{load_from_files, Model, ModelKind, Pipeline};
 use kumosql_prover::{prove_equivalent, ProveOptions};
 use kumosql_sql::ast::*;
 use regex::Regex;
 use serde_json::{json, Value};
 
-use crate::pipeline_equivalence::Authority;
+use crate::pipeline_equivalence::{may_be_off, Authority};
 use crate::shared_models::{
     admission_of, check, rewrite_cte_bodies, verdict_of, verify_extraction, ExtractOptions,
     ModelCheck, RepeatedCte, Site, PROVEN,
@@ -628,6 +628,19 @@ fn ident_list(columns: &[String]) -> String {
         .join(", ")
 }
 
+/// Whether a new query may read `model` in place of logic it repeats: a table or view Dataform
+/// builds from nothing but its query, defined in a file.
+pub(crate) fn reusable_model(model: &Model) -> bool {
+    matches!(
+        model.kind,
+        ModelKind::Table | ModelKind::View | ModelKind::MaterializedView | ModelKind::Sql
+    ) && !may_be_off(model)
+        && model.masked_expressions.is_empty()
+        && model.pre_operations.is_empty()
+        && model.post_operations.is_empty()
+        && model.path.is_some()
+}
+
 /// Look for an existing model that already holds the repeated query and, if there is one, prove
 /// every consumer against it. Returns the proposal (a rejected candidate is returned with
 /// `proposed: false` and the reason) and the number of candidates tried.
@@ -653,18 +666,7 @@ pub fn find_reuse(
         .collect();
     let mut candidates: Vec<(bool, String)> = Vec::new();
     for (key, model) in &before.models {
-        let reusable = matches!(
-            model.kind,
-            ModelKind::Table | ModelKind::View | ModelKind::MaterializedView | ModelKind::Sql
-        );
-        if !reusable
-            || model.disabled
-            || excluded.contains(key)
-            || !model.masked_expressions.is_empty()
-            || !model.pre_operations.is_empty()
-            || !model.post_operations.is_empty()
-            || model.path.is_none()
-        {
+        if excluded.contains(key) || !reusable_model(model) {
             continue;
         }
         let matched = by_fingerprint.contains(key);

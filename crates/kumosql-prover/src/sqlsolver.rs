@@ -1,4 +1,4 @@
-//! The optional SQLSolver stage of `kumosql prove-sql-sqlsolver`.
+//! The optional SQLSolver stage of `kumosql prove-backend`.
 //!
 //! [SQLSolver](https://github.com/SJTU-IPADS/SQLSolver) (SIGMOD 2024, Apache-2.0) is a Java prover
 //! that decides bag equivalence of SQL queries with linear integer arithmetic. It is an external

@@ -27,14 +27,14 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
-use kumosql_pipeline::{ColumnRef, DraftTrace, Pipeline, SchemaField, SchemaFile, Transform};
+use kumosql_pipeline::{ColumnRef, DraftTrace, Pipeline, SchemaFile, Transform};
 use kumosql_prover::admission::Admission;
 use kumosql_prover::{check_query_ties, TieReport};
 use kumosql_rewrite::{apply_rules, canonical_rule_order, Verification, VerificationStatus};
 use kumosql_sql::{mask_sqlx, parse_query, restore_sqlx, split_sqlx_sections, sqlx, tokenize};
 use kumosql_types::{
-    infer_ast, run_static_checks_ast, CatalogColumn, GType, StaticCheckContext, StaticCheckResult,
-    TypeCatalog, TypeInferenceResult,
+    infer_ast, run_static_checks_ast, StaticCheckContext, StaticCheckResult, TypeCatalog,
+    TypeInferenceResult,
 };
 
 // ------------------------------------------------------------------------------------ errors
@@ -90,74 +90,23 @@ impl Context {
                 Some(schema.to_source_schema()),
             )
         };
-        let mut catalog = TypeCatalog::new();
-        let mut tables = std::collections::BTreeMap::new();
-        for (name, fields) in &schema.tables {
-            catalog.add_table_columns(
-                name,
-                fields
-                    .iter()
-                    .map(|f| CatalogColumn {
-                        name: f.name.clone(),
-                        ty: field_type(f),
-                        nullable: field_nullable(f),
-                    })
-                    .collect(),
-            );
-            tables.insert(
-                name.clone(),
-                fields.iter().map(|f| f.name.clone()).collect(),
-            );
-        }
+        let catalog = schema.type_catalog();
+        let tables = schema
+            .tables
+            .iter()
+            .map(|(name, fields)| {
+                (
+                    name.clone(),
+                    fields.iter().map(|f| f.name.clone()).collect(),
+                )
+            })
+            .collect();
         Context {
             schema,
             pipeline,
             catalog,
             tables,
         }
-    }
-}
-
-/// The GoogleSQL type of a schema field: records become structs and repeated fields arrays.
-/// `None` (unknown) when any part of it is not written.
-fn field_type(field: &SchemaField) -> Option<GType> {
-    GType::parse(&field_type_text(field)?)
-}
-
-fn field_type_text(field: &SchemaField) -> Option<String> {
-    let written = field.field_type.as_deref()?.trim();
-    let upper = written.to_ascii_uppercase();
-    let base = if !field.fields.is_empty() && (upper == "RECORD" || upper == "STRUCT") {
-        let members = field
-            .fields
-            .iter()
-            .map(|f| Some(format!("`{}` {}", f.name, field_type_text(f)?)))
-            .collect::<Option<Vec<_>>>()?;
-        format!("STRUCT<{}>", members.join(", "))
-    } else {
-        written.to_owned()
-    };
-    let repeated = field
-        .mode
-        .as_deref()
-        .is_some_and(|m| m.eq_ignore_ascii_case("repeated"));
-    Some(if repeated && !upper.starts_with("ARRAY") {
-        format!("ARRAY<{base}>")
-    } else {
-        base
-    })
-}
-
-fn field_nullable(field: &SchemaField) -> Option<bool> {
-    match field
-        .mode
-        .as_deref()
-        .map(str::to_ascii_uppercase)
-        .as_deref()
-    {
-        Some("REQUIRED") => Some(false),
-        Some("NULLABLE") => Some(true),
-        _ => None,
     }
 }
 
