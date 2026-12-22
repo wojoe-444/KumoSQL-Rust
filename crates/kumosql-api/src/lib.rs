@@ -123,7 +123,7 @@ pub use proof_options::CongruenceArgs;
 mod cube_plan;
 pub use cube_plan::{
     cube_plan, cube_plan_json, cube_plan_json_with_contracts, cube_plan_json_with_options,
-    cube_plan_output_specs_with_options, cube_plan_outputs_text,
+    cube_plan_models_with_options, cube_plan_output_specs_with_options, cube_plan_outputs_text,
     cube_plan_outputs_text_with_schema, cube_plan_outputs_with_options, cube_plan_with_contracts,
     cube_plan_with_options, output_spec_files, parse_cube_plan_request, plan_cube_request,
     plan_cube_request_against, plan_cube_request_with_contracts, plan_cube_request_with_cost,
@@ -1677,6 +1677,10 @@ pub enum Request {
     },
     Format {
         sql: String,
+        /// A `.sqlfluff` file whose style to follow.
+        sqlfluff: Option<PathBuf>,
+        /// Exit with [`EXIT_CHANGES`] when the text would change.
+        check: bool,
     },
     /// `format` on files and folders: a unified diff, or `write` to edit them in place.
     FormatFiles {
@@ -1893,6 +1897,13 @@ pub enum Request {
     /// Plan shared intermediate cubes for a v1 cube-plan request given as JSON text.
     CubePlanJson {
         json: String,
+        contracts: Option<PathBuf>,
+        policy: Option<ContractPolicy>,
+        cost: CostOptions,
+        existing: ExistingCubeOptions,
+    },
+    /// Plan shared intermediate cubes for the aggregate models of `existing.project`.
+    CubePlanModels {
         contracts: Option<PathBuf>,
         policy: Option<ContractPolicy>,
         cost: CostOptions,
@@ -2415,6 +2426,8 @@ pub enum Request {
         baseline: PathBuf,
         /// Record regressions too (without it a regression refuses the update, exit status 3).
         accept_regressions: bool,
+        /// Describe the update and write nothing.
+        dry_run: bool,
         schema: Option<PathBuf>,
     },
     /// `kumosql verify`: re-prove every kept output of `head` against `base` (each a project folder
@@ -2698,6 +2711,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::BusinessChecksJson { .. }
         | Request::CubePlan { .. }
         | Request::CubePlanJson { .. }
+        | Request::CubePlanModels { .. }
         | Request::CubePlanOutputs { .. }
         | Request::CubePlanOutputSpecs { .. }
         | Request::JoinOrder { .. }
@@ -2739,6 +2753,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::BusinessChecksJson { .. }
         | Request::CubePlan { .. }
         | Request::CubePlanJson { .. }
+        | Request::CubePlanModels { .. }
         | Request::CubePlanOutputs { .. }
         | Request::CubePlanOutputSpecs { .. }
         | Request::JoinOrder { .. }
@@ -2917,7 +2932,20 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             unique_keys,
             ..
         } => Output::document(fix_sql(sql, rules, schema, unique_keys), pretty),
-        Request::Format { sql } => Output::document(format_sql(sql), pretty),
+        Request::Format {
+            sql,
+            sqlfluff,
+            check,
+        } => {
+            let result = format_sql_with(sql, sqlfluff.as_deref());
+            let trips = *check && result.as_ref().is_ok_and(|doc| doc.report.changed);
+            let mut output = Output::document(result, pretty);
+            if trips {
+                output.exit_code = EXIT_CHANGES;
+                output.stderr = Some("kumosql: the SQL would change".into());
+            }
+            output
+        }
         Request::FormatFiles { files } => Output::files(format_files(files), pretty),
         Request::FixFiles {
             files,
@@ -3145,6 +3173,15 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             existing,
         } => Output::document(
             cube_plan_json_with_options(json, contracts.as_deref(), *policy, cost, existing),
+            pretty,
+        ),
+        Request::CubePlanModels {
+            contracts,
+            policy,
+            cost,
+            existing,
+        } => Output::document(
+            cube_plan_models_with_options(contracts.as_deref(), *policy, cost, existing),
             pretty,
         ),
         Request::CubePlanOutputs {
@@ -3962,11 +3999,13 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             scoring,
             baseline,
             accept_regressions,
+            dry_run,
             ..
         } => match baseline::baseline_update_with_schema(
             scoring,
             baseline,
             *accept_regressions,
+            *dry_run,
             schema,
         ) {
             Ok(document) => {

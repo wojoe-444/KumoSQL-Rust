@@ -435,6 +435,47 @@ fn bad_stand_in_contracts_are_refused_without_echoing_their_values() {
 }
 
 #[test]
+fn plan_refactor_says_what_its_proofs_may_rest_on() {
+    let setup = Setup::new("plan-admission");
+    let run = |more: &[&str]| {
+        let mut command = args(&["plan-refactor", setup.project.to_str().unwrap()]);
+        command.extend(args(&["--keep", "big_orders", "--stand-ins", "stand_ins"]));
+        command.extend(args(more));
+        cli(&setup.dir, &command, None)
+    };
+    for (more, assertions, declared, check_sql) in [
+        (&[][..], false, false, false),
+        (&["--assume-assertions"], true, false, false),
+        (&["--data", "authorize"], false, true, false),
+        (&["--data", "require_check_sql"], false, false, true),
+    ] {
+        let (doc, err, code) = run(more);
+        assert_eq!(code, Some(0), "{more:?}: {err}");
+        validate(Command::PlanRefactor, &doc);
+        let admission = &doc["fact_admission"];
+        assert_eq!(admission["assume_assertions"], assertions, "{more:?}");
+        assert_eq!(admission["authorized_facts"], declared, "{more:?}");
+        assert_eq!(admission["check_sql"], check_sql, "{more:?}");
+        // the stand-in contract is a declared fact
+        assert_eq!(doc["stages"][0]["stage"], "stand_ins");
+        assert_eq!(doc["stages"][0]["included"], declared, "{more:?}");
+    }
+    // the manifest is read, and its age is judged at --now only
+    fs::write(
+        setup.dir.join("contracts.json"),
+        r#"{"schema": "kumosql/contracts/v1", "contracts": []}"#,
+    )
+    .unwrap();
+    let (doc, err, code) = run(&["--contracts", "contracts.json", "--now", "1767225600"]);
+    assert_eq!(code, Some(0), "{err}");
+    validate(Command::PlanRefactor, &doc);
+    for bad in [&["--contracts", "nowhere.json"][..], &["--data", "always"]] {
+        let (doc, _, code) = run(bad);
+        assert_eq!(code, Some(2), "{bad:?}: {doc}");
+    }
+}
+
+#[test]
 fn the_stand_in_format_is_registered_and_plan_refactor_lists_its_inputs() {
     assert!(INPUT_FORMATS.iter().any(|f| f.id == "stand-in-contracts"));
     let (caps, _, _) = cli(Path::new("."), &args(&["capabilities"]), None);

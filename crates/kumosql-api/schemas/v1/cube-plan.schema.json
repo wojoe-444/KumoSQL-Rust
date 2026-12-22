@@ -78,7 +78,17 @@
       "items": {"$ref": "#/$defs/distinct_option"}
     },
     "delta": {"$ref": "#/$defs/delta"},
-    "sqlx": {"$ref": "#/$defs/sqlx"}
+    "sqlx": {"$ref": "#/$defs/sqlx"},
+    "derived": {
+      "description": "With --from-models: the request that was planned (it can be saved, edited and given as REQUEST) and the models that are no output of it.",
+      "type": "object",
+      "required": ["request", "not_outputs"],
+      "additionalProperties": false,
+      "properties": {
+        "request": {"description": "A kumosql/cube-plan-request/v1 document.", "type": "object", "required": ["request", "outputs"]},
+        "not_outputs": {"type": "array", "items": {"$ref": "#/$defs/unread_cube"}}
+      }
+    }
   },
   "$defs": {
     "sqlx": {

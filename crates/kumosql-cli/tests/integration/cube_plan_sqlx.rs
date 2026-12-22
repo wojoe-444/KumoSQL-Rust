@@ -152,6 +152,64 @@ fn the_flags_write_the_plan_as_a_patch_and_the_output_validates() {
 }
 
 #[test]
+fn a_project_is_planned_from_its_own_models() {
+    let root = project("from-models");
+    write(
+        &root,
+        "dataform/definitions/names.sqlx",
+        "config { type: \"table\", schema: \"analytics\" }\nSELECT channel, region FROM ${ref(\"shop\", \"sales\")}\n",
+    );
+    let args = ["cube-plan", "--project", "dataform", "--from-models"];
+    let (out, err, code) = run(&root, &args);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc = validate(&out);
+    let ids = |rows: &Value| -> Vec<String> {
+        let rows = rows.as_array().unwrap().iter();
+        rows.map(|o| o["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let expected = ["acme.analytics.by_channel", "acme.analytics.by_region"];
+    assert_eq!(ids(&doc["outputs"]), expected);
+    assert_eq!(ids(&doc["derived"]["request"]["outputs"]), expected);
+    let left_out = &doc["derived"]["not_outputs"];
+    assert_eq!(left_out[0]["model"], "acme.analytics.names");
+    assert_eq!(left_out.as_array().unwrap().len(), 1, "{left_out:#}");
+
+    // the request it made is one to edit and plan again
+    write(
+        &root,
+        "derived.json",
+        &doc["derived"]["request"].to_string(),
+    );
+    let (again, err, code) = run(&root, &["cube-plan", "derived.json"]);
+    assert_eq!(code, Some(0), "{err}");
+    let again = validate(&again);
+    assert!(again.get("derived").is_none());
+    for key in ["outputs", "intermediates", "naive_cost", "planned_cost"] {
+        assert!(!doc[key].is_null(), "{key}: {doc:#}");
+        assert_eq!(again[key], doc[key], "{key}");
+    }
+
+    // the plan can be written to the same project
+    let (out, err, code) = run(&root, &[&args[..], &["--emit-sqlx"]].concat());
+    assert_eq!(code, Some(0), "{err}");
+    let doc = validate(&out);
+    assert_eq!(doc["sqlx"]["consumers"].as_array().unwrap().len(), 2);
+
+    for (args, says) in [
+        (&["cube-plan", "--from-models"][..], "--project"),
+        (
+            &[&args[..], &["request.json"]].concat(),
+            "conflicting arguments",
+        ),
+    ] {
+        let (out, _, code) = run(&root, args);
+        assert_eq!(code, Some(2), "{out}");
+        assert!(out.contains(says), "{out}");
+    }
+}
+
+#[test]
 fn the_config_file_supplies_conventions_schema_and_schedules() {
     let root = project("config");
     write(

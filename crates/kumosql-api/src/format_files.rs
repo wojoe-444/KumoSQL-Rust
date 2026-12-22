@@ -1,8 +1,9 @@
 //! `kumosql format` and `kumosql fix` on files and folders of SQLX.
 //!
 //! The commands take SQL text. Given paths, they read each `.sqlx` file (a folder is searched
-//! recursively, skipping hidden folders, `node_modules` and symbolic links; a file named on the
-//! command line is read whatever its extension), edit it the way the text commands do, and
+//! recursively, skipping hidden folders, `node_modules` and symbolic links; its `.sql` files are
+//! read with `include_sql`, else counted; a file named on the command line is read whatever its
+//! extension), edit it the way the text commands do, and
 //! return a unified diff. Nothing is written unless `write` is set: then each changed file is
 //! replaced in place through [`kumosql_core::fs_paths`]. That is the only file write these two
 //! commands make, and it is limited to the files they were given.
@@ -49,6 +50,8 @@ pub struct FileOptions {
     /// Report success only when no file would change (the exit status is [`EXIT_CHANGES`]
     /// otherwise). Cannot be combined with `write`.
     pub check: bool,
+    /// Also edit the `.sql` files of the folders. A file that is named is read either way.
+    pub include_sql: bool,
 }
 
 /// One file in the report.
@@ -100,6 +103,9 @@ pub struct FilesOutput {
     /// `diff`, `write` or `check`.
     pub mode: &'static str,
     pub files: Vec<FileReport>,
+    /// `.sql` files in the folders given that were not read, for want of `include_sql`.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub sql_files_not_read: usize,
     /// How many files were replaced.
     pub written: usize,
     pub sqlfluff: SqlfluffReport,
@@ -205,7 +211,9 @@ fn join_label(prefix: &str, rest: &str) -> String {
     }
 }
 
-fn collect(paths: &[PathBuf]) -> Result<Vec<Item>, CliError> {
+/// The files to edit, and how many `.sql` files of the folders are not among them.
+fn collect(paths: &[PathBuf], include_sql: bool) -> Result<(Vec<Item>, usize), CliError> {
+    let mut sql_files = BTreeSet::new();
     let mut items: BTreeMap<PathBuf, Item> = BTreeMap::new();
     for arg in paths {
         let name = name_of(arg);
@@ -234,6 +242,10 @@ fn collect(paths: &[PathBuf]) -> Result<Vec<Item>, CliError> {
             walk(arg, "", &mut found)?;
             for (path, rel) in found {
                 let abs = absolute(&path);
+                if !include_sql && !is_sqlx(&rel) {
+                    sql_files.insert(abs);
+                    continue;
+                }
                 let label = join_label(&prefix, &rel);
                 items.entry(abs.clone()).or_insert(Item {
                     abs,
@@ -256,9 +268,19 @@ fn collect(paths: &[PathBuf]) -> Result<Vec<Item>, CliError> {
     }
     let mut list: Vec<Item> = items.into_values().collect();
     list.sort_by(|a, b| a.label.cmp(&b.label));
-    Ok(list)
+    // a `.sql` file can be named beside its folder
+    let not_read = sql_files
+        .iter()
+        .filter(|file| !list.iter().any(|item| item.abs == **file))
+        .count();
+    Ok((list, not_read))
 }
 
+fn is_sqlx(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".sqlx")
+}
+
+/// The `.sqlx` and `.sql` files under `dir`.
 fn walk(dir: &Path, rel: &str, out: &mut Vec<(PathBuf, String)>) -> Result<(), CliError> {
     let entries = fs_paths::read_dir(dir).map_err(|_| {
         CliError::new(
@@ -286,7 +308,8 @@ fn walk(dir: &Path, rel: &str, out: &mut Vec<(PathBuf, String)>) -> Result<(), C
                 continue;
             }
             walk(&entry.path(), &child, out)?;
-        } else if kind.is_file() && name.to_ascii_lowercase().ends_with(".sqlx") {
+        } else if kind.is_file() && (is_sqlx(&name) || name.to_ascii_lowercase().ends_with(".sql"))
+        {
             out.push((entry.path(), child));
         }
     }
@@ -329,6 +352,19 @@ fn read_config(path: &Path) -> Result<String, CliError> {
         return Err(bad());
     }
     fs_paths::read_to_string(path).map_err(|_| bad())
+}
+
+/// The formatting style a `.sqlfluff` file asks for, with what was read from it.
+pub(crate) fn style_of(path: &Path) -> Result<(FormatPreferences, SqlfluffReport), CliError> {
+    let config = SqlfluffConfig::from_layers(&[read_config(path)?.as_str()]);
+    let settings = config.format_settings();
+    let report = SqlfluffReport {
+        found: config.is_present(),
+        sources: vec![name_of(path)],
+        applied_rules: settings.active,
+        not_honored: settings.not_honored,
+    };
+    Ok((settings.preferences, report))
 }
 
 /// `target` shown relative to `anchor`, with `..` for each folder above it.
@@ -544,7 +580,7 @@ fn run(
         Some(path) => Some((read_config(path)?, name_of(path))),
         None => None,
     };
-    let items = collect(&options.paths)?;
+    let (items, sql_files_not_read) = collect(&options.paths, options.include_sql)?;
     let mut resolved: BTreeMap<Vec<PathBuf>, Resolved> = BTreeMap::new();
     let mut files = Vec::new();
     let mut diffs = String::new();
@@ -698,6 +734,7 @@ fn run(
                 "diff"
             },
             files,
+            sql_files_not_read,
             written,
             sqlfluff: SqlfluffReport {
                 found,

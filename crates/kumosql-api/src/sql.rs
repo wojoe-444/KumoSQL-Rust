@@ -129,6 +129,9 @@ pub struct FormatOutput {
     /// Statements that the formatter could not parse and left as written.
     #[serde(skip_serializing_if = "is_zero")]
     pub unparsed_statements: usize,
+    /// What was read from the `.sqlfluff` file given, and what of it could not be honored.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sqlfluff: Option<crate::SqlfluffReport>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -209,6 +212,14 @@ pub fn fix_sql(
 
 /// Format SQL or SQLX text, retaining SQLX blocks and every interpolation verbatim.
 pub fn format_sql(sql: &str) -> Result<Envelope<FormatOutput>, CliError> {
+    format_sql_with(sql, None)
+}
+
+/// [`format_sql`] in the style of a `.sqlfluff` file.
+pub fn format_sql_with(
+    sql: &str,
+    sqlfluff: Option<&std::path::Path>,
+) -> Result<Envelope<FormatOutput>, CliError> {
     if sql.trim().is_empty() {
         return Err(invalid_query());
     }
@@ -223,7 +234,24 @@ pub fn format_sql(sql: &str) -> Result<Envelope<FormatOutput>, CliError> {
         false
     };
     let lf = body.replace("\r\n", "\n").replace('\r', "\n");
-    let outcome = kumosql_sql::formatting::format_with_diagnostics(&lf, &Default::default());
+    let (style, sqlfluff) = match sqlfluff {
+        Some(path) => {
+            let (style, report) = crate::format_files::style_of(path)?;
+            (style, Some(report))
+        }
+        None => Default::default(),
+    };
+    if sqlfluff.is_some() && style.rules.is_empty() {
+        // the file turns every rule off
+        let report = FormatOutput {
+            sql: sql.to_string(),
+            changed: false,
+            unparsed_statements: 0,
+            sqlfluff,
+        };
+        return Ok(Envelope::new(Command::Format, report));
+    }
+    let outcome = kumosql_sql::formatting::format_with_diagnostics(&lf, &style);
     if outcome
         .diagnostics
         .iter()
@@ -248,6 +276,7 @@ pub fn format_sql(sql: &str) -> Result<Envelope<FormatOutput>, CliError> {
             changed: out != sql,
             sql: out,
             unparsed_statements: outcome.kept_statements,
+            sqlfluff,
         },
     ))
 }

@@ -216,7 +216,7 @@ fn tables(schema: &SchemaFile) -> BTreeMap<String, Vec<ColumnSchema>> {
                 .map(|field| ColumnSchema {
                     name: field.name.clone(),
                     data_type: type_text(field),
-                    default: None,
+                    default: field.default.clone(),
                 })
                 .collect();
             (name.clone(), columns)
@@ -748,7 +748,7 @@ pub fn script_lineage(args: &ScriptLineageArgs) -> Result<Envelope<ScriptLineage
             parent_job_id: job.parent_job_id,
             query: job.query,
             creation_time: job.creation_time,
-            statement_line: None,
+            statement_line: job.script_line,
             statement_column: None,
         })
         .collect();

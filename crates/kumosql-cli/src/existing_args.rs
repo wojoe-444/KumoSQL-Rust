@@ -14,7 +14,7 @@ use super::shared_args::CubeProjectGraphArg;
 pub struct ExistingArgs {
     /// The Dataform project folder whose aggregate models are existing cubes (default: the
     /// `project_dir` of kumosql.yaml when it sets `existing_cubes`). Needs one of the
-    /// --existing-* flags.
+    /// --existing-* flags, --emit-sqlx or --from-models.
     #[arg(long, value_name = "DIR")]
     pub project: Option<PathBuf>,
     #[command(flatten)]
@@ -30,6 +30,15 @@ pub struct ExistingArgs {
     /// A tag selecting existing cubes. Repeatable (default: `existing_cubes.tags`).
     #[arg(long = "existing-tag", value_name = "TAG")]
     pub existing_tag: Vec<String>,
+    /// Plan for the aggregate models of --project: every model that builds a table from one
+    /// aggregate query is an output, except the existing cubes. Takes the place of REQUEST and
+    /// --outputs. The plan holds the request it made, to save and edit (`derived`).
+    #[arg(
+        long = "from-models",
+        requires = "project",
+        conflicts_with_all = ["request", "outputs", "model"]
+    )]
+    pub from_models: bool,
     /// Write the plan as SQLX for --project: a patch (new files and a unified diff) that adds
     /// each cube as a table model in the project's conventions and moves the models that read
     /// the base tables onto the cubes, but only where the rewrite is proved. Every other model
@@ -79,6 +88,7 @@ impl ExistingArgs {
             emit_sqlx,
             schema: self.schema,
             compiled: self.compiled.compiled,
+            from_models: self.from_models,
         }
     }
 }

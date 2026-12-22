@@ -37,6 +37,20 @@
           }
         },
         "assertion_error": {"description": "Why `assertion` is absent.", "type": "string"},
+        "fiscal_years": {
+          "description": "For a period_calendar with fiscal_year_starts: each year and its number of weeks, as the dates give them.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["start", "weeks"],
+            "additionalProperties": false,
+            "properties": {
+              "start": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+              "weeks": {"type": "integer", "minimum": 1}
+            }
+          }
+        },
         "exact_totals": {
           "description": "For an invoice_reconciliation with amount_types: whether zero rows would mean that the totals are exactly equal.",
           "oneOf": [

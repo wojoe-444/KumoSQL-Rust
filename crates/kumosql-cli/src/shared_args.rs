@@ -543,6 +543,39 @@ pub(crate) struct RefactorAdmissionArgs {
     pub(crate) assume_assertions: bool,
 }
 
+/// What `plan-refactor` lets its proofs rest on. Nothing by default: a stage goes into the plan
+/// only when it is proved without assuming any assertion.
+#[derive(Args, Debug, Clone, Default)]
+pub(crate) struct PlanAdmissionArgs {
+    /// Assume the enabled, retained assertions pass, as `apply-plan` does by default: a stage may
+    /// rest on the facts they state.
+    #[arg(long = "assume-assertions")]
+    pub(crate) assume_assertions: bool,
+    /// Declared facts: refuse (assume nothing, the default), authorize (every declared fact) or
+    /// require_check_sql (assume nothing and give the read-only check of each fact a proof would
+    /// need).
+    #[arg(long, value_name = "RULE")]
+    pub(crate) data: Option<String>,
+    /// A local contract manifest (kumosql/contracts/v1) or saved `kumosql facts` report: a fact
+    /// it records a failed check of is never used.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) contracts: Option<PathBuf>,
+}
+
+impl PlanAdmissionArgs {
+    /// The policy, given whether `--admit` authorizes declared facts.
+    pub(crate) fn admission(self, admits_data: bool) -> RefactorAdmission {
+        let authorizes = self.data.as_deref().map(str::trim) == Some("authorize");
+        RefactorAdmission {
+            data: self.data,
+            contracts: self.contracts,
+            ..RefactorAdmission::without_assumed_assertions(
+                admits_data || authorizes || self.assume_assertions,
+            )
+        }
+    }
+}
+
 impl RefactorAdmissionArgs {
     /// The policy; `admit` is the `--admit` of consolidate and prove-models (universal, data,
     /// execution) and model-reuse (universal, data); reduce, verify and apply-plan pass theirs through their

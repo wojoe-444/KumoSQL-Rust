@@ -52,6 +52,7 @@ mod unproven;
 pub mod verify;
 
 pub use architect::{plan_refactor, PlanRefactor, PlanRefactorInputs};
+pub use cube_step::cube_request_from_models;
 
 pub use assertions::AssertionMode;
 pub use kumosql_contracts::stand_in::StandInContract;

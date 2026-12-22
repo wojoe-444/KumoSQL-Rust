@@ -23,6 +23,7 @@
 //! | ordinal_position   | `ordinal_position`, `position` |
 //! | partitioning       | `is_partitioning_column`, `partitioning_column` |
 //! | clustering         | `clustering_ordinal_position`, `clustering_position` |
+//! | default (optional) | `column_default` (`NULL` for none) |
 //! | require filter     | `require_partition_filter`, `requires_partition_filter` (the table's `TABLE_OPTIONS` option, repeated on each row) |
 //! | exported at        | `exported_at`, `snapshot_timestamp`, `snapshot_time`, `export_time` (ISO 8601 or epoch seconds) |
 //!
@@ -48,7 +49,7 @@ use crate::infer::{CatalogColumn, TypeCatalog};
 /// A snapshot file larger than this is refused, not read.
 pub const MAX_BYTES: u64 = 200_000_000;
 
-const FIELDS: [(&str, &[&str]); 11] = [
+const FIELDS: [(&str, &[&str]); 12] = [
     (
         "catalog",
         &[
@@ -73,6 +74,7 @@ const FIELDS: [(&str, &[&str]); 11] = [
     ("column", &["column_name", "column"]),
     ("data_type", &["data_type", "type"]),
     ("is_nullable", &["is_nullable", "nullable"]),
+    ("column_default", &["column_default"]),
     ("ordinal_position", &["ordinal_position", "position"]),
     (
         "partitioning",
@@ -128,6 +130,10 @@ pub struct SnapshotColumn {
     /// or the cell is blank.
     #[serde(default)]
     pub require_partition_filter: Option<bool>,
+    /// `column_default`: the column's `DEFAULT` expression as SQL, or `None` when it has none or
+    /// the file has no such column.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_default: Option<String>,
 }
 
 impl SnapshotColumn {
@@ -748,6 +754,8 @@ impl<'k> Collector<'k> {
                     .ok()
                     .filter(|_| cluster.chars().all(|c| c.is_ascii_digit())),
                 require_partition_filter: nullable(&text("require_partition_filter")),
+                column_default: Some(text("column_default"))
+                    .filter(|sql| !sql.is_empty() && !sql.eq_ignore_ascii_case("null")),
             },
         ));
         Ok(true)

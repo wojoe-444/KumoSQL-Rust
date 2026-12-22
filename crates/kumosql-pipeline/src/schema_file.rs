@@ -69,6 +69,9 @@ pub struct SchemaField {
     /// The fields of a record.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields: Vec<SchemaField>,
+    /// The `DEFAULT` expression of a top-level column as SQL, when the file states one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
 }
 
 impl SchemaField {
@@ -232,6 +235,7 @@ impl SchemaFile {
                     is_partitioning: None,
                     clustering_position: None,
                     require_partition_filter: None,
+                    column_default: f.default.clone(),
                 })
                 .collect();
             tables.insert(key.to_ascii_lowercase(), cols);
@@ -514,7 +518,20 @@ fn struct_field_to_schema_field(field: &StructField) -> SchemaField {
 }
 
 pub(crate) fn column_def_to_schema_field(col: &ColumnDef) -> SchemaField {
-    build_schema_field(col.name.value.clone(), &col.data_type, col.not_null)
+    SchemaField {
+        default: col
+            .default
+            .as_ref()
+            .map(kumosql_sql::expr_to_sql)
+            .and_then(stated_default),
+        ..build_schema_field(col.name.value.clone(), &col.data_type, col.not_null)
+    }
+}
+
+/// A `DEFAULT` expression; `NULL` is what a column without one gets.
+fn stated_default(sql: String) -> Option<String> {
+    let text = sql.trim();
+    (!text.is_empty() && !text.eq_ignore_ascii_case("null")).then(|| text.to_string())
 }
 
 fn build_schema_field(name: String, data_type: &DataType, not_null: bool) -> SchemaField {
@@ -525,6 +542,7 @@ fn build_schema_field(name: String, data_type: &DataType, not_null: bool) -> Sch
             field_type,
             mode: not_null.then(|| "REQUIRED".to_string()),
             fields: fields.iter().map(struct_field_to_schema_field).collect(),
+            default: None,
         },
         DataType::Array(inner) => {
             let fields = match inner.as_ref() {
@@ -538,6 +556,7 @@ fn build_schema_field(name: String, data_type: &DataType, not_null: bool) -> Sch
                 field_type,
                 mode: Some("REPEATED".to_string()),
                 fields,
+                default: None,
             }
         }
         _ => SchemaField {
@@ -545,6 +564,7 @@ fn build_schema_field(name: String, data_type: &DataType, not_null: bool) -> Sch
             field_type,
             mode: not_null.then(|| "REQUIRED".to_string()),
             fields: Vec::new(),
+            default: None,
         },
     }
 }
@@ -644,6 +664,7 @@ fn snapshot_to_schema_file(snapshot: kumosql_types::SchemaSnapshot) -> SchemaFil
                 field_type: Some(c.data_type.clone()),
                 mode: None,
                 fields: Vec::new(),
+                default: c.column_default.clone(),
             })
             .collect();
         tables.insert(key.clone(), fields);
@@ -1240,11 +1261,25 @@ fn field_list(list: &[Value], source: &str, table: &str, depth: usize) -> Result
                         _ => Vec::new(),
                     },
                 };
+                let default = [
+                    "defaultValueExpression",
+                    "default_value_expression",
+                    "column_default",
+                    "default",
+                ]
+                .iter()
+                .find_map(|key| match o.get(*key)? {
+                    Value::String(sql) => stated_default(sql.clone()),
+                    Value::Number(n) => Some(n.to_string()),
+                    Value::Bool(b) => Some(b.to_string()),
+                    _ => None,
+                });
                 Ok(SchemaField {
                     name: name.to_string(),
                     field_type,
                     mode,
                     fields,
+                    default,
                 })
             }
             _ => Err(PipelineError::Invalid(format!(
@@ -1288,6 +1323,27 @@ mod tests {
             (vec!["customer".to_string()], "no_such_field")
         );
         assert_eq!(schema.fields("orders").unwrap()[2].field_type, None);
+    }
+
+    #[test]
+    fn column_defaults_are_read_from_every_format() {
+        let ddl = "CREATE TABLE ds.t (a INT64 DEFAULT 1 + 1, b STRING DEFAULT NULL, c DATE);";
+        let json = r#"{"ds.t": {"fields": [
+            {"name": "a", "type": "INTEGER", "defaultValueExpression": "1 + 1"},
+            {"name": "b", "type": "STRING", "defaultValueExpression": "NULL"},
+            {"name": "c", "type": "DATE"}]}}"#;
+        let csv = "table_schema,table_name,column_name,data_type,column_default\n\
+                   ds,t,a,INT64,1 + 1\nds,t,b,STRING,NULL\nds,t,c,DATE,\n";
+        for (text, name) in [(ddl, "s.sql"), (json, "s.json"), (csv, "s.csv")] {
+            let schema = SchemaFile::parse(text, name).unwrap();
+            let defaults: Vec<Option<&str>> = schema
+                .fields("ds.t")
+                .unwrap()
+                .iter()
+                .map(|f| f.default.as_deref())
+                .collect();
+            assert_eq!(defaults, [Some("1 + 1"), None, None], "{name}");
+        }
     }
 
     #[test]

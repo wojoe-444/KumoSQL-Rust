@@ -14,9 +14,10 @@
 
 use kumosql_analysis::cube_existing::{
     existing_cube_from_sql, not_the_query, read_existing_cubes, ExistingSelector, NameContext,
+    UnreadCube,
 };
 use kumosql_analysis::cube_plan::{
-    plan_cubes_against, CostModel, CubePlanRequest, CubeSpec, CUBE_PLAN_REQUEST,
+    plan_cubes_against, CostModel, CubePlanRequest, CubeSpec, DerivedRequest, CUBE_PLAN_REQUEST,
 };
 use kumosql_pipeline::conventions::Conventions;
 
@@ -58,26 +59,42 @@ pub(super) fn parse_conventions(value: &Value) -> Result<Conventions, String> {
     Conventions::parse(&text).map_err(|_| "conventions are not a valid convention file".into())
 }
 
-/// The outputs of the derived request: every aggregate model the state builds a table from,
-/// other than the existing cubes.
-fn derived_request(pipeline: &Pipeline, existing: &ExistingSelector) -> CubePlanRequest {
+/// The cube-plan request a project makes for itself: every aggregate model that it builds a table
+/// from, other than the existing cubes, is an output. The models that are no output come with
+/// the reason.
+pub fn cube_request_from_models(
+    pipeline: &Pipeline,
+    existing: &ExistingSelector,
+) -> DerivedRequest {
     let names = NameContext::default().without_ambiguous_names(pipeline);
     let mut outputs: Vec<CubeSpec> = Vec::new();
+    let mut not_outputs = Vec::new();
     for (key, model) in &pipeline.models {
-        if model.disabled || !model.builds_a_table() || not_the_query(model).is_some() {
+        if model.disabled || !model.builds_a_table() {
             continue;
         }
         if !existing.is_empty() && existing.matches(model) {
             continue;
         }
-        if let Ok(cube) = existing_cube_from_sql(key, &model.target.key(), &model.sql, &names) {
-            // an output names its model by id; physical column names are for existing cubes
-            let mut spec = cube.spec;
-            spec.columns.clear();
-            outputs.push(spec);
+        let read = match not_the_query(model) {
+            Some(why) => Err(why),
+            None => existing_cube_from_sql(key, &model.target.key(), &model.sql, &names),
+        };
+        match read {
+            Ok(cube) => {
+                // an output names its model by id; physical column names are for existing cubes
+                let mut spec = cube.spec;
+                spec.columns.clear();
+                outputs.push(spec);
+            }
+            Err((code, detail)) => not_outputs.push(UnreadCube {
+                model: key.clone(),
+                code,
+                detail,
+            }),
         }
     }
-    CubePlanRequest {
+    let request = CubePlanRequest {
         request: CUBE_PLAN_REQUEST.to_string(),
         tables: Vec::new(),
         outputs,
@@ -86,6 +103,10 @@ fn derived_request(pipeline: &Pipeline, existing: &ExistingSelector) -> CubePlan
         cost: CostModel::default(),
         shortcuts: Vec::new(),
         sketch_precision: None,
+    };
+    DerivedRequest {
+        request,
+        not_outputs,
     }
 }
 
@@ -112,7 +133,10 @@ pub(super) fn apply_cube_plan_with_pipeline(
     };
     let (request, derived) = match input.request {
         Some(value) => (parse_request(value).map_err(ReductionError)?, false),
-        None => (derived_request(pipeline, &input.existing), true),
+        None => (
+            cube_request_from_models(pipeline, &input.existing).request,
+            true,
+        ),
     };
     if request.outputs.is_empty() {
         out.notes

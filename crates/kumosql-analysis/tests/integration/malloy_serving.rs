@@ -25,6 +25,7 @@ fn field(name: &str, ty: &str) -> SchemaField {
         field_type: Some(ty.into()),
         mode: None,
         fields: Vec::new(),
+        default: None,
     }
 }
 
@@ -1165,6 +1166,7 @@ fn a_path_through_a_repeated_record_is_unknown() {
         field_type: Some("RECORD".into()),
         mode: mode.map(str::to_string),
         fields,
+        default: None,
     };
     let schema = SchemaFile::from_tables([(
         "p.d.o".to_string(),

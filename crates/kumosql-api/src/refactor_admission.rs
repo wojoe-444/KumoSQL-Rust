@@ -67,10 +67,11 @@ impl RefactorAdmission {
         }
     }
 
-    /// The policy of a command that assumes no assertion (`plan-refactor`), given whether its
-    /// `--admit` authorizes declared facts: strict, unless `data` already authorizes every one.
-    pub fn without_assumed_assertions(admits_data: bool) -> Self {
-        if admits_data {
+    /// The policy of a command that assumes no assertion unless told to (`plan-refactor`):
+    /// strict, unless its options admit declared facts (`--admit data`, `--data authorize` or
+    /// `--assume-assertions`).
+    pub fn without_assumed_assertions(admits_facts: bool) -> Self {
+        if admits_facts {
             Self {
                 assume_assertions: true,
                 admit: None,

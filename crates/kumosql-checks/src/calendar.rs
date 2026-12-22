@@ -97,7 +97,7 @@ pub enum CalendarSource {
 }
 
 /// One fiscal year of a [`CalendarSource::FiscalYearStarts`] definition.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FiscalYear {
     /// The first day, `YYYY-MM-DD`.
     pub start: String,

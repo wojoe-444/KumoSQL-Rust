@@ -128,3 +128,73 @@ fn fix_on_a_file_and_the_flag_rules() {
     assert_eq!((code, doc["sql"].is_string()), (Some(0), true));
     assert!(Path::new(BIN).exists());
 }
+
+#[test]
+fn text_follows_a_style_file_and_can_be_checked() {
+    let dir = Dir::new("text");
+    std::fs::write(
+        dir.0.join("lower.cfg"),
+        "[sqlfluff]\ndialect = bigquery\nrules = CP01\n\
+         [sqlfluff:rules:capitalisation.keywords]\ncapitalisation_policy = lower\n",
+    )
+    .unwrap();
+    // the .sqlfluff of the folder is for its files, not for text
+    let (plain, _, code) = dir.run(&["format", "SELECT 1 AS a"]);
+    valid(Command::Format, &plain);
+    assert_eq!(code, Some(0));
+    assert!(plain.get("sqlfluff").is_none(), "{plain:#}");
+
+    let styled = ["format", "SELECT 1 AS a", "--sqlfluff", "lower.cfg"];
+    let (doc, stderr, code) = dir.run(&styled);
+    valid(Command::Format, &doc);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(doc["changed"], true);
+    assert_eq!(doc["sqlfluff"]["sources"], serde_json::json!(["lower.cfg"]));
+    let sql = doc["sql"].as_str().unwrap();
+    assert!(sql.starts_with("select"), "{sql}");
+
+    let (checked, stderr, code) = dir.run(&[&styled[..], &["--check"]].concat());
+    valid(Command::Format, &checked);
+    assert_eq!(code, Some(1));
+    assert_eq!(checked, doc);
+    assert_eq!(stderr.trim(), "kumosql: the SQL would change");
+    let (same, stderr, code) = dir.run(&["format", sql, "--sqlfluff", "lower.cfg", "--check"]);
+    assert_eq!((code, stderr.trim()), (Some(0), ""), "{same:#}");
+
+    // a style file that is not there is named; `fix` on text has no style and no check
+    for args in [
+        vec!["format", "SELECT 1", "--sqlfluff", "nowhere.cfg"],
+        vec!["fix", "SELECT 1", "--check"],
+        vec!["fix", "SELECT 1", "--sqlfluff", "lower.cfg"],
+        vec!["format", "SELECT 1", "--include-sql"],
+    ] {
+        let (doc, _, code) = dir.run(&args);
+        assert_eq!(code, Some(2), "{args:?}");
+        assert!(!doc.to_string().contains("SELECT 1"), "{doc}");
+    }
+}
+
+#[test]
+fn sql_files_of_a_folder_are_counted_or_read() {
+    let dir = Dir::new("sql-files");
+    let query = "select  1 as a,2 as b\n";
+    std::fs::write(dir.0.join("definitions/query.sql"), query).unwrap();
+    for command in [Command::Format, Command::Fix] {
+        let (doc, _, code) = dir.run(&[command.name(), "definitions"]);
+        valid(command, &doc);
+        assert_eq!(code, Some(0));
+        assert_eq!(doc["files"].as_array().unwrap().len(), 1, "{doc:#}");
+        assert_eq!(doc["sql_files_not_read"], 1);
+
+        let (doc, _, code) = dir.run(&[command.name(), "definitions", "--include-sql"]);
+        valid(command, &doc);
+        assert_eq!(code, Some(0));
+        assert_eq!(doc["files"].as_array().unwrap().len(), 2, "{doc:#}");
+        assert!(doc.get("sql_files_not_read").is_none());
+    }
+    assert_eq!(dir.read("definitions/query.sql"), query);
+    let (doc, _, code) = dir.run(&["format", "definitions", "--include-sql", "--write"]);
+    valid(Command::Format, &doc);
+    assert_eq!((code, &doc["written"]), (Some(0), &serde_json::json!(2)));
+    assert_ne!(dir.read("definitions/query.sql"), query);
+}

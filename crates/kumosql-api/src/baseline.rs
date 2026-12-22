@@ -80,9 +80,12 @@ pub struct BaselineWriteOutput {
 pub struct BaselineUpdateOutput {
     /// The file refreshed, by name only.
     pub file: String,
-    /// Whether the file was rewritten: false when nothing changed, and when the update was
-    /// refused.
+    /// Whether the file was rewritten: false when nothing changed, when the update was refused
+    /// and in a dry run.
     pub written: bool,
+    /// `--dry-run`: the update was only described.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dry_run: bool,
     /// Why nothing was written although something changed: the update would record a
     /// regression and `--accept-regressions` was not given. The exit status is then 3.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -247,17 +250,20 @@ pub(crate) fn baseline_write_with_schema(
 /// `kumosql baseline update <project-dir> --baseline FILE [--accept-regressions]`: score the
 /// project again and refresh the baseline file. The document says what improved and what got
 /// worse. When something got worse (a score rose, a finding is new) nothing is written unless
-/// `accept_regressions`: the document is printed and `refused` says why (exit status 3).
+/// `accept_regressions`: the document is printed and `refused` says why (exit status 3). With
+/// `dry_run` the document is the same and nothing is ever written.
 pub fn baseline_update(
     scoring: &BaselineScoring,
     baseline: &Path,
     accept_regressions: bool,
+    dry_run: bool,
     schema: Option<&Path>,
 ) -> Result<Envelope<BaselineUpdateOutput>, CliError> {
     baseline_update_with_schema(
         scoring,
         baseline,
         accept_regressions,
+        dry_run,
         load_schema(schema)?.as_ref(),
     )
 }
@@ -266,6 +272,7 @@ pub(crate) fn baseline_update_with_schema(
     scoring: &BaselineScoring,
     path: &Path,
     accept_regressions: bool,
+    dry_run: bool,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<BaselineUpdateOutput>, CliError> {
     let old = read_baseline(path)?;
@@ -295,7 +302,7 @@ pub(crate) fn baseline_update_with_schema(
             parts.join("; ")
         )
     });
-    let written = changed && refused.is_none();
+    let written = changed && refused.is_none() && !dry_run;
     if written {
         write_file(path, &new.to_text())?;
     }
@@ -304,6 +311,7 @@ pub(crate) fn baseline_update_with_schema(
         BaselineUpdateOutput {
             file: display_name(path),
             written,
+            dry_run,
             refused,
             before: BaselineSummary::of(&old),
             after: BaselineSummary::of(&new),

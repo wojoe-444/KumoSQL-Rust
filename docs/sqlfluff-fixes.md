@@ -56,7 +56,7 @@ The Rust facade exposes `fix_sql` with the default or `rewrite` feature. A parse
 
 ## Format and fix SQLX files in place
 
-`format` and `fix` also work on files and folders. Name a file or a folder as the SQL argument (an existing path is read as one) or pass `--path` once per path. A folder is searched for `.sqlx` files; hidden folders, `node_modules` and symbolic links are skipped. A file named on the command line is read whatever its extension.
+`format` and `fix` also work on files and folders. Name a file or a folder as the SQL argument (an existing path is read as one) or pass `--path` once per path. A folder is searched for `.sqlx` files, and with `--include-sql` for `.sql` files; hidden folders, `node_modules` and symbolic links are skipped. `sql_files_not_read` counts the `.sql` files that were left out. A file named on the command line is read whatever its extension.
 
 ```sh
 kumosql format definitions/                  # a diff in the "diff" member; nothing is written
@@ -76,7 +76,7 @@ Config blocks, `js` blocks, `pre_operations` and `post_operations` blocks and ev
 
 ### The project's SQLFluff configuration
 
-`format` reads the `.sqlfluff` files from the folder of each file up to the repository root (the first folder that holds `.git`, else the filesystem root); the nearest file wins key by key. `--sqlfluff FILE` uses one file for every path instead. The format is SQLFluff's INI (`[section]`, `key = value`, `#` and `;` comments, indented continuation lines). Nothing is evaluated, and `setup.cfg`, `tox.ini` and `pyproject.toml` are not read.
+`format` reads the `.sqlfluff` files from the folder of each file up to the repository root (the first folder that holds `.git`, else the filesystem root); the nearest file wins key by key. `--sqlfluff FILE` uses one file for every path instead. SQL given as text or on standard input has no folder, so `format` uses its own style for it unless `--sqlfluff FILE` names one. The format is SQLFluff's INI (`[section]`, `key = value`, `#` and `;` comments, indented continuation lines). Nothing is evaluated, and `setup.cfg`, `tox.ini` and `pyproject.toml` are not read.
 
 | Setting | Honored as |
 | --- | --- |

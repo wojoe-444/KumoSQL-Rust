@@ -1237,9 +1237,11 @@ pub struct RewriteRulesReport {
     pub fix: Vec<&'static str>,
     /// Rules that lower cost, the planned ones included.
     pub cost: Vec<CostRuleInfo>,
+    /// The SQLFluff layout and capitalisation rules of `format`, which a `.sqlfluff` selects.
+    pub format: Vec<kumosql_sql::formatting::FormatRule>,
 }
 
-/// List the rules that `rewrite`, `optimize` and `fix` know.
+/// List the rules that `rewrite`, `optimize`, `fix` and `format` know.
 pub fn rewrite_rules() -> Envelope<RewriteRulesReport> {
     let order = kumosql_rewrite::canonical_rule_order();
     let opt_in: Vec<String> = kumosql_rewrite::available_rules()
@@ -1270,6 +1272,7 @@ pub fn rewrite_rules() -> Envelope<RewriteRulesReport> {
                     requires: rule.requires,
                 })
                 .collect(),
+            format: kumosql_sql::formatting::format_rules(),
         },
     )
 }
