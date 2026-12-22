@@ -870,8 +870,10 @@ fn rank_from_confidence(
         None
     };
     let weight = level.map_or(0, severity_weight);
-    let score =
-        super::candidates::round4(f64::from(reach.value) * f64::from(weight) * confidence.score);
+    let score = kumosql_core::num::round_half_away(
+        f64::from(reach.value) * f64::from(weight) * confidence.score,
+        4,
+    );
     Ranking {
         reach,
         severity: SeverityInput {

@@ -29,6 +29,7 @@
 //! not finish says so; a search that finds nothing adds nothing. SQL in an answer is shown whole or
 //! not at all ([`keep_sql_whole`]). Nothing here touches a database or the network.
 
+use kumosql_core::num::round_half_away;
 use std::collections::BTreeMap;
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -953,7 +954,7 @@ fn compare(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     let outcome = match outcome {
         Ok(o) => o,
         Err(failure) => {
-            answer.count("seconds", round1(began.elapsed().as_secs_f64()));
+            answer.count("seconds", round_half_away(began.elapsed().as_secs_f64(), 1));
             answer.count("time_limit", seconds);
             answer.summary = if failure == "timeout" {
                 format!("Unknown: the check did not finish in {seconds} s.")
@@ -1028,7 +1029,7 @@ fn compare(p: &Project, args: &Args) -> Result<Answer, ToolError> {
             difference = found;
         }
     }
-    answer.count("seconds", round1(began.elapsed().as_secs_f64()));
+    answer.count("seconds", round_half_away(began.elapsed().as_secs_f64(), 1));
     answer.count("time_limit", seconds);
     // Standalone contract facts the prover was not given as schema facts, and why. The facts it
     // was given are named, with where each came from, by the needed-facts search below.
@@ -1199,10 +1200,6 @@ fn compare(p: &Project, args: &Args) -> Result<Answer, ToolError> {
         ));
     }
     Ok(answer)
-}
-
-fn round1(value: f64) -> f64 {
-    (value * 10.0).round() / 10.0
 }
 
 /// Every declared fact on the tables the queries write, described: what a proof given the

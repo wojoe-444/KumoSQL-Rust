@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::time::Instant;
 
+use kumosql_core::num::round_half_away;
 use kumosql_pipeline::sqlutil::{has_window, is_column};
 use kumosql_pipeline::{ModelKind, Pipeline, SchemaFile};
 use kumosql_sql::ast::{Expr, JoinKind, Query};
@@ -31,7 +32,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::model_overlap::{canonicalize_source, deadline_passed, resolve_key, EquivalenceMap};
-use crate::stand_in_discovery::{detect_thin_wrappers, last_part, round3, WrapperInfo};
+use crate::stand_in_discovery::{detect_thin_wrappers, last_part, WrapperInfo};
 use canonical::Equal;
 use plan::{
     check_sql, fit, grain_node, may_repeat, node_columns, row_level_parts, thin, Base, Facts, Fit,
@@ -1245,7 +1246,7 @@ impl<'a> Engine<'a> {
         Ok(Some(SharedCoreCluster {
             id: format!("sc-{}", &hex::encode(digest.finalize())[..16]),
             hypothesis: true,
-            score: round3(score),
+            score: round_half_away(score, 3),
             removed,
             models,
             joins,
