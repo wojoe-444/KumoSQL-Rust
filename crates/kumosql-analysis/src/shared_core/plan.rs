@@ -9,7 +9,7 @@ use kumosql_sql::printer::query_to_sql;
 
 use super::trace::{
     below_aggregate, case_branches, column_of, nodes_of, path_text, plain_text, renumber,
-    unresolved, Key, Naming, Node, Open, Origin, Rel, Step,
+    unresolved, Key, Naming, Node, Open, Origin, Rel, Step, WHOLE_ROW,
 };
 use crate::stand_in_discovery::{last_part, singular};
 
@@ -953,6 +953,9 @@ pub(super) fn relation_query(rel: &Rel) -> Option<Query> {
         let mut e = e.clone();
         let _ = kumosql_pipeline::sqlutil::replace_columns::<()>(&mut e, &mut |c| {
             Ok(match column_of(c) {
+                Some((node, path)) if path_text(path) == WHOLE_ROW => {
+                    Expr::Identifier(Ident::new(aliases[&node].clone()))
+                }
                 Some((node, path)) => {
                     let mut parts = vec![Ident::new(aliases[&node].clone())];
                     parts.extend(path.iter().cloned());

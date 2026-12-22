@@ -42,8 +42,9 @@ use plan::{
 };
 use trace::{
     below_aggregate, below_date_bucket, column_of, column_origins, dedup_keys, grain_of,
-    is_calendar, joins_behind, joins_of, joins_to, nodes_of, origin_text, plain_text, renumber,
-    source_table, unresolved, written_joins, JoinKey, Naming, Node, Own, Rel, Step, Tracer,
+    is_calendar, joins_behind, joins_of, joins_to, nodes_of, origin_text, path_text, plain_text,
+    renumber, source_table, unresolved, written_joins, JoinKey, Naming, Node, Own, Rel, Step,
+    Tracer, WHOLE_ROW,
 };
 
 /// Options of [`find_shared_cores`].
@@ -570,6 +571,8 @@ struct Engine<'a> {
     /// Models another model reads.
     readers: OnceCell<BTreeSet<String>>,
     tracer: RefCell<Tracer<'a>>,
+    /// Names written for Dataform expressions, and those expressions.
+    unresolved: BTreeMap<String, String>,
 }
 
 /// One way to serve a cluster.
@@ -596,6 +599,23 @@ struct Serving {
 }
 
 impl<'a> Engine<'a> {
+    /// Which Dataform expressions the names in `sql` stand for, when it holds any.
+    fn unresolved_note<'s>(&self, sql: impl Iterator<Item = &'s String>) -> Option<String> {
+        let sql: Vec<&String> = sql.collect();
+        let held = self.unresolved.iter().filter(|(name, _)| {
+            let name = name.as_str();
+            sql.iter().any(|s| s.contains(name))
+        });
+        let held: Vec<String> = held.map(|(n, e)| format!("{n} is {e}")).collect();
+        (!held.is_empty()).then(|| {
+            format!(
+                "Dataform expressions that could not be resolved are named in the SQL, put their \
+                 values there before running it: {}",
+                held.join(", ")
+            )
+        })
+    }
+
     fn joins_behind(&self, i: usize) -> &BTreeSet<JoinKey> {
         self.joins[i].get_or_init(|| self.models[i].all_joins())
     }
@@ -1579,19 +1599,13 @@ impl<'a> Engine<'a> {
                     }
                 },
             }
-            let masked = self
-                .pipeline
-                .models
-                .get(&m.key)
-                .is_some_and(|m| !m.masked_expressions.is_empty());
-            let check = rewrite.as_ref().filter(|_| !masked).and_then(|q| {
+            let check = rewrite.as_ref().and_then(|q| {
                 let named = self.tracer.borrow_mut().names_columns(m.query);
                 let columns = named.then_some(m.rel.columns.as_slice());
                 check_sql(m.query, q, core_query.as_ref(), &base.table, columns)
             });
-            if masked {
-                notes.push("no check: the model has Dataform expressions left unresolved".into());
-            }
+            let written = [rewrite.as_ref().map(query_to_sql), check.clone()];
+            notes.extend(self.unresolved_note(written.iter().flatten()));
             consumers.push(CoreConsumer {
                 model: m.key.clone(),
                 status: "hypothesis",
@@ -1640,6 +1654,7 @@ impl<'a> Engine<'a> {
         if serving.model.is_some() && base.reshapes_rows() {
             notes.push(canonical::reshaped(base));
         }
+        notes.extend(self.unresolved_note(core_query.as_ref().map(query_to_sql).iter()));
         if let Some(kept) = kept_base {
             notes.push(format!(
                 "{} keeps its own query and the columns are joined to it on {}, taking it to \
@@ -1675,7 +1690,12 @@ impl<'a> Engine<'a> {
         } else if !columns_to_add.is_empty() && sql.take().is_some() {
             notes.push("no sql: the columns to add cannot be written into this model here".into());
         }
-        let entry = |(name, e): &(String, Expr)| (name.clone(), naming.text(e));
+        let entry = |(name, e): &(String, Expr)| match column_of(e) {
+            Some((node, path)) if path_text(path) == WHOLE_ROW => {
+                (name.clone(), base.nodes[node].table.clone())
+            }
+            _ => (name.clone(), naming.text(e)),
+        };
         columns_to_add.extend(base.columns[base.existing..].iter().map(entry).map(
             |(name, expression)| ColumnToAdd {
                 needed_by: needed.get(&name).into_iter().flatten().cloned().collect(),
@@ -1859,6 +1879,7 @@ fn core_columns(q: &Query) -> BTreeSet<String> {
 /// Find the models that repeat one core. See the module documentation.
 pub fn find_shared_cores(pipeline: &Pipeline, options: &SharedCoreOptions<'_>) -> SharedCoreReport {
     let mut report = SharedCoreReport::default();
+    let (renamed, unresolved) = name_unresolved(pipeline);
     let wrappers = detect_thin_wrappers(pipeline);
     let eq = EquivalenceMap::new(options.stand_in_equivalences, pipeline);
     let canonical = |key: &str| canonicalize_source(key, &wrappers, &eq);
@@ -1890,7 +1911,7 @@ pub fn find_shared_cores(pipeline: &Pipeline, options: &SharedCoreOptions<'_>) -
             skip(&mut report, "deadline");
             continue;
         }
-        let Some(query) = pipeline.model_query(key) else {
+        let Some(query) = renamed.get(key).or_else(|| pipeline.model_query(key)) else {
             skip(&mut report, "no_single_query");
             continue;
         };
@@ -1938,6 +1959,7 @@ pub fn find_shared_cores(pipeline: &Pipeline, options: &SharedCoreOptions<'_>) -
         models,
         preferred,
         tracer: RefCell::new(tracer),
+        unresolved,
     };
     for members in groups {
         if members.len() < options.min_models.max(2) {
@@ -1955,6 +1977,38 @@ pub fn find_shared_cores(pipeline: &Pipeline, options: &SharedCoreOptions<'_>) -
     }
     rank(&mut report.clusters);
     report
+}
+
+/// The queries of models with unresolved Dataform expressions, the name standing for each made the
+/// same in every model that writes it and different from every other's: a model numbers its own
+/// from zero. A `js` block may give one text another value, so a model with one keeps to itself.
+fn name_unresolved(pipeline: &Pipeline) -> (BTreeMap<String, Query>, BTreeMap<String, String>) {
+    let mut queries = BTreeMap::new();
+    let mut names = BTreeMap::new();
+    for (key, model) in &pipeline.models {
+        let pairs = model.masked_tokens_pairs();
+        let Some(query) = pipeline.model_query(key).filter(|_| !pairs.is_empty()) else {
+            continue;
+        };
+        let own = if model.raw_text.contains("js {") {
+            key.as_str()
+        } else {
+            ""
+        };
+        let mut sql = query_to_sql(query);
+        let mut named = Vec::new();
+        for (token, text) in pairs {
+            let digest = kumosql_pipeline::sqlutil::digest(&format!("{own}\n{text}"), 8);
+            let name = format!("__sqlx_token_{digest}__");
+            sql = sql.replace(&token, &name);
+            named.push((name, text));
+        }
+        if let Ok(query) = kumosql_sql::parse_query(&sql) {
+            queries.insert(key.clone(), query);
+            names.extend(named);
+        }
+    }
+    (queries, names)
 }
 
 /// Whether there is something to do with a cluster: an existing model to read, a new base that

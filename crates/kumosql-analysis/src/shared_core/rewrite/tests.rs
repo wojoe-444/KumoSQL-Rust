@@ -416,6 +416,7 @@ fn every_shape_that_shares_the_core_gets_a_rewrite_and_a_check() {
         "replace",
         "star_all",
         "dup_names",
+        "star_using",
     ];
     let j = "FROM p.raw.orders AS o JOIN p.raw.shipments AS s ON o.order_id = s.order_id JOIN p.raw.carriers AS c ON s.carrier_id = c.carrier_id";
     let shapes: Vec<(&str, String)> = vec![
@@ -440,6 +441,7 @@ fn every_shape_that_shares_the_core_gets_a_rewrite_and_a_check() {
         ("no_orders", "SELECT s.shipment_id, c.carrier_name, e.state FROM p.raw.shipments AS s JOIN p.raw.carriers AS c ON s.carrier_id = c.carrier_id JOIN p.raw.events AS e ON e.order_id = s.order_id".into()),
         ("dup_names", format!("SELECT s.shipment_id, o.order_id, s.order_id {j}")),
         ("struct_star", format!("SELECT s.shipment_id, (SELECT AS STRUCT o.*) AS o_row, c.carrier_name {j}")),
+        ("star_using", "SELECT * FROM p.raw.orders JOIN p.raw.shipments USING (order_id) JOIN p.raw.carriers USING (carrier_id)".into()),
         ("two_orders", format!("SELECT s.shipment_id, p2.status AS other, c.carrier_name {j} LEFT JOIN p.raw.orders AS p2 ON p2.gross = o.gross")),
     ];
     let cores = [
@@ -500,10 +502,6 @@ fn every_shape_that_shares_the_core_gets_a_rewrite_and_a_check() {
                     assert!(apart.contains(name), "{at}: {report:?}");
                     continue;
                 };
-                // which columns a natural join compares takes the tables' columns
-                if *name == "natural_extra" && !schema {
-                    continue;
-                }
                 let base = report
                     .clusters
                     .iter()
@@ -537,4 +535,53 @@ fn every_shape_that_shares_the_core_gets_a_rewrite_and_a_check() {
     }
     // only these may need rows that an inner join of the base dropped
     assert_eq!(Vec::from_iter(warned), ["filtered_ctes", "no_orders"]);
+}
+
+#[test]
+fn unresolved_expressions_are_named_and_told_in_the_notes() {
+    let mut pipe = pipeline(&[
+        ("plain", PLAIN),
+        (
+            "shipment_core",
+            "SELECT s.shipment_id, o.order_id, c.carrier_name {joins}",
+        ),
+        (
+            "one",
+            "SELECT DISTINCT s.shipment_id, __sqlx_token_000__ AS cutoff {joins}",
+        ),
+        (
+            "two",
+            "SELECT DISTINCT s.shipment_id, __sqlx_token_000__ AS label {joins}",
+        ),
+    ]);
+    for (name, text) in [("one", "${rules.cutoff()}"), ("two", "${rules.label()}")] {
+        let model = pipe
+            .models
+            .get_mut(&format!("p.rpt.{name}"))
+            .expect("a model");
+        model.masked_expressions = vec![text.into()];
+        model.masked_tokens = vec!["__sqlx_token_000__".into()];
+    }
+    let report = find_shared_cores(&pipe, &SharedCoreOptions::default());
+    let consumers: Vec<_> = report.clusters.iter().flat_map(|c| &c.consumers).collect();
+    let mut names = std::collections::BTreeSet::new();
+    for (name, text) in [("one", "${rules.cutoff()}"), ("two", "${rules.label()}")] {
+        let consumer = consumers
+            .iter()
+            .find(|c| c.model == format!("p.rpt.{name}"));
+        let consumer = consumer.expect("a consumer");
+        let rewrite = consumer.rewrite_sql.as_deref().expect("a rewrite");
+        let check = consumer.check_sql.as_deref().expect("a check");
+        let note = consumer.notes.iter().find(|n| n.contains(text));
+        let note = note.unwrap_or_else(|| panic!("{:?}", consumer.notes));
+        let named = note.split(": ").nth(1).and_then(|n| n.split(' ').next());
+        let named = named.expect("a name");
+        assert!(
+            rewrite.contains(named) && check.contains(named),
+            "{rewrite}"
+        );
+        names.insert(named.to_string());
+    }
+    // both were the first of their own model
+    assert_eq!(names.len(), 2, "{names:?}");
 }

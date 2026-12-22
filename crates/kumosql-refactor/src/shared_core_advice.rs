@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use kumosql_analysis::shared_core::{
-    find_shared_cores, PassThroughCte, SharedCoreCluster, SharedCoreOptions,
+    find_shared_cores, CoreConsumer, PassThroughCte, SharedCoreCluster, SharedCoreOptions,
 };
 use kumosql_analysis::stand_in_discovery::{discover_stand_ins, DiscoveryOptions};
 use kumosql_contracts::stand_in::StandInContract;
@@ -144,6 +144,15 @@ pub fn suggest_shared_cores(pipeline: &Pipeline, options: &SharedCoresOptions<'_
     }
 }
 
+/// Whether a rewrite's notes state facts about the data it depends on.
+fn takes_for_granted(consumer: &CoreConsumer) -> bool {
+    consumer.notes.iter().any(|n| {
+        n.starts_with("takes ")
+            || n.starts_with("the base lacks rows")
+            || n.contains("limits its rows")
+    })
+}
+
 /// Mark the consumers whose rewrite the prover shows equal to their own old query, with the
 /// base's query read in place of the base. Returns whether time ran out first.
 fn prove_rewrites(
@@ -157,7 +166,14 @@ fn prove_rewrites(
             continue;
         };
         for (n, consumer) in cluster.consumers.iter().enumerate() {
-            // no check means the old query has parts that could not be read
+            // parts of the old query or the base could not be read
+            let unresolved = |key: &str| {
+                let model = pipeline.models.get(key);
+                model.is_some_and(|m| !m.masked_expressions.is_empty())
+            };
+            if unresolved(&consumer.model) || unresolved(&cluster.base.table) {
+                continue;
+            }
             if let (Some(sql), Some(_)) = (&consumer.rewrite_sql, &consumer.check_sql) {
                 if let Ok(after) = inline(sql, &cluster.base.table, core) {
                     jobs.push((c, n, after));
@@ -202,6 +218,14 @@ fn prove_rewrites(
                     "the prover shows the rewrite equal, but only assuming: {}",
                     result.assumptions.join("; ")
                 ));
+            }
+            // it may only have found data that breaks what the rewrite says it takes for granted
+            DIFFERS if takes_for_granted(consumer) => {
+                consumer.notes.push(
+                    "the prover found data on which the rewrite differs: it holds only if these \
+                     notes do, so run the check first"
+                        .into(),
+                );
             }
             DIFFERS => {
                 consumer.rewrite_sql = None;
