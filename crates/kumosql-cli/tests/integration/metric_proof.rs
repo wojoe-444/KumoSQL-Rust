@@ -156,6 +156,7 @@ fn the_output_equals_the_library_and_is_deterministic() {
             top: None,
             tolerance: None,
             snapshot: None,
+            timeout_seconds: None,
             schema: Some(fixture().join("schema.json")),
         },
         false,

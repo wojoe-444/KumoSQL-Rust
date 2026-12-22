@@ -2972,7 +2972,7 @@ pub fn report_text(advice: &[FitAdvice]) -> String {
                     }
                 }
                 let more = if found.len() > 1 {
-                    format!(" (+{} more in --json)", found.len() - 1)
+                    format!(" (+{} more)", found.len() - 1)
                 } else {
                     String::new()
                 };

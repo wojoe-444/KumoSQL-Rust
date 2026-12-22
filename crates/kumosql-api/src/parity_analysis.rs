@@ -49,7 +49,7 @@ use kumosql_analysis::reconcile::{
 use kumosql_analysis::rollups::{find_rollups, GrainMapping, RollupOptions};
 use kumosql_analysis::source_grain::{self, GrainClaim};
 use kumosql_analysis::table_profile::{profile_pipeline, profile_sql, DeclaredGrains};
-use kumosql_analysis::table_roles::{infer_roles, RoleOptions};
+use kumosql_analysis::table_roles::{infer_roles, RoleOptions, TableRole};
 use kumosql_analysis::view_candidates::{mine_report as mine_views, select as select_views};
 use kumosql_assets::bi_metrics::{
     bi_metrics, read_bi_assets, BiAssetSummary, BiField, BiMetrics, UnparsedField,
@@ -62,9 +62,10 @@ use kumosql_pipeline::job_reads::{
 use kumosql_pipeline::{
     docs_keys, malloy as malloy_keys, HistoryWindow, InputResolution, Pipeline, SchemaFile,
 };
-use kumosql_prover::admission::AdmissionPolicy;
 use kumosql_prover::VerdictReason;
-use kumosql_refactor::advisor::{advise, load_sizes, AdviseOptions as MaterializationOptions};
+use kumosql_refactor::advisor::{
+    advise, load_sizes, AdviseOptions as MaterializationOptions, TableSize,
+};
 use kumosql_refactor::change_report::{build_change_report, ReportOptions};
 use kumosql_refactor::ci_check;
 use kumosql_refactor::consolidate::{consolidate_tables, ConsolidateOptions};
@@ -201,6 +202,75 @@ fn parse_role_overrides(specs: &[String]) -> Result<BTreeMap<String, String>, Cl
         declared.insert(table.to_string(), role);
     }
     Ok(declared)
+}
+
+/// The table sizes of a `--sizes` file, by lower-case table name.
+fn read_sizes(sizes: Option<&Path>) -> Result<BTreeMap<String, TableSize>, CliError> {
+    let Some(path) = sizes else {
+        return Ok(BTreeMap::new());
+    };
+    require_file(path, "sizes file")?;
+    load_sizes(path).map_err(|_| {
+        bad_input(format!(
+            "the sizes file {} could not be read as table sizes",
+            display_name(path)
+        ))
+    })
+}
+
+/// What `--role` and `--sizes` say about the tables. A table without a row count adds none.
+fn role_options(roles: &[String], sizes: Option<&Path>) -> Result<RoleOptions, CliError> {
+    Ok(RoleOptions {
+        row_counts: read_sizes(sizes)?
+            .into_iter()
+            .filter(|(_, size)| size.rows > 0.0)
+            .map(|(table, size)| (table, size.rows as i64))
+            .collect(),
+        declared: parse_role_overrides(roles)?,
+    })
+}
+
+/// Which models `overlap` and `rollups` compare the target with, and what the caller knows about
+/// the role of a table. The default compares with every model and infers every role.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CandidateScope {
+    /// `--select`: model globs (`*`, `?`) over the key, `schema.name` and the name.
+    pub select: Vec<String>,
+    /// `--tag`: model tags.
+    pub tags: Vec<String>,
+    /// `--folder`: project-relative folders.
+    pub folders: Vec<String>,
+    /// `--role`: `TABLE=dimension|fact|bridge`.
+    pub roles: Vec<String>,
+    /// `--sizes`: a table sizes file, whose row counts are a signal of a table's role.
+    pub sizes: Option<PathBuf>,
+}
+
+impl CandidateScope {
+    /// The models to compare with (`None`: every model).
+    fn models(&self, pipeline: &Pipeline) -> Option<BTreeSet<String>> {
+        let selection = MetricSelection {
+            models: self.select.clone(),
+            tags: self.tags.clone(),
+            folders: self.folders.clone(),
+        };
+        (!selection.is_empty()).then(|| {
+            let models = pipeline.models.iter();
+            models
+                .filter(|(key, model)| selection.selects(key, model))
+                .map(|(key, _)| key.clone())
+                .collect()
+        })
+    }
+
+    /// The role of every table (`None`: the engine infers the ones it needs).
+    fn roles(&self, pipeline: &Pipeline) -> Result<Option<BTreeMap<String, TableRole>>, CliError> {
+        if self.roles.is_empty() && self.sizes.is_none() {
+            return Ok(None);
+        }
+        let options = role_options(&self.roles, self.sizes.as_deref())?;
+        Ok(Some(infer_roles(pipeline, &options)))
+    }
 }
 
 fn parse_grain_mappings(specs: &[String]) -> Result<Vec<GrainMapping>, CliError> {
@@ -457,6 +527,7 @@ pub fn table_profile(
         sql,
         assume_grain,
         role_declared,
+        None,
         load_schema(schema)?.as_ref(),
     )
 }
@@ -467,12 +538,10 @@ pub(crate) fn table_profile_with_schema(
     sql: Option<&str>,
     assume_grain: &[String],
     role_declared: &[String],
+    sizes: Option<&Path>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<TableProfileOutput>, CliError> {
-    let role_opts = RoleOptions {
-        declared: parse_role_overrides(role_declared)?,
-        ..RoleOptions::default()
-    };
+    let role_opts = role_options(role_declared, sizes)?;
     match (project_dir, sql) {
         (Some(dir), None) => {
             let pipeline = load_project_with(dir, schema, compiled)?;
@@ -623,6 +692,7 @@ pub fn overlap(
         sql,
         assume_grain,
         min_coverage.map(FloatArg::from_f64).transpose()?,
+        &CandidateScope::default(),
         load_schema(schema)?.as_ref(),
     )
 }
@@ -642,6 +712,7 @@ fn scan_target<'a>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn overlap_with_schema(
     project_dir: &Path,
     compiled: Option<&Path>,
@@ -649,19 +720,23 @@ pub(crate) fn overlap_with_schema(
     sql: Option<&str>,
     assume_grain: &[String],
     min_coverage: Option<FloatArg>,
+    scope: &CandidateScope,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<OverlapOutput>, CliError> {
     let min_coverage = check_min_coverage(min_coverage)?;
     let pipeline = load_project_with(project_dir, schema, compiled)?;
     let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
     let target = scan_target(model, sql)?;
+    let (models, roles) = (scope.models(&pipeline), scope.roles(&pipeline)?);
     let result = find_overlaps(
         &pipeline,
         target,
         &OverlapOptions {
+            scope: models.as_ref(),
+            roles: roles.as_ref(),
             declared_grain: Some(&declared),
+            target_profile: None,
             min_coverage,
-            ..OverlapOptions::default()
         },
     )
     .map_err(|_| bad_args("the target model is not in this project"))?;
@@ -718,6 +793,7 @@ pub fn rollups(
         mappings,
         assume_grain,
         min_coverage.map(FloatArg::from_f64).transpose()?,
+        &CandidateScope::default(),
         load_schema(schema)?.as_ref(),
     )
 }
@@ -731,6 +807,7 @@ pub(crate) fn rollups_with_schema(
     mappings: &[String],
     assume_grain: &[String],
     min_coverage: Option<FloatArg>,
+    scope: &CandidateScope,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<RollupsOutput>, CliError> {
     let min_coverage = check_min_coverage(min_coverage)?;
@@ -738,14 +815,16 @@ pub(crate) fn rollups_with_schema(
     let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
     let parsed_mappings = parse_grain_mappings(mappings)?;
     let target = scan_target(model, sql)?;
+    let (models, roles) = (scope.models(&pipeline), scope.roles(&pipeline)?);
     let result = find_rollups(
         &pipeline,
         target,
         &RollupOptions {
+            scope: models.as_ref(),
+            roles: roles.as_ref(),
             declared_grain: Some(&declared),
-            min_coverage,
             mappings: parsed_mappings,
-            ..RollupOptions::default()
+            min_coverage,
         },
     )
     .map_err(|_| bad_args("the target model is not in this project"))?;
@@ -1270,8 +1349,20 @@ pub fn reconcile_sql(
         tolerance,
         as_of,
         known,
+        &ReconcileMapping::default(),
         load_schema(schema)?.as_ref(),
     )
+}
+
+/// Which left column is which right column, and the rules that explain a difference.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReconcileMapping {
+    /// `--map`: a crosswalk file, or `saved` for the entries of `kumosql equivalence`.
+    pub map: Option<String>,
+    /// `--data-dir`: the folder `--map saved` reads (default: the KumoSQL data folder).
+    pub data_dir: Option<PathBuf>,
+    /// `--rules`: a file of known-difference rules; the first one that holds explains a row.
+    pub rules: Option<PathBuf>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1288,6 +1379,7 @@ pub(crate) fn reconcile_sql_with_schema(
     tolerance: Option<&str>,
     as_of: Option<&str>,
     known: Option<kumosql_analysis::known_differences::KnownSet>,
+    explained: &ReconcileMapping,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<ReconcileSqlOutput>, CliError> {
     let left_spec = classify_input_spec(left)?;
@@ -1308,8 +1400,18 @@ pub(crate) fn reconcile_sql_with_schema(
         return Err(bad_args("give at least one --key column"));
     }
     let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let ReconcileMapping {
+        map,
+        data_dir,
+        rules,
+    } = explained;
     let options = ReconcileOptions {
         ignore: ignore.to_vec(),
+        crosswalk: crate::local_data::crosswalk(map.as_deref(), data_dir.as_deref())?,
+        rules: match rules {
+            Some(path) => crate::local_data::load_rules(path)?,
+            None => Vec::new(),
+        },
         include_samples,
         sample_limit,
         standalone,
@@ -1321,7 +1423,6 @@ pub(crate) fn reconcile_sql_with_schema(
             .transpose()
             .map_err(|e| bad_args(e.to_string()))?,
         known,
-        ..ReconcileOptions::default()
     };
     let mut executor = SchemaExecutor::new(schema);
     let plan = plan_reconcile_inputs(left_spec, right_spec, &key_refs, &mut executor, &options)
@@ -2558,6 +2659,7 @@ pub fn shared_models_with_tiers(
         conventions,
         tiers,
         false,
+        &SharedModelProofs::default(),
         load_schema(schema)?.as_ref(),
     )
 }
@@ -2588,8 +2690,28 @@ pub fn shared_models_with_near_duplicates(
         conventions,
         tiers,
         near_duplicates,
+        &SharedModelProofs::default(),
         load_schema(schema)?.as_ref(),
     )
+}
+
+/// One near-duplicate group. With `conditions` a caller that is not proven also lists the facts it
+/// would hold under and what would settle it.
+fn near_duplicate_json(group: &NearDuplicateSuperset, conditions: bool) -> Value {
+    let mut out = group.to_json();
+    if conditions {
+        if let Some(rows) = out["callers"].as_array_mut() {
+            for (row, caller) in rows.iter_mut().zip(&group.callers) {
+                if !caller.conditions.is_empty() {
+                    row["conditions"] = json!(caller.conditions);
+                }
+                if !caller.unlockers.is_empty() {
+                    row["unlockers"] = json!(caller.unlockers);
+                }
+            }
+        }
+    }
+    out
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2603,8 +2725,19 @@ pub(crate) fn shared_models_with_schema(
     conventions: Option<&Path>,
     tiers: bool,
     near_duplicates: bool,
+    proofs: &SharedModelProofs,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<SharedModelsOutput>, CliError> {
+    let SharedModelProofs {
+        admit,
+        similarity,
+        conditions,
+    } = proofs;
+    let (admission, admit_execution) = crate::edit_policy(*admit);
+    let threshold = similarity.map_or(NearSupersetOptions::default().threshold, FloatArg::get);
+    if !(0.0..=1.0).contains(&threshold) {
+        return Err(bad_args("--similarity must be a number from 0 to 1"));
+    }
     if min_nodes < 1 {
         return Err(bad_args("--min-nodes must be at least 1"));
     }
@@ -2630,7 +2763,7 @@ pub(crate) fn shared_models_with_schema(
         pipeline: Some(&pipeline),
         prove: None,
         min_nodes: Some(min_nodes),
-        admission: AdmissionPolicy::default(),
+        admission,
         conventions: conventions.as_ref(),
         schedules: None,
     };
@@ -2696,15 +2829,33 @@ pub(crate) fn shared_models_with_schema(
                     &pipeline,
                     &NearSupersetOptions {
                         min_nodes,
-                        ..NearSupersetOptions::default()
+                        threshold,
+                        admission,
+                        admit_execution,
+                        conditional: *conditions,
                     },
                 )
                 .iter()
-                .map(NearDuplicateSuperset::to_json)
+                .map(|group| near_duplicate_json(group, *conditions))
                 .collect()
             }),
         },
     ))
+}
+
+/// How `shared-models` proves its proposals.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SharedModelProofs {
+    /// `--admit`: the assumption categories an edited model's proof may rest on (see
+    /// [`crate::project_edit_admission`]). `execution` applies to near duplicates. The default
+    /// admits none.
+    pub admit: crate::CategorySet,
+    /// `--similarity`: the least similarity (`0..=1`) of a near duplicate to the variant its
+    /// cluster is built on; the default is 0.7.
+    pub similarity: Option<FloatArg>,
+    /// `--conditions`: also report, per near duplicate that is not proven, the facts it would hold
+    /// under (`conditions`) and what would settle it (`unlockers`). It never changes a status.
+    pub conditions: bool,
 }
 
 // ================================================================================ 15. minimize
@@ -2745,6 +2896,35 @@ pub struct MinimizeOutput {
     /// What the proof cache did, when one was given: `{lookups, hits, misses, stored, hit_rate}`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proof_cache: Option<Value>,
+    /// Every move with its stable id (`{id, move}`), which `--exclude-move` takes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub move_details: Vec<Value>,
+    /// What became of each move the caller excluded (`{id, move, status}`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub excluded_moves: Vec<Value>,
+    /// The axes, flags and ranking of the moves, with `--score-weight`, `--max-axis-worsening` or
+    /// `--allow-worsening`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub move_ranking: Option<Value>,
+}
+
+/// What a minimization must leave alone, and how it judges its moves.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MinimizeRules {
+    /// `--pin TABLE[=col1,col2]`: tables kept exactly as given. Their SQL is not read, so their
+    /// columns are known only when listed.
+    pub pin: Vec<String>,
+    /// `--keep-column TABLE=col1,col2`: columns that are never pruned.
+    pub keep_columns: Vec<String>,
+    /// `--check TABLE`: tables that may go but, while they exist, must stay proved equal on the
+    /// columns they keep.
+    pub check: Vec<String>,
+    /// `--exclude-move`: moves the search must not take, by id or exact text.
+    pub exclude_moves: Vec<String>,
+    /// `--max-attempts`: a limit on the search in prover checks.
+    pub max_attempts: Option<u64>,
+    /// `--score-weight`, `--max-axis-worsening` and `--allow-worsening`.
+    pub axes: crate::MoveAxes,
 }
 
 /// Limits that make a minimization reproducible, and the opt-in proof cache.
@@ -2855,6 +3035,7 @@ pub fn minimize_within(
         timeout_seconds.map(FloatArg::from_f64).transpose()?,
         &MinimizeLimits::default(),
         max_sql_bytes,
+        &MinimizeRules::default(),
         load_schema(schema)?.as_ref(),
     )
 }
@@ -2882,6 +3063,7 @@ pub(crate) fn minimize_with_schema(
     timeout_seconds: Option<FloatArg>,
     limits: &MinimizeLimits,
     max_sql_bytes: Option<usize>,
+    rules: &MinimizeRules,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<MinimizeOutput>, CliError> {
     if protect.is_empty() {
@@ -2905,6 +3087,41 @@ pub(crate) fn minimize_with_schema(
             Some(secs)
         }
         None => None,
+    };
+    let MinimizeRules {
+        pin,
+        keep_columns,
+        check,
+        exclude_moves,
+        max_attempts,
+        axes,
+    } = rules;
+    let mut fixed = BTreeMap::new();
+    for spec in pin {
+        let (table, columns) = table_columns(spec);
+        let columns = (!columns.is_empty()).then_some(columns);
+        fixed.insert(given_table(&map, table, "--pin")?, columns);
+    }
+    let mut kept_columns: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for spec in keep_columns {
+        let (table, columns) = table_columns(spec);
+        if columns.is_empty() {
+            return Err(bad_args("--keep-column expects TABLE=col1,col2"));
+        }
+        kept_columns
+            .entry(given_table(&map, table, "--keep-column")?)
+            .or_default()
+            .extend(columns);
+    }
+    let checked = check
+        .iter()
+        .map(|name| given_table(&map, name, "--check"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let ranking = if axes.is_empty() {
+        None
+    } else {
+        let config = axes.ranking(&crate::CostOptions::default())?;
+        Some(std::sync::Arc::new(config))
     };
     let table_pairs: Vec<(String, String)> = map.into_iter().collect();
     // Columns the tables read but do not define: the caller's schema first, then what the
@@ -2941,14 +3158,14 @@ pub(crate) fn minimize_with_schema(
         max_seconds: max_secs,
         max_steps,
         work_budget: *work_budget,
-        max_attempts: None,
+        max_attempts: *max_attempts,
         max_sql_bytes,
         resume: None,
         proof_cache: proof_cache.as_deref().map(open_proof_cache).transpose()?,
-        fixed: BTreeMap::new(),
-        incremental: Vec::new(),
-        checked: Vec::new(),
-        keep_columns: BTreeMap::new(),
+        fixed,
+        incremental: Vec::new(), // `--pin`, which keeps a table the same way
+        checked,
+        keep_columns: kept_columns,
         factor,
         lower_score_only,
         timeout,
@@ -2957,8 +3174,8 @@ pub(crate) fn minimize_with_schema(
         congruence,
         shared_choice,
         admit_execution,
-        exclude_moves: Vec::new(),
-        ranking: None,
+        exclude_moves: exclude_moves.clone(),
+        ranking,
     };
     let cache_before = options.proof_cache.as_ref().map(|cache| cache.stats());
     let result = minimize_tables(&table_pairs, protect, &options)
@@ -3005,8 +3222,35 @@ pub(crate) fn minimize_with_schema(
             work_budget: limits.work_budget,
             work_units: limits.work_budget.map(|_| result.work_units),
             proof_cache,
+            move_details: result.move_ids,
+            excluded_moves: result.excluded_moves,
+            move_ranking: result.ranking.map(|r| r.json),
         },
     ))
+}
+
+/// Checks that every table a flag names is one of the given tables, and spells it as they do.
+fn given_table(map: &BTreeMap<String, String>, name: &str, flag: &str) -> Result<String, CliError> {
+    let wanted = name.trim().replace('`', "");
+    map.keys()
+        .find(|key| key.replace('`', "") == wanted)
+        .cloned()
+        .ok_or_else(|| {
+            bad_args(format!(
+                "{flag} names a table that is not one of the tables"
+            ))
+        })
+}
+
+/// `TABLE=col1,col2`, or `TABLE` alone when the columns are optional.
+fn table_columns(spec: &str) -> (&str, Vec<String>) {
+    let (table, columns) = spec.split_once('=').unwrap_or((spec, ""));
+    let columns = columns
+        .split(',')
+        .map(|c| c.trim().trim_matches('`').to_string())
+        .filter(|c| !c.is_empty())
+        .collect();
+    (table, columns)
 }
 
 // ================================================================================ 16. reduce
@@ -3496,8 +3740,32 @@ pub fn advisor(
         days.map(FloatArg::from_f64).transpose()?,
         budget_bytes.map(FloatArg::from_f64).transpose()?,
         limit,
+        &StaticAdviceLimits::default(),
         load_schema(schema)?.as_ref(),
     )
+}
+
+/// The limits of the advice `advisor` gives from the project alone (`static_advice`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StaticAdviceLimits {
+    /// `--min-readers`: how many readers a view needs before it is suggested as a table.
+    pub min_readers: Option<usize>,
+    /// `--max-per-kind`: how many findings of each kind are listed; the summary counts them all.
+    pub max_per_kind: Option<usize>,
+}
+
+impl StaticAdviceLimits {
+    fn options(&self) -> StaticOptions {
+        let Self {
+            min_readers,
+            max_per_kind,
+        } = self;
+        let default = StaticOptions::default();
+        StaticOptions {
+            min_readers: min_readers.unwrap_or(default.min_readers),
+            max_per_kind: max_per_kind.unwrap_or(default.max_per_kind),
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3510,6 +3778,7 @@ pub(crate) fn advisor_with_schema(
     days: Option<FloatArg>,
     budget_bytes: Option<FloatArg>,
     limit: Option<usize>,
+    static_limits: &StaticAdviceLimits,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<AdvisorOutput>, CliError> {
     let pipeline = load_project_with(project_dir, schema, compiled)?;
@@ -3525,18 +3794,7 @@ pub(crate) fn advisor_with_schema(
         }
         None => Vec::new(),
     };
-    let loaded_sizes = match sizes {
-        Some(path) => {
-            require_file(path, "sizes file")?;
-            load_sizes(path).map_err(|_| {
-                bad_input(format!(
-                    "the sizes file {} could not be read as table sizes",
-                    display_name(path)
-                ))
-            })?
-        }
-        None => BTreeMap::new(),
-    };
+    let loaded_sizes = read_sizes(sizes)?;
     let table_bytes: Option<BTreeMap<String, f64>> = (!loaded_sizes.is_empty()).then(|| {
         loaded_sizes
             .iter()
@@ -3572,7 +3830,7 @@ pub(crate) fn advisor_with_schema(
         ..IncrementalFitOptions::default()
     };
     let fit_advice = advise_incremental_fit(&pipeline, &fit_options);
-    let static_advice = advise_static(&pipeline, &StaticOptions::default());
+    let static_advice = advise_static(&pipeline, &static_limits.options());
     Ok(Envelope::new(
         Command::Advisor,
         AdvisorOutput {
@@ -3702,6 +3960,7 @@ pub fn metric_diff(
         left,
         right,
         assume_grain,
+        &MetricColumnFacts::default(),
         load_schema(schema)?.as_ref(),
     )
 }
@@ -3736,12 +3995,44 @@ fn metric_column(
     Ok((key, written))
 }
 
+/// What `metric-diff` may assume about source columns, each written as `project.schema.table.column`.
+/// The default assumes nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MetricColumnFacts {
+    /// `--not-null`: columns that are never `NULL`.
+    pub not_null: Vec<String>,
+    /// `--integer`: columns that hold whole numbers (`INT64`).
+    pub integer: Vec<String>,
+    /// `--exact`: columns of an exact numeric type (`INT64`, `NUMERIC`, `BIGNUMERIC`).
+    pub exact: Vec<String>,
+}
+
+impl MetricColumnFacts {
+    fn options(&self) -> MetricDiffOptions {
+        let Self {
+            not_null,
+            integer,
+            exact,
+        } = self;
+        let set = |columns: &[String]| -> BTreeSet<String> {
+            columns.iter().map(|c| c.trim().replace('`', "")).collect()
+        };
+        MetricDiffOptions {
+            not_null: set(not_null),
+            integer: set(integer),
+            exact: set(exact),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn metric_diff_with_schema(
     project_dir: &Path,
     compiled: Option<&Path>,
     left: &str,
     right: &str,
     assume_grain: &[String],
+    facts: &MetricColumnFacts,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<MetricDiffOutput>, CliError> {
     let pipeline = load_project_with(project_dir, schema, compiled)?;
@@ -3756,7 +4047,7 @@ pub(crate) fn metric_diff_with_schema(
     Ok(Envelope::new(
         Command::MetricDiff,
         MetricDiffOutput {
-            diff: diff_metrics_with(&a, &b, &MetricDiffOptions::default()),
+            diff: diff_metrics_with(&a, &b, &facts.options()),
             unread: read_gaps(&pipeline),
             resolution: pipeline.input_resolution(),
         },
@@ -4073,6 +4364,7 @@ pub fn metric_proof(
         top,
         tolerance,
         snapshot,
+        None,
         load_schema(schema)?.as_ref(),
     )
 }
@@ -4086,12 +4378,16 @@ pub(crate) fn metric_proof_with_schema(
     top: Option<usize>,
     tolerance: Option<&str>,
     snapshot: Option<&str>,
+    timeout_seconds: Option<FloatArg>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<MetricProofOutput>, CliError> {
     use kumosql_refactor::metric_proof::{
         prove_metric_pair, MetricProofOptions, DEFAULT_TOP, MAX_TOP,
     };
-    let mut options = MetricProofOptions::default();
+    let mut options = MetricProofOptions {
+        timeout: parse_timeout(timeout_seconds, "--timeout-seconds")?,
+        ..MetricProofOptions::default()
+    };
     if let Some(text) = tolerance {
         options.gap.tolerance = Some(
             kumosql_prover::NumericTolerance::parse(text).map_err(|e| bad_args(e.to_string()))?,

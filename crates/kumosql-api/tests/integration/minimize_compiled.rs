@@ -58,6 +58,7 @@ fn request(compiled: Option<PathBuf>) -> Request {
         proof_cache: None,
         max_sql_bytes: None,
         admit: Default::default(),
+        rules: Default::default(),
         schema: None,
         congruence: Default::default(),
     }

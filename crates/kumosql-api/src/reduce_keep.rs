@@ -78,6 +78,68 @@ pub struct ReduceKeepArgs {
     pub stand_ins: Vec<PathBuf>,
 }
 
+/// How a rewrite search weighs the axes of its moves (`reduce` and `minimize`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MoveAxes {
+    /// `--score-weight AXIS=N`: see [`ReduceKeepArgs::score_weights`].
+    pub score_weights: std::collections::BTreeMap<String, FloatArg>,
+    /// `--max-axis-worsening N`: see [`ReduceKeepArgs::max_axis_worsening`].
+    pub max_axis_worsening: Option<FloatArg>,
+    /// `--allow-worsening`: see [`ReduceKeepArgs::allow_worsening`].
+    pub allow_worsening: bool,
+}
+
+impl MoveAxes {
+    /// Whether no flag was given: the search then measures no axes.
+    pub fn is_empty(&self) -> bool {
+        let Self {
+            score_weights,
+            max_axis_worsening,
+            allow_worsening,
+        } = self;
+        score_weights.is_empty() && max_axis_worsening.is_none() && !allow_worsening
+    }
+
+    pub(crate) fn ranking(
+        &self,
+        cost: &crate::CostOptions,
+    ) -> Result<kumosql_refactor::table_minimizer::RankingConfig, CliError> {
+        let weights: std::collections::BTreeMap<String, f64> = self
+            .score_weights
+            .iter()
+            .map(|(axis, weight)| (axis.clone(), weight.get()))
+            .collect();
+        crate::check_score_weights(&weights)
+            .map_err(|detail| CliError::new(ErrorKind::BadArguments, detail))?;
+        if let Some(axis) = weights
+            .keys()
+            .find(|a| !kumosql_refactor::table_minimizer::OBJECTIVE_AXES.contains(&a.as_str()))
+        {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                format!(
+                    "score_weights.{axis} does not apply to a move (use {})",
+                    kumosql_refactor::table_minimizer::OBJECTIVE_AXES.join(", ")
+                ),
+            ));
+        }
+        let max_worsening = self.max_axis_worsening.map(FloatArg::get);
+        if max_worsening.is_some_and(|v| v < 0.0) {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "--max-axis-worsening must be a finite number, not below 0",
+            ));
+        }
+        Ok(kumosql_refactor::table_minimizer::RankingConfig {
+            weights,
+            max_worsening,
+            allow_worsening: self.allow_worsening,
+            cost: cost.context()?.map(std::sync::Arc::new),
+            usage: Vec::new(),
+        })
+    }
+}
+
 fn refs_of(tables: impl IntoIterator<Item = String>, source: &str) -> Vec<UsageRef> {
     tables
         .into_iter()
@@ -172,39 +234,12 @@ impl ReduceKeepArgs {
     pub(crate) fn ranking(
         &self,
     ) -> Result<kumosql_refactor::table_minimizer::RankingConfig, CliError> {
-        let weights: std::collections::BTreeMap<String, f64> = self
-            .score_weights
-            .iter()
-            .map(|(axis, weight)| (axis.clone(), weight.get()))
-            .collect();
-        crate::check_score_weights(&weights)
-            .map_err(|detail| CliError::new(ErrorKind::BadArguments, detail))?;
-        if let Some(axis) = weights
-            .keys()
-            .find(|a| !kumosql_refactor::table_minimizer::OBJECTIVE_AXES.contains(&a.as_str()))
-        {
-            return Err(CliError::new(
-                ErrorKind::BadArguments,
-                format!(
-                    "score_weights.{axis} does not apply to a move (use {})",
-                    kumosql_refactor::table_minimizer::OBJECTIVE_AXES.join(", ")
-                ),
-            ));
-        }
-        let max_worsening = self.max_axis_worsening.map(FloatArg::get);
-        if max_worsening.is_some_and(|v| v < 0.0) {
-            return Err(CliError::new(
-                ErrorKind::BadArguments,
-                "--max-axis-worsening must be a finite number, not below 0",
-            ));
-        }
-        Ok(kumosql_refactor::table_minimizer::RankingConfig {
-            weights,
-            max_worsening,
+        MoveAxes {
+            score_weights: self.score_weights.clone(),
+            max_axis_worsening: self.max_axis_worsening,
             allow_worsening: self.allow_worsening,
-            cost: self.cost.context()?.map(std::sync::Arc::new),
-            usage: Vec::new(),
-        })
+        }
+        .ranking(&self.cost)
     }
 
     /// Read the named files into the policy the reduction takes.
