@@ -1,11 +1,11 @@
-//! Argument parsing for `asset-index` and `rename-asset`.
+//! Argument parsing for `asset-index`, `rename-asset` and `report-dependencies`.
 
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
 use kumosql_cli::{
-    AssetAskArgs, AssetQuestion, AssetSources, RenameAction, RenameAssetArgs, Request,
-    SavedAssetsRequest, ShownPrincipals,
+    AssetAskArgs, AssetQuestion, AssetSources, RenameAction, RenameAssetArgs,
+    ReportDependenciesArgs, Request, SavedAssetsRequest, ShownPrincipals,
 };
 
 use crate::workbook_args::{Printed, TextFormat};
@@ -329,6 +329,44 @@ impl Question {
                 answered,
             ),
         }
+    }
+}
+
+/// `kumosql report-dependencies`.
+#[derive(Debug, Args)]
+pub struct ReportDependencies {
+    /// A JSON file with the saved responses of the OpenMetadata API: {"dashboards": [..],
+    /// "data_models": [..], "pipelines": [..], "lineage": [..]}. Each list is optional.
+    #[arg(value_name = "FILE")]
+    records: PathBuf,
+    /// The day the responses were saved.
+    #[arg(long, value_name = "YYYY-MM-DD")]
+    captured_on: String,
+    /// A JSON object from the catalog's table names (service.database.schema.table) to
+    /// project.dataset.table names. Run without it first: `unmapped` lists the names to fill in.
+    #[arg(long, value_name = "FILE")]
+    tables: Option<PathBuf>,
+    /// Write the report dependency file here. An existing file is never replaced, and nothing is
+    /// written when a table has no BigQuery name.
+    #[arg(long, short = 'o', value_name = "FILE")]
+    output: Option<PathBuf>,
+    /// Read local files only (the only mode).
+    #[arg(long)]
+    offline: bool,
+    /// Indent the JSON.
+    #[arg(long)]
+    pretty: bool,
+}
+
+impl ReportDependencies {
+    pub fn request(self) -> (Request, bool) {
+        let request = SavedAssetsRequest::ReportDependencies(ReportDependenciesArgs {
+            records: self.records,
+            tables: self.tables,
+            captured_on: self.captured_on,
+            output: self.output,
+        });
+        (Request::SavedAssets(request), self.pretty)
     }
 }
 

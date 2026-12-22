@@ -207,6 +207,13 @@
     "evidence": { "type": "string" },
     "work_budget": { "description": "With --work-budget: the limit the search ran under, in units of prover work.", "type": "integer", "minimum": 0 },
     "work_units": { "description": "With --work-budget: the units of prover work the search used.", "type": "integer", "minimum": 0 },
+    "resume": {
+      "description": "With --resume STATE_FILE: whether an earlier state was continued, and whether the search ended on its own (complete) rather than at a limit.",
+      "type": "object",
+      "required": ["resumed", "complete"],
+      "additionalProperties": false,
+      "properties": { "resumed": { "type": "boolean" }, "complete": { "type": "boolean" } }
+    },
     "proof_cache": { "$ref": "#/$defs/proof_cache" }
   },
   "$defs": {

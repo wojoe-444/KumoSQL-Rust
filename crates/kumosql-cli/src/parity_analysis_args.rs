@@ -712,8 +712,12 @@ pub enum ParityAnalysis {
         /// depend on the machine: equal inputs and an equal budget give equal output.
         #[arg(long, value_name = "UNITS")]
         work_budget: Option<u64>,
-        /// Remember proofs in this folder across runs (created if missing; the only file
-        /// operation of this command). Without it nothing is cached.
+        /// Continue the search from this state file when it exists, and write the state it ends
+        /// in to it (a local file with the SQL the search reached; written only with this flag).
+        #[arg(long, value_name = "STATE_FILE")]
+        resume: Option<PathBuf>,
+        /// Remember proofs in this folder across runs (created if missing). Without it nothing is
+        /// cached.
         #[arg(long, value_name = "DIR")]
         proof_cache: Option<PathBuf>,
         /// The most bytes of SQL one table may reach in the search (1 to 67108864; default
@@ -851,8 +855,8 @@ pub enum ParityAnalysis {
         /// in to it (a local file with the SQL the search reached; written only with this flag).
         #[arg(long, value_name = "STATE_FILE")]
         resume: Option<PathBuf>,
-        /// Remember proofs in this folder across runs (created if missing; the only file
-        /// operation of this command). Without it nothing is cached.
+        /// Remember proofs in this folder across runs (created if missing). Without it nothing is
+        /// cached.
         #[arg(long, value_name = "DIR")]
         proof_cache: Option<PathBuf>,
         /// Allow edits to files whose header marks them as generated from a spec. Without it a
@@ -933,6 +937,36 @@ pub enum ParityAnalysis {
         /// summary counts them all.
         #[arg(long, value_name = "N")]
         max_per_kind: Option<usize>,
+        #[command(flatten)]
+        pricing: crate::cost_args::PricingFlags,
+        /// Money per GB (2^30 bytes) stored for a month.
+        #[arg(long = "usd-per-gb-month", value_name = "N", value_parser = crate::cost_args::parse_price)]
+        usd_per_gb_month: Option<f64>,
+        /// The workflow configurations as the Dataform API lists them (JSON), or the same in YAML
+        /// (as `schedules` takes them): tables that the same production schedules refresh are
+        /// judged as refreshed together.
+        #[arg(long, value_name = "FILE")]
+        workflows: Option<PathBuf>,
+        /// The release configurations of --workflows. Without them a release is read as one
+        /// without overrides.
+        #[arg(long, value_name = "FILE", requires = "workflows")]
+        releases: Option<PathBuf>,
+        /// The release that builds production.
+        #[arg(
+            long,
+            value_name = "NAME",
+            default_value = "production",
+            requires = "workflows"
+        )]
+        production_release: String,
+        /// The Dataform repository of this project. Schedules of other repositories select
+        /// nothing.
+        #[arg(long, value_name = "NAME", requires = "workflows")]
+        repository: Option<String>,
+        /// The share of a table's partitions with new or changed rows per run (0 to 1), for the
+        /// cost of an incremental build (default: one day of a year).
+        #[arg(long, value_name = "X")]
+        changed_fraction: Option<f64>,
         #[command(flatten)]
         compiled: CompiledArg,
         #[command(flatten)]
@@ -1032,6 +1066,9 @@ pub enum ParityAnalysis {
         /// folder of them; repeatable). Read from files only; nothing is contacted.
         #[arg(long = "assets", value_name = "PATH")]
         assets: Vec<PathBuf>,
+        /// Also compare the measures of the .malloy files in this folder; repeatable.
+        #[arg(long = "malloy", value_name = "DIR")]
+        malloy: Vec<PathBuf>,
         #[command(flatten)]
         compiled: CompiledArg,
         #[command(flatten)]
@@ -1927,6 +1964,7 @@ impl ParityAnalysis {
                 max_steps,
                 timeout_seconds,
                 work_budget,
+                resume,
                 proof_cache,
                 max_sql_bytes,
                 admit,
@@ -1961,6 +1999,7 @@ impl ParityAnalysis {
                         max_steps,
                         timeout_seconds: parse_float(timeout_seconds)?,
                         work_budget,
+                        resume,
                         proof_cache,
                         max_sql_bytes,
                         admit,
@@ -2073,6 +2112,13 @@ impl ParityAnalysis {
                 compiled,
                 min_readers,
                 max_per_kind,
+                pricing,
+                usd_per_gb_month,
+                workflows,
+                releases,
+                production_release,
+                repository,
+                changed_fraction,
                 common,
             } => (
                 Request::Advisor {
@@ -2087,6 +2133,16 @@ impl ParityAnalysis {
                     static_limits: kumosql_api::StaticAdviceLimits {
                         min_readers,
                         max_per_kind,
+                    },
+                    inputs: kumosql_api::AdvisorInputs {
+                        pricing: pricing.args(usd_per_gb_month),
+                        schedules: workflows.map(|workflows| kumosql_api::ScheduleFiles {
+                            workflows,
+                            releases,
+                            production_release,
+                            repository,
+                        }),
+                        changed_fraction: parse_float(changed_fraction)?,
                     },
                     schema: common.schema,
                 },
@@ -2147,6 +2203,7 @@ impl ParityAnalysis {
                 compare_within_model,
                 assume_grain,
                 assets,
+                malloy,
                 compiled,
                 common,
             } => (
@@ -2162,6 +2219,7 @@ impl ParityAnalysis {
                     compare_within_model,
                     assume_grain,
                     assets,
+                    malloy,
                     // The loaded config file is added by the caller.
                     config: None,
                     schema: common.schema,

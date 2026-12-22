@@ -19,8 +19,8 @@ use kumosql_pipeline::sqlx_config::{
 };
 use kumosql_pipeline::workflow_configs::{
     parse_release_configs_in, parse_schedule_file, parse_workflow_configs, resolve_schedules,
-    ReleaseConfig, ScheduleEntry, ScheduleOptions, ScheduleStatus, WorkflowConfig,
-    WorkflowResolution,
+    ReleaseConfig, ScheduleEntry, ScheduleOptions, ScheduleResolution, ScheduleStatus,
+    WorkflowConfig, WorkflowResolution,
 };
 use kumosql_pipeline::{InputResolution, ModelKind};
 use serde::Serialize;
@@ -475,6 +475,19 @@ pub struct ScheduleArgs {
     pub fail_on: Vec<ScheduleGate>,
 }
 
+/// The production schedules of a project, for a report that asks which tables run together.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct ScheduleFiles {
+    /// As [`ScheduleArgs::workflows`].
+    pub workflows: PathBuf,
+    /// As [`ScheduleArgs::releases`].
+    pub releases: Option<PathBuf>,
+    /// As [`ScheduleArgs::production_release`].
+    pub production_release: String,
+    /// As [`ScheduleArgs::repository`].
+    pub repository: Option<String>,
+}
+
 /// What [`ScheduleArgs::fail_on`] can name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScheduleGate {
@@ -545,22 +558,21 @@ fn built(kind: ModelKind) -> bool {
     )
 }
 
-/// `kumosql schedules`: which models each production schedule of a Dataform project runs.
-///
-/// A schedule selects models by tag, by table name or all of them, with their dependencies or
-/// dependents when it says so. Its release's overrides (suffixes, prefix, default datasets)
-/// decide which table a name means. What cannot be resolved is reported, not guessed.
-pub fn schedules(args: &ScheduleArgs) -> Result<Envelope<SchedulesOutput>, CliError> {
-    let value = schedule_file(&args.workflows, "workflow configuration file")?;
+/// The active production schedules of `files` and the tables of `pipeline` each one runs.
+fn read_schedules(
+    pipeline: &kumosql_pipeline::Pipeline,
+    files: &ScheduleFiles,
+) -> Result<(Vec<WorkflowConfig>, ScheduleResolution), CliError> {
+    let value = schedule_file(&files.workflows, "workflow configuration file")?;
     if !lists(&value, ["workflowConfigs", "workflow_configs"]) {
         return Err(bad_input(format!(
             "{} holds no list of workflow configurations (workflowConfigs)",
-            display_name(&args.workflows)
+            display_name(&files.workflows)
         )));
     }
-    let repository = args.repository.as_deref().unwrap_or_default();
-    let rows = parse_workflow_configs(&value, repository, &args.production_release);
-    let releases = match &args.releases {
+    let repository = files.repository.as_deref().unwrap_or_default();
+    let rows = parse_workflow_configs(&value, repository, &files.production_release);
+    let releases = match &files.releases {
         Some(path) => {
             let value = schedule_file(path, "release configuration file")?;
             if !lists(&value, ["releaseConfigs", "release_configs"]) {
@@ -572,15 +584,45 @@ pub fn schedules(args: &ScheduleArgs) -> Result<Envelope<SchedulesOutput>, CliEr
             parse_release_configs_in(&value, repository)
         }
         None => vec![ReleaseConfig {
-            name: args.production_release.clone(),
+            name: files.production_release.clone(),
             ..ReleaseConfig::default()
         }],
     };
-    let pipeline = load_project_with(&args.project_dir, None, args.compiled.as_deref())?;
     let options = ScheduleOptions {
+        repository: files.repository.clone(),
+    };
+    let resolved = resolve_schedules(pipeline, &rows, &releases, &options);
+    Ok((rows, resolved))
+}
+
+/// The names of the production schedules that run each table.
+pub(crate) fn schedule_names(
+    pipeline: &kumosql_pipeline::Pipeline,
+    files: &ScheduleFiles,
+) -> Result<BTreeMap<String, Vec<String>>, CliError> {
+    let (_, resolved) = read_schedules(pipeline, files)?;
+    let names = |entries: Vec<ScheduleEntry>| entries.into_iter().map(|e| e.config).collect();
+    Ok(resolved
+        .schedules
+        .into_iter()
+        .map(|(table, entries)| (table, names(entries)))
+        .collect())
+}
+
+/// `kumosql schedules`: which models each production schedule of a Dataform project runs.
+///
+/// A schedule selects models by tag, by table name or all of them, with their dependencies or
+/// dependents when it says so. Its release's overrides (suffixes, prefix, default datasets)
+/// decide which table a name means. What cannot be resolved is reported, not guessed.
+pub fn schedules(args: &ScheduleArgs) -> Result<Envelope<SchedulesOutput>, CliError> {
+    let pipeline = load_project_with(&args.project_dir, None, args.compiled.as_deref())?;
+    let files = ScheduleFiles {
+        workflows: args.workflows.clone(),
+        releases: args.releases.clone(),
+        production_release: args.production_release.clone(),
         repository: args.repository.clone(),
     };
-    let resolved = resolve_schedules(&pipeline, &rows, &releases, &options);
+    let (rows, resolved) = read_schedules(&pipeline, &files)?;
     let unscheduled: Vec<String> = pipeline
         .models
         .iter()

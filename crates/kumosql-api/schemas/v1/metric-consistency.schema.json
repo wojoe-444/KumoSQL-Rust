@@ -428,6 +428,25 @@
         "$ref": "#/$defs/bi_asset"
       }
     },
+    "malloy": {
+      "description": "With --malloy: what was read of the Malloy folders. Files and fields in not_read took no part.",
+      "type": "object",
+      "required": ["files", "measures", "not_read"],
+      "additionalProperties": false,
+      "properties": {
+        "files": { "type": "integer", "minimum": 0 },
+        "measures": { "type": "integer", "minimum": 0 },
+        "not_read": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["file", "what", "reason"],
+            "additionalProperties": false,
+            "properties": { "file": { "type": "string" }, "what": { "type": "string" }, "reason": { "type": "string" } }
+          }
+        }
+      }
+    },
     "unparsed": {
       "type": "array",
       "items": {

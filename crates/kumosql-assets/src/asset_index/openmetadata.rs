@@ -178,6 +178,24 @@ pub fn import_openmetadata(
     source: &str,
     captured_on: NaiveDate,
 ) -> Result<ReportDependencies, AssetIndexError> {
+    let (found, unmapped) = import_mapped_openmetadata(records, table_map, source, captured_on)?;
+    match unmapped.first() {
+        None => Ok(found),
+        Some(catalog) => Err(AssetIndexError(format!(
+            "no warehouse table mapping for OpenMetadata table {catalog}"
+        ))),
+    }
+}
+
+/// [`import_openmetadata`] that leaves out the reads of tables without a mapping and returns
+/// the catalog names of those tables, so a caller can ask for all of them at once.
+pub fn import_mapped_openmetadata(
+    records: &OpenMetadataRecords,
+    table_map: &BTreeMap<String, String>,
+    source: &str,
+    captured_on: NaiveDate,
+) -> Result<(ReportDependencies, BTreeSet<String>), AssetIndexError> {
+    let mut unmapped = BTreeSet::new();
     let mut entities = BTreeMap::new();
     let mut model_dashboards = BTreeSet::new();
     for (kind, records) in [
@@ -266,7 +284,7 @@ pub fn import_openmetadata(
                 role: None,
             })
             .collect();
-        dependencies.push(declaration(
+        dependencies.extend(declaration(
             reader,
             from,
             to,
@@ -274,6 +292,7 @@ pub fn import_openmetadata(
             table_map,
             source,
             captured_on,
+            &mut unmapped,
         )?);
     }
     for (model_id, dashboard_id) in model_dashboards {
@@ -284,7 +303,7 @@ pub fn import_openmetadata(
         }
         for table_id in model_reads.get(&model_id).into_iter().flatten() {
             // Lineage into the data model does not identify which model columns the dashboard uses.
-            dependencies.push(declaration(
+            dependencies.extend(declaration(
                 dashboard,
                 &entities[table_id],
                 model,
@@ -292,12 +311,17 @@ pub fn import_openmetadata(
                 table_map,
                 source,
                 captured_on,
+                &mut unmapped,
             )?);
         }
     }
-    ReportDependencies::new(dependencies).map_err(|e| AssetIndexError(e.to_string()))
+    let found =
+        ReportDependencies::new(dependencies).map_err(|e| AssetIndexError(e.to_string()))?;
+    Ok((found, unmapped))
 }
 
+/// The read of `table` by `reader`, or `None` when the table has no mapping.
+#[allow(clippy::too_many_arguments)]
 fn declaration(
     reader: &Entity,
     table: &Entity,
@@ -306,24 +330,24 @@ fn declaration(
     table_map: &BTreeMap<String, String>,
     source: &str,
     captured_on: NaiveDate,
-) -> Result<ReportDependency, AssetIndexError> {
+    unmapped: &mut BTreeSet<String>,
+) -> Result<Option<ReportDependency>, AssetIndexError> {
     let catalog = table.fully_qualified_name.as_ref().ok_or_else(|| {
         AssetIndexError(format!(
             "OpenMetadata table {} needs a saved fullyQualifiedName",
             table.id
         ))
     })?;
-    let warehouse = table_map.get(catalog).ok_or_else(|| {
-        AssetIndexError(format!(
-            "no warehouse table mapping for OpenMetadata table {catalog}"
-        ))
-    })?;
+    let Some(warehouse) = table_map.get(catalog) else {
+        unmapped.insert(catalog.clone());
+        return Ok(None);
+    };
     let coverage = if columns.is_empty() {
         ColumnCoverage::Unknown
     } else {
         ColumnCoverage::Partial
     };
-    Ok(ReportDependency {
+    Ok(Some(ReportDependency {
         asset: reader.asset().expect("the reader is a supported entity"),
         table: warehouse.clone(),
         coverage,
@@ -333,5 +357,5 @@ fn declaration(
             captured_on,
             catalog_entities: vec![reader.identity(), table.identity(), other.identity()],
         },
-    })
+    }))
 }

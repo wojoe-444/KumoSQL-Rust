@@ -54,6 +54,7 @@ mod baseline_gates;
 mod baseline_gates_schema;
 mod call_and_proof_options;
 mod commands;
+mod costs_and_reports;
 mod dataform_files;
 mod duplicate_drift;
 mod job_lineage_compare;

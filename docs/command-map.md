@@ -128,6 +128,7 @@ schema` name is the first column.
 | `asset-index-refresh` | `kumosql asset-index refresh` | `kumosql_api::asset_index_refresh` | `kumosql_assets::asset_index` | `kumosql/asset-index-refresh/v1` |
 | `asset-index-show` | `kumosql asset-index show` | `kumosql_api::asset_index_show` | `kumosql_assets::asset_index` | `kumosql/asset-index-show/v1` |
 | `asset-index-ask` | `kumosql asset-index ask` | `kumosql_api::asset_index_ask` | `kumosql_assets::asset_index` | `kumosql/asset-index-ask/v1` |
+| `report-dependencies` | `kumosql report-dependencies` | `kumosql_api::report_dependencies` | `kumosql_assets::asset_index` | `kumosql/report-dependencies/v1` |
 | `rename-asset` | `kumosql rename-asset` | `kumosql_api::rename_asset` | `kumosql_assets::asset_index` | `kumosql/rename-asset/v1` |
 | `replay` | `kumosql replay` | `kumosql_api::replay` | `kumosql_prover::record` | `kumosql/replay/v1` |
 | `cache-clear` | `kumosql cache clear` | `kumosql_api::cache_clear` | `kumosql_pipeline::analysis_cache` | `kumosql/cache-clear/v1` |
@@ -137,6 +138,7 @@ schema` name is the first column.
 | `script-lineage` | `kumosql script-lineage` | `kumosql_api::script_lineage` | `kumosql_lineage` | `kumosql/script-lineage/v1` |
 | `table-usage` | `kumosql table-usage` | `kumosql_api::table_usage` | `kumosql_refactor::observed_usage` | `kumosql/table-usage/v1` |
 | `workload` | `kumosql workload` | `kumosql_api::workload_report` | `kumosql_refactor::workload` | `kumosql/workload/v1` |
+| `model-costs` | `kumosql model-costs` | `kumosql_api::model_costs` | `kumosql_refactor::costs` | `kumosql/model-costs/v1` |
 | `measured-savings` | `kumosql measured-savings` | `kumosql_api::measured_savings` | `kumosql_refactor::backtest` | `kumosql/measured-savings/v1` |
 | `asof-check` | `kumosql asof-check` | `kumosql_api::asof_check` | `kumosql_checks::asof` | `kumosql/asof-check/v1` |
 | `optimize` | `kumosql optimize` | `kumosql_api::optimize_sql` | `kumosql_rewrite::query_optimizer` | `kumosql/optimize/v1` |
@@ -340,7 +342,7 @@ means adding a command or writing down why not.
 | `kumosql_refactor::consolidate` | `consolidate` | |
 | `kumosql_refactor::consumer_usage` | `usage` | |
 | `kumosql_refactor::cost_model` | | Support module: cost model parameters and pricing; no standalone report. |
-| `kumosql_refactor::costs` | `advisor` | |
+| `kumosql_refactor::costs` | `advisor`, `model-costs` | |
 | `kumosql_refactor::cube_sqlx` | `cube-plan` | |
 | `kumosql_refactor::data_sources` | | Application state: saved data sources. |
 | `kumosql_refactor::duplicate_drift` | `duplicate-drift` | |

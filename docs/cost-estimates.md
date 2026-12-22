@@ -4,6 +4,8 @@
 slot time that is and what it costs. Every figure comes from files you give: nothing here runs a
 query, runs a dry run or contacts BigQuery.
 
+For what jobs did cost, use [`model-costs`](cli.md#job-history-reports). It prices a saved job history.
+
 ```sh
 kumosql change-report main HEAD --stats orders.json --stats partitions.csv --usd-per-tb 6.25
 kumosql untangle . --stats table_storage.csv --dry-run-bytes dry_runs.csv --slot-ms-per-gb 1500

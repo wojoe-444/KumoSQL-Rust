@@ -1,9 +1,10 @@
-//! The cost flags shared by `change-report`, `untangle` and `cube-plan`.
+//! The cost flags shared by `change-report`, `untangle` and `cube-plan`, and the prices shared by
+//! `advisor` and `model-costs`.
 
 use std::path::PathBuf;
 
-use clap::Args;
-use kumosql_cli::{CostOptions, FloatArg};
+use clap::{Args, ValueEnum};
+use kumosql_cli::{CostOptions, FloatArg, PricingArgs};
 
 /// Inputs for estimating bytes, slot time and money. Everything is read from local files; no
 /// command here runs a query or contacts BigQuery.
@@ -30,6 +31,51 @@ pub struct CostArgs {
     /// `cost_rates.usd_per_slot_hour`).
     #[arg(long = "usd-per-slot-hour", value_name = "N", value_parser = parse_rate)]
     pub usd_per_slot_hour: Option<f64>,
+}
+
+/// What BigQuery charges a job by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Compute {
+    /// The bytes it billed.
+    OnDemand,
+    /// Its slot time.
+    Editions,
+}
+
+/// The prices of measured jobs. Without one the figures stay bytes or slot milliseconds.
+#[derive(Args, Debug, Clone)]
+pub struct PricingFlags {
+    /// What a job is charged by: the bytes it billed (on-demand) or its slot time (editions).
+    #[arg(long, value_enum, default_value = "on-demand")]
+    pub compute: Compute,
+    /// Money per TB (2^40 bytes) billed, with --compute on-demand (default:
+    /// `cost_rates.usd_per_tb` of kumosql.yaml).
+    #[arg(long = "usd-per-tb", value_name = "N", value_parser = parse_price)]
+    pub usd_per_tb: Option<f64>,
+    /// Money per slot hour, with --compute editions (default: `cost_rates.usd_per_slot_hour`).
+    #[arg(long = "usd-per-slot-hour", value_name = "N", value_parser = parse_price, requires = "compute")]
+    pub usd_per_slot_hour: Option<f64>,
+}
+
+impl PricingFlags {
+    /// The prices, with the money per GB (2^30 bytes) stored for a month when the command has it.
+    pub fn args(self, usd_per_gb_month: Option<f64>) -> PricingArgs {
+        // `parse_price` accepted only finite numbers
+        let price = |v: Option<f64>| v.and_then(|v| FloatArg::from_f64(v).ok());
+        PricingArgs {
+            editions: self.compute == Compute::Editions,
+            usd_per_tb: price(self.usd_per_tb),
+            usd_per_slot_hour: price(self.usd_per_slot_hour),
+            usd_per_gb_month: price(usd_per_gb_month),
+        }
+    }
+}
+
+pub fn parse_price(text: &str) -> Result<f64, String> {
+    match text.parse::<f64>() {
+        Ok(v) if v.is_finite() && v > 0.0 => Ok(v),
+        _ => Err("expected a number above 0".into()),
+    }
 }
 
 fn parse_rate(text: &str) -> Result<f64, String> {

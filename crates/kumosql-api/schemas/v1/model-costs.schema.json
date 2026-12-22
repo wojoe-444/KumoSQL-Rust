@@ -1,0 +1,483 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/model-costs.schema.json",
+  "title": "kumosql model-costs",
+  "description": "What each table of a project costs, from job history. No query text, job id or identity is reported.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "unit",
+    "pricing",
+    "window",
+    "total",
+    "attributed",
+    "unattributed",
+    "nodes",
+    "unattributed_reasons",
+    "reads",
+    "excluded",
+    "missing_fields",
+    "unread",
+    "resolution"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/model-costs/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "project": {
+      "$ref": "#/$defs/projectLocation"
+    },
+    "projects": {
+      "description": "Several project folders were read (a comparison): one entry per folder, in load order.",
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "$ref": "#/$defs/projectLocation"
+      }
+    },
+    "unit": {
+      "description": "What `cost` counts: bytes billed or slot milliseconds, or US dollars with a rate.",
+      "enum": [
+        "bytes_billed",
+        "slot_ms",
+        "usd"
+      ]
+    },
+    "pricing": {
+      "description": "The rates used.",
+      "type": "object",
+      "required": [
+        "compute",
+        "unit",
+        "usd_per_tib",
+        "usd_per_slot_hour",
+        "usd_per_gib_month",
+        "storage_priced"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "compute": {
+          "description": "on_demand prices bytes billed, editions slot time.",
+          "enum": [
+            "on_demand",
+            "editions"
+          ]
+        },
+        "unit": {
+          "enum": [
+            "bytes_billed",
+            "slot_ms",
+            "usd"
+          ]
+        },
+        "usd_per_tib": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "usd_per_slot_hour": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "usd_per_gib_month": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "storage_priced": {
+          "type": "boolean"
+        }
+      }
+    },
+    "window": {
+      "description": "The times of the first and the last job.",
+      "type": "object",
+      "required": [
+        "start",
+        "end"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "start": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "end": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "total": {
+      "description": "Every measured job. attributed and unattributed add up to it.",
+      "$ref": "#/$defs/cost"
+    },
+    "attributed": {
+      "$ref": "#/$defs/cost"
+    },
+    "unattributed": {
+      "$ref": "#/$defs/cost"
+    },
+    "nodes": {
+      "description": "Each table that jobs were matched to, the most expensive first.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "node",
+          "cost",
+          "jobs",
+          "bytes_billed",
+          "bytes_processed",
+          "slot_ms",
+          "matched_by"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "node": {
+            "type": "string",
+            "minLength": 1
+          },
+          "cost": {
+            "description": "In the `unit` of the report.",
+            "type": "number",
+            "minimum": 0
+          },
+          "jobs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "bytes_billed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "bytes_processed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "slot_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "matched_by": {
+            "description": "Jobs by how they were matched: the table they write, a label that names it, or the one table they read.",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "destination_table": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "label": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "reader": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "unattributed_reasons": {
+      "description": "Why the other jobs have no table, the most expensive reason first.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "reason",
+          "description",
+          "cost",
+          "jobs",
+          "bytes_billed",
+          "bytes_processed",
+          "slot_ms"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "enum": [
+              "temporary_destination",
+              "unmatched_destination",
+              "ambiguous_destination",
+              "no_matching_references",
+              "multiple_readers",
+              "script_without_children",
+              "no_tables"
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "cost": {
+            "description": "In the `unit` of the report.",
+            "type": "number",
+            "minimum": 0
+          },
+          "jobs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "bytes_billed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "bytes_processed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "slot_ms": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "reads": {
+      "description": "The reads that builds of a table made.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "upstream",
+          "downstream",
+          "jobs",
+          "declared"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "upstream": {
+            "type": "string",
+            "minLength": 1
+          },
+          "downstream": {
+            "type": "string",
+            "minLength": 1
+          },
+          "jobs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "declared": {
+            "description": "Whether the project's code has this dependency too.",
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "excluded": {
+      "description": "Jobs left out: cache_hit, dry_run, script_parent or unmeasured.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "missing_fields": {
+      "description": "Counted jobs without a figure, by the name of the figure.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "invoice_exclusions": {
+      "description": "With a rate: what an invoice has beyond these figures.",
+      "type": "string"
+    },
+    "unread": {
+      "description": "Actions the project loader could not read.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/unread"
+      }
+    },
+    "resolution": {
+      "description": "How many actions were resolved from a compiled graph (--compiled) and how many from raw files.",
+      "type": "object",
+      "required": [
+        "from_compiled_graph",
+        "from_sqlx",
+        "assertions"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "from_compiled_graph": {
+          "description": "Actions whose SQL, target, dependencies or declaration came from the compiled Dataform graph (--compiled).",
+          "type": "integer",
+          "minimum": 0
+        },
+        "from_sqlx": {
+          "description": "Actions read from the raw SQLX, SQL or JavaScript files.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "assertions": {
+          "description": "The assertions among those actions: the part of both counts above that is assertions, so the models and declarations are the difference.",
+          "type": "object",
+          "required": [
+            "from_compiled_graph",
+            "from_sqlx"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "from_compiled_graph": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "from_sqlx": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "projectLocation": {
+      "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
+      "type": "object",
+      "required": [
+        "folder",
+        "ignored"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "folder": {
+          "description": "The project folder relative to the given folder, forward slashes; '.' is the given folder itself.",
+          "type": "string",
+          "minLength": 1
+        },
+        "ignored": {
+          "type": "object",
+          "required": [
+            "count",
+            "folders"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "folders": {
+              "description": "Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "path",
+                  "reason"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "unread": {
+      "type": "object",
+      "required": [
+        "file",
+        "code",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "cost": {
+      "type": "object",
+      "required": [
+        "cost",
+        "jobs",
+        "bytes_billed",
+        "bytes_processed",
+        "slot_ms"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "cost": {
+          "description": "In the `unit` of the report.",
+          "type": "number",
+          "minimum": 0
+        },
+        "jobs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes_billed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bytes_processed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "slot_ms": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

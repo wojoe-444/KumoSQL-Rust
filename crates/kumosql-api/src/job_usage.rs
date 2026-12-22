@@ -1,6 +1,6 @@
 //! What a saved job history says about a project: how its tables are read (`table-usage`), what
-//! runs against it and how often (`workload`), and what deployed changes saved
-//! (`measured-savings`).
+//! runs against it and how often (`workload`), what each model costs (`model-costs`), and what
+//! deployed changes saved (`measured-savings`).
 //!
 //! The history is a file; nothing asks a warehouse. Query text, job ids and the people who ran
 //! jobs stay out of the reports: readers are counted.
@@ -11,14 +11,16 @@ use std::path::{Path, PathBuf};
 use kumosql_analysis::baseline::GateResult;
 use kumosql_pipeline::Pipeline;
 use kumosql_refactor::backtest::{self, Change, MeasuredSaving};
+use kumosql_refactor::cost_model::Pricing;
 use kumosql_refactor::costs::{
-    is_temporary, jobs_from_records, read_job_records, resolve_observed, ObservedJob, Resolution,
+    attribute_costs, is_temporary, jobs_from_records, read_job_records, resolve_observed, Cost,
+    ObservedJob, Resolution, DEFAULT_LABEL_KEYS, INVOICE_EXCLUSIONS, REASONS,
 };
 use kumosql_refactor::observed_usage::observed_usage;
 use kumosql_refactor::savings::CostWindow;
 use kumosql_refactor::workload;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::parity_analysis::{bad_args, bad_input};
 use crate::project_reports::{document, known_table, ProjectReportOutput, ProjectSource};
@@ -226,6 +228,171 @@ pub fn workload_report(
         unplaced_jobs: found.unplaced,
     };
     document(Command::Workload, &pipeline, report)
+}
+
+// ---------------------------------------------------------------------------- model-costs
+
+/// The options of [`model_costs`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct ModelCostsArgs {
+    pub jobs: PathBuf,
+    /// How a job is priced. Without a rate the figures are bytes billed or slot milliseconds.
+    pub pricing: crate::PricingArgs,
+    /// Job labels whose value names the table a job is for, in order (default: `target` and
+    /// `action_target`).
+    pub labels: Vec<String>,
+}
+
+/// What some jobs cost.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MeasuredCost {
+    /// In the `unit` of the report.
+    pub cost: f64,
+    pub jobs: u64,
+    pub bytes_billed: u64,
+    pub bytes_processed: u64,
+    pub slot_ms: u64,
+}
+
+impl MeasuredCost {
+    fn new(cost: &Cost, pricing: &Pricing) -> Self {
+        #[allow(clippy::cast_precision_loss)]
+        let value = pricing.compute_cost(cost.bytes_billed as f64, cost.slot_ms as f64);
+        MeasuredCost {
+            cost: (value * 1e6).round() / 1e6,
+            jobs: cost.job_count,
+            bytes_billed: cost.bytes_billed,
+            bytes_processed: cost.bytes_processed,
+            slot_ms: cost.slot_ms,
+        }
+    }
+}
+
+/// What the jobs of one table cost.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ModelCost {
+    pub node: String,
+    #[serde(flatten)]
+    pub measured: MeasuredCost,
+    /// How the jobs were matched to the table: `destination_table`, `label` or `reader`.
+    pub matched_by: BTreeMap<String, u64>,
+}
+
+/// The cost of the jobs no table could be given, for one reason.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct UnattributedCost {
+    pub reason: String,
+    pub description: &'static str,
+    #[serde(flatten)]
+    pub measured: MeasuredCost,
+}
+
+/// A read the job history shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ObservedEdge {
+    pub upstream: String,
+    pub downstream: String,
+    pub jobs: u64,
+    /// Whether the project's code has this dependency too.
+    pub declared: bool,
+}
+
+/// `kumosql model-costs`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ModelCostsReport {
+    /// `bytes_billed`, `slot_ms` or `usd`.
+    pub unit: &'static str,
+    /// The rates used: `{compute, usd_per_tib, usd_per_slot_hour, ...}`.
+    pub pricing: Value,
+    /// `start` and `end` of the history.
+    pub window: Value,
+    /// Every measured job. `attributed` and `unattributed` add up to it.
+    pub total: MeasuredCost,
+    pub attributed: MeasuredCost,
+    pub unattributed: MeasuredCost,
+    /// Each table that jobs were matched to, the most expensive first.
+    pub nodes: Vec<ModelCost>,
+    /// Why the other jobs have no table, the most expensive reason first.
+    pub unattributed_reasons: Vec<UnattributedCost>,
+    /// The reads that builds of a table made.
+    pub reads: Vec<ObservedEdge>,
+    /// Jobs left out, by reason.
+    pub excluded: BTreeMap<String, u64>,
+    /// Counted jobs without a figure, by the name of the figure.
+    pub missing_fields: BTreeMap<String, u64>,
+    /// What an invoice has beyond these figures, when money is reported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invoice_exclusions: Option<&'static str>,
+}
+
+/// What each table of a project costs, from job history: each job's whole cost goes to the table
+/// it builds, the table a label names, or the one table it reads. What fits none of these is
+/// reported apart, with the reason.
+pub fn model_costs(
+    project: &ProjectSource<'_>,
+    args: &ModelCostsArgs,
+) -> ProjectResult<ModelCostsReport> {
+    let pricing = args.pricing.pricing()?;
+    if args.labels.iter().any(|l| l.trim().is_empty()) {
+        return Err(bad_args("--label needs the name of a job label"));
+    }
+    let jobs = jobs_from_records(&records(&args.jobs)?);
+    let pipeline = project.load()?;
+    let labels: Vec<&str> = if args.labels.is_empty() {
+        DEFAULT_LABEL_KEYS.to_vec()
+    } else {
+        args.labels.iter().map(String::as_str).collect()
+    };
+    let found = attribute_costs(&pipeline, &jobs, &labels, None);
+    let measured = |cost: &Cost| MeasuredCost::new(cost, &pricing);
+    let mut nodes: Vec<ModelCost> = found
+        .nodes
+        .iter()
+        .map(|(node, cost)| ModelCost {
+            node: node.clone(),
+            measured: measured(cost),
+            matched_by: found.node_methods.get(node).cloned().unwrap_or_default(),
+        })
+        .collect();
+    // both lists come in the order of their names
+    nodes.sort_by(|a, b| b.measured.cost.total_cmp(&a.measured.cost));
+    let mut reasons: Vec<UnattributedCost> = found
+        .reasons
+        .iter()
+        .map(|(reason, cost)| UnattributedCost {
+            description: REASONS
+                .iter()
+                .find(|(code, _)| code == reason)
+                .map_or("", |(_, text)| text),
+            reason: reason.clone(),
+            measured: measured(cost),
+        })
+        .collect();
+    reasons.sort_by(|a, b| b.measured.cost.total_cmp(&a.measured.cost));
+    let report = ModelCostsReport {
+        unit: pricing.unit(),
+        pricing: pricing.to_json(),
+        window: json!({"start": found.window.0, "end": found.window.1}),
+        total: measured(&found.total),
+        attributed: measured(&found.attributed()),
+        unattributed: measured(&found.unattributed),
+        nodes,
+        unattributed_reasons: reasons,
+        reads: found
+            .edges
+            .iter()
+            .map(|((upstream, downstream), (jobs, declared))| ObservedEdge {
+                upstream: upstream.clone(),
+                downstream: downstream.clone(),
+                jobs: *jobs,
+                declared: *declared,
+            })
+            .collect(),
+        excluded: found.skipped,
+        missing_fields: found.missing_fields,
+        invoice_exclusions: pricing.priced().then_some(INVOICE_EXCLUSIONS),
+    };
+    document(Command::ModelCosts, &pipeline, report)
 }
 
 // ----------------------------------------------------------------------- measured-savings

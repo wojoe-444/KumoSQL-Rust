@@ -1,10 +1,12 @@
 //! The cost inputs of `change-report`, `untangle` and `cube-plan`: statistics exports, a
 //! dry-run file and rates (see [`kumosql_analysis::cost`]). Everything is read from local files
-//! the caller names; nothing is fetched.
+//! the caller names; nothing is fetched. [`PricingArgs`] prices the jobs `advisor` and
+//! `model-costs` measured.
 
 use std::path::PathBuf;
 
 use kumosql_analysis::cost::{CostContext, CostRates, CostStats, DryRuns};
+use kumosql_refactor::cost_model::Pricing;
 
 use crate::parity_analysis::FloatArg;
 use crate::{display_name, require_file, CliError, ErrorKind};
@@ -24,6 +26,36 @@ pub struct CostOptions {
     pub usd_per_tb: Option<FloatArg>,
     /// Money per slot hour.
     pub usd_per_slot_hour: Option<FloatArg>,
+}
+
+/// How measured jobs are priced, for `advisor` and `model-costs`: by the bytes they billed or by
+/// their slot time. Without a rate the figures stay bytes or slot milliseconds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct PricingArgs {
+    /// Price slot time (BigQuery editions) in place of bytes billed (on demand).
+    pub editions: bool,
+    /// Money per TB (2^40 bytes) billed.
+    pub usd_per_tb: Option<FloatArg>,
+    /// Money per slot hour, with `editions`.
+    pub usd_per_slot_hour: Option<FloatArg>,
+    /// Money per GB (2^30 bytes) stored for a month.
+    pub usd_per_gb_month: Option<FloatArg>,
+}
+
+impl PricingArgs {
+    pub(crate) fn pricing(&self) -> Result<Pricing, CliError> {
+        Pricing::new(
+            if self.editions {
+                "editions"
+            } else {
+                "on_demand"
+            },
+            self.usd_per_tb.map(FloatArg::get),
+            self.usd_per_slot_hour.map(FloatArg::get),
+            self.usd_per_gb_month.map(FloatArg::get),
+        )
+        .map_err(|_| CliError::new(ErrorKind::BadArguments, "a price must be a number above 0"))
+    }
 }
 
 impl CostOptions {

@@ -88,6 +88,20 @@
       }
     },
     "complete": {"type": "boolean"},
+    "impact_sample": {
+      "description": "With --sample: impact reports to review, the same ones for the same seed. Count for each how many tables of impacted a change to asset can reach (correct) and cannot (false_positive), and how many it reaches are not listed (missed), and give the counts to --verdicts by sample_id.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["sample_id", "asset", "impacted"],
+        "additionalProperties": false,
+        "properties": {
+          "sample_id": {"type": "string", "minLength": 1},
+          "asset": {"type": "string", "minLength": 1},
+          "impacted": {"description": "The tables that read asset directly.", "type": "array", "items": {"type": "string", "minLength": 1}}
+        }
+      }
+    },
     "window": {"type": "object", "additionalProperties": {"type": ["string", "null"]}},
     "scoped": {"type": "boolean"},
     "gate": {

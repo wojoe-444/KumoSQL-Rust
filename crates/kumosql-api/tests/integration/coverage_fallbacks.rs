@@ -262,6 +262,7 @@ fn the_advisor_returns_static_advice_without_any_job_history() {
             budget_bytes: None,
             limit: None,
             static_limits: Default::default(),
+            inputs: Default::default(),
             schema: None,
         },
         false,

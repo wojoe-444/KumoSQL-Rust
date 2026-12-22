@@ -2523,8 +2523,33 @@ pub(crate) fn column_docs_with_schema(
 pub struct CoverageOutput {
     #[serde(flatten)]
     pub coverage: Coverage,
+    /// Impact reports to review, when a sample was asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub impact_sample: Option<Vec<SampledImpact>>,
     pub unread: Vec<ActionUnknown>,
 }
+
+/// One impact report to review: whether a change to `asset` can reach each table of `impacted`,
+/// and which tables are missing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SampledImpact {
+    /// The key of the reviewer's counts in [`CoverageEvidence::verdicts`].
+    pub sample_id: String,
+    pub asset: String,
+    /// The tables that read `asset` directly.
+    pub impacted: Vec<String>,
+}
+
+/// How many impact reports to sample for a review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImpactSampleArgs {
+    pub size: usize,
+    /// The same seed picks the same reports.
+    pub seed: String,
+}
+
+/// The most impact reports of one sample.
+pub const MAX_IMPACT_SAMPLE: usize = 1000;
 
 /// Pipeline coverage metrics and optional release-gate evaluation.
 pub fn coverage(
@@ -2548,6 +2573,8 @@ pub struct CoverageEvidence {
     /// A reviewer's counts per sampled impact report,
     /// `{id: {correct, false_positive, missed}}`, scored as precision, recall and accuracy.
     pub verdicts: Option<JsonInput>,
+    /// List a sample of the impact reports, for the review that `verdicts` holds.
+    pub sample: Option<ImpactSampleArgs>,
 }
 
 pub(crate) fn coverage_with_schema(
@@ -2599,6 +2626,14 @@ pub(crate) fn coverage_with_schema(
             kumosql_pipeline::coverage::verdicts_from_json(&value).map_err(|_| invalid())?
         }
     };
+    if let Some(sample) = &evidence.sample {
+        if sample.size == 0 || sample.size > MAX_IMPACT_SAMPLE {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                format!("--sample must be from 1 to {MAX_IMPACT_SAMPLE}"),
+            ));
+        }
+    }
     let observed_reads = crate::project_reports::job_reads(&evidence.jobs)?;
     let pipeline = load_project(project_dir, schema)?;
     let report = pipeline.report(&ReportOptions {
@@ -2608,10 +2643,21 @@ pub(crate) fn coverage_with_schema(
     });
     let coverage: Coverage = serde_json::from_value(report["coverage"].clone())
         .map_err(|_| CliError::internal("could not build coverage report"))?;
+    let impact_sample = evidence.sample.as_ref().map(|wanted| {
+        kumosql_pipeline::coverage::sample_impact_reports(&report, wanted.size, &wanted.seed)
+            .into_iter()
+            .map(|row| SampledImpact {
+                sample_id: row.sample_id,
+                asset: row.asset,
+                impacted: row.impacted,
+            })
+            .collect()
+    });
     Ok(Envelope::new(
         Command::Coverage,
         CoverageOutput {
             coverage,
+            impact_sample,
             unread: read_gaps(&pipeline),
         },
     ))
