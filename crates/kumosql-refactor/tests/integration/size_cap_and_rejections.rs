@@ -94,15 +94,13 @@ fn a_tight_cap_rejects_every_move_with_the_size_reason_and_counts_it() {
     assert_eq!(sample["why"], "the SQL grew too large");
 }
 
-/// `d` and `g` are folded into `report` by moves the prover proves, but only with the declared key
-/// of `raw.orders`: the default admission refuses a proof that rests on a declared fact.
+/// `d` and `g` are folded into `report` by moves the prover proves. Merging one into the other
+/// takes the declared key of `raw.orders`: the default admission refuses a proof that rests on a
+/// declared fact.
 fn keyed() -> Vec<(String, String)> {
     [
-        ("d", "SELECT DISTINCT id FROM raw.orders"),
-        (
-            "g",
-            "SELECT id, MAX(amount) AS amount FROM raw.orders GROUP BY id",
-        ),
+        ("d", "SELECT DISTINCT id, amount FROM raw.orders"),
+        ("g", "SELECT id, amount FROM raw.orders"),
         (
             "report",
             "SELECT d.id, g.amount FROM d JOIN g ON g.id = d.id",
@@ -126,7 +124,7 @@ fn minimize_keyed(max_sql_bytes: Option<usize>) -> TableMinimization {
 #[test]
 fn a_loose_cap_admits_a_move_a_tight_cap_rejects() {
     let default = minimize_keyed(None);
-    assert_eq!(default.moves, ["fold g into report"]);
+    assert_eq!(default.moves, ["fold g into report", "fold d into report"]);
     let tight = minimize_keyed(Some(120));
     assert!(tight.moves.is_empty());
     assert_eq!(tight.max_sql_bytes, 120);
@@ -147,15 +145,13 @@ fn the_histogram_names_each_reason_most_frequent_first_and_is_deterministic() {
         json!({"total": 4, "by_reason": [{"code": "proof_external_premise", "count": 4}]})
     );
     assert_consistent(&default);
-    // a cap between the sizes of two candidates: two are too large, two reach the prover, one of
-    // them with only the local proof
+    // a cap between the sizes of two candidates: two are too large, the others reach the prover
     let mixed = minimize_keyed(Some(150));
     assert_eq!(
         mixed.to_json()["rejections"],
-        json!({"total": 4, "by_reason": [
+        json!({"total": 6, "by_reason": [
+            {"code": "proof_inconclusive", "count": 4},
             {"code": "sql_too_large", "count": 2},
-            {"code": "proof_external_premise", "count": 1},
-            {"code": "proof_inconclusive", "count": 1},
         ]})
     );
     assert_consistent(&mixed);

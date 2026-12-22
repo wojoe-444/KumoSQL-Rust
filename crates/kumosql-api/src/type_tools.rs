@@ -419,6 +419,8 @@ pub struct CheckArgs {
     /// Keys, `NOT NULL` columns and functional dependencies by table (the format of `ties
     /// --facts`). The tie analysis relies on them; nothing here checks that they hold.
     pub facts: Option<JsonInput>,
+    /// A contract manifest or a saved facts report: its facts count beside `facts`.
+    pub contracts: Option<PathBuf>,
     pub fail_on_findings: bool,
     pub fail_on_ties: bool,
     /// Fail when there is a caution.
@@ -432,7 +434,11 @@ pub fn check_query(args: &CheckArgs) -> Result<Envelope<CheckOutput>, CliError> 
     let reading = args.sources.read(&args.sql)?;
     let known = &reading.known;
     let schema = crate::load_schema(args.sources.schema.as_deref())?;
-    let mut facts = tie_facts(args.facts.as_ref(), schema.as_ref())?;
+    let mut facts = tie_facts(
+        args.facts.as_ref(),
+        args.contracts.as_deref(),
+        schema.as_ref(),
+    )?;
     let stated: Vec<(String, Vec<Vec<String>>)> = facts
         .unique_keys
         .iter()

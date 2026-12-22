@@ -97,6 +97,7 @@ mod shared_flags;
 mod shared_model_conventions;
 mod stack;
 mod stand_in_moves;
+mod stated_facts;
 mod suggest_tests;
 mod to_sqlx_project;
 mod type_tools;

@@ -1384,7 +1384,7 @@ pub(crate) fn verify_extraction(
     group: &RepeatedCte,
     options: &ExtractOptions<'_>,
 ) -> Vec<ModelCheck> {
-    let schema = crate::pipeline_equivalence::prover_schema(before);
+    let schema = crate::assumed_facts::admitted_schema(before, options.admission);
     let downstream = before.downstream();
     verify_extraction_with(
         before,
@@ -2712,7 +2712,7 @@ pub(crate) fn near_duplicate_supersets_from_clusters(
         kumosql_prover::deadline::remaining().and_then(|r| std::time::Instant::now().checked_add(r))
     });
     let taken: BTreeSet<String> = model_names(pipeline);
-    let schema = crate::pipeline_equivalence::prover_schema(pipeline);
+    let schema = crate::assumed_facts::admitted_schema(pipeline, options.admission);
     let prove_options =
         crate::pipeline_equivalence::pair_options(&schema, options.conditional, None);
     // every field of both structs is listed: a new one does not compile until it is placed

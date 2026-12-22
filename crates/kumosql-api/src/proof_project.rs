@@ -40,6 +40,12 @@ pub(crate) fn add_tables(
     };
     let pipeline = load_project_and_views(&project.dir, schema, project.compiled.as_deref())?;
     let mut declared = kumosql_refactor::pipeline_equivalence::prover_schema(&pipeline);
+    // the assertions in files of their own, over sources and models alike
+    kumosql_refactor::assumed_facts::add_active_assertions(
+        &pipeline,
+        &mut declared,
+        &Default::default(),
+    );
     let project = kumosql_mcp::Project::for_query(pipeline, Vec::new());
     for (name, table) in &mut declared.tables {
         for column in &table.columns {

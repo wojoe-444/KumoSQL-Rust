@@ -564,7 +564,7 @@ const OTHERS: &[(&str, &[&str])] = &[
     ("facts-propagate", &["--schema", "--compiled"]),
     ("contracts-admit", &["--schema"]),
     ("simplify-fd", &["--schema", "--compiled"]),
-    ("ties", &["--schema"]),
+    ("ties", &["--schema", "--compiled"]),
     ("pipeline-graph", &["--schema", "--compiled"]),
     ("impact", &["--schema", "--compiled"]),
     ("schema-change", &["--compiled"]),

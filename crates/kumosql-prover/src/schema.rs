@@ -997,17 +997,17 @@ mod tests {
 /// Declared facts of one table in the JSON shape `ties --facts` and `rewrite --facts` read:
 /// `{"unique_keys": [["id"]], "not_null": ["id"], "not_nan": ["score"],
 /// "functional_dependencies": [...]}`. A whole document maps table names to these.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TableFactsSpec {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unique_keys: Vec<Vec<String>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_null: Vec<String>,
     /// `FLOAT64` columns that never hold `NaN`.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_nan: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub functional_dependencies: Vec<FunctionalDependency>,
 }
 

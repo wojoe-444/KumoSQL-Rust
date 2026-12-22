@@ -455,6 +455,50 @@ fn schema_column_types(schema: Option<&SchemaFile>) -> BTreeMap<String, BTreeMap
         .collect()
 }
 
+/// Add what `minimize --facts` states about the tables it reads to their specs.
+fn state_source_facts(
+    sources: &mut Map<String, Value>,
+    tables: &[(String, String)],
+    facts: Option<&crate::JsonInput>,
+) -> Result<(), CliError> {
+    let clean = |name: &str| name.replace('`', "").to_lowercase();
+    for (table, spec) in crate::parity_core::parse_table_facts(facts)? {
+        // every field is listed: a new one does not compile until it is used or refused here
+        let kumosql_prover::schema::TableFactsSpec {
+            unique_keys,
+            not_null,
+            not_nan,
+            functional_dependencies,
+        } = spec;
+        if !not_nan.is_empty() || !functional_dependencies.is_empty() {
+            return Err(bad_input(
+                "--facts of minimize takes unique_keys and not_null only",
+            ));
+        }
+        if tables.iter().any(|(name, _)| clean(name) == clean(&table)) {
+            return Err(bad_input(
+                "--facts of minimize is about the tables the given ones read, not about one of them",
+            ));
+        }
+        let name = sources
+            .keys()
+            .find(|name| clean(name) == clean(&table))
+            .cloned()
+            .unwrap_or(table);
+        let source = sources.entry(name).or_insert_with(|| json!({}));
+        let state = kumosql_refactor::table_minimizer::state_fact;
+        for key in unique_keys.iter().filter(|key| !key.is_empty()) {
+            let mut key: Vec<String> = key.iter().map(|c| c.to_lowercase()).collect();
+            key.sort();
+            state(source, &key, true);
+        }
+        for column in &not_null {
+            state(source, &[column.to_lowercase()], false);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn schema_to_sources_map(schema: Option<&SchemaFile>) -> Map<String, Value> {
     let Some(schema) = schema else {
         return Map::new();
@@ -3024,6 +3068,9 @@ pub(crate) fn consolidate_with_schema(
         .filter_map(|t| kumosql_refactor::pipeline_equivalence::resolve_model(&pipeline, t).ok())
         .filter(|k| Some(k) != target_key.as_ref())
         .collect();
+    if assume || check_sql || policy.authorized_facts {
+        kumosql_refactor::assumed_facts::add_active_assertions(&pipeline, &mut facts, &gone);
+    }
     let mut assumed = kumosql_refactor::assumed_facts::assume_active_assertions(
         &pipeline, &mut facts, &gone, &withheld, assume, policy,
     );
@@ -3534,6 +3581,10 @@ pub struct MinimizeRules {
     /// `--stats` and `--dry-run-bytes`: the axes of each move then include the bytes the tables
     /// read (`scan_bytes`). The rates are not used.
     pub cost: crate::CostOptions,
+    /// `--facts` and `--facts-json`: the unique keys and NOT NULL columns of the source tables
+    /// (`unique_keys` and `not_null`, as `prove --facts` takes them). A step may rest on one only
+    /// when [`MinimizeLimits::admit`] has `data`.
+    pub facts: Option<crate::JsonInput>,
 }
 
 /// Limits that make a minimization reproducible, and the opt-in proof cache.
@@ -3721,6 +3772,7 @@ pub(crate) fn minimize_with_schema(
         max_attempts,
         axes,
         cost,
+        facts,
     } = rules;
     let mut fixed = BTreeMap::new();
     for spec in pin {
@@ -3764,11 +3816,12 @@ pub(crate) fn minimize_with_schema(
         }
         None => BTreeMap::new(),
     };
-    let (sources, column_sources) = kumosql_refactor::column_origins::complete_for_tables(
+    let (mut sources, column_sources) = kumosql_refactor::column_origins::complete_for_tables(
         &table_pairs,
         &schema_to_sources_map(schema),
         &known,
     );
+    state_source_facts(&mut sources, &table_pairs, facts.as_ref())?;
     // every field of each struct is listed: a new one does not compile until it is placed
     let MinimizeLimits {
         work_budget,

@@ -376,6 +376,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "sql",
                 "table-schema",
                 "json-input",
+                "contracts",
                 "sql-definitions",
                 "dataform-project",
                 "compiled-graph-json",
@@ -556,6 +557,7 @@ fn entry(command: Command) -> Option<Entry> {
             &[
                 "sql",
                 "json-input",
+                "contracts",
                 "table-schema",
                 "dataform-project",
                 "compiled-graph-json",
@@ -565,7 +567,14 @@ fn entry(command: Command) -> Option<Entry> {
             "ties",
             "ties",
             "kumosql_prover::tie_determinism",
-            &["sql", "json-input", "table-schema"],
+            &[
+                "sql",
+                "json-input",
+                "contracts",
+                "table-schema",
+                "dataform-project",
+                "compiled-graph-json",
+            ],
         ),
         Command::PipelineGraph => e(
             "pipeline-graph",

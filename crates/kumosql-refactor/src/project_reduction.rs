@@ -1854,6 +1854,56 @@ fn sources_of(project: &Project, extra: &Map<String, Value>) -> Map<String, Valu
         .collect()
 }
 
+/// Add to the specs of the sources `read` (lower-case) the unique keys and NOT NULL columns the
+/// project states about them, as `facts` (see [`crate::table_minimizer::MinimizeOptions::sources`]):
+/// those of its enabled assertions, and with `declared` the unique keys of its declarations too.
+/// What the caller's spec states already is not repeated, and a fact on a column that the spec
+/// does not list is left out.
+fn add_stated_facts(
+    pipeline: &Pipeline,
+    sources: &mut Map<String, Value>,
+    read: &BTreeSet<String>,
+    declared: bool,
+) {
+    let active = crate::assumed_facts::ActiveAssertionFacts::of(pipeline, &BTreeSet::new());
+    let mut unique: BTreeSet<(String, Vec<String>)> = active.unique.into_keys().collect();
+    if declared {
+        for (table, keys) in &pipeline.source_unique_keys {
+            for key in keys.iter().filter(|k| !k.is_empty()) {
+                let mut key: Vec<String> = key.iter().map(|c| c.to_lowercase()).collect();
+                key.sort();
+                unique.insert((table.to_lowercase(), key));
+            }
+        }
+    }
+    let mut add = |table: &str, columns: &[String], key: bool| {
+        if !read.contains(table) || is_model(pipeline, table) {
+            return;
+        }
+        let name = match same_table(sources, table) {
+            Some(name) => name,
+            None => {
+                let known = pipeline.sources.keys().map(String::as_str);
+                match kumosql_core::names::find(known, table) {
+                    Some(name) => {
+                        sources.insert(name.to_string(), json!({}));
+                        name.to_string()
+                    }
+                    None => return,
+                }
+            }
+        };
+        crate::table_minimizer::state_fact(&mut sources[&name], columns, key);
+    };
+    for (table, columns) in &unique {
+        add(table, columns, true);
+    }
+    for (table, column) in active.not_null.keys() {
+        add(table, std::slice::from_ref(column), false);
+    }
+    sources.retain(|_, spec| spec.as_object().is_none_or(|spec| !spec.is_empty()));
+}
+
 /// The key of `specs` that names the same table as `key` once case is ignored.
 pub(crate) fn same_table(specs: &Map<String, Value>, key: &str) -> Option<String> {
     kumosql_core::names::find(specs.keys().map(String::as_str), key).map(str::to_string)
@@ -1893,7 +1943,9 @@ pub struct ReduceOptions {
     pub factor: bool,
     /// `view` or `table` for a new shared table.
     pub new_table_type: String,
-    /// Columns (and keys) of declared sources, as the minimizer takes them.
+    /// Columns (and keys) of declared sources, as the minimizer takes them. When a proof may rest
+    /// on declared facts ([`Self::assume_assertions`], `admission.authorized_facts` or
+    /// [`Self::fact_check_sql`]), what the project itself states about its sources is added.
     pub source_columns: Map<String, Value>,
     pub max_seconds: f64,
     /// A deterministic limit on the rewrite search, in units of prover work (see
@@ -2748,6 +2800,13 @@ fn plan_in(
         .collect();
     // the declared keys and NOT NULL columns a proof may rest on, and who supplies each
     let mut sources = sources_of(project, &options.source_columns);
+    let declared_admitted = options.admission.authorized_facts || options.fact_check_sql;
+    if options.assume_assertions || declared_admitted {
+        let read: BTreeSet<String> = assertions::read_set(&needed, &is_assertion, &reads_of)
+            .into_keys()
+            .collect();
+        add_stated_facts(&project.pipeline, &mut sources, &read, declared_admitted);
+    }
     let facts = assertions::declared_facts(&project.pipeline, &sources);
     let retained_keys: BTreeSet<String> =
         needed.iter().filter(|k| is_assertion(k)).cloned().collect();
@@ -2817,7 +2876,11 @@ fn plan_in(
     fact_admission.authorized = admission.authorized_facts;
     let fact_tables: BTreeSet<String> = sources
         .iter()
-        .filter(|(_, spec)| spec.get("key").is_some() || spec.get("not_null").is_some())
+        .filter(|(_, spec)| {
+            ["key", "not_null", "facts"]
+                .iter()
+                .any(|member| spec.get(*member).is_some())
+        })
         .map(|(k, _)| k.to_lowercase())
         .collect();
     // Tables the search reads without rewriting get the columns the project knows when no schema

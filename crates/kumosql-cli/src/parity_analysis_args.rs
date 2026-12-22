@@ -899,6 +899,13 @@ pub enum ParityAnalysis {
         /// reported; it replaces the estimate from statistics.
         #[arg(long, value_name = "FILE")]
         dry_run_bytes: Option<PathBuf>,
+        /// JSON file mapping the tables that the given ones read to their unique_keys and
+        /// not_null columns, as for `prove --facts`. A step rests on one only with --admit data.
+        #[arg(long, value_name = "FILE", conflicts_with = "facts_json")]
+        facts: Option<PathBuf>,
+        /// The facts of --facts as inline JSON.
+        #[arg(long, value_name = "JSON", allow_hyphen_values = true)]
+        facts_json: Option<String>,
         /// Weight an axis of the moves (repeatable, `AXIS=N`): `complexity`, `duplication` or
         /// `depth`, default 1. With any weight the search takes a move only when the weighted
         /// change of the axes is below 0.
@@ -1628,7 +1635,9 @@ impl ParityAnalysis {
                 sql == "-" || stats.as_deref() == Some(std::path::Path::new("-"))
             }
             Self::Incremental { sqlx, .. } => sqlx.as_deref() == Some("-"),
-            Self::Minimize { tables, .. } => tables.as_os_str() == "-",
+            Self::Minimize { tables, facts, .. } => {
+                tables.as_os_str() == "-" || facts.as_deref() == Some(std::path::Path::new("-"))
+            }
             Self::ApplyPlan { plan, .. } => plan.as_os_str() == "-",
             Self::Duplicates { .. }
             | Self::FingerprintSql { .. }
@@ -2247,12 +2256,23 @@ impl ParityAnalysis {
                 max_attempts,
                 stats,
                 dry_run_bytes,
+                facts,
+                facts_json,
                 score_weights,
                 max_axis_worsening,
                 allow_worsening,
                 common,
             } => {
                 let admit = admit.categories()?;
+                if tables.as_os_str() == "-" && facts.as_deref() == Some(std::path::Path::new("-"))
+                {
+                    return Err(CliError::new(
+                        ErrorKind::BadArguments,
+                        "only one input may use stdin",
+                    ));
+                }
+                let role = "table facts JSON";
+                let facts = crate::parity_core_args::resolve_json_input(facts, facts_json, role)?;
                 let (tables, tables_json) = if tables.as_os_str() == "-" {
                     (None, Some(read_stdin("tables JSON")?))
                 } else {
@@ -2292,6 +2312,7 @@ impl ParityAnalysis {
                                 dry_run_bytes,
                                 ..Default::default()
                             },
+                            facts,
                         },
                         schema: common.schema,
                     },

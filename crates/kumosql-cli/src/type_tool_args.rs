@@ -116,6 +116,7 @@ pub enum SnapshotFailOn {
 
 /// `types`, `check` and `snapshot-check`.
 #[derive(Debug, Subcommand)]
+#[allow(clippy::large_enum_variant)]
 pub enum TypeTools {
     /// The output columns of a query with their types, and the type errors it certainly has.
     Types {
@@ -150,6 +151,10 @@ pub enum TypeTools {
         /// The same as inline JSON.
         #[arg(long, value_name = "JSON", allow_hyphen_values = true)]
         facts_json: Option<String>,
+        /// Contract manifest (JSON or YAML) or saved facts report whose facts count beside
+        /// --facts.
+        #[arg(long, value_name = "FILE")]
+        contracts: Option<PathBuf>,
         /// Exit with status 3 on this; repeatable.
         #[arg(long = "fail-on", value_enum, value_name = "GATE")]
         fail_on: Vec<CheckFailOn>,
@@ -210,6 +215,7 @@ impl TypeTools {
                 sources,
                 facts,
                 facts_json,
+                contracts,
                 fail_on,
                 knowledge,
                 printing,
@@ -227,6 +233,7 @@ impl TypeTools {
                         sql: crate::read_sql(sql)?,
                         sources: sources.into_sources(knowledge.inputs())?,
                         facts: resolve_json_input(facts, facts_json, "table facts JSON")?,
+                        contracts,
                         fail_on_findings: fail_on.contains(&CheckFailOn::Findings),
                         fail_on_ties: fail_on.contains(&CheckFailOn::Ties),
                         fail_on_cautions: fail_on.contains(&CheckFailOn::Cautions),

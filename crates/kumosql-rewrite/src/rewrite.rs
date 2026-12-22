@@ -190,6 +190,20 @@ fn label_admission(status: VerificationStatus, reason: &str) -> Admission {
 }
 
 impl Verification {
+    /// What the equivalence proof rests on, as its check records it.
+    pub fn assumptions(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for check in &self.checks {
+            let listed = check.evidence.get("assumptions").and_then(Value::as_array);
+            for text in listed.into_iter().flatten().filter_map(Value::as_str) {
+                if !out.iter().any(|have| have == text) {
+                    out.push(text.to_string());
+                }
+            }
+        }
+        out
+    }
+
     /// A label without an admitted proof: only `unchanged` is admitted.
     pub fn new(status: VerificationStatus, reason: impl Into<String>) -> Self {
         let reason = reason.into();

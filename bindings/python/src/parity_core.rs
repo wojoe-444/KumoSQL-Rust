@@ -213,6 +213,7 @@ fn simplify_fd(
         Request::ParityCore(ParityCoreRequest::SimplifyFd {
             sql,
             fds,
+            contracts: None,
             representative,
             distinct,
             partition_by,
@@ -238,7 +239,12 @@ fn ties(
     };
     run(
         py,
-        Request::ParityCore(ParityCoreRequest::Ties { sql, facts, schema }),
+        Request::ParityCore(ParityCoreRequest::Ties {
+            sql,
+            facts,
+            contracts: None,
+            schema,
+        }),
         schema_text,
     )
 }
