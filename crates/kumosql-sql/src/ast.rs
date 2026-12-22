@@ -823,6 +823,35 @@ impl Select {
             window: Vec::new(),
         }
     }
+
+    /// The expressions of the select's own clauses outside `FROM`, in written order: the
+    /// projection (with `* REPLACE`), `WHERE`, `GROUP BY`, `HAVING` and `QUALIFY`. Not named
+    /// windows or nested queries.
+    pub fn clause_exprs(&self) -> Vec<&Expr> {
+        let mut out = Vec::new();
+        for item in &self.projection {
+            match item {
+                SelectItem::Expr { expr, .. } => out.push(expr),
+                SelectItem::Wildcard(o) | SelectItem::QualifiedWildcard { options: o, .. } => {
+                    out.extend(o.replace.iter().map(|r| &r.expr))
+                }
+            }
+        }
+        out.extend(self.where_clause.iter());
+        out.extend(self.group_by.iter().flat_map(GroupBy::exprs));
+        out.extend(self.having.iter());
+        out.extend(self.qualify.iter());
+        out
+    }
+
+    /// The `ON` conditions of the joins written in `FROM` (not those inside nested joins).
+    pub fn on_conditions(&self) -> impl Iterator<Item = &Expr> {
+        let joins = self.from.iter().flat_map(|t| &t.joins);
+        joins.filter_map(|join| match &join.constraint {
+            JoinConstraint::On(e) => Some(e),
+            _ => None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -878,6 +907,24 @@ pub enum GroupBy {
     Items(Vec<GroupByItem>),
 }
 
+impl GroupBy {
+    /// The expressions of every item ([`GroupByItem::exprs`]); none for `GROUP BY ALL`.
+    pub fn exprs(&self) -> Vec<&Expr> {
+        match self {
+            GroupBy::All => Vec::new(),
+            GroupBy::Items(items) => items.iter().flat_map(GroupByItem::exprs).collect(),
+        }
+    }
+
+    /// Mutable counterpart to [`GroupBy::exprs`].
+    pub fn exprs_mut(&mut self) -> Vec<&mut Expr> {
+        match self {
+            GroupBy::All => Vec::new(),
+            GroupBy::Items(items) => items.iter_mut().flat_map(GroupByItem::exprs_mut).collect(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum GroupByItem {
     Expr(Expr),
@@ -886,6 +933,30 @@ pub enum GroupByItem {
     GroupingSets(Vec<GroupByItem>),
     /// `()`: the grand total grouping set.
     Empty,
+}
+
+impl GroupByItem {
+    /// The expressions in written order, through `ROLLUP`, `CUBE` and `GROUPING SETS`.
+    pub fn exprs(&self) -> Vec<&Expr> {
+        match self {
+            GroupByItem::Expr(e) => vec![e],
+            GroupByItem::Rollup(es) | GroupByItem::Cube(es) => es.iter().collect(),
+            GroupByItem::GroupingSets(items) => items.iter().flat_map(Self::exprs).collect(),
+            GroupByItem::Empty => Vec::new(),
+        }
+    }
+
+    /// Mutable counterpart to [`GroupByItem::exprs`].
+    pub fn exprs_mut(&mut self) -> Vec<&mut Expr> {
+        match self {
+            GroupByItem::Expr(e) => vec![e],
+            GroupByItem::Rollup(es) | GroupByItem::Cube(es) => es.iter_mut().collect(),
+            GroupByItem::GroupingSets(items) => {
+                items.iter_mut().flat_map(Self::exprs_mut).collect()
+            }
+            GroupByItem::Empty => Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1400,6 +1471,36 @@ impl BinaryOperator {
             BinaryOperator::Plus | BinaryOperator::Minus => 9,
             BinaryOperator::Multiply | BinaryOperator::Divide | BinaryOperator::Concat => 10,
         }
+    }
+
+    /// `=`, `!=`, `<`, `<=`, `>` or `>=`.
+    pub fn is_comparison(self) -> bool {
+        self.precedence() == COMPARISON_PRECEDENCE
+    }
+
+    /// The operator that holds with the operands swapped: `a < b` is `b > a`. Operators that
+    /// are not orderings are unchanged.
+    pub fn flipped(self) -> Self {
+        match self {
+            BinaryOperator::Lt => BinaryOperator::Gt,
+            BinaryOperator::LtEq => BinaryOperator::GtEq,
+            BinaryOperator::Gt => BinaryOperator::Lt,
+            BinaryOperator::GtEq => BinaryOperator::LtEq,
+            other => other,
+        }
+    }
+
+    /// The complement comparison (`NOT (a < b)` is `a >= b`), `None` for other operators.
+    pub fn negated(self) -> Option<Self> {
+        Some(match self {
+            BinaryOperator::Eq => BinaryOperator::NotEq,
+            BinaryOperator::NotEq => BinaryOperator::Eq,
+            BinaryOperator::Lt => BinaryOperator::GtEq,
+            BinaryOperator::LtEq => BinaryOperator::Gt,
+            BinaryOperator::Gt => BinaryOperator::LtEq,
+            BinaryOperator::GtEq => BinaryOperator::Lt,
+            _ => return None,
+        })
     }
 }
 
@@ -2366,19 +2467,8 @@ pub fn walk_select<V: Visitor>(select: &Select, v: &mut V) {
 }
 
 fn walk_group_by_item<V: Visitor>(item: &GroupByItem, v: &mut V) {
-    match item {
-        GroupByItem::Expr(e) => walk_expr(e, v),
-        GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-            for e in es {
-                walk_expr(e, v);
-            }
-        }
-        GroupByItem::GroupingSets(items) => {
-            for i in items {
-                walk_group_by_item(i, v);
-            }
-        }
-        GroupByItem::Empty => {}
+    for e in item.exprs() {
+        walk_expr(e, v);
     }
 }
 
@@ -3006,19 +3096,8 @@ fn visit_group_tables_mut(
     scopes: &mut Vec<Vec<String>>,
     f: &mut dyn FnMut(&mut TableFactor, bool),
 ) {
-    match item {
-        GroupByItem::Expr(e) => visit_expr_tables_mut(e, scopes, f),
-        GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-            for e in es {
-                visit_expr_tables_mut(e, scopes, f);
-            }
-        }
-        GroupByItem::GroupingSets(items) => {
-            for item in items {
-                visit_group_tables_mut(item, scopes, f);
-            }
-        }
-        GroupByItem::Empty => {}
+    for e in item.exprs_mut() {
+        visit_expr_tables_mut(e, scopes, f);
     }
 }
 
@@ -3645,26 +3724,8 @@ fn walk_set_expr_exprs_mut(body: &mut SetExpr, f: &mut dyn FnMut(&mut Expr)) {
             {
                 walk_expr_mut(e, true, f);
             }
-            if let Some(GroupBy::Items(items)) = &mut s.group_by {
-                fn group(item: &mut GroupByItem, f: &mut dyn FnMut(&mut Expr)) {
-                    match item {
-                        GroupByItem::Expr(e) => walk_expr_mut(e, true, f),
-                        GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-                            for e in es {
-                                walk_expr_mut(e, true, f);
-                            }
-                        }
-                        GroupByItem::GroupingSets(items) => {
-                            for i in items {
-                                group(i, f);
-                            }
-                        }
-                        GroupByItem::Empty => {}
-                    }
-                }
-                for item in items {
-                    group(item, f);
-                }
+            for e in s.group_by.iter_mut().flat_map(GroupBy::exprs_mut) {
+                walk_expr_mut(e, true, f);
             }
             for w in &mut s.window {
                 for e in &mut w.spec.partition_by {

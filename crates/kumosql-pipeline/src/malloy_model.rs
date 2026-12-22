@@ -79,6 +79,36 @@ pub struct MalloyModel {
     /// Joins declared inside `run: <source> extend { ... }` blocks, sorted by file, line, source, alias.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub run_joins: Vec<MalloyRunJoinRecord>,
+    /// The text of each file read, by its name in `files`.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub texts: FileTexts,
+}
+
+/// The files' text, kept for callers that read the sources further. Never serialized, and ignored
+/// when models are compared, as a model read back from JSON has none.
+#[doc(hidden)]
+#[derive(Debug, Clone, Default)]
+pub struct FileTexts(BTreeMap<String, String>);
+
+impl PartialEq for FileTexts {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for FileTexts {}
+
+impl MalloyModel {
+    /// What `import "spec"` in the file `from` names among the files read: `(file, text)`.
+    /// With an empty `from`, `spec` is a name of `files`. A model built from its serialized form
+    /// has no texts.
+    pub fn import(&self, from: &str, spec: &str) -> Option<(String, String)> {
+        let dir = from.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+        let name = normalize(&format!("{dir}/{spec}"))?;
+        let text = self.texts.0.get(&name)?.clone();
+        Some((name, text))
+    }
 }
 
 /// A join declared inside an inline `run: <source> extend { ... }` statement.
@@ -566,12 +596,19 @@ fn read_with(files: Vec<(String, String)>, mut unknown: Vec<MalloyUnknown>) -> M
             });
         }
     }
-    finish(
+    let mut model = finish(
         sources,
         states.keys().cloned().collect(),
         unknown,
         run_joins,
-    )
+    );
+    model.texts = FileTexts(
+        states
+            .into_iter()
+            .map(|(name, state)| (name, state.text))
+            .collect(),
+    );
+    model
 }
 
 fn finish(
@@ -593,6 +630,7 @@ fn finish(
         files,
         unknown,
         run_joins,
+        texts: FileTexts::default(),
     }
 }
 

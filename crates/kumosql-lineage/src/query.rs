@@ -504,14 +504,6 @@ impl Interp {
             e.clone()
         };
         let mut out = Vec::new();
-        fn flatten(item: &GroupByItem, out: &mut Vec<Expr>) {
-            match item {
-                GroupByItem::Expr(e) => out.push(e.clone()),
-                GroupByItem::Rollup(es) | GroupByItem::Cube(es) => out.extend(es.iter().cloned()),
-                GroupByItem::GroupingSets(items) => items.iter().for_each(|i| flatten(i, out)),
-                GroupByItem::Empty => {}
-            }
-        }
         match gb {
             GroupBy::All => {
                 for item in &s.projection {
@@ -523,9 +515,11 @@ impl Interp {
                 }
             }
             GroupBy::Items(items) => {
-                let mut raw = Vec::new();
-                items.iter().for_each(|i| flatten(i, &mut raw));
-                out = raw.iter().map(resolve).collect();
+                out = items
+                    .iter()
+                    .flat_map(GroupByItem::exprs)
+                    .map(resolve)
+                    .collect();
                 if items.iter().all(|i| matches!(i, GroupByItem::Empty)) {
                     return None;
                 }

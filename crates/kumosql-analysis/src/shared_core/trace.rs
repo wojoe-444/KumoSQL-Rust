@@ -531,6 +531,14 @@ fn normalize(e: &mut Expr) {
     }
 }
 
+/// `NULL`, with or without a type: a placeholder in one branch of a union.
+fn is_empty_value(e: &Expr) -> bool {
+    match e.unnested() {
+        Expr::Cast { expr, .. } => is_empty_value(expr),
+        e => is_null(e),
+    }
+}
+
 fn is_null(e: &Expr) -> bool {
     matches!(e.unnested(), Expr::Literal(Literal::Null))
 }
@@ -574,6 +582,22 @@ pub(super) fn is_date_bucket(e: &Expr) -> bool {
         Expr::Extract { .. } => true,
         Expr::Cast { expr, .. } => is_date_bucket(expr),
         _ => false,
+    }
+}
+
+/// The expression a date truncation cuts to a period; `e` itself when it is none.
+pub(super) fn below_date_bucket(e: &Expr) -> &Expr {
+    if !is_date_bucket(e) {
+        return e;
+    }
+    match e.unnested() {
+        Expr::Function(f) => match f.args.first() {
+            // `DATE(year, month, day)` builds a date rather than cutting one
+            Some(FunctionArg::Expr(x)) if nodes_of(x) == nodes_of(e) => below_date_bucket(x),
+            _ => e,
+        },
+        Expr::Extract { expr, .. } | Expr::Cast { expr, .. } => below_date_bucket(expr),
+        _ => e,
     }
 }
 
@@ -1212,7 +1236,8 @@ impl<'a> Tracer<'a> {
 
     fn set_operation(&mut self, body: &SetExpr, env: &Env) -> Rel {
         let mut names: Vec<String> = Vec::new();
-        // per branch that gives values: its columns, by name, and their origins
+        // per branch that gives values: its columns, by name, and their origins (none at all for
+        // a column that is only NULL)
         let mut branches: Vec<Vec<(String, Option<BTreeSet<Origin>>)>> = Vec::new();
         let mut joins: BTreeSet<JoinKey> = BTreeSet::new();
         let mut grains: BTreeSet<Option<BTreeSet<Key>>> = BTreeSet::new();
@@ -1247,8 +1272,15 @@ impl<'a> Tracer<'a> {
                 tables.insert(lineage.grain_table);
                 incomplete |= rel.open.iter().any(|o| !o.known);
                 let origins = column_origins(&rel);
-                let named = rel.columns.iter().map(|(n, _)| n.clone());
-                branches.push(named.zip(origins).collect());
+                let named = rel.columns.iter().zip(origins).map(|((n, e), origins)| {
+                    let origins = if is_empty_value(e) {
+                        Some(BTreeSet::new())
+                    } else {
+                        origins
+                    };
+                    (n.clone(), origins)
+                });
+                branches.push(named.collect());
             }
             if names.is_empty() {
                 names = rel.columns.into_iter().map(|(n, _)| n).collect();
@@ -1619,9 +1651,56 @@ pub(super) fn written_joins(nodes: &[Node], node: usize) -> Vec<JoinKey> {
 
 /// Every join of the nodes and of what they were built from.
 pub(super) fn joins_behind(nodes: &[Node]) -> BTreeSet<JoinKey> {
-    let mut out: BTreeSet<JoinKey> = (0..nodes.len()).flat_map(|n| joins_of(nodes, n)).collect();
+    let mut out: BTreeSet<JoinKey> = (0..nodes.len())
+        .flat_map(|n| {
+            joins_of(nodes, n)
+                .into_iter()
+                .chain(joins_per_branch(nodes, n))
+        })
+        .collect();
     for lineage in nodes.iter().filter_map(|n| n.lineage.as_ref()) {
         out.extend(lineage.joins.iter().cloned());
+    }
+    out
+}
+
+/// The join of a union column whose branches read different source columns, once per branch.
+/// Evidence only: no branch's join is the one the model writes.
+fn joins_per_branch(nodes: &[Node], node: usize) -> Vec<JoinKey> {
+    let Some([(a, b)]) = nodes[node].step.as_ref().map(|s| s.on.as_slice()) else {
+        return Vec::new();
+    };
+    // the source columns `e` may be: `(table, table.column)`
+    let sources = |e: &Expr| -> Vec<(String, String)> {
+        let Some((at, [column])) = column_of(e) else {
+            return Vec::new();
+        };
+        let name = column.value.to_lowercase();
+        let lineage = nodes[at].lineage.as_ref();
+        match lineage.and_then(|l| l.columns.get(&name)) {
+            Some(origins) => origins
+                .iter()
+                .filter_map(|o| Some((o.table.clone()?, o.text.clone())))
+                .collect(),
+            None if nodes[at].table.starts_with('(') => Vec::new(),
+            None => vec![(
+                nodes[at].table.clone(),
+                format!("{}.{name}", nodes[at].table),
+            )],
+        }
+    };
+    let (left, right) = (sources(a), sources(b));
+    if left.len() < 2 && right.len() < 2 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for l in &left {
+        for r in right.iter().filter(|r| r.0 != l.0) {
+            let mut tables = [l.0.clone(), r.0.clone()];
+            tables.sort();
+            let (x, y) = if l.1 <= r.1 { (l, r) } else { (r, l) };
+            out.push((tables, format!("{} = {}", x.1, y.1)));
+        }
     }
     out
 }

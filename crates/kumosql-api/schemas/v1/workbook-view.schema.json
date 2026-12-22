@@ -1,0 +1,530 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/workbook-view.schema.json",
+  "title": "kumosql workbook-view",
+  "description": "The data sources, fields, formulas, custom SQL, parameters, sheets and dashboards of one Tableau workbook, or of one part of it.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "format",
+    "datasources",
+    "parameters",
+    "worksheets",
+    "dashboards",
+    "problems"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/workbook-view/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "format": {
+      "type": "string"
+    },
+    "file": {
+      "description": "The workbook's name; NAME!MEMBER for a packaged workbook.",
+      "type": "string"
+    },
+    "version": {
+      "type": "string"
+    },
+    "datasources": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/datasource"
+      }
+    },
+    "parameters": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/parameter"
+      }
+    },
+    "worksheets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/worksheet"
+      }
+    },
+    "dashboards": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/dashboard"
+      }
+    },
+    "problems": {
+      "description": "What in the workbook could not be read.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "package": {
+      "description": "The workbook inside a .twbx.",
+      "type": "object",
+      "required": [
+        "workbook"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "workbook": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "sqlTable": {
+      "type": "object",
+      "required": [
+        "table"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "table": {
+          "type": "string"
+        },
+        "written": {
+          "description": "How the query writes it, when parts were left out.",
+          "type": "string"
+        },
+        "completed_from": {
+          "description": "Where the parts left out came from.",
+          "type": "string"
+        }
+      }
+    },
+    "fieldRef": {
+      "type": "object",
+      "required": [
+        "datasource",
+        "name",
+        "caption"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "datasource": {
+          "type": "string"
+        },
+        "name": {
+          "description": "The internal name, in brackets.",
+          "type": "string"
+        },
+        "caption": {
+          "type": "string"
+        }
+      }
+    },
+    "filter": {
+      "type": "object",
+      "required": [
+        "datasource",
+        "field",
+        "caption",
+        "class",
+        "summary"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "datasource": {
+          "type": "string"
+        },
+        "field": {
+          "type": "string"
+        },
+        "caption": {
+          "type": "string"
+        },
+        "class": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        }
+      }
+    },
+    "memberColor": {
+      "type": "object",
+      "required": [
+        "datasource",
+        "field",
+        "caption",
+        "member",
+        "color"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "datasource": {
+          "type": "string"
+        },
+        "field": {
+          "type": "string"
+        },
+        "caption": {
+          "type": "string"
+        },
+        "member": {
+          "type": "string"
+        },
+        "color": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "relation": {
+      "type": "object",
+      "required": [
+        "name",
+        "type"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "table",
+            "custom_sql"
+          ]
+        },
+        "table": {
+          "type": "string"
+        },
+        "completed_from": {
+          "type": "string"
+        },
+        "sql": {
+          "description": "The custom SQL as the workbook stores it.",
+          "type": "string"
+        },
+        "tables": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/sqlTable"
+          }
+        },
+        "unparsed": {
+          "description": "Why the custom SQL could not be parsed: its tables are unknown.",
+          "type": "string"
+        },
+        "connection": {
+          "type": "string"
+        }
+      }
+    },
+    "field": {
+      "type": "object",
+      "required": [
+        "name",
+        "caption",
+        "kind"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "caption": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "datatype": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "remote": {
+          "description": "The warehouse column.",
+          "type": "string"
+        },
+        "default_format": {
+          "type": "string"
+        },
+        "hidden": {
+          "type": "boolean"
+        },
+        "value": {
+          "type": "string"
+        },
+        "domain": {
+          "type": "string"
+        },
+        "formula": {
+          "description": "With captions.",
+          "type": "string"
+        },
+        "formula_raw": {
+          "description": "As stored, with internal names.",
+          "type": "string"
+        },
+        "references": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fieldRef"
+          }
+        },
+        "source": {
+          "type": "string"
+        }
+      }
+    },
+    "datasource": {
+      "type": "object",
+      "required": [
+        "name",
+        "caption",
+        "connections",
+        "relations",
+        "fields",
+        "filters"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "caption": {
+          "type": "string"
+        },
+        "connections": {
+          "description": "How it connects: class, project, dataset, billing_project. Never a user name or password.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          }
+        },
+        "relations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/relation"
+          }
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/field"
+          }
+        },
+        "filters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/filter"
+          }
+        },
+        "member_colors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/memberColor"
+          }
+        }
+      }
+    },
+    "parameter": {
+      "type": "object",
+      "required": [
+        "name",
+        "caption"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "caption": {
+          "type": "string"
+        },
+        "datatype": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        },
+        "domain": {
+          "type": "string"
+        }
+      }
+    },
+    "worksheet": {
+      "type": "object",
+      "required": [
+        "name",
+        "datasources",
+        "fields",
+        "through_calculations",
+        "filters"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "datasources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fieldRef"
+          }
+        },
+        "through_calculations": {
+          "description": "Fields it reaches only through calculated fields.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fieldRef"
+          }
+        },
+        "filters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/filter"
+          }
+        },
+        "shelves": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "marks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "mark_colors": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "formats": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "datasource",
+              "field",
+              "caption",
+              "format"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "datasource": {
+                "type": "string"
+              },
+              "field": {
+                "type": "string"
+              },
+              "caption": {
+                "type": "string"
+              },
+              "format": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        },
+        "member_colors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/memberColor"
+          }
+        }
+      }
+    },
+    "dashboard": {
+      "type": "object",
+      "required": [
+        "name",
+        "type",
+        "sheets"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "sheets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "filter_controls": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "sheet",
+              "caption"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "sheet": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "caption": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "parameter_controls": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

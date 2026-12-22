@@ -9,6 +9,7 @@ mod contract_tables;
 mod crosswalk;
 mod cube_delta;
 mod cube_plan;
+mod cube_plan_translator;
 mod cube_semantic;
 mod cube_semantic_flat;
 mod data_profile;

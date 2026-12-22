@@ -23,6 +23,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::time::Instant;
 
+use kumosql_core::num::round_half_away;
 use kumosql_pipeline::sqlutil::{has_window, is_column};
 use kumosql_pipeline::{ModelKind, Pipeline, SchemaFile};
 use kumosql_sql::ast::{Expr, JoinKind, Query};
@@ -31,15 +32,15 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::model_overlap::{canonicalize_source, deadline_passed, resolve_key, EquivalenceMap};
-use crate::stand_in_discovery::{detect_thin_wrappers, last_part, round3, WrapperInfo};
+use crate::stand_in_discovery::{detect_thin_wrappers, last_part, WrapperInfo};
 use canonical::Equal;
 use plan::{
     check_sql, fit, grain_node, may_repeat, node_columns, row_level_parts, thin, Base, Facts, Fit,
 };
 use trace::{
-    below_aggregate, column_of, column_origins, dedup_keys, grain_of, is_calendar, is_date_bucket,
-    joins_behind, joins_of, joins_to, nodes_of, origin_text, plain_text, renumber, source_table,
-    unresolved, written_joins, JoinKey, Naming, Node, Own, Rel, Step, Tracer,
+    below_aggregate, below_date_bucket, column_of, column_origins, dedup_keys, grain_of,
+    is_calendar, joins_behind, joins_of, joins_to, nodes_of, origin_text, plain_text, renumber,
+    source_table, unresolved, written_joins, JoinKey, Naming, Node, Own, Rel, Step, Tracer,
 };
 
 /// Options of [`find_shared_cores`].
@@ -279,44 +280,63 @@ impl Traced<'_> {
         out
     }
 
-    /// Output name to definition, aggregate taken off, and whether it is more than a column.
-    fn definitions(&self) -> Vec<(String, String, bool)> {
+    /// What each output column says, aggregate taken off.
+    fn definitions(&self) -> Vec<Definition> {
         let naming = Naming::of(&self.rel.nodes);
+        let nodes = &self.rel.nodes;
+        // the text of an expression, and whether it is more than a column
+        let said = |e: &Expr| -> Option<(String, bool)> {
+            let traced = |n: &usize| nodes[*n].lineage.is_some() && nodes[*n].derived.is_none();
+            if !nodes_of(e).iter().any(traced) {
+                return Some((naming.text(e), !is_column(e)));
+            }
+            let Some((node, path)) = column_of(e) else {
+                return Some((origin_text(e, nodes), true));
+            };
+            let origins = match path {
+                [only] => nodes[node].lineage.as_ref()?.columns.get(&only.value),
+                _ => None,
+            };
+            match origins {
+                Some(o) if o.len() == 1 => o.first().map(|o| (o.text.clone(), o.table.is_none())),
+                // a union column the branches define differently has no one definition
+                _ if nodes[node].table.starts_with('(') => None,
+                _ => Some((naming.text(e), false)),
+            }
+        };
         self.rel
             .columns
             .iter()
             .filter_map(|(name, e)| {
                 let body = below_aggregate(e);
-                let states = !unresolved(body)
-                    && !nodes_of(body).is_empty()
-                    && !is_date_bucket(body)
-                    && !has_window(body);
-                if !states {
+                if unresolved(body) || nodes_of(body).is_empty() || has_window(body) {
                     return None;
                 }
-                let nodes = &self.rel.nodes;
-                let traced = |n: &usize| nodes[*n].lineage.is_some() && nodes[*n].derived.is_none();
-                if !nodes_of(body).iter().any(traced) {
-                    return Some((name.clone(), naming.text(body), !is_column(body)));
-                }
-                let Some((node, path)) = column_of(body) else {
-                    return Some((name.clone(), origin_text(body, nodes), true));
+                let (text, derived) = said(body)?;
+                let subject = match below_date_bucket(body) {
+                    inner if std::ptr::eq(inner, body) => text.clone(),
+                    inner => said(inner)?.0,
                 };
-                let origins = match path {
-                    [only] => nodes[node].lineage.as_ref()?.columns.get(&only.value),
-                    _ => None,
-                };
-                match origins {
-                    Some(o) if o.len() == 1 => o
-                        .first()
-                        .map(|o| (name.clone(), o.text.clone(), o.table.is_none())),
-                    // a union column the branches define differently has no one definition
-                    _ if nodes[node].table.starts_with('(') => None,
-                    _ => Some((name.clone(), naming.text(body), false)),
-                }
+                Some(Definition {
+                    name: name.clone(),
+                    text,
+                    subject: without_roles(&subject),
+                    derived,
+                })
             })
             .collect()
     }
+}
+
+/// What a model says one of its output columns is.
+struct Definition {
+    name: String,
+    text: String,
+    /// The text below date truncations, without roles: two periods of one column are a choice of
+    /// grain, two columns are two definitions.
+    subject: String,
+    /// It is more than a column.
+    derived: bool,
 }
 
 /// Calendar joins, and joins on nothing but a date, are not shared logic.
@@ -1036,7 +1056,12 @@ impl<'a> Engine<'a> {
         let new = self
             .new_core(shapes, members)
             .map(|base| self.serve(base, None, shapes, members, facts));
-        let wanted: BTreeSet<&str> = shapes.iter().map(|s| s.text.as_str()).collect();
+        // a join every member writes counts for more than a lookup two of them share
+        let wanted: BTreeMap<&str, usize> = shapes
+            .iter()
+            .map(|s| (s.text.as_str(), s.models.len()))
+            .collect();
+        let written: usize = wanted.values().sum();
         let mut candidates: Vec<(f64, usize)> = Vec::new();
         for i in 0..self.models.len() {
             let m = &self.models[i];
@@ -1055,8 +1080,8 @@ impl<'a> Engine<'a> {
                 hit as f64 / expressions.len().max(1) as f64
             } else {
                 let behind = self.joins_behind(i);
-                let hit = behind.iter().filter(|j| wanted.contains(j.1.as_str()));
-                hit.count() as f64 / wanted.len() as f64
+                let hit = behind.iter().filter_map(|j| wanted.get(j.1.as_str()));
+                hit.sum::<usize>() as f64 / written as f64
             };
             if held >= 0.5 {
                 candidates.push((held, i));
@@ -1245,7 +1270,7 @@ impl<'a> Engine<'a> {
         Ok(Some(SharedCoreCluster {
             id: format!("sc-{}", &hex::encode(digest.finalize())[..16]),
             hypothesis: true,
-            score: round3(score),
+            score: round_half_away(score, 3),
             removed,
             models,
             joins,
@@ -1397,13 +1422,19 @@ impl<'a> Engine<'a> {
         let mut who: Vec<usize> = members.to_vec();
         who.extend(base.filter(|b| !members.contains(b)));
         who.sort_unstable();
-        let mut by_name: BTreeMap<String, BTreeMap<String, (bool, BTreeSet<usize>)>> =
-            BTreeMap::new();
+        #[derive(Default)]
+        struct Concept {
+            subjects: BTreeSet<String>,
+            derived: bool,
+            texts: BTreeMap<String, BTreeSet<usize>>,
+        }
+        let mut by_name: BTreeMap<String, Concept> = BTreeMap::new();
         for &i in &who {
-            for (name, text, derived) in self.models[i].definitions() {
-                let entry = by_name.entry(name).or_default().entry(text).or_default();
-                entry.0 |= derived;
-                entry.1.insert(i);
+            for d in self.models[i].definitions() {
+                let concept = by_name.entry(d.name).or_default();
+                concept.subjects.insert(d.subject);
+                concept.derived |= d.derived;
+                concept.texts.entry(d.text).or_default().insert(i);
             }
         }
         let keys = |who: &BTreeSet<usize>| -> Vec<String> {
@@ -1416,10 +1447,8 @@ impl<'a> Engine<'a> {
             d
         };
         let mut out = Vec::new();
-        for (name, definitions) in by_name {
-            let role_free: BTreeSet<String> =
-                definitions.keys().map(|t| without_roles(t)).collect();
-            if role_free.len() < 2 || !definitions.values().any(|(derived, _)| *derived) {
+        for (name, concept) in by_name {
+            if concept.subjects.len() < 2 || !concept.derived {
                 continue;
             }
             out.push(DefinitionConflict {
@@ -1429,9 +1458,10 @@ impl<'a> Engine<'a> {
                 ),
                 concept: name,
                 definitions: sorted(
-                    definitions
+                    concept
+                        .texts
                         .into_iter()
-                        .map(|(expression, (_, who))| ConflictDefinition {
+                        .map(|(expression, who)| ConflictDefinition {
                             expression,
                             models: keys(&who),
                         })

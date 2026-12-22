@@ -132,7 +132,7 @@ fn a_loose_cap_admits_a_move_a_tight_cap_rejects() {
     assert_eq!(tight.max_sql_bytes, 120);
     assert_eq!(count_of(&tight, "sql_too_large"), tight.rejected);
     // a cap above every table the search builds is the default
-    let loose = minimize_keyed(Some(200));
+    let loose = minimize_keyed(Some(1_000));
     assert_eq!(loose.moves, default.moves);
     assert_eq!(loose.tables, default.tables);
     assert_eq!(loose.rejections, default.rejections);
@@ -140,20 +140,22 @@ fn a_loose_cap_admits_a_move_a_tight_cap_rejects() {
 
 #[test]
 fn the_histogram_names_each_reason_most_frequent_first_and_is_deterministic() {
-    // the default rejects three moves for the proof they rest on (a declared key)
+    // the default rejects four moves for the proof they rest on (a declared key)
     let default = minimize_keyed(None);
     assert_eq!(
         default.to_json()["rejections"],
-        json!({"total": 3, "by_reason": [{"code": "proof_external_premise", "count": 3}]})
+        json!({"total": 4, "by_reason": [{"code": "proof_external_premise", "count": 4}]})
     );
     assert_consistent(&default);
-    // a cap between the sizes of two candidates: two are too large, one reaches the prover
+    // a cap between the sizes of two candidates: two are too large, two reach the prover, one of
+    // them with only the local proof
     let mixed = minimize_keyed(Some(150));
     assert_eq!(
         mixed.to_json()["rejections"],
-        json!({"total": 3, "by_reason": [
+        json!({"total": 4, "by_reason": [
             {"code": "sql_too_large", "count": 2},
             {"code": "proof_external_premise", "count": 1},
+            {"code": "proof_inconclusive", "count": 1},
         ]})
     );
     assert_consistent(&mixed);

@@ -471,12 +471,14 @@
     "semantic": {
       "description": "How much of an output spec over a Malloy model could be planned (present with --outputs): the share of measures covered and a typed reason for each one that is not.",
       "type": "object",
-      "required": ["spec", "measures_total", "measures_covered", "share_covered", "measures", "join_plans", "merges"],
+      "required": ["spec", "measures_total", "measures_covered", "measures_rolled_up", "measures_from_base_table", "share_covered", "measures", "join_plans", "merges"],
       "additionalProperties": false,
       "properties": {
         "spec": {"const": "kumosql/output-spec/v1"},
         "measures_total": {"type": "integer", "minimum": 0},
         "measures_covered": {"type": "integer", "minimum": 0},
+        "measures_rolled_up": {"description": "Covered measures that a planned cube holds.", "type": "integer", "minimum": 0},
+        "measures_from_base_table": {"description": "Covered measures whose query reads the base tables (measures[].base_table).", "type": "integer", "minimum": 0},
         "share_covered": {"type": "number", "minimum": 0, "maximum": 1},
         "measures": {"type": "array", "items": {"$ref": "#/$defs/semantic_measure"}},
         "join_plans": {"type": "array", "items": {"$ref": "#/$defs/semantic_join_plan"}},
@@ -612,7 +614,7 @@
                     "type": {"type": "string"},
                     "expr": {"type": "string"},
                     "additivity": {"$ref": "#/$defs/semantic_measure/properties/additivity"},
-                    "reason": {"$ref": "#/$defs/semantic_measure/properties/reason"}
+                    "reason": {"$ref": "#/$defs/semantic_reason"}
                   }
                 }
               },
@@ -685,6 +687,15 @@
         "owner": {"type": "string"}
       }
     },
+    "semantic_reason": {
+      "type": "object",
+      "required": ["code", "detail"],
+      "additionalProperties": false,
+      "properties": {
+        "code": {"$ref": "#/$defs/semantic_reason_code"},
+        "detail": {"type": "string"}
+      }
+    },
     "semantic_measure": {
       "type": "object",
       "required": ["output", "name", "covered", "base_fact", "grain", "components"],
@@ -695,15 +706,20 @@
         "name": {"type": "string"},
         "covered": {"type": "boolean"},
         "nullable": {"type": "boolean"},
-        "reason": {
+        "reason": {"$ref": "#/$defs/semantic_reason"},
+        "base_table": {
+          "description": "For a covered measure no cube holds: the query that reads it from the base tables at the output's grain, and why it is not rolled up.",
           "type": "object",
-          "required": ["code", "detail"],
+          "required": ["sql", "reason"],
           "additionalProperties": false,
           "properties": {
-            "code": {"$ref": "#/$defs/semantic_reason_code"},
-            "detail": {"type": "string"}
+            "sql": {"type": "string"},
+            "reason": {"$ref": "#/$defs/semantic_reason"},
+            "assumptions": {"type": "array", "items": {"type": "string"}}
           }
         },
+        "serve_refusal": {"description": "For an uncovered measure, why the `kumosql serve` translator cannot read it either.", "type": "string"},
+        "next_step": {"description": "For an uncovered measure, what to change or check.", "type": "string"},
         "base_fact": {"description": "The tables the measure is aggregated on.", "type": "array", "items": {"type": "string"}},
         "grain": {"description": "The group-by columns as TABLE.COLUMN of the cube.", "type": "array", "items": {"type": "string"}},
         "additivity": {"enum": ["additive", "min_max", "decomposable", "distinct", "ratio", "conditional", "derived"]},
@@ -718,7 +734,8 @@
               "name": {"type": "string"},
               "cube": {"description": "The id of the cube-plan output that computes it.", "type": "string"},
               "agg": {"enum": ["sum", "count", "min", "max", "avg", "count_distinct"]},
-              "column": {"type": "string"}
+              "column": {"type": "string"},
+              "expr": {"description": "The SQL aggregated instead of a column, over the fact table as f.", "type": "string"}
             }
           }
         },

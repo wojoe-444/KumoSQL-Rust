@@ -25,6 +25,7 @@
 //! filters are both known to agree, and otherwise `--status differs`, a record that never enters
 //! a proof.
 
+use kumosql_core::num::round_half_away;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -64,10 +65,6 @@ fn any_column_re() -> &'static Regex {
 fn function_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"^agg:([A-Za-z_][A-Za-z0-9_]*)\(").expect("regex"))
-}
-
-fn round3(x: f64) -> f64 {
-    (x * 1000.0).round() / 1000.0
 }
 
 // ----------------------------------------------------------------- selection
@@ -545,7 +542,7 @@ fn pair(left: &Column, right: &Column, grain: &str) -> Option<Found> {
         }
     }
     Some(Found {
-        score: round3(score),
+        score: round_half_away(score, 3),
         tier,
         kind,
         reasons,
@@ -817,7 +814,7 @@ pub fn suggest_equivalences(
             if scope == "matched" {
                 score += 0.05;
             }
-            let score = round3(score.min(1.0));
+            let score = round_half_away(score.min(1.0), 3);
             if score < options.min_score {
                 below += 1;
                 continue;

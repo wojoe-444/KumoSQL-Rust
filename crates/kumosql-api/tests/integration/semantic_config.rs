@@ -153,8 +153,9 @@ fn several_specs_in_a_folder_are_planned_together() {
     let semantic = &doc["semantic"];
     // the example's nine measures and the second spec's one; the notes file is skipped
     assert_eq!(semantic["measures_total"], 10, "{doc:#}");
-    assert_eq!(semantic["measures_covered"], 8);
-    assert_eq!(semantic["share_covered"].as_f64().unwrap(), 0.8);
+    assert_eq!(semantic["measures_covered"], 9);
+    assert_eq!(semantic["measures_from_base_table"], 1);
+    assert_eq!(semantic["share_covered"].as_f64().unwrap(), 0.9);
     let ids: Vec<&str> = doc["outputs"]
         .as_array()
         .unwrap()
@@ -333,7 +334,8 @@ fn mcp_cube_plan_plans_the_configured_specs() {
     let (project, semantic) = project_and_semantic(&dir);
     let answer = call(&project, "cube_plan", "{}", &semantic);
     assert_eq!(answer["counts"]["measures_total"], 9, "{answer:#}");
-    assert_eq!(answer["counts"]["measures_covered"], 7);
+    assert_eq!(answer["counts"]["measures_covered"], 8);
+    assert_eq!(answer["counts"]["measures_from_base_table"], 1);
     assert!(answer["counts"]["cubes"].is_number(), "{answer:#}");
     // without configured specs the call says what to pass
     let error = mcp_call_with_semantic(

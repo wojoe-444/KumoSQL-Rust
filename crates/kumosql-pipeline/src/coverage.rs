@@ -8,6 +8,7 @@
 //! [`evaluate_gate`] checks a coverage block against [`Thresholds`]: a gated measure that was not
 //! measured fails, because an unmeasured release is not a passing one.
 
+use kumosql_core::num::round_half_away;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -19,11 +20,7 @@ use crate::error::{PipelineError, Result};
 const Z95: f64 = 1.96;
 
 fn ratio(numerator: usize, denominator: usize) -> Option<f64> {
-    (denominator > 0).then(|| round4(numerator as f64 / denominator as f64))
-}
-
-fn round4(value: f64) -> f64 {
-    (value * 10_000.0).round() / 10_000.0
+    (denominator > 0).then(|| round_half_away(numerator as f64 / denominator as f64, 4))
 }
 
 /// 95% Wilson score interval for a proportion, or `None` with no observations.
@@ -38,8 +35,8 @@ pub fn wilson_interval(successes: usize, total: usize) -> Option<[f64; 2]> {
     let centre = (p + z * z / (2.0 * n)) / denom;
     let margin = z * (p * (1.0 - p) / n + z * z / (4.0 * n * n)).sqrt() / denom;
     Some([
-        round4((centre - margin).max(0.0)),
-        round4((centre + margin).min(1.0)),
+        round_half_away((centre - margin).max(0.0), 4),
+        round_half_away((centre + margin).min(1.0), 4),
     ])
 }
 
@@ -576,8 +573,8 @@ mod tests {
         );
         let s = score_verdicts(&verdicts);
         assert_eq!(s.sample_size, 2);
-        assert_eq!(s.precision, Some(round4(10.0 / 12.0)));
-        assert_eq!(s.recall, Some(round4(10.0 / 12.0)));
+        assert_eq!(s.precision, Some(round_half_away(10.0 / 12.0, 4)));
+        assert_eq!(s.recall, Some(round_half_away(10.0 / 12.0, 4)));
         let interval = s.precision_interval.unwrap();
         assert!(interval[0] < s.precision.unwrap() && interval[1] > s.precision.unwrap());
         assert!(verdicts_from_json(&json!({"a": {"correct": -1}})).is_err());

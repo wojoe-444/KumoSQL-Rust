@@ -22,6 +22,7 @@
 //! timestamps: [`audit_column_suggestions`] proposes them from saved results
 //! ([`crate::audit_columns`]); it never applies them.
 
+use crate::audit_columns::truthy;
 use std::collections::{BTreeMap, BTreeSet};
 
 use kumosql_pipeline::{ModelKind, Pipeline, Target};
@@ -742,15 +743,6 @@ fn int(v: Option<&Json>) -> Option<i64> {
         Json::Number(n) => n.as_i64(),
         Json::String(s) => s.parse().ok(),
         _ => None,
-    }
-}
-
-fn truthy(v: Option<&Json>) -> bool {
-    match v {
-        Some(Json::Bool(b)) => *b,
-        Some(Json::String(s)) => s.trim().eq_ignore_ascii_case("true"),
-        Some(Json::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0),
-        _ => false,
     }
 }
 

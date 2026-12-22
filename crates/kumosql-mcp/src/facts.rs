@@ -290,18 +290,6 @@ pub fn walk(expr: &Expr, f: &mut dyn FnMut(&Expr)) {
     });
 }
 
-fn is_comparison(op: BinaryOperator) -> bool {
-    matches!(
-        op,
-        BinaryOperator::Eq
-            | BinaryOperator::NotEq
-            | BinaryOperator::Lt
-            | BinaryOperator::LtEq
-            | BinaryOperator::Gt
-            | BinaryOperator::GtEq
-    )
-}
-
 /// The column texts a WHERE conjunct rejects the NULLs of.
 fn null_rejected(conjunct: &Expr, out: &mut Vec<Vec<String>>) {
     match conjunct.unnested() {
@@ -313,7 +301,7 @@ fn null_rejected(conjunct: &Expr, out: &mut Vec<Vec<String>>) {
                 out.push(parts);
             }
         }
-        Expr::BinaryOp { left, op, right } if is_comparison(*op) => {
+        Expr::BinaryOp { left, op, right } if op.is_comparison() => {
             for side in [left, right] {
                 if let Some(parts) = column_parts(side) {
                     out.push(parts);

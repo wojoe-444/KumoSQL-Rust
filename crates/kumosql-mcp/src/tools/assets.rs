@@ -20,7 +20,7 @@ use crate::registry::{boolean, string, Args, Tool};
 const TABLE: &str = "A table: table, dataset.table or project.dataset.table (any case).";
 /// The next step when there is no index to read.
 const START: &str =
-    "Set Inputs::asset_index to a saved index, or give the session a project folder.";
+    "Start the server with --asset-index FILE (kumosql asset-index add makes one), or with a project folder.";
 
 fn principals_arg() -> Value {
     json!({

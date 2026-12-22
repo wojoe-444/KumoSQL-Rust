@@ -495,3 +495,9 @@ Model reuse (`kumosql-analysis`, `model_reuse.rs` and `model_reuse/shared_ctes.r
 - **Rollups.** `COUNT` and `COUNTIF` of the model roll up as `SUM` (as `COALESCE(SUM(...), 0)` for a global aggregate), and a query that pins a model key with an equality filter also gets a rollup candidate. Every candidate is still proven by the prover; non-additive aggregates (`AVG`, `COUNT(DISTINCT)` of a non-key, `STDDEV`, `MEDIAN`) are never proposed.
 
 Not covered: a self join on a `STRING` key (collation-dependent comparison) is not eliminated; a shared CTE that reads another opaque CTE is shared only with its preceding CTEs spelled the same way on both sides.
+
+## 17. Update: unread aggregates of a grouped derived table
+
+Listed as a bullet, not a table row, because no Lean theorem models it yet.
+
+- **Unread aggregates of a grouped derived table** (`canonical/unread_outputs.rs:prune_grouped_outputs`, called from `norm_select` before the absorb loop). `SELECT d.k FROM (SELECT k, SUM(x) AS s FROM t GROUP BY k) AS d` reads the same rows without `s`. Prerequisites: the derived table is a plain select with named, distinct outputs, grouped by `GROUP BY` or by an aggregate, with no `DISTINCT`, `QUALIFY`, window clause, `LIMIT`, `GROUP BY ALL` or ordinal key left in `GROUP BY` or `ORDER BY`; the reading select has no `*`, no whole-row reference to the alias and no `USING` or `NATURAL` join, and nothing names the output (the inner `GROUP BY`, `HAVING` and `ORDER BY` included); the output is a plain aggregate call, with no window or subquery (group keys stay). Without `GROUP BY`, one aggregate stays. Assumptions: none; a dropped aggregate that can raise an error is reported by the error-preservation check. Tests: `rules.rs::unread_outputs_of_a_grouped_derived_table_are_dropped`, `an_output_that_decides_the_rows_of_a_grouped_derived_table_is_kept`.

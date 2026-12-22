@@ -78,7 +78,7 @@ Each shared clause is reported under `shared_nondeterminism` as a data-quality f
 kumosql semantic-parity "$model" "$edited_model" --congruence --shared-choice --pretty
 ```
 
-The Rust entry point is `kumosql_prover::prove_by_congruence(left, right, &CongruenceOptions)`. The refactor and reduction checks take the same option: `ProveModelsOptions::congruence` and `shared_choice` (the refactor check, [`prove_models`](refactor.md)) and `MinimizeOptions::congruence` and `shared_choice` (the reduction check), both off by default. A proof that rests on the shared-choice assumption is reported as proven and never admitted.
+The Rust entry point is `kumosql_prover::prove_by_congruence(left, right, &CongruenceOptions)`. The refactor and reduction checks take the same option: `ProveModelsOptions::congruence` and `shared_choice` (the refactor check, [`prove_models`](refactor.md)) and `MinimizeOptions` and `ReduceOptions` `congruence` and `shared_choice` (the reduction check), all off by default. On the command line, `minimize`, `reduce`, `verify`, `apply-plan` and `plan-refactor` take `--congruence` and `--shared-choice` too. `consolidate` does not: a fold adds `WITH` tables, so its two queries never share the identical context congruence needs. A proof that rests on the shared-choice assumption is reported as proven and never admitted.
 
 ## Reuse Dataform assertions
 

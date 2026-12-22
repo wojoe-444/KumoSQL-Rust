@@ -196,8 +196,8 @@ impl RuleRegistry {
     }
 
     /// The built-in rules, in their fixed registration order: `lift_subqueries` first (as it
-    /// always was), then the cleanup rules, `remove_redundant_distinct`, `inline_single_use_ctes`
-    /// and `format_sql`.
+    /// always was), then the cleanup rules, `prune_unused_cte_columns`,
+    /// `remove_redundant_distinct`, `inline_single_use_ctes` and `format_sql`.
     pub fn builtin() -> Self {
         let mut registry = RuleRegistry::new();
         let rules: Vec<Arc<dyn RewriteRule>> = vec![
@@ -206,6 +206,7 @@ impl RuleRegistry {
             Arc::new(crate::cleanup::RemoveRedundantParenthesesRule),
             Arc::new(crate::cleanup::DeduplicateCtesRule),
             Arc::new(crate::cleanup::RemoveUnusedCtesRule),
+            Arc::new(crate::prune_ctes::PruneUnusedCteColumnsRule),
             Arc::new(crate::cleanup::RemoveRedundantDistinctRule),
             Arc::new(crate::inline_ctes::InlineSingleUseCtesRule),
             Arc::new(crate::format::FormatSqlRule::default()),

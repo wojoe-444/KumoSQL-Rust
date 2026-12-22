@@ -547,33 +547,13 @@ impl Lifter<'_> {
         }
         if let Some(GroupBy::Items(items)) = &mut s.group_by {
             for item in items {
-                self.group_by_item(item, &enclosing, nested);
+                for e in item.exprs_mut() {
+                    self.exprs(e, &enclosing, nested);
+                }
             }
         }
         for w in &mut s.window {
             self.window_spec(&mut w.spec, &enclosing, nested);
-        }
-    }
-
-    fn group_by_item(
-        &mut self,
-        item: &mut GroupByItem,
-        enclosing: &[HashSet<String>],
-        nested: &[HashSet<String>],
-    ) {
-        match item {
-            GroupByItem::Expr(e) => self.exprs(e, enclosing, nested),
-            GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-                for e in es {
-                    self.exprs(e, enclosing, nested);
-                }
-            }
-            GroupByItem::GroupingSets(items) => {
-                for sub in items {
-                    self.group_by_item(sub, enclosing, nested);
-                }
-            }
-            GroupByItem::Empty => {}
         }
     }
 

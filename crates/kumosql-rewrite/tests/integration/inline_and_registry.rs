@@ -188,6 +188,7 @@ fn built_in_rules_are_registered_in_a_fixed_order() {
             "remove_redundant_parentheses",
             "deduplicate_ctes",
             "remove_unused_ctes",
+            "prune_unused_cte_columns",
             "remove_redundant_distinct",
             "inline_single_use_ctes",
             "format_sql",
