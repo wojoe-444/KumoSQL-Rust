@@ -35,6 +35,23 @@ pub enum AggregateFunction {
     Other(String),
 }
 
+impl AggregateFunction {
+    /// The GoogleSQL name of the function.
+    pub(crate) fn sql_name(&self) -> String {
+        match self {
+            AggregateFunction::Sum => "SUM".into(),
+            AggregateFunction::Count => "COUNT".into(),
+            AggregateFunction::Avg => "AVG".into(),
+            AggregateFunction::Min => "MIN".into(),
+            AggregateFunction::Max => "MAX".into(),
+            AggregateFunction::AnyValue => "ANY_VALUE".into(),
+            AggregateFunction::ApproxCountDistinct => "APPROX_COUNT_DISTINCT".into(),
+            AggregateFunction::ApproxQuantiles => "APPROX_QUANTILES".into(),
+            AggregateFunction::Other(name) => name.clone(),
+        }
+    }
+}
+
 /// What the aggregate is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Aggregate {

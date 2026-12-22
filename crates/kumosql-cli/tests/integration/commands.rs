@@ -1245,6 +1245,7 @@ fn every_top_level_subcommand_maps_to_command_enum() {
                 | "workbook"
                 | "notebook"
                 | "asset-index"
+                | "sqlx-config"
         ) {
             continue;
         }

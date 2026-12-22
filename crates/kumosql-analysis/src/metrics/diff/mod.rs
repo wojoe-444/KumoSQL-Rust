@@ -161,20 +161,6 @@ fn shape_phrase(s: Shape) -> &'static str {
     }
 }
 
-fn function_name(f: &AggregateFunction) -> String {
-    match f {
-        AggregateFunction::Sum => "SUM".into(),
-        AggregateFunction::Count => "COUNT".into(),
-        AggregateFunction::Avg => "AVG".into(),
-        AggregateFunction::Min => "MIN".into(),
-        AggregateFunction::Max => "MAX".into(),
-        AggregateFunction::AnyValue => "ANY_VALUE".into(),
-        AggregateFunction::ApproxCountDistinct => "APPROX_COUNT_DISTINCT".into(),
-        AggregateFunction::ApproxQuantiles => "APPROX_QUANTILES".into(),
-        AggregateFunction::Other(name) => name.clone(),
-    }
-}
-
 fn measure_expr(d: &MetricDefinition) -> Option<&str> {
     d.measure.as_ref().map(|m| m.expression.as_str())
 }
@@ -183,7 +169,7 @@ fn aggregate_text(d: &MetricDefinition) -> String {
     match &d.aggregate {
         Some(agg) => format!(
             "{}({}{})",
-            function_name(&agg.function),
+            agg.function.sql_name(),
             if agg.distinct { "DISTINCT " } else { "" },
             measure_expr(d).unwrap_or("*")
         ),
@@ -421,8 +407,8 @@ fn diff_aggregate(
             Some(item_side(b, tb.clone())),
             format!(
                 "A aggregates with `{}`; B aggregates with `{}`.",
-                function_name(&x.function),
-                function_name(&y.function)
+                x.function.sql_name(),
+                y.function.sql_name()
             ),
         );
         let approximate = |f: &AggregateFunction| {

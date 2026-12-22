@@ -1028,6 +1028,20 @@ fn load_jobs_str(text: &str, where_: &str, csv: bool) -> R<Vec<ObservedJob>> {
     Ok(records.iter().map(ObservedJob::from_record).collect())
 }
 
+/// The rows of a local warehouse export (a JSON array, JSON lines or CSV file) as objects; CSV
+/// values are strings. `what` names the expected kind of file in the error.
+pub fn read_export(path: &Path, what: &str) -> R<Vec<serde_json::Map<String, Value>>> {
+    let where_ = file_name(path);
+    let raw = kumosql_core::fs_paths::read(path)
+        .map_err(|e| JobSqlError(format!("{where_} cannot be read ({:?})", e.kind())))?;
+    let text = String::from_utf8(raw)
+        .map_err(|_| JobSqlError(format!("{where_} cannot be read (UnicodeDecodeError)")))?;
+    let csv = path
+        .extension()
+        .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("csv"));
+    read_records(&text, &where_, what, csv)
+}
+
 /// The rows of a JSON array, JSON lines or CSV text as objects (CSV values are strings). `what`
 /// names the expected kind of file in the error, which carries no row content.
 pub(crate) fn read_records(

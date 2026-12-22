@@ -2353,19 +2353,31 @@ pub(crate) fn consolidate_with_schema(
     admission: &crate::RefactorAdmission,
     follow_up: &ConsolidateFollowUpArgs,
 ) -> Result<Envelope<ConsolidateOutput>, CliError> {
+    let ConsolidateFollowUpArgs {
+        migrate_assertions,
+        usage: usage_files,
+        allow_delete,
+    } = follow_up;
     if tables.is_empty() {
         return Err(bad_args("give at least one --table to fold"));
     }
     if target.trim().is_empty() {
         return Err(bad_args("--target must not be empty"));
     }
-    if follow_up.allow_delete.iter().any(|t| t.trim().is_empty()) {
+    if allow_delete.iter().any(|t| t.trim().is_empty()) {
         return Err(bad_args("--allow-delete must not be empty"));
     }
     let timeout = parse_timeout(timeout_seconds, "--timeout-seconds")?;
-    let admission = admission.resolve_admitting_execution()?;
+    let crate::refactor_admission::ResolvedAdmission {
+        assume,
+        policy,
+        execution,
+        check_sql,
+        withheld,
+        contracts: _,
+    } = admission.resolve_admitting_execution()?;
     let mut usage = Vec::new();
-    for path in &follow_up.usage {
+    for path in usage_files {
         usage.extend(crate::reduce_keep::usage_refs(path)?);
     }
     let pipeline = load_project_with(project_dir, schema, compiled)?;
@@ -2378,14 +2390,9 @@ pub(crate) fn consolidate_with_schema(
         .filter(|k| Some(k) != target_key.as_ref())
         .collect();
     let mut assumed = kumosql_refactor::assumed_facts::assume_active_assertions(
-        &pipeline,
-        &mut facts,
-        &gone,
-        &admission.withheld,
-        admission.assume,
-        admission.policy,
+        &pipeline, &mut facts, &gone, &withheld, assume, policy,
     );
-    if admission.check_sql && !assumed.admission.authorized_facts {
+    if check_sql && !assumed.admission.authorized_facts {
         assumed.attach_checks();
     }
     let options = ConsolidateOptions {
@@ -2394,10 +2401,10 @@ pub(crate) fn consolidate_with_schema(
         include_generated,
         timeout,
         admission: assumed.admission,
-        admit_execution: admission.execution,
-        migrate_assertions: follow_up.migrate_assertions,
+        admit_execution: execution,
+        migrate_assertions: *migrate_assertions,
         usage,
-        allow_delete: follow_up.allow_delete.clone(),
+        allow_delete: allow_delete.clone(),
     };
     let result = consolidate_tables(&pipeline, tables, target, &options).map_err(|error| {
         if error.generated {
@@ -2774,6 +2781,8 @@ pub struct MinimizeLimits {
     /// The assumption categories a kept step may rest on (`--admit`, see
     /// [`crate::project_edit_admission`]). The default admits none.
     pub admit: crate::CategorySet,
+    /// `--congruence` and `--shared-choice`: prove a step by congruence too.
+    pub congruence: crate::CongruenceArgs,
 }
 
 fn open_proof_cache(dir: &Path) -> Result<std::sync::Arc<kumosql_prover::ProofCache>, CliError> {
@@ -2936,23 +2945,42 @@ pub(crate) fn minimize_with_schema(
         &schema_to_sources_map(schema),
         &known,
     );
+    // every field of each struct is listed: a new one does not compile until it is placed
+    let MinimizeLimits {
+        work_budget,
+        proof_cache,
+        admit,
+        congruence,
+    } = limits;
+    let crate::CongruenceArgs {
+        congruence,
+        shared_choice,
+    } = *congruence;
+    let (admission, admit_execution) = crate::edit_policy(*admit);
     let options = MinimizeOptions {
         sources,
+        dialect: None,
         max_seconds: max_secs,
         max_steps,
-        work_budget: limits.work_budget,
-        proof_cache: limits
-            .proof_cache
-            .as_deref()
-            .map(open_proof_cache)
-            .transpose()?,
+        work_budget: *work_budget,
+        max_attempts: None,
+        max_sql_bytes,
+        resume: None,
+        proof_cache: proof_cache.as_deref().map(open_proof_cache).transpose()?,
+        fixed: BTreeMap::new(),
+        incremental: Vec::new(),
+        checked: Vec::new(),
+        keep_columns: BTreeMap::new(),
         factor,
         lower_score_only,
         timeout,
-        max_sql_bytes,
-        admission: crate::edit_policy(limits.admit).0,
-        admit_execution: crate::edit_policy(limits.admit).1,
-        ..MinimizeOptions::default()
+        progress: None,
+        admission,
+        congruence,
+        shared_choice,
+        admit_execution,
+        exclude_moves: Vec::new(),
+        ranking: None,
     };
     let cache_before = options.proof_cache.as_ref().map(|cache| cache.stats());
     let result = minimize_tables(&table_pairs, protect, &options)
@@ -3271,48 +3299,85 @@ pub(crate) fn reduce_with_schema(
         }
         None => 300.0,
     };
-    let admission = limits
-        .admission
-        .resolve_with(Some(limits.keep_args.admit))?;
+    // every field of each struct is listed: a new one does not compile until it is placed
+    let ReduceLimits {
+        work_budget,
+        max_attempts,
+        max_sql_bytes,
+        resume,
+        proof_cache,
+        include_generated,
+        keep_args,
+        admission,
+    } = limits;
+    let crate::ReduceKeepArgs {
+        usage: _, // `policy`
+        keep_file: _,
+        allow_delete: _,
+        protect_schemas: _,
+        protect_names: _,
+        preview: _,
+        strict_assertions,
+        migrate_assertions,
+        exclude_moves,
+        pin,
+        score_weights: _, // `ranking`
+        max_axis_worsening: _,
+        allow_worsening: _,
+        cost: _,
+        admit,
+        congruence,
+        stand_ins: _, // `stand_in_contracts`
+    } = keep_args;
+    let crate::CongruenceArgs {
+        congruence,
+        shared_choice,
+    } = *congruence;
+    let crate::refactor_admission::ResolvedAdmission {
+        assume,
+        policy,
+        execution,
+        check_sql,
+        withheld,
+        contracts: _,
+    } = admission.resolve_with(Some(*admit))?;
     let options = ReduceOptions {
         keep_assertions,
-        assertions: if limits.keep_args.strict_assertions {
+        assertions: if *strict_assertions {
             kumosql_refactor::project_reduction::AssertionMode::Strict
         } else {
             kumosql_refactor::project_reduction::AssertionMode::Guarding
         },
-        migrate_assertions: limits.keep_args.migrate_assertions,
+        migrate_assertions: *migrate_assertions,
         strict,
         rewrite: !no_rewrite,
         factor: !no_factor,
         new_table_type: new_table_type.to_string(),
         source_columns: schema_to_sources_map(schema),
         max_seconds: max_secs,
-        work_budget: limits.work_budget,
-        max_attempts: limits.max_attempts,
-        max_sql_bytes: check_max_sql_bytes(limits.max_sql_bytes)?,
-        resume: limits.resume.clone(),
-        proof_cache: limits
-            .proof_cache
-            .as_deref()
-            .map(open_proof_cache)
-            .transpose()?,
+        work_budget: *work_budget,
+        max_attempts: *max_attempts,
+        max_sql_bytes: check_max_sql_bytes(*max_sql_bytes)?,
+        resume: resume.clone(),
+        proof_cache: proof_cache.as_deref().map(open_proof_cache).transpose()?,
         timeout,
         progress: None,
-        admission: admission.policy,
-        admit_execution: admission.execution,
-        assume_assertions: admission.assume,
-        withheld_facts: admission.withheld.clone(),
-        fact_check_sql: admission.check_sql,
+        admission: policy,
+        admit_execution: execution,
+        congruence,
+        shared_choice,
+        assume_assertions: assume,
+        withheld_facts: withheld,
+        fact_check_sql: check_sql,
         compiled_graph: compiled.map(crate::read_compiled_input).transpose()?,
-        include_generated: limits.include_generated,
+        include_generated: *include_generated,
         generated_marker: crate::project_scan::configured_generated_marker(),
         generated_header_lines: crate::project_scan::configured_generated_header_lines(),
-        keep_policy: limits.keep_args.policy()?,
-        exclude_moves: limits.keep_args.exclude_moves.clone(),
-        pin: limits.keep_args.pin.clone(),
-        ranking: limits.keep_args.ranking()?,
-        stand_ins: limits.keep_args.stand_in_contracts()?,
+        keep_policy: keep_args.policy()?,
+        exclude_moves: exclude_moves.clone(),
+        pin: pin.clone(),
+        ranking: keep_args.ranking()?,
+        stand_ins: keep_args.stand_in_contracts()?,
         // `reduce` keeps its per-search budget (`max_seconds`); no overall deadline
         deadline: None,
     };

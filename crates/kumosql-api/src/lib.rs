@@ -68,12 +68,18 @@ pub fn project_edit_admission(admit: Option<&str>) -> Result<CategorySet, CliErr
 pub(crate) fn edit_policy(
     admit: CategorySet,
 ) -> (kumosql_prover::admission::AdmissionPolicy, bool) {
+    let CategorySet {
+        universal,
+        execution,
+        data,
+        user: _, // refused by `project_edit_admission`
+    } = admit;
     (
         kumosql_prover::admission::AdmissionPolicy {
-            authorized_facts: admit.data,
-            accept_error_scope: admit.universal,
+            authorized_facts: data,
+            accept_error_scope: universal,
         },
-        admit.execution,
+        execution,
     )
 }
 
@@ -112,6 +118,8 @@ pub use business::{
 mod containment_input;
 mod cost_options;
 pub use cost_options::CostOptions;
+mod proof_options;
+pub use proof_options::CongruenceArgs;
 mod cube_plan;
 pub use cube_plan::{
     cube_plan, cube_plan_json, cube_plan_json_with_contracts, cube_plan_json_with_options,
@@ -154,8 +162,8 @@ pub use containment_input::{
 mod sql;
 pub use column_impact::{ColumnImpactReport, ColumnImpactSummary, ConsumerCounts, ImpactView};
 pub use lineage::{
-    compiled_lineage, compiled_lineage_view, CompiledLineageOutput, JobWriter, LineageSummary,
-    LineageTargetInfo, LineageView, RecordFormat,
+    compiled_lineage, compiled_lineage_view, project_lineage, CompiledLineageOutput, JobWriter,
+    LineageSummary, LineageTargetInfo, LineageView, LineageWriters, RecordFormat,
 };
 pub use sql::*;
 mod format_files;
@@ -166,6 +174,10 @@ mod local;
 pub use local::*;
 mod local_data;
 pub use local_data::*;
+mod dataform_files;
+pub use dataform_files::*;
+mod script_lineage;
+pub use script_lineage::*;
 mod workbooks;
 pub use workbooks::*;
 mod saved_assets;
@@ -411,6 +423,10 @@ define_commands! {
     RenameAsset => ("rename-asset", false),
     Replay => ("replay", false),
     CacheClear => ("cache-clear", false),
+    SqlxConfigShow => ("sqlx-config-show", false),
+    SqlxConfigEdit => ("sqlx-config-edit", false),
+    Schedules => ("schedules", false),
+    ScriptLineage => ("script-lineage", false),
     CatalogImport => ("catalog-import", false),
     CatalogCheck => ("catalog-check", false),
     CatalogExport => ("catalog-export", false),
@@ -1579,11 +1595,21 @@ pub enum Request {
         /// All of the graph, or the neighborhood of one model, as counts or edge records.
         view: LineageView,
     },
+    /// The same report over a raw Dataform project folder.
+    ProjectLineage {
+        project_dir: PathBuf,
+        compiled_graph: Option<PathBuf>,
+        jobs: Option<PathBuf>,
+        schema: Option<PathBuf>,
+        view: LineageView,
+    },
     QueryContainment {
         narrow: String,
         broad: String,
         set: bool,
         same_tie_breaking: bool,
+        /// A table schema file (column names and types for the prover).
+        schema: Option<PathBuf>,
     },
     Assets {
         kind: AssetKind,
@@ -1766,6 +1792,10 @@ pub enum Request {
     Equivalence(EquivalenceRequest),
     /// Profile, key-check or reconcile local rows, or read the results of `fingerprint-sql`.
     LocalData(LocalDataRequest),
+    /// Read or edit the config blocks of a Dataform project, or read its schedules.
+    DataformFiles(DataformFilesRequest),
+    /// The complete column lineage of BigQuery scripts.
+    ScriptLineage(ScriptLineageArgs),
     /// Read or change one Tableau workbook, or read one notebook.
     Workbook(WorkbookRequest),
     /// Build or question the saved asset index, or rename tables with it.
@@ -1985,6 +2015,8 @@ pub enum Request {
         /// [`project_edit_admission`]). With `execution`, tables whose only nondeterminism is
         /// stable-per-query calls may be rewritten, resting on the `stable_query` assumption.
         admit: CategorySet,
+        /// `--congruence` and `--shared-choice`: prove a step by congruence too.
+        congruence: CongruenceArgs,
         schema: Option<PathBuf>,
     },
     Reduce {
@@ -2334,10 +2366,12 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::ContainmentJson { schema, .. }
         | Request::ContainmentValues { schema, .. }
         | Request::CompiledLineage { schema, .. }
+        | Request::ProjectLineage { schema, .. }
         | Request::Facts { schema, .. }
         | Request::Assertions { schema, .. }
         | Request::ProveWithContracts { schema, .. }
         | Request::Rewrite { schema, .. }
+        | Request::QueryContainment { schema, .. }
         | Request::Replay { schema, .. }
         | Request::SemanticParity { schema, .. }
         | Request::Checks { schema, .. }
@@ -2408,7 +2442,6 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Prove { .. }
         | Request::Check { .. }
         | Request::Lineage { .. }
-        | Request::QueryContainment { .. }
         | Request::Assets { .. }
         | Request::CatalogImport { .. }
         | Request::BusinessChecks { .. }
@@ -2422,6 +2455,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::CacheClear { .. }
         | Request::Equivalence(_)
         | Request::LocalData(_)
+        | Request::DataformFiles(_)
+        | Request::ScriptLineage(_)
         | Request::Workbook(_)
         | Request::SavedAssets(_)
         | Request::CatalogCheck { .. }
@@ -2445,7 +2480,6 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Prove { .. }
         | Request::Check { .. }
         | Request::Lineage { .. }
-        | Request::QueryContainment { .. }
         | Request::Assets { .. }
         | Request::CatalogImport { .. }
         | Request::BusinessChecks { .. }
@@ -2459,6 +2493,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::CacheClear { .. }
         | Request::Equivalence(_)
         | Request::LocalData(_)
+        | Request::DataformFiles(_)
+        | Request::ScriptLineage(_)
         | Request::Workbook(_)
         | Request::SavedAssets(_)
         | Request::CatalogCheck { .. }
@@ -2639,18 +2675,26 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         } => Output::document(prove(left, right, *same_tie_breaking), pretty),
         Request::Check { sql } => Output::document(check(sql), pretty),
         Request::Lineage { sql } => Output::document(lineage(sql), pretty),
-        Request::CompiledLineage {
-            compiled_graph,
-            jobs,
-            view,
-            ..
-        } => {
-            let result = lineage::compiled_lineage_with_schema(
-                compiled_graph,
-                jobs.as_deref(),
-                schema,
-                view,
-            );
+        Request::CompiledLineage { jobs, view, .. }
+        | Request::ProjectLineage { jobs, view, .. } => {
+            let jobs = jobs.as_deref();
+            let result = match request {
+                Request::ProjectLineage {
+                    project_dir,
+                    compiled_graph,
+                    ..
+                } => lineage::project_lineage_with_schema(
+                    project_dir,
+                    compiled_graph.as_deref(),
+                    jobs,
+                    schema,
+                    view,
+                ),
+                Request::CompiledLineage { compiled_graph, .. } => {
+                    lineage::compiled_lineage_with_schema(compiled_graph, jobs, schema, view)
+                }
+                _ => unreachable!("the arm takes these two requests"),
+            };
             match (result, view.format) {
                 (Ok(doc), RecordFormat::Ndjson) => Output {
                     stdout: lineage::lineage_records(&doc.report),
@@ -2665,8 +2709,9 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             broad,
             set,
             same_tie_breaking,
+            ..
         } => Output::document(
-            query_containment(narrow, broad, *set, *same_tie_breaking),
+            sql::query_containment_with_schema(narrow, broad, *set, *same_tie_breaking, schema),
             pretty,
         ),
         Request::Assets { kind, path } => Output::document(scan_assets(*kind, path), pretty),
@@ -2863,6 +2908,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         Request::ProjectReport(inner) => inner.run(schema, pretty),
         Request::Equivalence(inner) => inner.run(pretty),
         Request::LocalData(inner) => inner.run(pretty),
+        Request::DataformFiles(inner) => inner.run(pretty),
+        Request::ScriptLineage(args) => args.run(pretty),
         Request::Workbook(inner) => inner.run(pretty),
         Request::SavedAssets(inner) => inner.run(pretty),
         Request::CatalogCheck {
@@ -3222,6 +3269,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             proof_cache,
             max_sql_bytes,
             admit,
+            congruence,
             ..
         } => Output::document(
             parity_analysis::minimize_with_schema(
@@ -3238,6 +3286,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                     work_budget: *work_budget,
                     proof_cache: proof_cache.clone(),
                     admit: *admit,
+                    congruence: *congruence,
                 },
                 *max_sql_bytes,
                 schema,

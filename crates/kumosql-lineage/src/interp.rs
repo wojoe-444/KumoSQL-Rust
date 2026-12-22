@@ -6,6 +6,7 @@
 //! error send their prior state to the enclosing exception handler (or to the end of the
 //! script, whose tables keep what was written before the error).
 
+use kumosql_eval::oracle::may_jump;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -1802,37 +1803,6 @@ pub(crate) fn empty_when(op: BinaryOperator, n: i128, holds: bool) -> bool {
         return false;
     }
     test(0) && (1..=n.max(0) + 2).all(|c| !test(c))
-}
-
-/// Whether statements can leave the block they are in other than by falling through.
-pub(crate) fn may_jump(stmts: &[Statement]) -> bool {
-    stmts.iter().any(|s| match s {
-        Statement::Control { .. } | Statement::Return | Statement::Raise { .. } => true,
-        Statement::BeginEnd {
-            body, exception, ..
-        } => may_jump(body) || exception.as_deref().is_some_and(may_jump),
-        Statement::If {
-            branches,
-            else_branch,
-        }
-        | Statement::Case {
-            branches,
-            else_branch,
-            ..
-        } => {
-            branches.iter().any(|b| may_jump(&b.body))
-                || else_branch.as_deref().is_some_and(may_jump)
-        }
-        Statement::Loop { body, .. }
-        | Statement::While { body, .. }
-        | Statement::Repeat { body, .. }
-        | Statement::ForIn { body, .. } => body.iter().any(|s| {
-            matches!(s, Statement::Return | Statement::Raise { .. })
-                || may_jump(std::slice::from_ref(s))
-                    && !matches!(s, Statement::Control { label: None, .. })
-        }),
-        _ => false,
-    })
 }
 
 pub(crate) fn strip_nested(e: &Expr) -> &Expr {

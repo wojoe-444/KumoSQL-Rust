@@ -560,6 +560,7 @@ dependencies = [
  "kumosql-duckdb",
  "kumosql-eval",
  "kumosql-facts",
+ "kumosql-lineage",
  "kumosql-mcp",
  "kumosql-pipeline",
  "kumosql-prover",
@@ -690,6 +691,18 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "kumosql-lineage"
+version = "0.4.4"
+dependencies = [
+ "kumosql-core",
+ "kumosql-eval",
+ "kumosql-sql",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

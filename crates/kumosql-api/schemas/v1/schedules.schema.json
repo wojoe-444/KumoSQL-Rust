@@ -1,0 +1,471 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/schedules.schema.json",
+  "title": "kumosql schedules",
+  "description": "Which models each production schedule of a Dataform project runs, and which models none runs.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "workflows",
+    "models",
+    "unscheduled",
+    "releases_assumed",
+    "unread",
+    "resolution"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/schedules/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "project": {
+      "$ref": "#/$defs/projectLocation"
+    },
+    "projects": {
+      "description": "Several project folders were read (a comparison): one entry per folder, in load order.",
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "$ref": "#/$defs/projectLocation"
+      }
+    },
+    "workflows": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/workflow"
+      }
+    },
+    "models": {
+      "description": "The schedules that run each model.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/entry"
+        }
+      }
+    },
+    "unscheduled": {
+      "description": "Enabled tables, views and operations that no resolved schedule runs.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "releases_assumed": {
+      "description": "No release file was given: every release was read as one without overrides.",
+      "type": "boolean"
+    },
+    "gates": {
+      "description": "With --fail-on. A failed gate sets exit status 3.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/gateResult"
+      }
+    },
+    "unread": {
+      "description": "Actions the project loader could not read.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/unread"
+      }
+    },
+    "resolution": {
+      "description": "How many actions were resolved from a compiled graph (--compiled) and how many from raw files.",
+      "type": "object",
+      "required": [
+        "from_compiled_graph",
+        "from_sqlx",
+        "assertions"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "from_compiled_graph": {
+          "description": "Actions whose SQL, target, dependencies or declaration came from the compiled Dataform graph (--compiled).",
+          "type": "integer",
+          "minimum": 0
+        },
+        "from_sqlx": {
+          "description": "Actions read from the raw SQLX, SQL or JavaScript files.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "assertions": {
+          "description": "The assertions among those actions: the part of both counts above that is assertions, so the models and declarations are the difference.",
+          "type": "object",
+          "required": [
+            "from_compiled_graph",
+            "from_sqlx"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "from_compiled_graph": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "from_sqlx": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "projectLocation": {
+      "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
+      "type": "object",
+      "required": [
+        "folder",
+        "ignored"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "folder": {
+          "description": "The project folder relative to the given folder, forward slashes; '.' is the given folder itself.",
+          "type": "string",
+          "minLength": 1
+        },
+        "ignored": {
+          "type": "object",
+          "required": [
+            "count",
+            "folders"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "folders": {
+              "description": "Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "path",
+                  "reason"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "unread": {
+      "type": "object",
+      "required": [
+        "file",
+        "code",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "workflow": {
+      "type": "object",
+      "required": [
+        "cron",
+        "time_zone",
+        "tags",
+        "targets",
+        "include_dependencies",
+        "include_dependents",
+        "config",
+        "repo",
+        "status",
+        "release",
+        "git_commitish",
+        "release_disabled",
+        "vars_differ",
+        "unsupported_settings",
+        "release_candidates",
+        "models",
+        "disabled_skipped",
+        "disabled_unknown",
+        "unmatched_targets",
+        "ambiguous_targets",
+        "collisions",
+        "unresolved_models"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "cron": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "time_zone": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "targets": {
+          "description": "The tables it names.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "include_dependencies": {
+          "type": "boolean"
+        },
+        "include_dependents": {
+          "type": "boolean"
+        },
+        "config": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "status": {
+          "description": "inactive: no cron, disabled, or not the production release.",
+          "enum": [
+            "resolved",
+            "inactive",
+            "other_repository",
+            "missing_release",
+            "ambiguous_release"
+          ]
+        },
+        "release": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "git_commitish": {
+          "description": "The commit the release compiles. The project is read as it is on disk.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "release_disabled": {
+          "type": "boolean"
+        },
+        "vars_differ": {
+          "description": "The release sets other vars than the project.",
+          "type": "boolean"
+        },
+        "unsupported_settings": {
+          "description": "Settings of the release that were not applied.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "release_candidates": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "models": {
+          "description": "The models it runs.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "disabled_skipped": {
+          "description": "Disabled models it reaches and does not run.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "disabled_unknown": {
+          "description": "Models whose disabled setting is computed, read as enabled.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "unmatched_targets": {
+          "description": "Tables it names that no model writes.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ambiguous_targets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "target",
+              "models"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "target": {
+                "type": "string"
+              },
+              "models": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "collisions": {
+          "description": "Models that write the same table under the release.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "unresolved_models": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "model",
+              "reason"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "model": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "entry": {
+      "type": "object",
+      "required": [
+        "config",
+        "repo",
+        "cron",
+        "time_zone"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "config": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "cron": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "time_zone": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "gateResult": {
+      "type": "object",
+      "required": [
+        "gate",
+        "passed",
+        "measured",
+        "threshold",
+        "offenders",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "gate": {
+          "enum": [
+            "unresolved",
+            "unscheduled"
+          ]
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "measured": {
+          "type": "number"
+        },
+        "threshold": {
+          "type": "number"
+        },
+        "offenders": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

@@ -2620,7 +2620,27 @@ impl<'a> Canon<'a> {
                             if let Some(facts) =
                                 self.removable_join(s, ti, ji, j.kind, on, b, &preserved, order_by)
                             {
-                                done = Some((ti, ji, facts));
+                                done = Some((ti, ji, facts, "join eliminated on a declared key"));
+                                break 'outer;
+                            }
+                        }
+                    }
+                    if let (
+                        JoinKind::Left,
+                        false,
+                        JoinConstraint::On(on),
+                        TableFactor::Derived {
+                            subquery,
+                            alias: Some(alias),
+                            sample: None,
+                        },
+                    ) = (j.kind, j.natural, &j.constraint, &j.relation)
+                    {
+                        if !read_without_join(s, ti, ji, &alias.value, order_by) {
+                            if let Some(facts) =
+                                self.unique_derived_lookup(subquery, &alias.value, on)
+                            {
+                                done = Some((ti, ji, facts, UNIQUE_DERIVED_STEP));
                                 break 'outer;
                             }
                         }
@@ -2635,12 +2655,12 @@ impl<'a> Canon<'a> {
                 }
             }
             match done {
-                Some((ti, ji, facts)) => {
+                Some((ti, ji, facts, step)) => {
                     s.from[ti].joins.remove(ji);
                     for f in facts {
                         self.assume(f);
                     }
-                    self.step("join eliminated on a declared key");
+                    self.step(step);
                 }
                 None => break,
             }
@@ -2660,24 +2680,7 @@ impl<'a> Canon<'a> {
         order_by: &[OrderByExpr],
     ) -> Option<Vec<String>> {
         // b must not be read anywhere else
-        let mut copy = s.clone();
-        copy.from[ti].joins.remove(ji);
-        let mut q = Query::from_select(copy);
-        q.order_by = order_by.to_vec();
-        let mut used = false;
-        q.walk_exprs(|e| {
-            if let Expr::CompoundIdentifier(parts) = e {
-                if parts[0].value == b {
-                    used = true;
-                }
-            }
-            if let Expr::Identifier(id) = e {
-                if id.value == b {
-                    used = true;
-                }
-            }
-        });
-        if used {
+        if read_without_join(s, ti, ji, b, order_by) {
             return None;
         }
         let (b_key, b_table) = self.table_of(b)?;
@@ -4523,6 +4526,31 @@ fn is_flat(s: &Select) -> bool {
     s.from
         .iter()
         .all(|t| t.joins.is_empty() && !matches!(t.relation, TableFactor::NestedJoin { .. }))
+}
+
+const UNIQUE_DERIVED_STEP: &str =
+    "LEFT JOIN of a derived table with one row per join key removed (nothing else reads it)";
+
+/// Whether anything but the join itself reads the relation aliased `b`.
+fn read_without_join(s: &Select, ti: usize, ji: usize, b: &str, order_by: &[OrderByExpr]) -> bool {
+    let mut copy = s.clone();
+    copy.from[ti].joins.remove(ji);
+    let mut q = Query::from_select(copy);
+    q.order_by = order_by.to_vec();
+    let mut used = false;
+    q.walk_exprs(|e| {
+        if let Expr::CompoundIdentifier(parts) = e {
+            if parts[0].value == b {
+                used = true;
+            }
+        }
+        if let Expr::Identifier(id) = e {
+            if id.value == b {
+                used = true;
+            }
+        }
+    });
+    used
 }
 
 fn is_base(f: &TableFactor) -> bool {

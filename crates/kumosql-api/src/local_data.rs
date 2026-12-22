@@ -25,6 +25,7 @@ use kumosql_analysis::{audit_columns as audit, key_check as keys_of};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::gates::gated;
 use crate::parity_analysis::{bad_args, bad_input, known_reconcile_error};
 use crate::{display_name, require_file, CliError, Command, Envelope, ErrorKind, FloatArg, Output};
 
@@ -309,20 +310,6 @@ fn zero_gate(gate: &str, count: usize, message: String) -> GateResult {
         threshold: 0.0,
         offenders: Vec::new(),
         message,
-    }
-}
-
-fn gated<T: Serialize>(
-    result: Result<Envelope<T>, CliError>,
-    gates: impl Fn(&T) -> &[GateResult],
-    pretty: bool,
-) -> Output {
-    match result {
-        Ok(document) => {
-            let failed = crate::gates::failures(gates(&document.report));
-            crate::gates::trip(Output::document(Ok(document), pretty), &failed)
-        }
-        Err(error) => Output::error(&error, pretty),
     }
 }
 

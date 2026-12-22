@@ -6,7 +6,11 @@ use std::path::PathBuf;
 use clap::{Subcommand, ValueEnum};
 use kumosql_cli::{read_parity_text, CliError, ErrorKind, FloatArg, Request};
 
-use super::{Common, CompiledArg, SqlOutput};
+use super::shared_args::{
+    ColumnGraphArg, CompiledArg, CongruenceArgs, EditAdmitArgs, PatchGraphArg, ProjectGraphArg,
+    RefactorAdmissionArgs,
+};
+use super::{Common, SqlOutput};
 
 /// What `metric-diff` prints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -95,6 +99,52 @@ fn parse_weights(items: &[String]) -> Result<BTreeMap<String, FloatArg>, CliErro
 
 fn parse_float(value: Option<f64>) -> Result<Option<FloatArg>, CliError> {
     value.map(FloatArg::from_f64).transpose()
+}
+
+/// The keep rules `verify`, `apply-plan` and `plan-refactor` take.
+struct StackKeepRules {
+    usage: Vec<PathBuf>,
+    keep_file: Option<PathBuf>,
+    protect_schemas: Vec<String>,
+    protect_names: Vec<String>,
+    keep_assertions: Option<KeepAssertionsMode>,
+}
+
+impl StackKeepRules {
+    /// Every field of the API struct is listed: a new one does not compile until this decides
+    /// whether these commands take it.
+    fn keep_args(
+        self,
+        admit: kumosql_api::CategorySet,
+        congruence: kumosql_api::CongruenceArgs,
+    ) -> kumosql_cli::ReduceKeepArgs {
+        let Self {
+            usage,
+            keep_file,
+            protect_schemas,
+            protect_names,
+            keep_assertions,
+        } = self;
+        kumosql_cli::ReduceKeepArgs {
+            usage,
+            keep_file,
+            allow_delete: Vec::new(),
+            protect_schemas,
+            protect_names,
+            strict_assertions: keep_assertions == Some(KeepAssertionsMode::Strict),
+            migrate_assertions: false,
+            preview: false,
+            exclude_moves: Vec::new(),
+            pin: Vec::new(),
+            score_weights: BTreeMap::new(),
+            max_axis_worsening: None,
+            allow_worsening: false,
+            cost: Default::default(),
+            admit,
+            congruence,
+            stand_ins: Vec::new(),
+        }
+    }
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -217,7 +267,7 @@ pub enum ParityAnalysis {
         #[arg(long, value_name = "CATEGORIES")]
         admit: Option<String>,
         #[command(flatten)]
-        admission: crate::RefactorAdmissionArgs,
+        admission: RefactorAdmissionArgs,
         #[command(flatten)]
         common: Common,
     },
@@ -461,7 +511,7 @@ pub enum ParityAnalysis {
         #[arg(long, value_name = "CATEGORIES")]
         admit: Option<String>,
         #[command(flatten)]
-        admission: crate::RefactorAdmissionArgs,
+        admission: RefactorAdmissionArgs,
         /// Settle the inline `assertions` (uniqueKey, nonNull, rowConditions) of each folded
         /// table as `reduce --migrate-assertions` does: subsumed by the target, moved into its
         /// config, or into a proposed standalone `type: "assertion"` file over the folded table's
@@ -553,23 +603,12 @@ pub enum ParityAnalysis {
         /// rejected as `sql_too_large`; a larger value tries moves that first grow a query.
         #[arg(long, value_name = "BYTES")]
         max_sql_bytes: Option<usize>,
-        /// Assumption categories a kept step may rest on, comma-separated: universal (runtime
-        /// errors are not modeled), data (declared keys, NOT NULL and foreign keys of --schema)
-        /// and execution (deterministic routines, float aggregation order, same tie-breaking,
-        /// exact arithmetic, and stable_query). With execution, tables whose only nondeterminism
-        /// is stable-per-query calls (CURRENT_DATE, CURRENT_DATETIME, CURRENT_TIME,
-        /// CURRENT_TIMESTAMP, SESSION_USER, CURRENT_USER) may be rewritten, and every proof that
-        /// relies on them lists the stable_query assumption (one value per run, shared by both
-        /// sides). RAND, GENERATE_UUID, TABLESAMPLE, ANY_VALUE, unordered ARRAY_AGG/STRING_AGG,
-        /// APPROX_* and LIMIT stay refused. user is refused. Default: none.
-        #[arg(long, value_name = "CATEGORIES")]
-        admit: Option<String>,
-        /// Local JSON output of `dataform compile --json` (also --compiled-graph): the columns it
-        /// resolves for the tables the given tables read, when --schema does not list them
-        /// (names only: never a key or NOT NULL column). The output counts the origin of each
-        /// table's columns in `column_sources`.
-        #[arg(long, visible_alias = "compiled-graph", value_name = "FILE")]
-        compiled: Option<PathBuf>,
+        #[command(flatten)]
+        admit: EditAdmitArgs,
+        #[command(flatten)]
+        congruence: CongruenceArgs,
+        #[command(flatten)]
+        compiled: ColumnGraphArg,
         #[command(flatten)]
         common: Common,
     },
@@ -578,11 +617,8 @@ pub enum ParityAnalysis {
         /// Dataform project folder.
         #[arg(value_name = "PROJECT_DIR")]
         project_dir: PathBuf,
-        /// Compiled Dataform graph (dataform compile --json, also --compiled-graph): its
-        /// dependencies and declarations complete what the raw files name. The patch still edits
-        /// the original `.sqlx` text.
-        #[arg(long, visible_alias = "compiled-graph", value_name = "FILE")]
-        compiled: Option<PathBuf>,
+        #[command(flatten)]
+        compiled: PatchGraphArg,
         /// Output model to keep (repeatable). `auto` also keeps every action that no action
         /// reads (an assertion does not count as a reader). Give at least one keep root: this,
         /// `--keep-file`, `--usage` (or the `usage` config key), or `--protect-schema` /
@@ -696,17 +732,10 @@ pub enum ParityAnalysis {
         /// Take moves --max-axis-worsening would refuse (they stay flagged).
         #[arg(long)]
         allow_worsening: bool,
-        /// Assumption categories a kept step may rest on, comma-separated: universal (runtime
-        /// errors are not modeled), data (declared keys, NOT NULL and foreign keys of --schema)
-        /// and execution (deterministic routines, float aggregation order, same tie-breaking,
-        /// exact arithmetic, and stable_query). With execution, tables whose only nondeterminism
-        /// is stable-per-query calls (CURRENT_DATE, CURRENT_DATETIME, CURRENT_TIME,
-        /// CURRENT_TIMESTAMP, SESSION_USER, CURRENT_USER) may be rewritten, and every proof that
-        /// relies on them lists the stable_query assumption (one value per run, shared by both
-        /// sides). RAND, GENERATE_UUID, TABLESAMPLE, ANY_VALUE, unordered ARRAY_AGG/STRING_AGG,
-        /// APPROX_* and LIMIT stay refused. user is refused. Default: none.
-        #[arg(long, value_name = "CATEGORIES")]
-        admit: Option<String>,
+        #[command(flatten)]
+        admit: EditAdmitArgs,
+        #[command(flatten)]
+        congruence: CongruenceArgs,
         /// A kumosql/stand-in/v1 contract file (JSON or YAML) or a folder of them (repeatable;
         /// config `stand_ins` and the stand-in contracts among `semantic.contracts`). A reader of
         /// a contract's stand_in table that reads only its keys and column_map columns is
@@ -718,7 +747,7 @@ pub enum ParityAnalysis {
         #[command(flatten)]
         cost: crate::cost_args::CostArgs,
         #[command(flatten)]
-        admission: crate::RefactorAdmissionArgs,
+        admission: RefactorAdmissionArgs,
         #[command(flatten)]
         common: Common,
     },
@@ -952,17 +981,10 @@ pub enum ParityAnalysis {
         /// Optional per-proof timeout in seconds.
         #[arg(long)]
         timeout_seconds: Option<f64>,
-        /// Assumption categories a kept step may rest on, comma-separated: universal (runtime
-        /// errors are not modeled), data (declared keys, NOT NULL and foreign keys of --schema)
-        /// and execution (deterministic routines, float aggregation order, same tie-breaking,
-        /// exact arithmetic, and stable_query). With execution, tables whose only nondeterminism
-        /// is stable-per-query calls (CURRENT_DATE, CURRENT_DATETIME, CURRENT_TIME,
-        /// CURRENT_TIMESTAMP, SESSION_USER, CURRENT_USER) may be rewritten, and every proof that
-        /// relies on them lists the stable_query assumption (one value per run, shared by both
-        /// sides). RAND, GENERATE_UUID, TABLESAMPLE, ANY_VALUE, unordered ARRAY_AGG/STRING_AGG,
-        /// APPROX_* and LIMIT stay refused. user is refused. Default: none.
-        #[arg(long, value_name = "CATEGORIES")]
-        admit: Option<String>,
+        #[command(flatten)]
+        admit: EditAdmitArgs,
+        #[command(flatten)]
+        congruence: CongruenceArgs,
         /// A kumosql/stand-in/v1 contract file (JSON or YAML) or a folder of them (repeatable;
         /// config `stand_ins` and the stand-in contracts among `semantic.contracts`). A reader of
         /// a contract's stand_in table that reads only its keys and column_map columns is
@@ -978,7 +1000,7 @@ pub enum ParityAnalysis {
         #[arg(long = "logical-tables", value_name = "PATH")]
         logical_tables: Vec<PathBuf>,
         #[command(flatten)]
-        admission: crate::RefactorAdmissionArgs,
+        admission: RefactorAdmissionArgs,
         #[command(flatten)]
         common: Common,
     },
@@ -1017,9 +1039,8 @@ pub enum ParityAnalysis {
         /// A folder inside the git repository that a revision is read from.
         #[arg(long, value_name = "DIR")]
         repo: Option<PathBuf>,
-        /// Compiled Dataform graph (dataform compile --json) of the project.
-        #[arg(long, visible_alias = "compiled-graph", value_name = "FILE")]
-        compiled: Option<PathBuf>,
+        #[command(flatten)]
+        compiled: ProjectGraphArg,
         /// Optional per-proof timeout in seconds.
         #[arg(long)]
         timeout_seconds: Option<f64>,
@@ -1032,18 +1053,10 @@ pub enum ParityAnalysis {
         /// against the original. Without it nothing is written.
         #[arg(long)]
         write: bool,
-        /// Assumption categories a kept step may rest on, comma-separated: universal (runtime
-        /// errors are not modeled), data (declared keys, NOT NULL and foreign keys of --schema,
-        /// and the stand-in contracts of replace_stand_in steps) and execution (deterministic
-        /// routines, float aggregation order, same tie-breaking, exact arithmetic, and
-        /// stable_query). With execution, tables whose only nondeterminism
-        /// is stable-per-query calls (CURRENT_DATE, CURRENT_DATETIME, CURRENT_TIME,
-        /// CURRENT_TIMESTAMP, SESSION_USER, CURRENT_USER) may be rewritten by reduce steps and proved by the final proof, and every proof that
-        /// relies on them lists the stable_query assumption (one value per run, shared by both
-        /// sides). RAND, GENERATE_UUID, TABLESAMPLE, ANY_VALUE, unordered ARRAY_AGG/STRING_AGG,
-        /// APPROX_* and LIMIT stay refused. user is refused. Default: none.
-        #[arg(long, value_name = "CATEGORIES")]
-        admit: Option<String>,
+        #[command(flatten)]
+        admit: EditAdmitArgs,
+        #[command(flatten)]
+        congruence: CongruenceArgs,
         /// A kumosql/stand-in/v1 contract file or folder that every replace_stand_in and reduce
         /// step reads (repeatable; default: `stand_ins` of kumosql.yaml, and the stand-in
         /// contracts among `semantic.contracts`). Applied only with --admit data; the final proof
@@ -1057,7 +1070,7 @@ pub enum ParityAnalysis {
         #[arg(long = "logical-tables", value_name = "PATH")]
         logical_tables: Vec<PathBuf>,
         #[command(flatten)]
-        admission: crate::RefactorAdmissionArgs,
+        admission: RefactorAdmissionArgs,
         #[command(flatten)]
         common: Common,
     },
@@ -1096,9 +1109,8 @@ pub enum ParityAnalysis {
         /// A folder inside the git repository that a revision is read from.
         #[arg(long, value_name = "DIR")]
         repo: Option<PathBuf>,
-        /// Compiled Dataform graph (dataform compile --json) of the project.
-        #[arg(long, visible_alias = "compiled-graph", value_name = "FILE")]
-        compiled: Option<PathBuf>,
+        #[command(flatten)]
+        compiled: ProjectGraphArg,
         /// Optional per-proof timeout in seconds.
         #[arg(long)]
         timeout_seconds: Option<f64>,
@@ -1107,11 +1119,10 @@ pub enum ParityAnalysis {
         /// marked partial (`budget_exhausted`, `skipped_stages`).
         #[arg(long)]
         max_seconds: Option<f64>,
-        /// Assumption categories the plan may rest on, comma-separated: universal, data
-        /// (declared facts of --schema and the stand-in contracts) and execution, as for
-        /// apply-plan. user is refused. Default: none.
-        #[arg(long, value_name = "CATEGORIES")]
-        admit: Option<String>,
+        #[command(flatten)]
+        admit: EditAdmitArgs,
+        #[command(flatten)]
+        congruence: CongruenceArgs,
         /// A kumosql/stand-in/v1 contract file or folder (repeatable; default: `stand_ins` of
         /// kumosql.yaml). The plan's replace_stand_in step names these paths.
         #[arg(long = "stand-ins", value_name = "PATH")]
@@ -1168,9 +1179,8 @@ pub enum ParityAnalysis {
         /// A folder inside the git repository that a revision is read from.
         #[arg(long, value_name = "DIR")]
         repo: Option<PathBuf>,
-        /// Compiled Dataform graph (dataform compile --json) of the project.
-        #[arg(long, visible_alias = "compiled-graph", value_name = "FILE")]
-        compiled: Option<PathBuf>,
+        #[command(flatten)]
+        compiled: ProjectGraphArg,
         /// Consumer usage export: a check that unlocks models many consumers read ranks higher.
         /// Repeatable (default: `usage` of kumosql.yaml).
         #[arg(long, value_name = "FILE")]
@@ -1226,9 +1236,8 @@ pub enum ParityAnalysis {
         /// A folder inside the git repository that a revision is read from.
         #[arg(long, value_name = "DIR")]
         repo: Option<PathBuf>,
-        /// Compiled Dataform graph (dataform compile --json) of the project.
-        #[arg(long, visible_alias = "compiled-graph", value_name = "FILE")]
-        compiled: Option<PathBuf>,
+        #[command(flatten)]
+        compiled: ProjectGraphArg,
         /// A kumosql/stand-in/v1 contract file or folder (repeatable; default: `stand_ins` of
         /// kumosql.yaml and stand-in contracts among `semantic.contracts`). Each pair is read as
         /// one table.
@@ -1800,10 +1809,11 @@ impl ParityAnalysis {
                 proof_cache,
                 max_sql_bytes,
                 admit,
+                congruence,
                 compiled,
                 common,
             } => {
-                let admit = kumosql_api::project_edit_admission(admit.as_deref())?;
+                let admit = admit.categories()?;
                 let (tables, tables_json) = if tables.as_os_str() == "-" {
                     (None, Some(read_stdin("tables JSON")?))
                 } else {
@@ -1813,7 +1823,7 @@ impl ParityAnalysis {
                     Request::Minimize {
                         tables,
                         tables_json,
-                        compiled,
+                        compiled: compiled.compiled,
                         protect,
                         factor,
                         lower_score_only,
@@ -1824,6 +1834,7 @@ impl ParityAnalysis {
                         proof_cache,
                         max_sql_bytes,
                         admit,
+                        congruence: congruence.options(),
                         schema: common.schema,
                     },
                     common.pretty,
@@ -1859,6 +1870,7 @@ impl ParityAnalysis {
                 max_axis_worsening,
                 allow_worsening,
                 admit,
+                congruence,
                 stand_ins,
                 cost,
                 admission,
@@ -1866,7 +1878,7 @@ impl ParityAnalysis {
             } => (
                 Request::Reduce {
                     project_dir,
-                    compiled,
+                    compiled: compiled.compiled,
                     keep,
                     keep_assertions: keep_assertions.is_some(),
                     strict,
@@ -1896,7 +1908,8 @@ impl ParityAnalysis {
                         max_axis_worsening: parse_float(max_axis_worsening)?,
                         allow_worsening,
                         cost: cost.options(),
-                        admit: kumosql_api::project_edit_admission(admit.as_deref())?,
+                        admit: admit.categories()?,
+                        congruence: congruence.options(),
                         stand_ins,
                     },
                     admission: admission.admission(None),
@@ -2065,6 +2078,7 @@ impl ParityAnalysis {
                 base_compiled,
                 timeout_seconds,
                 admit,
+                congruence,
                 admission,
                 stand_ins,
                 logical_tables,
@@ -2077,15 +2091,14 @@ impl ParityAnalysis {
                         keep,
                         repo,
                         compiled: base_compiled,
-                        keep_args: kumosql_cli::ReduceKeepArgs {
+                        keep_args: StackKeepRules {
                             usage,
                             keep_file,
                             protect_schemas,
                             protect_names,
-                            strict_assertions: keep_assertions == Some(KeepAssertionsMode::Strict),
-                            admit: kumosql_api::project_edit_admission(admit.as_deref())?,
-                            ..kumosql_cli::ReduceKeepArgs::default()
-                        },
+                            keep_assertions,
+                        }
+                        .keep_args(admit.categories()?, congruence.options()),
                         timeout_seconds: parse_float(timeout_seconds)?,
                         stand_ins,
                         logical_tables,
@@ -2110,6 +2123,7 @@ impl ParityAnalysis {
                 max_seconds,
                 write,
                 admit,
+                congruence,
                 stand_ins,
                 logical_tables,
                 admission,
@@ -2127,17 +2141,15 @@ impl ParityAnalysis {
                         args: kumosql_cli::StackArgs {
                             keep,
                             repo,
-                            compiled,
-                            keep_args: kumosql_cli::ReduceKeepArgs {
+                            compiled: compiled.compiled,
+                            keep_args: StackKeepRules {
                                 usage,
                                 keep_file,
                                 protect_schemas,
                                 protect_names,
-                                strict_assertions: keep_assertions
-                                    == Some(KeepAssertionsMode::Strict),
-                                admit: kumosql_api::project_edit_admission(admit.as_deref())?,
-                                ..kumosql_cli::ReduceKeepArgs::default()
-                            },
+                                keep_assertions,
+                            }
+                            .keep_args(admit.categories()?, congruence.options()),
                             timeout_seconds: parse_float(timeout_seconds)?,
                             stand_ins,
                             logical_tables,
@@ -2163,6 +2175,7 @@ impl ParityAnalysis {
                 timeout_seconds,
                 max_seconds,
                 admit,
+                congruence,
                 stand_ins,
                 logical_tables,
                 cube_request,
@@ -2181,23 +2194,21 @@ impl ParityAnalysis {
                         stack: kumosql_cli::StackArgs {
                             keep,
                             repo,
-                            compiled,
-                            keep_args: kumosql_cli::ReduceKeepArgs {
+                            compiled: compiled.compiled,
+                            keep_args: StackKeepRules {
                                 usage,
                                 keep_file,
                                 protect_schemas,
                                 protect_names,
-                                strict_assertions: keep_assertions
-                                    == Some(KeepAssertionsMode::Strict),
-                                admit: kumosql_api::project_edit_admission(admit.as_deref())?,
-                                ..kumosql_cli::ReduceKeepArgs::default()
-                            },
+                                keep_assertions,
+                            }
+                            .keep_args(admit.categories()?, congruence.options()),
                             timeout_seconds: parse_float(timeout_seconds)?,
                             stand_ins,
                             logical_tables,
                             // plan-refactor keeps only stages proved without assumed assertions
                             admission: kumosql_cli::RefactorAdmission::without_assumed_assertions(
-                                kumosql_api::project_edit_admission(admit.as_deref())?.data,
+                                admit.categories()?.data,
                             ),
                         },
                         cube_request,
@@ -2244,7 +2255,7 @@ impl ParityAnalysis {
                     project: project_dir,
                     args: kumosql_cli::SuggestTestsArgs {
                         repo,
-                        compiled,
+                        compiled: compiled.compiled,
                         usage,
                         cost: cost.options(),
                         stand_ins,
@@ -2278,7 +2289,7 @@ impl ParityAnalysis {
                     project: project_dir,
                     args: kumosql_cli::SharedCoreArgs {
                         repo,
-                        compiled,
+                        compiled: compiled.compiled,
                         stand_ins,
                         top,
                         min_models,

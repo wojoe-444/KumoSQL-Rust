@@ -1,0 +1,549 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/script-lineage.schema.json",
+  "title": "kumosql script-lineage",
+  "description": "Where every column that BigQuery scripts write comes from. The lineage is whole, or absent with the record that is missing.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "scripts",
+    "records",
+    "complete",
+    "tables",
+    "statements"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/script-lineage/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "scripts": {
+      "description": "The scripts, in the order they run.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "statements"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "description": "The file, stdin, or job.",
+            "type": "string"
+          },
+          "statements": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "records": {
+      "description": "How many records the scripts were read against.",
+      "type": "object",
+      "required": [
+        "tables",
+        "views",
+        "routines",
+        "files",
+        "child_jobs",
+        "definitions_skipped"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "tables": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "views": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "routines": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "files": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "child_jobs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "definitions_skipped": {
+          "description": "Definitions not used: a row without a definition, a legacy SQL view, a view with its own column list.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "complete": {
+      "description": "Whether tables holds the whole lineage. When false it is empty and problem says why.",
+      "type": "boolean"
+    },
+    "problem": {
+      "$ref": "#/$defs/problem"
+    },
+    "tables": {
+      "description": "The tables and views the scripts write; with --table, only that one.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/table"
+      }
+    },
+    "statements": {
+      "description": "Every statement interpreted, with what it did.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "statement",
+          "effect"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "statement": {
+            "$ref": "#/$defs/statement"
+          },
+          "effect": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "gates": {
+      "description": "With --fail-on. A failed gate sets exit status 3.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/gateResult"
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "pathStep": {
+      "type": "object",
+      "required": [
+        "kind",
+        "branch",
+        "at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "description": "if, case, loop, while, repeat, for, exception, call, execute_immediate or transaction.",
+          "type": "string",
+          "minLength": 1
+        },
+        "branch": {
+          "description": "The branch taken, or the procedure called.",
+          "type": "string"
+        },
+        "at": {
+          "description": "Where the branching statement is.",
+          "type": "string"
+        }
+      }
+    },
+    "statement": {
+      "type": "object",
+      "required": [
+        "source",
+        "line",
+        "location",
+        "kind"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "description": "The script, job, procedure or view it is written in.",
+          "type": "string"
+        },
+        "line": {
+          "description": "The line of the top-level statement; 0 when not known.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "location": {
+          "description": "Its position, such as 3 or 3.then.2.",
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        }
+      }
+    },
+    "origin": {
+      "description": "Where a value comes from.",
+      "oneOf": [
+        {
+          "description": "A column, or a field of one, of a table as it was before the scripts ran.",
+          "type": "object",
+          "required": [
+            "kind",
+            "table",
+            "path"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "column"
+            },
+            "table": {
+              "type": "string",
+              "minLength": 1
+            },
+            "path": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        {
+          "description": "The rows of such a table, as in COUNT(*).",
+          "type": "object",
+          "required": [
+            "kind",
+            "table"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "rows"
+            },
+            "table": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "description": "A column of loaded files.",
+          "type": "object",
+          "required": [
+            "kind",
+            "uris",
+            "path"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "file"
+            },
+            "uris": {
+              "type": "string"
+            },
+            "path": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        {
+          "description": "The rows of loaded files.",
+          "type": "object",
+          "required": [
+            "kind",
+            "uris"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "file_rows"
+            },
+            "uris": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "A constant written in the SQL.",
+          "type": "object",
+          "required": [
+            "kind",
+            "text"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "constant"
+            },
+            "text": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "A function that reads no column, such as CURRENT_TIMESTAMP.",
+          "type": "object",
+          "required": [
+            "kind",
+            "name"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "function"
+            },
+            "name": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "description": "A query parameter.",
+          "type": "object",
+          "required": [
+            "kind",
+            "name"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "parameter"
+            },
+            "name": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "source": {
+      "type": "object",
+      "required": [
+        "origin",
+        "paths"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "origin": {
+          "$ref": "#/$defs/origin"
+        },
+        "paths": {
+          "description": "The branches and loops it comes through. An empty path is unconditional.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/pathStep"
+            }
+          }
+        }
+      }
+    },
+    "hop": {
+      "type": "object",
+      "required": [
+        "table",
+        "column",
+        "statement",
+        "part",
+        "path"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "table": {
+          "type": "string",
+          "minLength": 1
+        },
+        "column": {
+          "type": "string",
+          "minLength": 1
+        },
+        "statement": {
+          "$ref": "#/$defs/statement"
+        },
+        "part": {
+          "description": "The part of the statement that writes, such as set or insert.",
+          "type": "string"
+        },
+        "path": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pathStep"
+          }
+        }
+      }
+    },
+    "column": {
+      "type": "object",
+      "required": [
+        "column",
+        "sources",
+        "conditions",
+        "hops"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "column": {
+          "type": "string"
+        },
+        "sources": {
+          "description": "What the values are computed from.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/source"
+          }
+        },
+        "conditions": {
+          "description": "What decides which values or rows it holds: filters, join keys, branch conditions.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/source"
+          }
+        },
+        "hops": {
+          "description": "The writes the values flow through, in script order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/hop"
+          }
+        }
+      }
+    },
+    "table": {
+      "type": "object",
+      "required": [
+        "table",
+        "kind",
+        "state",
+        "columns"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "table": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "table",
+            "temp_table",
+            "external_table",
+            "snapshot_table",
+            "view"
+          ]
+        },
+        "state": {
+          "description": "When the scripts end. A dropped table has the lineage it had when dropped.",
+          "enum": [
+            "exists",
+            "maybe_dropped",
+            "dropped"
+          ]
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/column"
+          }
+        }
+      }
+    },
+    "problem": {
+      "type": "object",
+      "required": [
+        "reason",
+        "message",
+        "next"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "reason": {
+          "enum": [
+            "missing_table_schema",
+            "missing_routine",
+            "missing_file_schema",
+            "missing_child_jobs",
+            "invalid_script",
+            "parse"
+          ]
+        },
+        "record": {
+          "description": "The table, routine, file URIs or parent job that has no record.",
+          "type": "string"
+        },
+        "statement": {
+          "description": "The statement that needs it.",
+          "type": "string"
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "next": {
+          "description": "What to do about it.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "gateResult": {
+      "type": "object",
+      "required": [
+        "gate",
+        "passed",
+        "measured",
+        "threshold",
+        "offenders",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "gate": {
+          "const": "incomplete"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "measured": {
+          "type": "number"
+        },
+        "threshold": {
+          "type": "number"
+        },
+        "offenders": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

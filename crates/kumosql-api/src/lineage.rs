@@ -7,8 +7,10 @@ use kumosql_pipeline::schema_infer::{column_lists, ColumnList};
 use kumosql_pipeline::targeted::{
     all_edges, count_edges, targeted_lineage, EdgeCounts, EdgeDirection, LineageEdge, LineageFocus,
 };
+use kumosql_pipeline::writers::UntracedWriter;
 use kumosql_pipeline::{
-    decode_text, job_sql, load_compiled_graph_value, InputResolution, Pipeline, SchemaFile,
+    decode_text, job_sql, load_compiled_graph_value, InputResolution, Pipeline, RootSet,
+    SchemaFile, TraceOptions,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -47,6 +49,31 @@ pub struct CompiledLineageOutput {
     /// With `--summary`: the counts of the edges (and no edges or rows).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<LineageSummary>,
+    /// With `--table-statuses`: what produces each table the project references, or why nothing
+    /// loaded does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table_statuses: Option<Vec<Value>>,
+    /// With `--writers`: every job statement that writes one table.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub writers: Option<LineageWriters>,
+}
+
+/// The job statements that write one table, each with its own column lineage.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LineageWriters {
+    pub table: String,
+    /// Every known writer: traced, untraced, and the project's own model when it was kept.
+    pub writers_total: usize,
+    pub writers_traced: usize,
+    /// Whether every known writer is traced.
+    pub complete: bool,
+    /// The project's own model, when it builds the table.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept_model: Option<String>,
+    /// One row per traced writer and column it writes.
+    pub columns: Vec<Value>,
+    /// The writers that are not traced, with the reason.
+    pub untraced: Vec<UntracedWriter>,
 }
 
 /// What a targeted lineage query asked about, and what it cost.
@@ -101,10 +128,17 @@ pub struct LineageView {
     /// Counts only.
     pub summary: bool,
     pub format: RecordFormat,
+    /// Tables a trace is meant to end at: names, or patterns such as `proj.raw.*`. A trace that
+    /// ends at any other table that nothing loaded writes and nothing declares is incomplete.
+    pub roots: Vec<String>,
+    /// Report what produces each table.
+    pub table_statuses: bool,
+    /// A table whose job writers to report.
+    pub writers: Option<String>,
 }
 
 impl LineageView {
-    fn check(&self) -> Result<(), CliError> {
+    fn check(&self, jobs: bool) -> Result<(), CliError> {
         if self.model.is_none() && (self.column.is_some() || self.depth.is_some()) {
             return Err(CliError::new(
                 ErrorKind::BadArguments,
@@ -123,6 +157,27 @@ impl LineageView {
             return Err(CliError::new(
                 ErrorKind::BadArguments,
                 "--summary prints one document of counts; it cannot be combined with --format ndjson",
+            ));
+        }
+        if self.format == RecordFormat::Ndjson && (self.table_statuses || self.writers.is_some()) {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "--format ndjson prints edges only; it cannot be combined with --table-statuses or --writers",
+            ));
+        }
+        if !self.roots.is_empty()
+            && !self.table_statuses
+            && (self.summary || self.format == RecordFormat::Ndjson)
+        {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "--root changes the rows and --table-statuses; --summary and --format ndjson leave both out",
+            ));
+        }
+        if self.writers.is_some() && !jobs {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "--writers needs --jobs",
             ));
         }
         Ok(())
@@ -232,7 +287,7 @@ fn identities(pipeline: &Pipeline, keep: Option<&BTreeSet<&str>>) -> BTreeMap<St
 fn not_found() -> CliError {
     CliError::new(
         ErrorKind::BadArguments,
-        "--model or --column does not name a model or output column of the compiled graph",
+        "--model or --column does not name a model or output column of the graph",
     )
 }
 
@@ -242,8 +297,61 @@ pub(crate) fn compiled_lineage_with_schema(
     schema: Option<&SchemaFile>,
     view: &LineageView,
 ) -> Result<Envelope<CompiledLineageOutput>, CliError> {
-    view.check()?;
-    let mut pipeline = read_graph(compiled_graph, schema)?;
+    view.check(jobs.is_some())?;
+    report(read_graph(compiled_graph, schema)?, jobs, schema, view)
+}
+
+/// The same report over a raw Dataform project folder, whose SQL is read from its `.sqlx` files.
+/// `compiled` is the project's compiled graph, when there is one: its SQL then replaces the raw
+/// text of the actions it lists.
+pub fn project_lineage(
+    project_dir: &Path,
+    compiled: Option<&Path>,
+    jobs: Option<&Path>,
+    schema: Option<&Path>,
+    view: &LineageView,
+) -> Result<Envelope<CompiledLineageOutput>, CliError> {
+    let schema = load_schema(schema)?;
+    project_lineage_with_schema(project_dir, compiled, jobs, schema.as_ref(), view)
+}
+
+pub(crate) fn project_lineage_with_schema(
+    project_dir: &Path,
+    compiled: Option<&Path>,
+    jobs: Option<&Path>,
+    schema: Option<&SchemaFile>,
+    view: &LineageView,
+) -> Result<Envelope<CompiledLineageOutput>, CliError> {
+    view.check(jobs.is_some())?;
+    let pipeline = crate::project_scan::load_project_with(project_dir, schema, compiled)?;
+    report(pipeline, jobs, schema, view)
+}
+
+/// The job writers of the table `name`.
+fn writers(pipeline: &Pipeline, name: &str) -> Result<LineageWriters, CliError> {
+    let report = pipeline.table_writers(name).ok_or_else(|| {
+        CliError::new(
+            ErrorKind::BadArguments,
+            "--writers names no table that the jobs of --jobs write",
+        )
+    })?;
+    Ok(LineageWriters {
+        writers_total: report.writers_total,
+        writers_traced: report.writers_traced,
+        complete: report.complete(),
+        columns: report.rows(),
+        table: report.table,
+        kept_model: report.kept_model,
+        untraced: report.untraced,
+    })
+}
+
+fn report(
+    mut pipeline: Pipeline,
+    jobs: Option<&Path>,
+    schema: Option<&SchemaFile>,
+    view: &LineageView,
+) -> Result<Envelope<CompiledLineageOutput>, CliError> {
     let resolution = pipeline.input_resolution();
     if let Some(path) = jobs {
         pipeline = attach_jobs(&pipeline, path)?;
@@ -260,6 +368,10 @@ pub(crate) fn compiled_lineage_with_schema(
         .count();
     let column_lists = column_lists(&pipeline, schema);
 
+    let options = TraceOptions::new().with_roots(RootSet::from_patterns(&view.roots));
+    let mut statuses = view
+        .table_statuses
+        .then(|| pipeline.table_statuses(&options.roots));
     let mut target = None;
     let mut edges = None;
     let mut summary = None;
@@ -278,6 +390,16 @@ pub(crate) fn compiled_lineage_with_schema(
             .chain(answer.downstream_models.iter().map(String::as_str))
             .collect();
         node_identities = Some(identities(&pipeline, Some(&near)));
+        if let Some(statuses) = &mut statuses {
+            // The tables the model and its ancestors read are where its traces end.
+            let above: BTreeSet<&str> = std::iter::once(answer.model.as_str())
+                .chain(answer.upstream_models.iter().map(String::as_str))
+                .collect();
+            statuses.retain(|table, status| {
+                near.contains(table.as_str())
+                    || status.readers.iter().any(|r| above.contains(r.as_str()))
+            });
+        }
         if view.summary {
             summary = Some(LineageSummary {
                 upstream: count_edges(&answer.edges, EdgeDirection::Upstream),
@@ -286,7 +408,15 @@ pub(crate) fn compiled_lineage_with_schema(
         } else {
             edges = Some(json_edges(&answer.edges));
             if !records {
-                rows = Some(answer.rows.clone());
+                rows = Some(if view.roots.is_empty() {
+                    answer.rows.clone()
+                } else {
+                    let key = |row: &Value| (row["node"].to_string(), row["column"].to_string());
+                    let asked: BTreeSet<_> = answer.rows.iter().map(key).collect();
+                    let mut all = pipeline.lineage_report_with(&options);
+                    all.retain(|row| asked.contains(&key(row)));
+                    all
+                });
             }
         }
         target = Some(LineageTargetInfo {
@@ -312,8 +442,17 @@ pub(crate) fn compiled_lineage_with_schema(
     }
     let untargeted = view.model.is_none();
     if untargeted && !view.summary && !records {
-        rows = Some(pipeline.lineage_report());
+        rows = Some(if view.roots.is_empty() {
+            pipeline.lineage_report()
+        } else {
+            pipeline.lineage_report_with(&options)
+        });
     }
+    let writers = view
+        .writers
+        .as_deref()
+        .map(|table| writers(&pipeline, table))
+        .transpose()?;
     let coverage = coverage.unwrap_or_else(|| pipeline.completeness());
     let mut gaps = coverage.by_code.clone();
     if errors > 0 {
@@ -331,6 +470,13 @@ pub(crate) fn compiled_lineage_with_schema(
             target,
             edges,
             summary,
+            table_statuses: statuses.map(|tables| {
+                tables
+                    .iter()
+                    .map(|(table, status)| status.to_json(table))
+                    .collect()
+            }),
+            writers,
         },
     ))
 }
