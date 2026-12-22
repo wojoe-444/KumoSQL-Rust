@@ -3342,6 +3342,7 @@ pub(crate) fn reduce_with_schema(
         withheld_facts: withheld,
         fact_check_sql: check_sql,
         compiled_graph: compiled.map(crate::read_compiled_input).transpose()?,
+        head_compiled_graph: None,
         include_generated: *include_generated,
         generated_marker: crate::project_scan::configured_generated_marker(),
         generated_header_lines: crate::project_scan::configured_generated_header_lines(),
