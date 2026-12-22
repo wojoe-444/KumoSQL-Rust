@@ -248,8 +248,18 @@ fn query_comparisons_keep_direction_multiplicity_and_tie_assumptions() {
     let identical = checked(&kumosql(&["prove", TIED, TIED]), "prove");
     assert_eq!(identical["status"], "proven");
     assert_eq!(identical["admission"]["permitted"], false);
-    // A respelled copy (trailing space) is not identical text, so the tie stays unproven.
-    let respelled = format!("{TIED} ");
+    // `prove` reads a layout-only copy (trailing space) as the same query, on the same terms.
+    let spaced = format!("{TIED} ");
+    let layout = checked(&kumosql(&["prove", TIED, &spaced]), "prove");
+    assert_eq!(layout["status"], "proven");
+    assert_eq!(layout["admission"]["permitted"], false);
+    assert_eq!(
+        checked(&kumosql(&[cmd, TIED, &spaced]), cmd)["status"],
+        "unknown"
+    );
+    // A respelled copy (no `AS`) is another text, so the tie stays unproven.
+    let respelled = TIED.replacen(" AS rn", " rn", 1);
+    assert_ne!(respelled, TIED);
     for (name, expected) in [("prove", "proven"), (cmd, "contained")] {
         assert_eq!(
             checked(&kumosql(&[name, TIED, &respelled]), name)["status"],
