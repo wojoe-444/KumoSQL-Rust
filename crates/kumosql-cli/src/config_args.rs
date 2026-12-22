@@ -140,9 +140,31 @@ fn compiled_arg(command: &str) -> Option<&'static str> {
         | "stand-ins"
         | "semantic-coverage"
         | "suggest"
+        | "facts"
+        | "facts-propagate"
+        | "assertions"
+        | "pipeline-graph"
+        | "impact"
+        | "schema-change"
+        | "project-checks"
+        | "column-docs"
+        | "coverage"
+        | "infer-schema"
+        | "duplicates"
+        | "metric-definition"
+        | "metric-proof"
+        | "metrics consistency"
+        | "metrics acknowledge"
+        | "job-lineage-compare"
+        | "warehouse-lineage"
+        | "fingerprint-sql"
+        | "check-malloy"
+        | "serve"
+        | "to-sqlx"
+        | "cube-plan"
         | "mcp call" => Some("compiled"),
         "verify" => Some("base_compiled"),
-        "change-report" => Some("head_compiled"),
+        "change-report" | "ci-check" => Some("head_compiled"),
         _ => None,
     }
 }
@@ -173,11 +195,14 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
     // `equivalence suggest` reads a project, as the commands of one word do.
     let suggest = depth == 2 && name == "suggest";
     let mcp_call = depth == 2 && name == "call";
-    let top = depth == 1 || baseline_sub || suggest || mcp_call;
+    let metrics_sub = depth == 2 && (name == "consistency" || name == "acknowledge");
+    let top = depth == 1 || baseline_sub || suggest || mcp_call || metrics_sub;
     let name = if baseline_sub {
         "untangle".to_string()
     } else if mcp_call {
         "mcp call".to_string()
+    } else if metrics_sub {
+        format!("metrics {name}")
     } else {
         name
     };

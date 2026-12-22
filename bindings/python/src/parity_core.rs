@@ -126,6 +126,7 @@ fn facts_propagate(
         py,
         Request::ParityCore(ParityCoreRequest::FactsPropagate {
             project_dir,
+            compiled: None,
             contracts,
             policy,
             now,
@@ -250,6 +251,7 @@ fn pipeline_graph(
         py,
         Request::ParityCore(ParityCoreRequest::PipelineGraph {
             project_dir,
+            compiled: None,
             schema,
         }),
         schema_text,
@@ -275,6 +277,7 @@ fn impact(
         py,
         Request::ParityCore(ParityCoreRequest::Impact {
             project_dir,
+            compiled: None,
             table,
             column,
             kind,
@@ -297,6 +300,7 @@ fn schema_change(
         py,
         Request::ParityCore(ParityCoreRequest::SchemaChange {
             project_dir,
+            compiled: None,
             before,
             after,
         }),
@@ -317,6 +321,7 @@ fn project_checks(
         py,
         Request::ParityCore(ParityCoreRequest::ProjectChecks {
             project_dir,
+            compiled: None,
             check,
             schema,
         }),
@@ -337,6 +342,7 @@ fn column_docs(
         py,
         Request::ParityCore(ParityCoreRequest::ColumnDocs {
             project_dir,
+            compiled: None,
             table,
             schema,
         }),
@@ -362,6 +368,7 @@ fn coverage(
         py,
         Request::ParityCore(ParityCoreRequest::Coverage {
             project_dir,
+            compiled: None,
             thresholds,
             schema,
             evidence: Default::default(),
@@ -407,6 +414,7 @@ fn warehouse_lineage(
         Request::ParityCore(ParityCoreRequest::WarehouseLineage {
             jobs,
             project,
+            compiled: None,
             columns,
             roots,
             targets,

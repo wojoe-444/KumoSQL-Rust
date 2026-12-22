@@ -9,11 +9,11 @@ use std::path::Path;
 
 use kumosql_pipeline::actions::{read_gaps, ActionUnknown};
 use kumosql_pipeline::schema_infer::{infer_source_schemas, InferredSource};
-use kumosql_pipeline::SchemaFile;
+use kumosql_pipeline::{InputResolution, SchemaFile};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::{load_project, load_schema, CliError, Command, Envelope, ErrorKind};
+use crate::{load_project_with, load_schema, CliError, Command, Envelope, ErrorKind};
 
 /// The body of a `kumosql/infer-schema/v1` document.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -27,6 +27,9 @@ pub struct InferSchemaOutput {
     pub inferred_schema: BTreeMap<String, Value>,
     /// Actions the project loader could not read.
     pub unread: Vec<ActionUnknown>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// files.
+    pub resolution: InputResolution,
 }
 
 /// Infer the columns of the project's undeclared source tables from how it reads them.
@@ -34,14 +37,15 @@ pub fn infer_schema(
     project_dir: &Path,
     schema: Option<&Path>,
 ) -> Result<Envelope<InferSchemaOutput>, CliError> {
-    infer_schema_with_schema(project_dir, load_schema(schema)?.as_ref())
+    infer_schema_with_schema(project_dir, None, load_schema(schema)?.as_ref())
 }
 
 pub(crate) fn infer_schema_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<InferSchemaOutput>, CliError> {
-    let pipeline = load_project(project_dir, schema)?;
+    let pipeline = load_project_with(project_dir, schema, compiled)?;
     let inference = infer_source_schemas(&pipeline, schema);
     for source in &inference.sources {
         if let Some(sql) = &source.existence_check_sql {
@@ -76,6 +80,7 @@ pub(crate) fn infer_schema_with_schema(
             sources: inference.sources,
             inferred_schema,
             unread: read_gaps(&pipeline),
+            resolution: pipeline.input_resolution(),
         },
     ))
 }

@@ -11,11 +11,11 @@ use kumosql_cli::{CliError, RefactorAdmission};
 /// Declares a `--compiled` (also `--compiled-graph`) flag with the help of one kind of command:
 /// what a compiled graph is used for differs between them.
 macro_rules! compiled_args {
-    ($(#[$($help:tt)*])+ $name:ident) => {
+    ($(#[$($help:tt)*])+ $name:ident $(, $extra:ident = $value:literal)?) => {
         #[derive(Args, Debug, Clone, Default)]
         pub(crate) struct $name {
             $(#[$($help)*])+
-            #[arg(long, visible_alias = "compiled-graph", value_name = "FILE")]
+            #[arg(long, visible_alias = "compiled-graph", value_name = "FILE" $(, $extra = $value)?)]
             pub(crate) compiled: Option<PathBuf>,
         }
     };
@@ -33,6 +33,19 @@ compiled_args!(
     ProjectGraphArg
 );
 compiled_args!(
+    /// With --project: local JSON output of `dataform compile --json` (also --compiled-graph).
+    /// Its SQL, targets, dependencies and declarations are the source of truth; --project still
+    /// supplies the `.sqlx` paths and any action the graph does not list.
+    OptionalProjectGraphArg,
+    requires = "project"
+);
+compiled_args!(
+    /// Local JSON output of `dataform compile --json` (also --compiled-graph) of --project: its
+    /// SQL, targets, dependencies and declarations are the source of truth. Not used without
+    /// --project.
+    CubeProjectGraphArg
+);
+compiled_args!(
     /// Compiled Dataform graph (dataform compile --json, also --compiled-graph): its
     /// dependencies and declarations complete what the raw files name. The patch still edits
     /// the original `.sqlx` text.
@@ -45,6 +58,17 @@ compiled_args!(
     /// table's columns in `column_sources`.
     ColumnGraphArg
 );
+
+/// `--base-compiled` and `--head-compiled` (also `--compiled`) of `ci-check`.
+#[derive(Args, Debug, Clone, Default)]
+pub(crate) struct SnapshotGraphArgs {
+    /// Compiled Dataform graph (dataform compile --json) of BASE.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) base_compiled: Option<PathBuf>,
+    /// Compiled Dataform graph (dataform compile --json) of HEAD (also --compiled).
+    #[arg(long, visible_alias = "compiled", value_name = "FILE")]
+    pub(crate) head_compiled: Option<PathBuf>,
+}
 
 /// `--schema` of the commands that prove a pair of queries.
 #[derive(Args, Debug, Clone, Default)]

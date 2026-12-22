@@ -68,6 +68,7 @@ fn infer_schema(
         py,
         Request::InferSchema {
             project_dir,
+            compiled: None,
             schema,
         },
         schema_text,

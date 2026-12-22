@@ -8,6 +8,7 @@ use kumosql_cli::{
     MetricConsistencyParams, Request,
 };
 
+use super::shared_args::CompiledArg;
 use super::Common;
 
 /// What `metrics consistency` prints.
@@ -115,6 +116,8 @@ enum MetricsSub {
         #[arg(long = "data-dir", value_name = "DIR")]
         data_dir: Option<PathBuf>,
         #[command(flatten)]
+        compiled: CompiledArg,
+        #[command(flatten)]
         common: Common,
     },
     /// Record an intended difference between two output columns in the crosswalk.
@@ -147,6 +150,8 @@ enum MetricsSub {
         /// The folder of the saved crosswalk (default: the KumoSQL data folder).
         #[arg(long = "data-dir", value_name = "DIR")]
         data_dir: Option<PathBuf>,
+        #[command(flatten)]
+        compiled: CompiledArg,
         #[command(flatten)]
         common: Common,
     },
@@ -186,6 +191,7 @@ impl MetricsArgs {
                 max_age_days,
                 as_of,
                 data_dir,
+                compiled,
                 common,
             } => {
                 for value in [candidate_threshold, split_threshold, min_score]
@@ -202,6 +208,7 @@ impl MetricsArgs {
                 (
                     Request::MetricConsistency {
                         project_dir,
+                        compiled: compiled.compiled,
                         params: MetricConsistencyParams {
                             candidates: MetricCandidateParams {
                                 select,
@@ -250,10 +257,12 @@ impl MetricsArgs {
                 renew,
                 as_of,
                 data_dir,
+                compiled,
                 common,
             } => (
                 Request::MetricAcknowledge {
                     project_dir,
+                    compiled: compiled.compiled,
                     params: MetricAcknowledgeParams {
                         left,
                         right,

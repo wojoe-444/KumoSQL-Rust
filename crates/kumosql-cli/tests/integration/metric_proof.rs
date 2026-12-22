@@ -149,6 +149,7 @@ fn the_output_equals_the_library_and_is_deterministic() {
     assert_eq!(code, Some(0), "{err}\n{out}");
     let api = kumosql_cli::run(
         &Request::MetricProof {
+            compiled: None,
             project_dir: fixture().join("project"),
             left: "units_all.units".into(),
             right: "units_paid.units".into(),

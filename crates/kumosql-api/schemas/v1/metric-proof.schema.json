@@ -4,9 +4,10 @@
   "title": "kumosql metric-proof",
   "description": "Whether two output columns hold the same metric. verdict.status is `equivalent` (proven under the listed facts and assumptions, nothing more), `different` (a verified counterexample is in `counterexample`) or `unknown` (not proven and no counterexample found: this is not 'equal'). `gap_sql` and `attribution[].sql` are read-only SQL for the caller to run; KumoSQL never runs them.",
   "type": "object",
-  "required": ["schema", "kumosql_version", "left", "right", "grain", "verdict", "diff", "vacuous", "attribution", "withheld_facts", "unread"],
+  "required": ["schema", "kumosql_version", "left", "right", "grain", "verdict", "diff", "vacuous", "attribution", "withheld_facts", "unread", "resolution"],
   "additionalProperties": false,
   "properties": {
+    "resolution": {"description": "How many actions were resolved from a compiled graph (--compiled) and how many from raw files.", "type": "object", "required": ["from_compiled_graph", "from_sqlx", "assertions"], "additionalProperties": false, "properties": {"from_compiled_graph": {"description": "Actions whose SQL, target, dependencies or declaration came from the compiled Dataform graph (--compiled).", "type": "integer", "minimum": 0}, "from_sqlx": {"description": "Actions read from the raw SQLX, SQL or JavaScript files.", "type": "integer", "minimum": 0}, "assertions": {"description": "The assertions among those actions: the part of both counts above that is assertions, so the models and declarations are the difference.", "type": "object", "required": ["from_compiled_graph", "from_sqlx"], "additionalProperties": false, "properties": {"from_compiled_graph": {"type": "integer", "minimum": 0}, "from_sqlx": {"type": "integer", "minimum": 0}}}}},
     "schema": { "const": "kumosql/metric-proof/v1" },
     "kumosql_version": { "$ref": "#/$defs/version" },
     "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },

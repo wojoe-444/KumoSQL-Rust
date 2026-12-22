@@ -354,6 +354,7 @@ fn serve(
             run_file,
             target,
             project,
+            compiled: None,
             equivalence,
             synthetic,
             schema,
@@ -499,6 +500,7 @@ fn facts(
         py,
         Request::Facts {
             project_dir,
+            compiled: None,
             schema,
         },
         schema_text,
@@ -520,6 +522,7 @@ fn assertions(
         py,
         Request::Assertions {
             project_dir,
+            compiled: None,
             documented_keys: documented_keys.unwrap_or_default(),
             contracts,
             schema,
@@ -923,6 +926,7 @@ fn to_sqlx(
     };
     let project = project.map(|project_dir| kumosql_api::SqlxProjectInput {
         project_dir,
+        compiled: None,
         conventions,
         documented_keys: documented_keys.unwrap_or_default(),
     });

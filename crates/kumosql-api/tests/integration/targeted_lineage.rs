@@ -266,6 +266,7 @@ fn project(s: &Scratch) -> PathBuf {
 fn impact(dir: &Path, usage: Vec<PathBuf>, view: ImpactView) -> (i32, String) {
     let output = run(
         &Request::ParityCore(ParityCoreRequest::Impact {
+            compiled: None,
             project_dir: dir.to_path_buf(),
             table: "shop.stg_orders".into(),
             column: Some("amount".into()),
@@ -400,6 +401,7 @@ fn impact_without_a_column_has_no_column_report() {
     let dir = project(&s);
     let output = run(
         &Request::ParityCore(ParityCoreRequest::Impact {
+            compiled: None,
             project_dir: dir,
             table: "shop.stg_orders".into(),
             column: None,
@@ -416,6 +418,7 @@ fn impact_without_a_column_has_no_column_report() {
     let (code, _) = {
         let output = run(
             &Request::ParityCore(ParityCoreRequest::Impact {
+                compiled: None,
                 project_dir: s.0.join("p"),
                 table: "shop.stg_orders".into(),
                 column: None,

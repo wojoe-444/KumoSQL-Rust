@@ -12,7 +12,7 @@ use kumosql_contracts::{
 };
 use kumosql_facts::{AdmissionContext, Fact, FactId, Origin, SelectionPolicy};
 use kumosql_pipeline::actions::{read_gaps, ActionUnknown};
-use kumosql_pipeline::SchemaFile;
+use kumosql_pipeline::{InputResolution, SchemaFile};
 use kumosql_prover::{
     AssumptionPolicy, Condition, EquivalenceResult, EquivalenceStatus, FactSource, ProofRecord,
     ProveOptions, ProverSchema, RecordFact, RecordInputs,
@@ -21,7 +21,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::input::read_text_file;
-use crate::{load_project, load_schema, CliError, Command, Envelope, ErrorKind};
+use crate::{load_project_with, load_schema, CliError, Command, Envelope, ErrorKind};
 
 /// The manifest entries correspond to the mined claims in order, including disabled claims.
 #[derive(Debug, Serialize)]
@@ -30,18 +30,22 @@ pub struct FactsOutput {
     pub report: MiningReport,
     pub unread: Vec<ActionUnknown>,
     pub manifest: Value,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// files.
+    pub resolution: InputResolution,
 }
 
 /// Extract what Dataform assertions would establish if they passed. No assertion is run.
 pub fn facts(project_dir: &Path, schema: Option<&Path>) -> Result<Envelope<FactsOutput>, CliError> {
-    facts_with_schema(project_dir, load_schema(schema)?.as_ref())
+    facts_with_schema(project_dir, None, load_schema(schema)?.as_ref())
 }
 
 pub(crate) fn facts_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<FactsOutput>, CliError> {
-    let pipeline = load_project(project_dir, schema)?;
+    let pipeline = load_project_with(project_dir, schema, compiled)?;
     let report = mine_pipeline(&pipeline);
     let mut set = ContractSet::named("assertion");
     for mined in &report.mined {
@@ -67,6 +71,7 @@ pub(crate) fn facts_with_schema(
         FactsOutput {
             report,
             unread: read_gaps(&pipeline),
+            resolution: pipeline.input_resolution(),
             manifest,
         },
     ))

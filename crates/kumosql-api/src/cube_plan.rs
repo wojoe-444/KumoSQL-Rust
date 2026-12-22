@@ -65,6 +65,8 @@ pub struct ExistingCubeOptions {
     /// types of the source tables. Needs neither `project` nor `emit_sqlx`; when unset,
     /// `emit_sqlx.schema` is used.
     pub schema: Option<std::path::PathBuf>,
+    /// Compiled Dataform graph (`dataform compile --json`) of `project`.
+    pub compiled: Option<std::path::PathBuf>,
 }
 
 /// What `--emit-sqlx` follows: the convention file, the documentation pages, the schema
@@ -133,7 +135,7 @@ impl ExistingCubeOptions {
             ));
         }
         require_dir(project, "project folder")?;
-        let pipeline = crate::load_project(project, None)?;
+        let pipeline = crate::load_project_with(project, None, self.compiled.as_deref())?;
         let found = read_existing_cubes(&pipeline, &selector, &NameContext::from_request(request));
         Ok((found.cubes, found.unread))
     }
@@ -643,7 +645,8 @@ fn emit_sqlx_for(
     };
     require_dir(project, "project folder")?;
     let schema = crate::load_schema(emit.schema.as_deref().or(existing.schema.as_deref()))?;
-    let pipeline = crate::load_project(project, schema.as_ref())?;
+    let pipeline =
+        crate::load_project_with(project, schema.as_ref(), existing.compiled.as_deref())?;
     let conventions = emit
         .conventions
         .as_deref()

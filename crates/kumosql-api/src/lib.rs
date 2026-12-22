@@ -149,11 +149,11 @@ pub use kumosql_analysis::untangle::FINDING_KINDS;
 mod git_input;
 pub use git_input::SnapshotSource;
 mod project_scan;
+pub(crate) use project_scan::load_project_with;
 pub use project_scan::{
     discover_project, discovery_error, find_project, Discovery, IgnoredEntry, IgnoredFolders,
     ProjectLocation, RunOptions,
 };
-pub(crate) use project_scan::{load_project, load_project_with};
 mod column_impact;
 mod lineage;
 mod records;
@@ -601,6 +601,10 @@ pub struct ServeOutput {
     /// Files, folders and configs of the `--project` folder that could not be read; empty
     /// without `--project`.
     pub unread: Vec<ActionUnknown>,
+    /// How many actions of the project were resolved from a compiled graph (`--compiled`) and how
+    /// many from raw files; absent without a project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<InputResolution>,
 }
 
 /// `kumosql containment`: the two selectors as given and the answer.
@@ -920,6 +924,10 @@ pub struct CheckMalloyOutput {
     pub counts: BTreeMap<String, usize>,
     pub findings: Vec<CheckMalloyFinding>,
     pub unknown: Vec<CheckMalloyUnknown>,
+    /// How many actions of the project were resolved from a compiled graph (`--compiled`) and how
+    /// many from raw files; absent without a project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<InputResolution>,
 }
 
 /// `kumosql check-malloy <path> [--project DIR] [--schema FILE] [--models-root DIR]`:
@@ -930,7 +938,13 @@ pub fn check_malloy(
     schema: Option<&Path>,
     models_root: Option<&Path>,
 ) -> Result<Envelope<CheckMalloyOutput>, CliError> {
-    check_malloy_with_schema(path, project, load_schema(schema)?.as_ref(), models_root)
+    check_malloy_with_schema(
+        path,
+        project,
+        None,
+        load_schema(schema)?.as_ref(),
+        models_root,
+    )
 }
 
 fn resolve_import_root(
@@ -956,6 +970,7 @@ fn resolve_import_root(
 fn check_malloy_with_schema(
     path: &Path,
     project: Option<&Path>,
+    compiled: Option<&Path>,
     schema: Option<&SchemaFile>,
     models_root: Option<&Path>,
 ) -> Result<Envelope<CheckMalloyOutput>, CliError> {
@@ -967,7 +982,7 @@ fn check_malloy_with_schema(
     }
     let effective_root = resolve_import_root(path, models_root, project)?;
     let pipeline = match project {
-        Some(dir) => Some(load_project(dir, schema)?),
+        Some(dir) => Some(load_project_with(dir, schema, compiled)?),
         None => None,
     };
     let snapshot = schema.map(|s| s.to_snapshot("schema"));
@@ -1007,6 +1022,7 @@ fn check_malloy_with_schema(
                 schema_snapshot: snapshot.is_some(),
                 saved_measurements: evidence.measurements,
             },
+            resolution: evidence.pipeline.map(|p| p.input_resolution()),
             counts,
             findings: report
                 .findings
@@ -1282,6 +1298,7 @@ pub fn serve(
         run_file,
         target,
         project,
+        None,
         equivalence,
         synthetic,
         load_schema(schema)?.as_ref(),
@@ -1306,6 +1323,7 @@ pub fn serve_with_models_root(
         run_file,
         target,
         project,
+        None,
         equivalence,
         synthetic,
         load_schema(schema)?.as_ref(),
@@ -1319,6 +1337,7 @@ fn serve_with_schema(
     run_file: &Path,
     target: &str,
     project: Option<&Path>,
+    compiled: Option<&Path>,
     equivalence: bool,
     synthetic: bool,
     schema: Option<&SchemaFile>,
@@ -1341,7 +1360,7 @@ fn serve_with_schema(
     let target = malloy_input::resolve_target(target, target_sql)?;
     let effective_root = resolve_import_root(run_file, models_root, project)?;
     let pipeline = match project {
-        Some(dir) => Some(load_project(dir, schema)?),
+        Some(dir) => Some(load_project_with(dir, schema, compiled)?),
         None => None,
     };
     let defaults = ServingOptions::default();
@@ -1366,6 +1385,7 @@ fn serve_with_schema(
         ServeOutput {
             report,
             unread: pipeline.as_ref().map(read_gaps).unwrap_or_default(),
+            resolution: pipeline.as_ref().map(|p| p.input_resolution()),
         },
     ))
 }
@@ -1508,6 +1528,8 @@ pub enum Request {
     CheckMalloy {
         path: PathBuf,
         project: Option<PathBuf>,
+        /// Compiled Dataform graph (`dataform compile --json`) of the project.
+        compiled: Option<PathBuf>,
         models_root: Option<PathBuf>,
         schema: Option<PathBuf>,
     },
@@ -1557,6 +1579,8 @@ pub enum Request {
         run_file: PathBuf,
         target: String,
         project: Option<PathBuf>,
+        /// Compiled Dataform graph (`dataform compile --json`) of the project.
+        compiled: Option<PathBuf>,
         models_root: Option<PathBuf>,
         equivalence: bool,
         synthetic: bool,
@@ -1700,6 +1724,8 @@ pub enum Request {
     },
     Assertions {
         project_dir: PathBuf,
+        /// Compiled Dataform graph (`dataform compile --json`) of the project.
+        compiled: Option<PathBuf>,
         documented_keys: Vec<PathBuf>,
         contracts: Option<PathBuf>,
         schema: Option<PathBuf>,
@@ -1707,6 +1733,8 @@ pub enum Request {
     /// Derive the columns of undeclared source tables from how the project reads them.
     InferSchema {
         project_dir: PathBuf,
+        /// Compiled Dataform graph (`dataform compile --json`) of the project.
+        compiled: Option<PathBuf>,
         /// Tables already known: they are not inferred.
         schema: Option<PathBuf>,
     },
@@ -1732,6 +1760,8 @@ pub enum Request {
     },
     Facts {
         project_dir: PathBuf,
+        /// Compiled Dataform graph (`dataform compile --json`) of the project.
+        compiled: Option<PathBuf>,
         schema: Option<PathBuf>,
     },
     ProveWithContracts {
@@ -1886,6 +1916,8 @@ pub enum Request {
     },
     Duplicates {
         project_dir: PathBuf,
+        /// Compiled Dataform graph (`dataform compile --json`) of the project.
+        compiled: Option<PathBuf>,
         min_nodes: usize,
         threshold: FloatArg,
         schema: Option<PathBuf>,
@@ -1969,6 +2001,8 @@ pub enum Request {
     },
     FingerprintSql {
         project_dir: Option<PathBuf>,
+        /// Compiled Dataform graph (`dataform compile --json`) of the project.
+        compiled: Option<PathBuf>,
         before: Option<String>,
         after: Option<String>,
         before_dataset: Option<String>,
@@ -2014,6 +2048,11 @@ pub enum Request {
     CiCheck {
         base: PathBuf,
         head: PathBuf,
+        /// The compiled graph (`dataform compile --json`) of each side.
+        base_compiled: Option<PathBuf>,
+        head_compiled: Option<PathBuf>,
+        /// A folder inside the git repository a revision is read from.
+        repo: Option<PathBuf>,
         fail_on_unproven: bool,
         schema: Option<PathBuf>,
     },
@@ -2151,6 +2190,8 @@ pub enum Request {
     },
     MetricDefinition {
         project_dir: PathBuf,
+        /// Compiled Dataform graph (`dataform compile --json`) of the project.
+        compiled: Option<PathBuf>,
         model: Option<String>,
         column: Option<String>,
         assume_grain: Vec<String>,
@@ -2201,6 +2242,8 @@ pub enum Request {
     /// `snapshot` pins both sides to one timestamp.
     MetricProof {
         project_dir: PathBuf,
+        /// Compiled Dataform graph (`dataform compile --json`) of the project.
+        compiled: Option<PathBuf>,
         left: String,
         right: String,
         assume_grain: Vec<String>,
@@ -2217,6 +2260,8 @@ pub enum Request {
     /// acknowledgements, the optional prover verdicts and the CI gate against a baseline.
     MetricConsistency {
         project_dir: PathBuf,
+        /// Compiled Dataform graph (`dataform compile --json`) of the project.
+        compiled: Option<PathBuf>,
         params: parity_analysis::MetricConsistencyParams,
         format: parity_analysis::ConsistencyFormat,
         json_link: Option<String>,
@@ -2226,6 +2271,8 @@ pub enum Request {
     /// in the crosswalk (writes `crosswalk.json` in the crosswalk folder).
     MetricAcknowledge {
         project_dir: PathBuf,
+        /// Compiled Dataform graph (`dataform compile --json`) of the project.
+        compiled: Option<PathBuf>,
         params: parity_analysis::MetricAcknowledgeParams,
         schema: Option<PathBuf>,
     },
@@ -2244,6 +2291,8 @@ pub enum Request {
     /// `window_start` (inclusive) and `window_end` (exclusive) bound the rows compared.
     JobLineageCompare {
         project_dir: PathBuf,
+        /// Compiled Dataform graph (`dataform compile --json`) of the project.
+        compiled: Option<PathBuf>,
         job_lineage: Vec<PathBuf>,
         mapping: Vec<String>,
         window_start: Option<String>,
@@ -2629,6 +2678,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 run_file,
                 target,
                 None,
+                None,
                 *equivalence,
                 *synthetic,
                 schema,
@@ -2640,10 +2690,17 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         Request::CheckMalloy {
             path,
             project,
+            compiled,
             models_root,
             ..
         } => Output::document(
-            check_malloy_with_schema(path, project.as_deref(), schema, models_root.as_deref()),
+            check_malloy_with_schema(
+                path,
+                project.as_deref(),
+                compiled.as_deref(),
+                schema,
+                models_root.as_deref(),
+            ),
             pretty,
         ),
         Request::Actions {
@@ -2706,6 +2763,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             run_file,
             target,
             project,
+            compiled,
             models_root,
             equivalence,
             synthetic,
@@ -2715,6 +2773,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 run_file,
                 target,
                 project.as_deref(),
+                compiled.as_deref(),
                 *equivalence,
                 *synthetic,
                 schema,
@@ -2874,17 +2933,24 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             local::mcp_call_with_schema(project_dir, tool, arguments, schema, inputs),
             pretty,
         ),
-        Request::Facts { project_dir, .. } => {
-            Output::document(proofs::facts_with_schema(project_dir, schema), pretty)
-        }
+        Request::Facts {
+            project_dir,
+            compiled,
+            ..
+        } => Output::document(
+            proofs::facts_with_schema(project_dir, compiled.as_deref(), schema),
+            pretty,
+        ),
         Request::Assertions {
             project_dir,
+            compiled,
             documented_keys,
             contracts,
             ..
         } => Output::document(
             assertions::assertions_with_schema(
                 project_dir,
+                compiled.as_deref(),
                 documented_keys,
                 contracts.as_deref(),
                 schema,
@@ -3064,15 +3130,26 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         ),
         Request::Duplicates {
             project_dir,
+            compiled,
             min_nodes,
             threshold,
             ..
         } => Output::document(
-            parity_analysis::duplicates_with_schema(project_dir, *min_nodes, *threshold, schema),
+            parity_analysis::duplicates_with_schema(
+                project_dir,
+                compiled.as_deref(),
+                *min_nodes,
+                *threshold,
+                schema,
+            ),
             pretty,
         ),
-        Request::InferSchema { project_dir, .. } => Output::document(
-            infer_schema::infer_schema_with_schema(project_dir, schema),
+        Request::InferSchema {
+            project_dir,
+            compiled,
+            ..
+        } => Output::document(
+            infer_schema::infer_schema_with_schema(project_dir, compiled.as_deref(), schema),
             pretty,
         ),
         Request::Usage { files } => Output::document(usage_input::usage(files), pretty),
@@ -3230,6 +3307,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         ),
         Request::FingerprintSql {
             project_dir,
+            compiled,
             before,
             after,
             before_dataset,
@@ -3245,6 +3323,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         } => Output::document(
             parity_analysis::fingerprint_sql_with_schema(
                 project_dir.as_deref(),
+                compiled.as_deref(),
                 before.as_deref(),
                 after.as_deref(),
                 before_dataset.as_deref(),
@@ -3323,10 +3402,21 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         Request::CiCheck {
             base,
             head,
+            base_compiled,
+            head_compiled,
+            repo,
             fail_on_unproven,
             ..
         } => Output::document(
-            parity_analysis::ci_check_with_schema(base, head, *fail_on_unproven, schema),
+            parity_analysis::ci_check_with_schema(
+                base,
+                head,
+                base_compiled.as_deref(),
+                head_compiled.as_deref(),
+                repo.as_deref(),
+                *fail_on_unproven,
+                schema,
+            ),
             pretty,
         ),
         Request::Consolidate {
@@ -3511,6 +3601,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         ),
         Request::MetricDefinition {
             project_dir,
+            compiled,
             model,
             column,
             assume_grain,
@@ -3518,6 +3609,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         } => Output::document(
             parity_analysis::metric_definition_with_schema(
                 project_dir,
+                compiled.as_deref(),
                 model.as_deref(),
                 column.as_deref(),
                 assume_grain,
@@ -3591,6 +3683,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         ),
         Request::MetricProof {
             project_dir,
+            compiled,
             left,
             right,
             assume_grain,
@@ -3603,6 +3696,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         } => Output::document(
             parity_analysis::metric_proof_with_schema(
                 project_dir,
+                compiled.as_deref(),
                 left,
                 right,
                 assume_grain,
@@ -3617,6 +3711,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         ),
         Request::MetricConsistency {
             project_dir,
+            compiled,
             params,
             format,
             json_link,
@@ -3627,7 +3722,12 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                     return Output::error(&e, pretty);
                 }
             }
-            match parity_analysis::metric_consistency_with_schema(project_dir, params, schema) {
+            match parity_analysis::metric_consistency_with_schema(
+                project_dir,
+                compiled.as_deref(),
+                params,
+                schema,
+            ) {
                 Ok(document) => parity_analysis::consistency_output(
                     &document,
                     *format,
@@ -3639,10 +3739,16 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         }
         Request::MetricAcknowledge {
             project_dir,
+            compiled,
             params,
             ..
         } => Output::document(
-            parity_analysis::metric_acknowledge_with_schema(project_dir, params, schema),
+            parity_analysis::metric_acknowledge_with_schema(
+                project_dir,
+                compiled.as_deref(),
+                params,
+                schema,
+            ),
             pretty,
         ),
         Request::DuplicateDrift {
@@ -3661,6 +3767,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         ),
         Request::JobLineageCompare {
             project_dir,
+            compiled,
             job_lineage,
             mapping,
             window_start,
@@ -3670,6 +3777,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         } => Output::document(
             parity_analysis::job_lineage_compare_with_schema(
                 project_dir,
+                compiled.as_deref(),
                 job_lineage,
                 mapping,
                 window_start.as_deref(),

@@ -33,7 +33,9 @@ use kumosql_pipeline::project_checks::{summarize_findings, CheckSummary, Finding
 use kumosql_pipeline::schema_change::{
     assess_schema_change, diff_pipelines, PipelineDiff, SchemaChange, SchemaChangeReport,
 };
-use kumosql_pipeline::{job_sql, ReportOptions, RootSet, SchemaFile, WarehouseSchema};
+use kumosql_pipeline::{
+    job_sql, InputResolution, ReportOptions, RootSet, SchemaFile, WarehouseSchema,
+};
 use kumosql_prover::fd_rewrite::{
     simplify_sql, AppliedRewrite, Declined, Representative, RewriteKind, SimplifyOptions,
 };
@@ -53,7 +55,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as JsonValue};
 
 use crate::{
-    display_name, load_project, load_schema, require_dir, require_file, CliError, Command,
+    display_name, load_project_with, load_schema, require_dir, require_file, CliError, Command,
     Envelope, ErrorKind,
 };
 
@@ -1378,6 +1380,9 @@ pub struct FactsPropagateOutput {
     pub skipped: Vec<SkippedStep>,
     pub notes: BTreeMap<String, Vec<String>>,
     pub unread: Vec<ActionUnknown>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// files.
+    pub resolution: InputResolution,
 }
 
 /// Propagate admitted contract facts through a Dataform project pipeline.
@@ -1391,6 +1396,7 @@ pub fn facts_propagate(
 ) -> Result<Envelope<FactsPropagateOutput>, CliError> {
     facts_propagate_with_schema(
         project_dir,
+        None,
         contracts,
         policy,
         now,
@@ -1401,13 +1407,14 @@ pub fn facts_propagate(
 
 pub(crate) fn facts_propagate_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     contracts: Option<&Path>,
     policy: AdmitPolicy,
     now: Option<i64>,
     max_age_seconds: Option<i64>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<FactsPropagateOutput>, CliError> {
-    let pipeline = load_project(project_dir, schema)?;
+    let pipeline = load_project_with(project_dir, schema, compiled)?;
     let set = contracts
         .map(crate::proofs::load_contracts)
         .transpose()?
@@ -1451,6 +1458,7 @@ pub(crate) fn facts_propagate_with_schema(
             skipped: report.skipped,
             notes: plan.notes,
             unread: read_gaps(&pipeline),
+            resolution: pipeline.input_resolution(),
         },
     ))
 }
@@ -2039,6 +2047,9 @@ pub struct PipelineGraphOutput {
     pub cycle_details: Option<kumosql_pipeline::cycles::CycleReport>,
     pub datasets: BTreeMap<String, Vec<String>>,
     pub unread: Vec<ActionUnknown>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// files.
+    pub resolution: InputResolution,
 }
 
 /// Dataform project DAG nodes, edges, topological layers, roots, leaves, and cycles.
@@ -2046,14 +2057,15 @@ pub fn pipeline_graph(
     project_dir: &Path,
     schema: Option<&Path>,
 ) -> Result<Envelope<PipelineGraphOutput>, CliError> {
-    pipeline_graph_with_schema(project_dir, load_schema(schema)?.as_ref())
+    pipeline_graph_with_schema(project_dir, None, load_schema(schema)?.as_ref())
 }
 
 pub(crate) fn pipeline_graph_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<PipelineGraphOutput>, CliError> {
-    let pipeline = load_project(project_dir, schema)?;
+    let pipeline = load_project_with(project_dir, schema, compiled)?;
     let graph = build_query_graph(&pipeline, &[], &GraphOptions::default());
     let mut layer_map: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
     let mut incoming: BTreeSet<&str> = BTreeSet::new();
@@ -2093,6 +2105,7 @@ pub(crate) fn pipeline_graph_with_schema(
             cycle_details: Some(pipeline.cycle_report()).filter(|r| !r.is_empty()),
             datasets: graph.datasets,
             unread: read_gaps(&pipeline),
+            resolution: pipeline.input_resolution(),
         },
     ))
 }
@@ -2104,6 +2117,9 @@ pub struct ImpactOutput {
     #[serde(flatten)]
     pub impact: ChangeImpact,
     pub unread: Vec<ActionUnknown>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// files.
+    pub resolution: InputResolution,
     /// Readers outside the project (from `--usage`) that the change reaches: the target's own
     /// readers (by column when the change is to one), then the readers of every affected model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2124,6 +2140,7 @@ pub fn impact(
 ) -> Result<Envelope<ImpactOutput>, CliError> {
     impact_with_schema(
         project_dir,
+        None,
         table,
         column,
         kind,
@@ -2133,8 +2150,10 @@ pub fn impact(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn impact_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     table: &str,
     column: Option<&str>,
     kind: Option<ImpactKind>,
@@ -2166,7 +2185,7 @@ pub(crate) fn impact_with_schema(
             "this change kind requires a column name",
         ));
     }
-    let mut pipeline = load_project(project_dir, schema)?;
+    let mut pipeline = load_project_with(project_dir, schema, compiled)?;
     if let Some(jobs) = &view.jobs {
         pipeline = crate::lineage::attach_jobs(&pipeline, jobs)?;
     }
@@ -2219,6 +2238,7 @@ pub(crate) fn impact_with_schema(
         ImpactOutput {
             impact: result,
             unread: read_gaps(&pipeline),
+            resolution: pipeline.input_resolution(),
             external_consumers,
             column_impact,
         },
@@ -2240,6 +2260,9 @@ pub struct SchemaChangeOutput {
     pub effects: Vec<SchemaChangeReport>,
     pub skipped: Vec<SkippedSchemaChange>,
     pub unread: Vec<ActionUnknown>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// files.
+    pub resolution: InputResolution,
 }
 
 fn infer_schema_changes(before: &SchemaFile, after: &SchemaFile) -> Vec<(String, SchemaChange)> {
@@ -2303,14 +2326,23 @@ pub fn schema_change(
     before_schema: &Path,
     after_schema: &Path,
 ) -> Result<Envelope<SchemaChangeOutput>, CliError> {
+    schema_change_compiled(project_dir, None, before_schema, after_schema)
+}
+
+pub(crate) fn schema_change_compiled(
+    project_dir: &Path,
+    compiled: Option<&Path>,
+    before_schema: &Path,
+    after_schema: &Path,
+) -> Result<Envelope<SchemaChangeOutput>, CliError> {
     let before = load_schema(Some(before_schema))?.ok_or_else(|| {
         CliError::new(ErrorKind::BadArguments, "a before schema file is required")
     })?;
     let after = load_schema(Some(after_schema))?.ok_or_else(|| {
         CliError::new(ErrorKind::BadArguments, "an after schema file is required")
     })?;
-    let before_pipeline = load_project(project_dir, Some(&before))?;
-    let after_pipeline = load_project(project_dir, Some(&after))?;
+    let before_pipeline = load_project_with(project_dir, Some(&before), compiled)?;
+    let after_pipeline = load_project_with(project_dir, Some(&after), compiled)?;
     let diff = diff_pipelines(&before_pipeline, &after_pipeline);
     let mut effects = Vec::new();
     let mut skipped = Vec::new();
@@ -2331,6 +2363,7 @@ pub fn schema_change(
             effects,
             skipped,
             unread: read_gaps(&before_pipeline),
+            resolution: before_pipeline.input_resolution(),
         },
     ))
 }
@@ -2342,6 +2375,9 @@ pub struct ProjectChecksOutput {
     pub findings: Vec<Finding>,
     pub summary: Vec<CheckSummary>,
     pub unread: Vec<ActionUnknown>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// files.
+    pub resolution: InputResolution,
 }
 
 /// Static repository checks for a Dataform project.
@@ -2350,15 +2386,16 @@ pub fn project_checks(
     check: Option<&str>,
     schema: Option<&Path>,
 ) -> Result<Envelope<ProjectChecksOutput>, CliError> {
-    project_checks_with_schema(project_dir, check, load_schema(schema)?.as_ref())
+    project_checks_with_schema(project_dir, None, check, load_schema(schema)?.as_ref())
 }
 
 pub(crate) fn project_checks_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     check: Option<&str>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<ProjectChecksOutput>, CliError> {
-    let pipeline = load_project(project_dir, schema)?;
+    let pipeline = load_project_with(project_dir, schema, compiled)?;
     let facts = kumosql_pipeline::project_checks::ProjectFacts {
         schema,
         ..Default::default()
@@ -2383,6 +2420,7 @@ pub(crate) fn project_checks_with_schema(
             findings,
             summary,
             unread: read_gaps(&pipeline),
+            resolution: pipeline.input_resolution(),
         },
     ))
 }
@@ -2411,6 +2449,9 @@ pub struct ColumnDocsOutput {
     pub coverage_ratio: Option<f64>,
     pub tables: Vec<TableColumnDocs>,
     pub unread: Vec<ActionUnknown>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// files.
+    pub resolution: InputResolution,
 }
 
 /// Extract column documentation and coverage metrics from a Dataform project.
@@ -2419,15 +2460,16 @@ pub fn column_docs(
     table: Option<&str>,
     schema: Option<&Path>,
 ) -> Result<Envelope<ColumnDocsOutput>, CliError> {
-    column_docs_with_schema(project_dir, table, load_schema(schema)?.as_ref())
+    column_docs_with_schema(project_dir, None, table, load_schema(schema)?.as_ref())
 }
 
 pub(crate) fn column_docs_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     table: Option<&str>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<ColumnDocsOutput>, CliError> {
-    let pipeline = load_project(project_dir, schema)?;
+    let pipeline = load_project_with(project_dir, schema, compiled)?;
     let selected_key = table
         .and_then(|t| pipeline.resolve(t))
         .map(|s| s.to_string());
@@ -2513,6 +2555,7 @@ pub(crate) fn column_docs_with_schema(
             coverage_ratio,
             tables,
             unread,
+            resolution: pipeline.input_resolution(),
         },
     ))
 }
@@ -2527,6 +2570,9 @@ pub struct CoverageOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub impact_sample: Option<Vec<SampledImpact>>,
     pub unread: Vec<ActionUnknown>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// files.
+    pub resolution: InputResolution,
 }
 
 /// One impact report to review: whether a change to `asset` can reach each table of `impacted`,
@@ -2559,6 +2605,7 @@ pub fn coverage(
 ) -> Result<Envelope<CoverageOutput>, CliError> {
     coverage_with_schema(
         project_dir,
+        None,
         thresholds,
         &CoverageEvidence::default(),
         load_schema(schema)?.as_ref(),
@@ -2579,6 +2626,7 @@ pub struct CoverageEvidence {
 
 pub(crate) fn coverage_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     thresholds: Option<&JsonInput>,
     evidence: &CoverageEvidence,
     schema: Option<&SchemaFile>,
@@ -2635,7 +2683,7 @@ pub(crate) fn coverage_with_schema(
         }
     }
     let observed_reads = crate::project_reports::job_reads(&evidence.jobs)?;
-    let pipeline = load_project(project_dir, schema)?;
+    let pipeline = load_project_with(project_dir, schema, compiled)?;
     let report = pipeline.report(&ReportOptions {
         observed_reads,
         verdicts,
@@ -2659,6 +2707,7 @@ pub(crate) fn coverage_with_schema(
             coverage,
             impact_sample,
             unread: read_gaps(&pipeline),
+            resolution: pipeline.input_resolution(),
         },
     ))
 }
@@ -2669,6 +2718,10 @@ pub(crate) fn coverage_with_schema(
 pub struct WarehouseLineageOutput {
     #[serde(flatten)]
     pub table: LineageTable,
+    /// How many actions of the project were resolved from a compiled graph (`--compiled`) and how
+    /// many from raw files; absent without a project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<InputResolution>,
 }
 
 /// Build a warehouse column-lineage table from local BigQuery job-history exports (JSON/JSONL/CSV)
@@ -2688,6 +2741,7 @@ pub fn warehouse_lineage(
     warehouse_lineage_with_schema(
         jobs,
         project,
+        None,
         columns,
         roots,
         targets,
@@ -2718,6 +2772,7 @@ pub fn warehouse_lineage_with(
     warehouse_lineage_with_schema(
         jobs,
         project,
+        None,
         columns,
         roots,
         targets,
@@ -2775,6 +2830,7 @@ fn records_text(table: &LineageTable) -> Result<String, CliError> {
 pub(crate) fn warehouse_lineage_with_schema(
     jobs: &[PathBuf],
     project: Option<&Path>,
+    compiled: Option<&Path>,
     columns: Option<&Path>,
     roots: &[String],
     targets: &[String],
@@ -2839,8 +2895,10 @@ pub(crate) fn warehouse_lineage_with_schema(
             inputs = inputs.with_job_history(loaded);
         }
     }
+    let mut resolution = None;
     if let Some(project_dir) = project {
-        let pipeline = load_project(project_dir, schema)?;
+        let pipeline = load_project_with(project_dir, schema, compiled)?;
+        resolution = Some(pipeline.input_resolution());
         inputs = inputs.with_project(pipeline);
     }
     if let Some(columns_path) = columns {
@@ -2892,7 +2950,7 @@ pub(crate) fn warehouse_lineage_with_schema(
     }
     Ok(Envelope::new(
         Command::WarehouseLineage,
-        WarehouseLineageOutput { table },
+        WarehouseLineageOutput { table, resolution },
     ))
 }
 
@@ -2923,6 +2981,8 @@ pub enum ParityCoreRequest {
     },
     FactsPropagate {
         project_dir: PathBuf,
+        /// Compiled Dataform graph (`dataform compile --json`) of the project.
+        compiled: Option<PathBuf>,
         contracts: Option<PathBuf>,
         policy: AdmitPolicy,
         now: Option<i64>,
@@ -2957,10 +3017,14 @@ pub enum ParityCoreRequest {
     },
     PipelineGraph {
         project_dir: PathBuf,
+        /// Compiled Dataform graph (`dataform compile --json`) of the project.
+        compiled: Option<PathBuf>,
         schema: Option<PathBuf>,
     },
     Impact {
         project_dir: PathBuf,
+        /// Compiled Dataform graph (`dataform compile --json`) of the project.
+        compiled: Option<PathBuf>,
         table: String,
         column: Option<String>,
         kind: Option<ImpactKind>,
@@ -2972,21 +3036,29 @@ pub enum ParityCoreRequest {
     },
     SchemaChange {
         project_dir: PathBuf,
+        /// Compiled Dataform graph (`dataform compile --json`) of the project.
+        compiled: Option<PathBuf>,
         before: PathBuf,
         after: PathBuf,
     },
     ProjectChecks {
         project_dir: PathBuf,
+        /// Compiled Dataform graph (`dataform compile --json`) of the project.
+        compiled: Option<PathBuf>,
         check: Option<String>,
         schema: Option<PathBuf>,
     },
     ColumnDocs {
         project_dir: PathBuf,
+        /// Compiled Dataform graph (`dataform compile --json`) of the project.
+        compiled: Option<PathBuf>,
         table: Option<String>,
         schema: Option<PathBuf>,
     },
     Coverage {
         project_dir: PathBuf,
+        /// Compiled Dataform graph (`dataform compile --json`) of the project.
+        compiled: Option<PathBuf>,
         thresholds: Option<JsonInput>,
         evidence: CoverageEvidence,
         schema: Option<PathBuf>,
@@ -2994,6 +3066,8 @@ pub enum ParityCoreRequest {
     WarehouseLineage {
         jobs: Vec<PathBuf>,
         project: Option<PathBuf>,
+        /// Compiled Dataform graph (`dataform compile --json`) of the project.
+        compiled: Option<PathBuf>,
         columns: Option<PathBuf>,
         roots: Vec<String>,
         targets: Vec<String>,
@@ -3051,6 +3125,7 @@ impl ParityCoreRequest {
             ),
             ParityCoreRequest::FactsPropagate {
                 project_dir,
+                compiled,
                 contracts,
                 policy,
                 now,
@@ -3059,6 +3134,7 @@ impl ParityCoreRequest {
             } => Output::document(
                 facts_propagate_with_schema(
                     project_dir,
+                    compiled.as_deref(),
                     contracts.as_deref(),
                     *policy,
                     *now,
@@ -3120,11 +3196,17 @@ impl ParityCoreRequest {
             ParityCoreRequest::Ties { sql, facts, .. } => {
                 Output::document(ties_with_schema(sql, facts.as_ref(), schema), pretty)
             }
-            ParityCoreRequest::PipelineGraph { project_dir, .. } => {
-                Output::document(pipeline_graph_with_schema(project_dir, schema), pretty)
-            }
+            ParityCoreRequest::PipelineGraph {
+                project_dir,
+                compiled,
+                ..
+            } => Output::document(
+                pipeline_graph_with_schema(project_dir, compiled.as_deref(), schema),
+                pretty,
+            ),
             ParityCoreRequest::Impact {
                 project_dir,
+                compiled,
                 table,
                 column,
                 kind,
@@ -3134,6 +3216,7 @@ impl ParityCoreRequest {
             } => {
                 let result = impact_with_schema(
                     project_dir,
+                    compiled.as_deref(),
                     table,
                     column.as_deref(),
                     *kind,
@@ -3157,33 +3240,56 @@ impl ParityCoreRequest {
             }
             ParityCoreRequest::SchemaChange {
                 project_dir,
+                compiled,
                 before,
                 after,
-            } => Output::document(schema_change(project_dir, before, after), pretty),
-            ParityCoreRequest::ProjectChecks {
-                project_dir, check, ..
             } => Output::document(
-                project_checks_with_schema(project_dir, check.as_deref(), schema),
+                schema_change_compiled(project_dir, compiled.as_deref(), before, after),
+                pretty,
+            ),
+            ParityCoreRequest::ProjectChecks {
+                project_dir,
+                compiled,
+                check,
+                ..
+            } => Output::document(
+                project_checks_with_schema(
+                    project_dir,
+                    compiled.as_deref(),
+                    check.as_deref(),
+                    schema,
+                ),
                 pretty,
             ),
             ParityCoreRequest::ColumnDocs {
-                project_dir, table, ..
+                project_dir,
+                compiled,
+                table,
+                ..
             } => Output::document(
-                column_docs_with_schema(project_dir, table.as_deref(), schema),
+                column_docs_with_schema(project_dir, compiled.as_deref(), table.as_deref(), schema),
                 pretty,
             ),
             ParityCoreRequest::Coverage {
                 project_dir,
+                compiled,
                 thresholds,
                 evidence,
                 ..
             } => Output::document(
-                coverage_with_schema(project_dir, thresholds.as_ref(), evidence, schema),
+                coverage_with_schema(
+                    project_dir,
+                    compiled.as_deref(),
+                    thresholds.as_ref(),
+                    evidence,
+                    schema,
+                ),
                 pretty,
             ),
             ParityCoreRequest::WarehouseLineage {
                 jobs,
                 project,
+                compiled,
                 columns,
                 roots,
                 targets,
@@ -3196,6 +3302,7 @@ impl ParityCoreRequest {
                 let document = warehouse_lineage_with_schema(
                     jobs,
                     project.as_deref(),
+                    compiled.as_deref(),
                     columns.as_deref(),
                     roots,
                     targets,

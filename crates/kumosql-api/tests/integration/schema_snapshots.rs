@@ -136,10 +136,12 @@ fn every_command_that_takes_a_schema_reads_a_snapshot() {
                 schema: None,
             },
             Request::InferSchema {
+                compiled: None,
                 project_dir: project.clone(),
                 schema: None,
             },
             Request::Facts {
+                compiled: None,
                 project_dir: project.clone(),
                 schema: None,
             },
@@ -389,6 +391,7 @@ fn project(scratch: &Scratch) -> PathBuf {
 fn infer(project: &Path, schema: Option<&str>) -> Value {
     let output = run_with_schema_text(
         &Request::InferSchema {
+            compiled: None,
             project_dir: project.to_path_buf(),
             schema: None,
         },
@@ -464,6 +467,7 @@ fn inference_is_offline_and_reads_a_project_without_changing_it() {
     let before = std::fs::read_to_string(project.join("stg_orders.sql")).unwrap();
     let first = run(
         &Request::InferSchema {
+            compiled: None,
             project_dir: project.clone(),
             schema: None,
         },
@@ -471,6 +475,7 @@ fn inference_is_offline_and_reads_a_project_without_changing_it() {
     );
     let second = run(
         &Request::InferSchema {
+            compiled: None,
             project_dir: project.clone(),
             schema: None,
         },

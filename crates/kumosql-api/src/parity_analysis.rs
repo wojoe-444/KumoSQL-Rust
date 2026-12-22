@@ -96,8 +96,8 @@ use serde_json::{json, Map, Value};
 
 use crate::input::read_text_file;
 use crate::{
-    display_name, load_project, load_project_with, load_schema, require_dir, require_file,
-    CliError, Command, Envelope, ErrorKind,
+    display_name, load_project_with, load_schema, require_dir, require_file, CliError, Command,
+    Envelope, ErrorKind,
 };
 
 /// Maximum UTF-8 bytes accepted for inline JSON/SQL/stats payloads on these commands.
@@ -606,6 +606,9 @@ pub struct DuplicatesOutput {
     pub exact: Vec<Value>,
     pub near: Vec<Value>,
     pub unread: Vec<ActionUnknown>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// files.
+    pub resolution: InputResolution,
 }
 
 /// Find exact canonical duplicates and near-duplicate clusters across a Dataform project.
@@ -617,6 +620,7 @@ pub fn duplicates(
 ) -> Result<Envelope<DuplicatesOutput>, CliError> {
     duplicates_with_schema(
         project_dir,
+        None,
         min_nodes,
         FloatArg::from_f64(threshold)?,
         load_schema(schema)?.as_ref(),
@@ -625,6 +629,7 @@ pub fn duplicates(
 
 pub(crate) fn duplicates_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     min_nodes: usize,
     threshold: FloatArg,
     schema: Option<&SchemaFile>,
@@ -636,7 +641,7 @@ pub(crate) fn duplicates_with_schema(
     if !(0.0..=1.0).contains(&t) {
         return Err(bad_args("--threshold must be between 0 and 1"));
     }
-    let pipeline = load_project(project_dir, schema)?;
+    let pipeline = load_project_with(project_dir, schema, compiled)?;
     let exact = duplicate_selects(&pipeline, min_nodes)
         .into_iter()
         .map(|g| pipeline.restore_masked_finding(g.to_json()))
@@ -651,6 +656,7 @@ pub(crate) fn duplicates_with_schema(
             exact,
             near,
             unread: read_gaps(&pipeline),
+            resolution: pipeline.input_resolution(),
         },
     ))
 }
@@ -1488,6 +1494,10 @@ pub struct FingerprintSqlOutput {
     pub tables: Vec<FingerprintTableSql>,
     pub diagnostics: Vec<FingerprintDiagnostic>,
     pub unmatched: Vec<String>,
+    /// How many actions of the project were resolved from a compiled graph (`--compiled`) and how
+    /// many from raw files; absent without a project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<InputResolution>,
 }
 
 /// Which tables and columns [`fingerprint_sql_scoped`] compares.
@@ -1516,6 +1526,7 @@ pub fn fingerprint_sql(
 ) -> Result<Envelope<FingerprintSqlOutput>, CliError> {
     fingerprint_sql_with_schema(
         project_dir,
+        None,
         before,
         after,
         before_dataset,
@@ -1550,6 +1561,7 @@ pub fn fingerprint_sql_scoped(
 ) -> Result<Envelope<FingerprintSqlOutput>, CliError> {
     fingerprint_sql_with_schema(
         project_dir,
+        None,
         before,
         after,
         before_dataset,
@@ -1568,6 +1580,7 @@ pub fn fingerprint_sql_scoped(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fingerprint_sql_with_schema(
     project_dir: Option<&Path>,
+    compiled: Option<&Path>,
     before: Option<&str>,
     after: Option<&str>,
     before_dataset: Option<&str>,
@@ -1593,7 +1606,7 @@ pub(crate) fn fingerprint_sql_with_schema(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| bad_args("--project mode requires --after-dataset"))?;
-        let pipeline = load_project(dir, schema)?;
+        let pipeline = load_project_with(dir, schema, compiled)?;
         let models = scope
             .models
             .iter()
@@ -1687,6 +1700,7 @@ pub(crate) fn fingerprint_sql_with_schema(
                 tables,
                 diagnostics,
                 unmatched,
+                resolution: Some(pipeline.input_resolution()),
             },
         ));
     }
@@ -1796,6 +1810,7 @@ pub(crate) fn fingerprint_sql_with_schema(
             }],
             diagnostics: Vec::new(),
             unmatched: Vec::new(),
+            resolution: None,
         },
     ))
 }
@@ -2187,33 +2202,54 @@ pub struct CiCheckOutput {
     pub comment: String,
     pub changes: Vec<crate::ModelChange>,
     pub diagnostics: Vec<crate::SnapshotDiagnostic>,
+    /// How many actions of each snapshot were resolved from a compiled graph and how many from
+    /// raw files.
+    pub resolution: crate::local::SnapshotResolution,
+    /// Where each side was read from: a folder, or a git revision with its commit id.
+    pub snapshots: crate::local::Snapshots,
 }
 
-/// Produce a conservative CI check conclusion comparing two local Dataform snapshots.
+/// Produce a conservative CI check conclusion comparing two local Dataform snapshots, each a
+/// project folder or a git revision.
 pub fn ci_check_report(
     base: &Path,
     head: &Path,
     fail_on_unproven: bool,
     schema: Option<&Path>,
 ) -> Result<Envelope<CiCheckOutput>, CliError> {
-    ci_check_with_schema(base, head, fail_on_unproven, load_schema(schema)?.as_ref())
+    ci_check_with_schema(
+        base,
+        head,
+        None,
+        None,
+        None,
+        fail_on_unproven,
+        load_schema(schema)?.as_ref(),
+    )
 }
 
 pub(crate) fn ci_check_with_schema(
     base: &Path,
     head: &Path,
+    base_compiled: Option<&Path>,
+    head_compiled: Option<&Path>,
+    repo: Option<&Path>,
     fail_on_unproven: bool,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<CiCheckOutput>, CliError> {
+    let anchors = crate::git_input::Anchors::new(repo, &[base, head]);
+    let base_side = crate::git_input::load_side(base, &anchors, schema, base_compiled)?;
+    let head_side = crate::git_input::load_side(head, &anchors, schema, head_compiled)?;
     let options = ReportOptions {
-        base_root: Some(base),
-        head_root: Some(head),
+        base_root: base_side.root.as_deref(),
+        head_root: head_side.root.as_deref(),
+        base_texts: base_side.texts.as_ref(),
+        head_texts: head_side.texts.as_ref(),
         generated_at: Some(String::new()),
         skip_overlaps: true,
         ..Default::default()
     };
-    let base_pipeline = load_project(base, schema)?;
-    let head_pipeline = load_project(head, schema)?;
+    let (base_pipeline, head_pipeline) = (base_side.pipeline, head_side.pipeline);
     let mut raw = build_change_report(&base_pipeline, &head_pipeline, &options);
     let mut changes: Vec<crate::ModelChange> = serde_json::from_value(raw["changes"].take())
         .map_err(|_| CliError::internal("the change report has an unexpected shape"))?;
@@ -2258,6 +2294,14 @@ pub(crate) fn ci_check_with_schema(
             comment,
             changes,
             diagnostics,
+            resolution: crate::local::SnapshotResolution {
+                base: base_pipeline.input_resolution(),
+                head: head_pipeline.input_resolution(),
+            },
+            snapshots: crate::local::Snapshots {
+                base: base_side.source,
+                head: head_side.source,
+            },
         },
     ))
 }
@@ -3945,6 +3989,9 @@ pub(crate) fn advisor_with_schema(
 pub struct MetricDefinitionOutput {
     pub definitions: Vec<MetricDefinition>,
     pub unread: Vec<ActionUnknown>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// files.
+    pub resolution: InputResolution,
 }
 
 /// The metric definition of one output column, of every column of one model, or of every column
@@ -3958,6 +4005,7 @@ pub fn metric_definition(
 ) -> Result<Envelope<MetricDefinitionOutput>, CliError> {
     metric_definition_with_schema(
         project_dir,
+        None,
         model,
         column,
         assume_grain,
@@ -3967,6 +4015,7 @@ pub fn metric_definition(
 
 pub(crate) fn metric_definition_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     model: Option<&str>,
     column: Option<&str>,
     assume_grain: &[String],
@@ -3975,7 +4024,7 @@ pub(crate) fn metric_definition_with_schema(
     if column.is_some() && model.is_none() {
         return Err(bad_args("--column needs --model"));
     }
-    let pipeline = load_project(project_dir, schema)?;
+    let pipeline = load_project_with(project_dir, schema, compiled)?;
     let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
     let options = MetricDefinitionOptions {
         declared_grains: declared,
@@ -4013,6 +4062,7 @@ pub(crate) fn metric_definition_with_schema(
         MetricDefinitionOutput {
             definitions: pipeline.restore_masked(definitions),
             unread: read_gaps(&pipeline),
+            resolution: pipeline.input_resolution(),
         },
     ))
 }
@@ -4494,6 +4544,9 @@ pub struct MetricProofOutput {
     #[serde(flatten)]
     pub proof: kumosql_refactor::metric_proof::MetricProof,
     pub unread: Vec<ActionUnknown>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// files.
+    pub resolution: InputResolution,
 }
 
 /// Whether two output columns of a Dataform project hold the same metric. `left` and `right` are
@@ -4513,6 +4566,7 @@ pub fn metric_proof(
 ) -> Result<Envelope<MetricProofOutput>, CliError> {
     metric_proof_with_schema(
         project_dir,
+        None,
         left,
         right,
         assume_grain,
@@ -4528,6 +4582,7 @@ pub fn metric_proof(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn metric_proof_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     left: &str,
     right: &str,
     assume_grain: &[String],
@@ -4563,7 +4618,7 @@ pub(crate) fn metric_proof_with_schema(
         Some(n) if n > MAX_TOP => return Err(bad_args(format!("--top must be at most {MAX_TOP}"))),
         Some(n) => n,
     };
-    let pipeline = load_project(project_dir, schema)?;
+    let pipeline = load_project_with(project_dir, schema, compiled)?;
     let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
     options.definition = MetricDefinitionOptions {
         declared_grains: declared,
@@ -4587,6 +4642,7 @@ pub(crate) fn metric_proof_with_schema(
         MetricProofOutput {
             proof: pipeline.restore_masked(proof),
             unread: read_gaps(&pipeline),
+            resolution: pipeline.input_resolution(),
         },
     ))
 }
@@ -4686,6 +4742,9 @@ pub struct MetricConsistencyOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub malloy: Option<MalloySection>,
     pub unread: Vec<ActionUnknown>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// files.
+    pub resolution: InputResolution,
 }
 
 /// The consistency report of a Dataform project: clusters ranked by consumer reach, difference
@@ -4697,7 +4756,7 @@ pub fn metric_consistency(
     params: &MetricConsistencyParams,
     schema: Option<&Path>,
 ) -> Result<Envelope<MetricConsistencyOutput>, CliError> {
-    metric_consistency_with_schema(project_dir, params, load_schema(schema)?.as_ref())
+    metric_consistency_with_schema(project_dir, None, params, load_schema(schema)?.as_ref())
 }
 
 fn validate_fail_on(params: &MetricConsistencyParams) -> Result<bool, CliError> {
@@ -4807,6 +4866,7 @@ fn restore_consistency(pipeline: &Pipeline, report: &mut MetricConsistencyReport
 
 pub(crate) fn metric_consistency_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     params: &MetricConsistencyParams,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<MetricConsistencyOutput>, CliError> {
@@ -4827,7 +4887,7 @@ pub(crate) fn metric_consistency_with_schema(
         not_metrics,
         bi,
         malloy,
-    } = candidate_setup(project_dir, None, &params.candidates, schema)?;
+    } = candidate_setup(project_dir, compiled, &params.candidates, schema)?;
     let dir = params
         .data_dir
         .clone()
@@ -4891,6 +4951,7 @@ pub(crate) fn metric_consistency_with_schema(
             unparsed,
             malloy,
             unread: read_gaps(&pipeline),
+            resolution: pipeline.input_resolution(),
         },
     ))
 }
@@ -4987,6 +5048,9 @@ pub struct MetricAcknowledgeOutput {
     /// The file the entry is in, inside the crosswalk folder.
     pub file: &'static str,
     pub unread: Vec<ActionUnknown>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// files.
+    pub resolution: InputResolution,
 }
 
 /// Record an intended difference between two output columns as a crosswalk `differs` entry, with
@@ -4998,15 +5062,16 @@ pub fn metric_acknowledge(
     params: &MetricAcknowledgeParams,
     schema: Option<&Path>,
 ) -> Result<Envelope<MetricAcknowledgeOutput>, CliError> {
-    metric_acknowledge_with_schema(project_dir, params, load_schema(schema)?.as_ref())
+    metric_acknowledge_with_schema(project_dir, None, params, load_schema(schema)?.as_ref())
 }
 
 pub(crate) fn metric_acknowledge_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     params: &MetricAcknowledgeParams,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<MetricAcknowledgeOutput>, CliError> {
-    let pipeline = load_project(project_dir, schema)?;
+    let pipeline = load_project_with(project_dir, schema, compiled)?;
     let (left_key, left_column) = metric_column(&pipeline, "LEFT", &params.left)?;
     let (right_key, right_column) = metric_column(&pipeline, "RIGHT", &params.right)?;
     if left_key.eq_ignore_ascii_case(&right_key) {
@@ -5043,6 +5108,7 @@ pub(crate) fn metric_acknowledge_with_schema(
             replaced: record.replaced,
             file: record.file,
             unread: read_gaps(&pipeline),
+            resolution: pipeline.input_resolution(),
         },
     ))
 }
@@ -5104,6 +5170,9 @@ pub struct JobLineageCompareOutput {
     #[serde(flatten)]
     pub comparison: JobLineageComparison,
     pub unread: Vec<ActionUnknown>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// files.
+    pub resolution: InputResolution,
 }
 
 /// Compare a staged table of what jobs read (CSV or JSON lines exports, with a column mapping of
@@ -5122,6 +5191,7 @@ pub fn job_lineage_compare(
 ) -> Result<Envelope<JobLineageCompareOutput>, CliError> {
     job_lineage_compare_with_schema(
         project_dir,
+        None,
         job_lineage,
         mapping,
         window_start,
@@ -5145,8 +5215,10 @@ fn window_bound(text: Option<&str>, flag: &str) -> Result<Option<String>, CliErr
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn job_lineage_compare_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     job_lineage: &[PathBuf],
     mapping: &[String],
     window_start: Option<&str>,
@@ -5190,13 +5262,14 @@ pub(crate) fn job_lineage_compare_with_schema(
         require_file(path, "job lineage file")?;
     }
     let reads = read_job_reads(job_lineage, &mapping).map_err(|e| bad_input(e.0))?;
-    let pipeline = load_project(project_dir, schema)?;
+    let pipeline = load_project_with(project_dir, schema, compiled)?;
     let comparison = compare_job_reads(&pipeline, &reads, &CompareOptions { window, examples });
     Ok(Envelope::new(
         Command::JobLineageCompare,
         JobLineageCompareOutput {
             comparison,
             unread: read_gaps(&pipeline),
+            resolution: pipeline.input_resolution(),
         },
     ))
 }
