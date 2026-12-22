@@ -13,12 +13,14 @@
 mod canonical;
 #[cfg(test)]
 mod canonical_tests;
+mod kept;
 mod plan;
+mod rewrite;
 mod trace;
 
 pub(crate) use plan::is_own_id;
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::time::Instant;
@@ -294,7 +296,7 @@ impl Traced<'_> {
                 return Some((origin_text(e, nodes), true));
             };
             let origins = match path {
-                [only] => nodes[node].lineage.as_ref()?.columns.get(&only.value),
+                [only] => nodes[node].lineage.as_ref()?.origins(&only.value),
                 _ => None,
             };
             match origins {
@@ -566,6 +568,7 @@ struct Engine<'a> {
     joins: Vec<OnceCell<BTreeSet<JoinKey>>>,
     /// Models another model reads.
     readers: OnceCell<BTreeSet<String>>,
+    tracer: RefCell<Tracer<'a>>,
 }
 
 /// One way to serve a cluster.
@@ -583,6 +586,12 @@ struct Serving {
     coarse: BTreeSet<usize>,
     /// What an existing base lacks when no column can be added to it here.
     lacking: Vec<ColumnToAdd>,
+    /// Base nodes that consumers keeping their own query rely on.
+    places: BTreeSet<usize>,
+    /// Those consumers' rewrites.
+    scoped: BTreeMap<usize, rewrite::Rewrite>,
+    /// Set when an existing base keeps its own query and gains columns by joins to it.
+    kept: Option<kept::Kept>,
 }
 
 impl<'a> Engine<'a> {
@@ -954,6 +963,7 @@ impl<'a> Engine<'a> {
         let mut fits = BTreeMap::new();
         let mut value = 0.0;
         let mut notes = Vec::new();
+        let mut places = BTreeSet::new();
         for &i in members.iter().filter(|&&i| Some(i) != model) {
             let m = &self.models[i];
             if behind.contains(&m.key) {
@@ -996,10 +1006,11 @@ impl<'a> Engine<'a> {
                 })
                 .sum::<f64>()
                 + 1.0;
-            value += match &result {
-                Ok(_) => removes,
-                Err(_) => removes / 4.0,
+            let kept = match &result {
+                Ok(_) => true,
+                Err(_) => self.keeps_query(i, &base, facts, &mut places),
             };
+            value += if kept { removes } else { removes / 4.0 };
             fits.insert(i, result);
         }
         Serving {
@@ -1012,6 +1023,9 @@ impl<'a> Engine<'a> {
             notes,
             coarse,
             lacking: Vec::new(),
+            places,
+            scoped: BTreeMap::new(),
+            kept: None,
         }
     }
 
@@ -1043,6 +1057,7 @@ impl<'a> Engine<'a> {
             qualify: rel.qualify.clone(),
             grain: grain_of(rel, facts),
             origins: column_origins(rel),
+            anchor: None,
         })
     }
 
@@ -1225,6 +1240,16 @@ impl<'a> Engine<'a> {
         }
 
         self.add_columns(&mut serving, &facts);
+        if serving.model.is_none() {
+            serving.base.table = self.new_name(&serving.base, serving.fits.keys().copied());
+        }
+        let shared: BTreeSet<String> = expressions.keys().cloned().collect();
+        let followed = serving.base.blockers.is_empty() && !serving.base.reshapes_rows();
+        let extended = (!followed || !serving.lacking.is_empty())
+            && self.keep_base(&mut serving, members, &shared, &facts);
+        if !extended {
+            self.keep_queries(&mut serving, &shared, &facts);
+        }
         let conflicts = self.conflicts(members, serving.model);
         let (base_out, consumers_out) = self.write(&serving, &shapes, &expressions, &facts);
 
@@ -1409,7 +1434,8 @@ impl<'a> Engine<'a> {
                 .columns
                 .iter()
                 .any(|(_, e)| nodes_of(e).contains(&last))
-                || fits_use(&serving.fits, last);
+                || fits_use(&serving.fits, last)
+                || serving.places.contains(&last);
             if used {
                 break;
             }
@@ -1516,20 +1542,29 @@ impl<'a> Engine<'a> {
         facts: &Facts<'_>,
     ) -> (CoreBase, Vec<CoreConsumer>) {
         let base = &serving.base;
-        let mut base = base.clone();
-        if serving.model.is_none() {
-            base.table = self.new_name(&base, serving.fits.keys().copied());
-        }
-        let core_query = base.query();
+        let kept_base = serving.kept.as_ref();
+        let core_query = match kept_base {
+            Some(kept) => Some(kept.query.clone()),
+            None => base.query(),
+        };
         let mut needed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut consumers = Vec::new();
         for (&i, fitted) in &serving.fits {
             let m = &self.models[i];
             let mut notes: Vec<String> = Vec::new();
             let mut rewrite = None;
+            let kept = serving.scoped.get(&i);
             match fitted {
+                _ if kept.is_some() => {
+                    let kept = kept.expect("checked");
+                    for c in &kept.reads {
+                        needed.entry(c.clone()).or_default().insert(m.key.clone());
+                    }
+                    notes.extend(kept.notes.iter().cloned());
+                    rewrite = Some(kept.query.clone());
+                }
                 Err(why) => notes.extend(why.iter().map(|w| format!("no rewrite: {w}"))),
-                Ok(f) => match thin(&m.rel, &base, f, facts) {
+                Ok(f) => match thin(&m.rel, base, f, facts) {
                     Err(why) => notes.extend(why.iter().map(|w| format!("no rewrite: {w}"))),
                     Ok(t) if !t.missing.is_empty() => {
                         notes.push("no rewrite: it needs a column the base cannot give".into());
@@ -1557,7 +1592,7 @@ impl<'a> Engine<'a> {
             consumers.push(CoreConsumer {
                 model: m.key.clone(),
                 status: "hypothesis",
-                residual: self.residual(m, serving, shapes, expressions, &base),
+                residual: self.residual(m, serving, shapes, expressions, base),
                 rewrite_sql: rewrite.as_ref().map(query_to_sql),
                 notes,
                 check_sql: check,
@@ -1565,9 +1600,17 @@ impl<'a> Engine<'a> {
             });
         }
         let naming = Naming::strict(&base.nodes);
-        let node = base.nodes.get(grain_node(&base.nodes, facts));
-        let table = node.map(|n| source_table(n).unwrap_or_else(|| base.table.clone()));
+        let at = match kept_base {
+            Some(_) => 0,
+            None => grain_node(&base.nodes, facts),
+        };
+        let node = base.nodes.get(at);
+        let table = match kept_base {
+            Some(kept) => Some(kept.table.clone()),
+            None => node.map(|n| source_table(n).unwrap_or_else(|| base.table.clone())),
+        };
         let grain = match &base.grain {
+            _ if kept_base.is_some() => kept_base.iter().map(|k| k.anchor.clone()).collect(),
             Some(keys) => keys
                 .iter()
                 .map(|k| {
@@ -1592,16 +1635,28 @@ impl<'a> Engine<'a> {
             notes.extend(base.blockers.iter().map(|b| format!("{} {b}", base.table)));
         }
         if serving.model.is_some() && base.reshapes_rows() {
-            notes.push(canonical::reshaped(&base));
+            notes.push(canonical::reshaped(base));
+        }
+        if let Some(kept) = kept_base {
+            notes.push(format!(
+                "{} keeps its own query and the columns are joined to it on {}, taking it to \
+                 hold each row of {} exactly once and each table joined to have one row per key",
+                base.table, kept.anchor, kept.table
+            ));
         }
         let whole = base.reshapes_rows() || !base.blockers.is_empty();
-        let joins_to_add = if serving.model.is_some() && whole {
+        let joins_to_add = if let Some(kept) = kept_base {
+            let new = kept.joins.iter().filter(|j| !serving.held.contains(*j));
+            new.cloned().collect()
+        } else if serving.model.is_some() && whole {
             let missing = shapes.iter().filter(|s| !serving.held.contains(&s.text));
             missing.map(|s| s.text.clone()).collect()
         } else {
             serving.joins_added.clone()
         };
-        notes.extend(self.join_hints(serving));
+        if kept_base.is_none() {
+            notes.extend(self.join_hints(serving));
+        }
         let mut columns_to_add = serving.lacking.clone();
         let mut sql = core_query.as_ref().map(query_to_sql);
         if !columns_to_add.is_empty() && sql.take().is_some() {
@@ -1869,6 +1924,7 @@ pub fn find_shared_cores(pipeline: &Pipeline, options: &SharedCoreOptions<'_>) -
         readers: OnceCell::new(),
         models,
         preferred,
+        tracer: RefCell::new(tracer),
     };
     for members in groups {
         if members.len() < options.min_models.max(2) {
