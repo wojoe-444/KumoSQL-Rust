@@ -2934,8 +2934,9 @@ fn superset_for(
         Ok(plans) => plans,
         Err(refusal) => return Some(unsupported(refusal.code(), refusal.reason())),
     };
-    // the most narrowed plan whose callers are all proved; else the one proving the most
-    let mut best: Option<(usize, SupersetPlan, Vec<SupersetCaller>)> = None;
+    // the most narrowed plan whose callers are all proved; else the one proving the most, then
+    // the one proving the most under premises
+    let mut best: Option<((usize, usize), SupersetPlan, Vec<SupersetCaller>)> = None;
     let mut proof_cache: BTreeMap<(usize, String), SupersetCaller> = BTreeMap::new();
     for plan in plans {
         if kumosql_prover::deadline::expired() {
@@ -2952,8 +2953,13 @@ fn superset_for(
         )?;
         let proved = callers.iter().filter(|c| c.status == PROVEN).count();
         let done = proved == callers.len();
-        if best.as_ref().is_none_or(|(p, _, _)| proved > *p) {
-            best = Some((proved, plan, callers));
+        let under_premises = callers
+            .iter()
+            .filter(|c| c.status == PROVEN_WITH_ASSUMPTIONS)
+            .count();
+        let score = (proved, under_premises);
+        if best.as_ref().is_none_or(|(p, _, _)| score > *p) {
+            best = Some((score, plan, callers));
         }
         if done {
             break;
@@ -3069,6 +3075,9 @@ fn prove_callers(
                 assumptions.extend(decision.admission.reasons.iter().map(|r| r.detail.clone()));
             }
             assumptions = crate::util::dedup_keep_order(assumptions);
+        }
+        if status != PROVEN {
+            assumptions.extend(plan.notes[index].iter().cloned());
         }
         let unlockers = if status == PROVEN || status == DIFFERS {
             Vec::new()
