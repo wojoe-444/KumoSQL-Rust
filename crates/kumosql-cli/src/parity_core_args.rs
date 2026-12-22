@@ -180,6 +180,9 @@ pub enum ParityCore {
         /// Disable window PARTITION BY simplification.
         #[arg(long)]
         no_partition_by: bool,
+        /// Contract manifest (JSON or YAML) or saved facts report whose facts count beside --fds.
+        #[arg(long, value_name = "FILE")]
+        contracts: Option<PathBuf>,
         /// Local table schema file, or - for stdin.
         #[arg(long, value_name = "FILE")]
         schema: Option<PathBuf>,
@@ -195,6 +198,10 @@ pub enum ParityCore {
         /// The facts of the JSON file, inline.
         #[arg(long, value_name = "JSON", allow_hyphen_values = true)]
         facts_json: Option<String>,
+        /// Contract manifest (JSON or YAML) or saved facts report whose facts count beside
+        /// --facts.
+        #[arg(long, value_name = "FILE")]
+        contracts: Option<PathBuf>,
         /// Local table schema file, or - for stdin.
         #[arg(long, value_name = "FILE")]
         schema: Option<PathBuf>,
@@ -651,6 +658,7 @@ impl ParityCore {
                 representative,
                 no_distinct,
                 no_partition_by,
+                contracts,
                 schema,
             } => {
                 check_single_stdin(usize::from(sql.sql == "-") + usize::from(is_stdin(&fds)))?;
@@ -660,6 +668,7 @@ impl ParityCore {
                     ParityCoreRequest::SimplifyFd {
                         sql: sql_text,
                         fds,
+                        contracts,
                         representative,
                         distinct: !no_distinct,
                         partition_by: !no_partition_by,
@@ -672,6 +681,7 @@ impl ParityCore {
                 sql,
                 facts,
                 facts_json,
+                contracts,
                 schema,
             } => {
                 check_single_stdin(usize::from(sql.sql == "-") + usize::from(is_stdin(&facts)))?;
@@ -681,6 +691,7 @@ impl ParityCore {
                     ParityCoreRequest::Ties {
                         sql: sql_text,
                         facts,
+                        contracts,
                         schema,
                     },
                     sql.pretty,

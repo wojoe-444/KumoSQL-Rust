@@ -315,7 +315,10 @@ impl TableMinimization {
 #[derive(Clone, Default)]
 pub struct MinimizeOptions {
     /// `{name: {"columns": {col: type}, "key": [...], "not_null": [...]}}`, `{col: type}` or a
-    /// list of columns. Keys and NOT NULL columns are facts the prover may assume.
+    /// list of columns. Keys and NOT NULL columns are facts the prover may assume. `"facts":
+    /// {"unique": [[...], ...], "not_null": [...]}` beside `columns` holds facts that something
+    /// else than the column list states (an assertion): a unique key there says nothing about
+    /// NULLs, where `key` is a primary key.
     pub sources: Map<String, Value>,
     /// Only `bigquery` (the default) is read.
     pub dialect: Option<String>,
@@ -451,6 +454,101 @@ type Facts = (
     Vec<(String, String)>,
 );
 
+/// What the `facts` member of a source spec states: unique keys and NOT NULL columns.
+pub(crate) fn stated_facts(spec: &Value) -> (Vec<Vec<String>>, Vec<String>) {
+    let Some(facts) = spec.get("facts").and_then(Value::as_object) else {
+        return (Vec::new(), Vec::new());
+    };
+    let names = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .map(|a| a.iter().map(crate::util::py_str).collect())
+            .unwrap_or_default()
+    };
+    (
+        facts
+            .get("unique")
+            .and_then(Value::as_array)
+            .map(|keys| keys.iter().map(names).filter(|k| !k.is_empty()).collect())
+            .unwrap_or_default(),
+        facts.get("not_null").map(names).unwrap_or_default(),
+    )
+}
+
+/// Write a unique key (`key`: its columns in lower case, sorted) or a NOT NULL column into the `facts` of a source spec, unless the
+/// spec states it already or lists its columns without one of `columns`. A spec that is a bare
+/// column list or `{column: type}` map becomes the `columns` of one that holds facts.
+pub fn state_fact(spec: &mut Value, columns: &[String], key: bool) {
+    let bare = match &*spec {
+        Value::Array(_) => true,
+        Value::Object(map) => {
+            !map.is_empty()
+                && !map.contains_key("columns")
+                && !map.get("facts").is_some_and(Value::is_object)
+        }
+        _ => return,
+    };
+    if bare {
+        *spec = json!({"columns": spec.take()});
+    }
+    let listed: Option<Vec<String>> = match spec.get("columns") {
+        Some(Value::Object(map)) => Some(map.keys().map(|c| c.to_lowercase()).collect()),
+        Some(Value::Array(_)) => Some(spec_names(spec, "columns")),
+        _ => None,
+    };
+    if listed.is_some_and(|l| !l.is_empty() && columns.iter().any(|c| !l.contains(c))) {
+        return;
+    }
+    let mut sorted = spec_names(spec, "key");
+    sorted.sort();
+    let stated = if key {
+        sorted == columns
+    } else {
+        let have = spec_names(spec, "not_null");
+        columns.iter().all(|c| have.contains(c))
+    };
+    if stated {
+        return;
+    }
+    let (mut unique, mut not_null) = stated_facts(spec);
+    if key {
+        unique.push(columns.to_vec());
+    } else {
+        not_null.extend(columns.iter().cloned());
+    }
+    write_facts(spec, unique, not_null);
+}
+
+/// Set the `facts` of a source spec, or remove the member when nothing is left.
+pub(crate) fn write_facts(spec: &mut Value, unique: Vec<Vec<String>>, not_null: Vec<String>) {
+    let Some(spec) = spec.as_object_mut() else {
+        return;
+    };
+    let mut facts = Map::new();
+    if !unique.is_empty() {
+        facts.insert("unique".into(), json!(unique));
+    }
+    if !not_null.is_empty() {
+        facts.insert("not_null".into(), json!(not_null));
+    }
+    if facts.is_empty() {
+        spec.remove("facts");
+    } else {
+        spec.insert("facts".into(), Value::Object(facts));
+    }
+}
+
+/// The names a member of a source spec lists, in lower case.
+fn spec_names(spec: &Value, member: &str) -> Vec<String> {
+    spec.get(member)
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .map(|c| crate::util::py_str(c).to_lowercase())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn source_facts(
     spec: &Value,
 ) -> Result<(Vec<(String, String)>, Vec<String>, Vec<String>), MinimizationError> {
@@ -482,10 +580,12 @@ fn source_facts(
         Value::Null => Ok((Vec::new(), Vec::new(), Vec::new())),
         // names the project worked out (compiled or inferred, see `column_origins`) are never
         // unique keys or NOT NULL columns, whatever the spec holds
-        Value::Object(map) if map.contains_key("columns") => {
+        Value::Object(map)
+            if map.contains_key("columns") || map.get("facts").is_some_and(Value::is_object) =>
+        {
             let facts = crate::column_origins::ColumnOrigin::of_spec(spec).states_facts();
             Ok((
-                typed(&map["columns"]),
+                map.get("columns").map(typed).unwrap_or_default(),
                 if facts {
                     names(map.get("key"))
                 } else {
@@ -1022,17 +1122,22 @@ fn prepare(
                     .collect(),
             );
         }
+        let (mut unique, stated_not_null) = stated_facts(spec);
         let mut nn = not_null.clone();
         nn.extend(key_cols.iter().cloned());
+        for column in stated_not_null {
+            if !nn.contains(&column) {
+                nn.push(column);
+            }
+        }
+        if !key_cols.is_empty() {
+            unique.insert(0, key_cols);
+        }
         facts.push((
             key,
             typed.iter().map(|(c, _)| c.clone()).collect(),
             nn,
-            if key_cols.is_empty() {
-                Vec::new()
-            } else {
-                vec![key_cols]
-            },
+            unique,
             typed.into_iter().filter(|(_, t)| !t.is_empty()).collect(),
         ));
     }
@@ -1698,9 +1803,53 @@ fn prove_table(
         return (hit, None, false);
     }
     let schema = schema();
+    let (mut outcome, proved, timed_out) =
+        prove_texts(inputs, key, &left, &right, &schema, deadline);
+    // The prover does not say whether a proof used a declared fact, so every proof over a schema
+    // that holds one is conditional on them all. Most rewrites need none: prove the pair again
+    // over the columns alone, and keep that proof when it is admitted.
+    if proved && !schema.notes().is_empty() && deadline.is_none_or(|d| Instant::now() < d) {
+        let (plain, ..) = prove_texts(inputs, key, &left, &right, &columns_only(&schema), deadline);
+        if plain.0 {
+            outcome = plain;
+        }
+    }
+    let remember = !(timed_out && deadline.is_some());
+    (
+        outcome.clone(),
+        remember.then_some((signature, outcome)),
+        timed_out,
+    )
+}
+
+/// `schema` without its declared facts: columns and types.
+fn columns_only(schema: &ProverSchema) -> ProverSchema {
+    let mut out = schema.clone();
+    for table in out.tables.values_mut() {
+        *table = TableSchema {
+            columns: std::mem::take(&mut table.columns),
+            types: std::mem::take(&mut table.types),
+            defaults: table.defaults.take(),
+            kind: table.kind.take(),
+            ..TableSchema::default()
+        };
+    }
+    out
+}
+
+/// Prove one expanded pair under `schema`: the outcome, whether the prover proved it (admitted or
+/// not), and whether time ran out.
+fn prove_texts(
+    inputs: &ProofInputs<'_>,
+    key: &str,
+    left: &str,
+    right: &str,
+    schema: &ProverSchema,
+    deadline: Option<Instant>,
+) -> (Checked, bool, bool) {
     let timeout = effective_timeout(inputs.timeout, deadline);
-    let options = inputs.authority.prove_options(&schema, false, timeout);
-    let mut result = prove_with_cache(&left, &right, &options, inputs.cache);
+    let options = inputs.authority.prove_options(schema, false, timeout);
+    let mut result = prove_with_cache(left, right, &options, inputs.cache);
     if !result.timed_out
         && result.status != EquivalenceStatus::Proven
         && inputs.authority.congruence
@@ -1708,12 +1857,12 @@ fn prove_table(
     {
         // `check` compared the output columns before proving, so names agree
         let congruent = kumosql_prover::prove_by_congruence(
-            &left,
-            &right,
+            left,
+            right,
             &kumosql_prover::CongruenceOptions::new(kumosql_prover::ProveOptions {
                 compare_names: true,
                 ..inputs.authority.prove_options(
-                    &schema,
+                    schema,
                     false,
                     effective_timeout(inputs.timeout, deadline),
                 )
@@ -1726,15 +1875,7 @@ fn prove_table(
     }
     // `check` compared the output columns before proving (or narrowed both sides to the same
     // columns), so the positional proof covers the names
-    let decision = decide_proof(
-        key,
-        &left,
-        &right,
-        &result,
-        &options,
-        inputs.authority,
-        true,
-    );
+    let decision = decide_proof(key, left, right, &result, &options, inputs.authority, true);
     let proved = result.status == EquivalenceStatus::Proven;
     let outcome = if proved && decision.admission.permitted {
         let mut assumptions = schema.notes();
@@ -1758,12 +1899,7 @@ fn prove_table(
             decision.admission,
         )
     };
-    let remember = !(result.timed_out && deadline.is_some());
-    (
-        outcome.clone(),
-        remember.then_some((signature, outcome)),
-        result.timed_out,
-    )
+    (outcome, proved, result.timed_out)
 }
 
 fn prove_expanded(

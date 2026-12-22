@@ -25,7 +25,9 @@ use kumosql_pipeline::actions::{read_gaps, ActionUnknown};
 use kumosql_pipeline::{InputResolution, Pipeline, SchemaFile};
 use kumosql_prover::admission::{Admission, AdmissionCode, AdmissionPolicy, AdmissionReason};
 use kumosql_prover::{EquivalenceStatus, ProveOptions, ProverSchema};
-use kumosql_refactor::assumed_facts::{assume_active_assertions, AssumedSchema, FactOutcome};
+use kumosql_refactor::assumed_facts::{
+    add_active_assertions, assume_active_assertions, AssumedSchema, FactOutcome,
+};
 use kumosql_refactor::pipeline_equivalence::{
     self as engine, Equivalence, PipelineResult, ProveModelsOptions,
 };
@@ -171,6 +173,9 @@ pub(crate) fn prove_models_with_schema(
     let right = resolve(&pipeline, right)?;
 
     let mut facts = engine::prover_schema(&pipeline);
+    if assume || check_sql || policy.authorized_facts {
+        add_active_assertions(&pipeline, &mut facts, &Default::default());
+    }
     let mut assumed = assume_active_assertions(
         &pipeline,
         &mut facts,

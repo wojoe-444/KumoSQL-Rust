@@ -688,7 +688,7 @@ pub fn find_reuse(
     candidates.sort();
     candidates.truncate(MAX_REUSE_CANDIDATES);
     let tried = candidates.len();
-    let schema = crate::pipeline_equivalence::prover_schema(before);
+    let schema = crate::assumed_facts::admitted_schema(before, options.admission);
     let prove_options = ProveOptions::default().with_schema(schema);
     let prove = |a: &str, b: &str| prove_equivalent(a, b, &prove_options);
     let authority = Authority::from(options.admission);

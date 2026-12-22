@@ -5,15 +5,16 @@
 //! Each input defaults to the matching `semantic` path of `kumosql.yaml`. Nothing here reads a
 //! warehouse or writes a file: check SQL is printed, not run.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use kumosql_analysis::baseline::{GateResult, Offender};
 use kumosql_analysis::contract_tables::{ContractTableResolver, TableResolution};
 use kumosql_analysis::cube_semantic::load_output_spec;
 use kumosql_analysis::semantic_contracts::{
-    check_pick_fd_ties, check_stand_in_compliance, fd_contract_consumers, resolve_stand_in_tables,
-    FdConsumer, PickTieFinding, StandInComplianceReport,
+    check_pick_fd_ties, check_stand_in_compliance, entity_fds_to_table_facts,
+    fd_contract_consumers, resolve_stand_in_tables, FdConsumer, PickTieFinding,
+    StandInComplianceReport,
 };
 use kumosql_analysis::semantic_coverage::{
     compute_semantic_coverage, load_coverage_profile_json, CatalogDashboardRef,
@@ -30,6 +31,7 @@ use kumosql_mcp::tools::semantic_contracts::{
     project_tie_facts, read_catalog, spec_refs, split_contract_docs, MAX_FILE_CONTRACTS,
 };
 use kumosql_mcp::tools::semantic_files::declared;
+use kumosql_prover::schema::TableFactsSpec;
 use serde::Serialize;
 
 use crate::gates::count_gate;
@@ -148,6 +150,12 @@ pub struct FdContractTies {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     pub findings: Vec<PickTieFinding>,
+    /// The picking query that was judged. Absent when the pick is not by an order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query_sql: Option<String>,
+    /// The keys and `NOT NULL` columns the verdict rests on.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub judged_assuming: Vec<String>,
 }
 
 /// The tables of a contract in the project.
@@ -231,6 +239,9 @@ pub struct FdContractsReport {
     pub errors: Vec<ContractDocumentError>,
     /// Documents of another kind among the files.
     pub skipped_documents: usize,
+    /// What the contracts with `usable_in_proofs` state, by table: the format of `prove --facts`,
+    /// which also takes this report. Nothing here checks that they hold.
+    pub table_facts: BTreeMap<String, TableFactsSpec>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub gates: Vec<GateResult>,
 }
@@ -251,6 +262,7 @@ pub fn fd_contracts(
 
     let mut contracts = Vec::new();
     let mut errors = Vec::new();
+    let mut stated = Vec::new();
     for Document { file, text } in documents {
         let LoadedFdContract {
             contract,
@@ -280,16 +292,23 @@ pub fn fd_contracts(
                     },
                     reason: found.unsupported,
                     findings: found.findings,
+                    query_sql: (!found.query_sql.is_empty()).then_some(found.query_sql),
+                    judged_assuming: found.judged_assuming,
                 },
                 Err(e) => FdContractTies {
                     status: PickTies::NonDeterministic,
                     reason: Some(e.to_string()),
                     findings: Vec::new(),
+                    query_sql: None,
+                    judged_assuming: Vec::new(),
                 },
             }
         });
         let found = fd_contract_consumers(&contract, &pipeline, &resolver);
         let checked = found.resolved_contract(&contract);
+        if checked.kind == FdKind::Entity {
+            stated.push(checked.clone());
+        }
         let check = checked.violation_sql();
         contracts.push(FdContractState {
             file,
@@ -357,6 +376,8 @@ pub fn fd_contracts(
             contracts,
             errors,
             skipped_documents,
+            // a contract that states no dependency has `usable_in_proofs: false`
+            table_facts: entity_fds_to_table_facts(&stated).0,
             gates,
         },
     )

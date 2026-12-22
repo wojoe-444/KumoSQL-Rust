@@ -64,6 +64,7 @@ fn simplify(sql: &str, schema: Option<&Path>) -> Value {
         &Request::ParityCore(ParityCoreRequest::SimplifyFd {
             sql: sql.into(),
             fds: Some(JsonInput::Text(FACTS.into())),
+            contracts: None,
             representative: RepresentativeKind::Auto,
             distinct: true,
             partition_by: true,

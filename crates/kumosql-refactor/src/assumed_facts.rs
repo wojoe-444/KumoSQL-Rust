@@ -24,7 +24,7 @@ use kumosql_analysis::assertion_facts::mine_pipeline;
 use kumosql_facts::{Fact, Matching, Predicate};
 use kumosql_pipeline::Pipeline;
 use kumosql_prover::admission::AdmissionPolicy;
-use kumosql_prover::ProverSchema;
+use kumosql_prover::{ProverSchema, TableSchema};
 use serde_json::{json, Value};
 
 /// A declared fact the caller knows is violated (for example a contract with a failed check):
@@ -136,6 +136,81 @@ impl ActiveAssertionFacts {
             .find(|((t, c), _)| *c == column && same_table(t, table))
             .map(|(_, m)| m)
     }
+}
+
+/// Add to `schema` the unique keys and NOT NULL columns the enabled assertions of `pipeline` state
+/// that it does not hold yet. [`crate::pipeline_equivalence::prover_schema`] reads the assertions
+/// in a model's own config; a `type: "assertion"` file over a declared source or another model
+/// states a fact just as well, and only here does it reach the schema. An assertion a model of
+/// `gone` owns adds nothing, and neither does one on a column its table does not have.
+///
+/// The facts are declared ones: a proof that rests on them is admitted only when the policy
+/// authorizes declared facts, so call this only when it may ([`assume_active_assertions`] keeps
+/// the ones it assumes and lists them).
+pub fn add_active_assertions(
+    pipeline: &Pipeline,
+    schema: &mut ProverSchema,
+    gone: &BTreeSet<String>,
+) {
+    let active = ActiveAssertionFacts::of(pipeline, gone);
+    let fitting = |schema: &ProverSchema, table: &str| -> Option<String> {
+        if let Some(key) = schema.tables.keys().find(|k| k.eq_ignore_ascii_case(table)) {
+            return Some(key.clone());
+        }
+        let mut hits = schema.tables.keys().filter(|k| same_table(k, table));
+        match (hits.next(), hits.next()) {
+            (Some(key), None) => Some(key.clone()),
+            (None, _) => Some(table.to_string()),
+            // two tables fit the shorter name: which one the assertion checks is not known
+            _ => None,
+        }
+    };
+    let holds = |schema: &ProverSchema, key: &str, columns: &[String]| {
+        schema.tables.get(key).is_none_or(|t| {
+            t.columns.is_empty()
+                || columns
+                    .iter()
+                    .all(|c| t.columns.iter().any(|have| have.eq_ignore_ascii_case(c)))
+        })
+    };
+    for (table, columns) in active.unique.keys() {
+        let Some(key) = fitting(schema, table).filter(|k| holds(schema, k, columns)) else {
+            continue;
+        };
+        let known = schema.tables.get(&key).is_some_and(|t| {
+            t.unique_keys.iter().any(|k| {
+                let mut have: Vec<String> = k.iter().map(|c| c.to_lowercase()).collect();
+                have.sort();
+                have == *columns
+            })
+        });
+        if !known {
+            schema.add_table(
+                &key,
+                TableSchema::default().with_unique_key(columns.iter().map(String::as_str)),
+            );
+        }
+    }
+    for (table, column) in active.not_null.keys() {
+        if let Some(key) =
+            fitting(schema, table).filter(|k| holds(schema, k, std::slice::from_ref(column)))
+        {
+            schema.add_table(
+                &key,
+                TableSchema::default().with_not_null([column.as_str()]),
+            );
+        }
+    }
+}
+
+/// The schema of `pipeline` for proofs under `admission`: with authorized declared facts, what the
+/// project's `type: "assertion"` files state counts too ([`add_active_assertions`]).
+pub fn admitted_schema(pipeline: &Pipeline, admission: AdmissionPolicy) -> ProverSchema {
+    let mut schema = crate::pipeline_equivalence::prover_schema(pipeline);
+    if admission.authorized_facts {
+        add_active_assertions(pipeline, &mut schema, &BTreeSet::new());
+    }
+    schema
 }
 
 /// One fact of a narrowed schema and what became of it.

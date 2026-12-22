@@ -267,8 +267,8 @@ impl CongruenceArgs {
 #[derive(Args, Debug, Clone, Default)]
 pub(crate) struct EditAdmitArgs {
     /// Assumption categories a kept step may rest on, comma-separated: universal (runtime
-    /// errors are not modeled), data (declared keys, NOT NULL and foreign keys of --schema,
-    /// stand-in contracts where the command takes them, and that the two sides of a USING join
+    /// errors are not modeled), data (the unique keys and NOT NULL columns the project's
+    /// assertions and declarations state, stand-in contracts where the command takes them, and that the two sides of a USING join
     /// have one type where --schema does not declare both) and execution (deterministic
     /// routines, float aggregation order, same tie-breaking, exact arithmetic, and
     /// stable_query). With execution, tables whose only nondeterminism is stable-per-query

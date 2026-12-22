@@ -787,7 +787,9 @@ fn run_check_fd_contracts(p: &Project, args: &Args) -> Result<Answer, ToolError>
             "Fix the unresolved or ambiguous table names (see resolution), or pass logical_tables= for logical source names.",
         );
     } else {
-        answer.next("Use valid entity FD contracts as prover facts for simplify-fd and prove.");
+        answer.next(
+            "Valid entity FD contracts can back a proof: save the report of `kumosql fd-contracts` and give it to prove or simplify-fd as --facts or --fds.",
+        );
     }
     Ok(answer)
 }

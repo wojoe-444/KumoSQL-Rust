@@ -277,11 +277,11 @@ fn columns_of(spec: &Value, member: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Every declared key and NOT NULL column of `sources`, with the assertions that state it.
+/// Every declared key and NOT NULL column of `sources` (its `key`, `not_null` and `facts`), with
+/// the assertions that state it.
 ///
 /// An assertion supplies a declared key when it was mined to a unique fact on exactly the key's
-/// columns of the same table, and a NOT NULL column when mined to a NOT NULL fact on it; a key
-/// also implies its columns are not null in the proof, so .
+/// columns of the same table, and a NOT NULL column when mined to a NOT NULL fact on it.
 /// Only unscoped facts count (a scoped check says nothing about the rows outside its scope).
 pub(super) fn declared_facts(
     pipeline: &kumosql_pipeline::Pipeline,
@@ -335,8 +335,10 @@ pub(super) fn declared_facts(
     let mut out = Vec::new();
     for (table, spec) in sources {
         let lower = table.to_lowercase();
-        let key = columns_of(spec, "key");
-        if !key.is_empty() {
+        let (stated_unique, stated_not_null) = crate::table_minimizer::stated_facts(spec);
+        let mut keys = vec![columns_of(spec, "key")];
+        keys.extend(stated_unique);
+        for key in keys.into_iter().filter(|k| !k.is_empty()) {
             let mut sorted = key.clone();
             sorted.sort();
             let index = (lower.clone(), sorted);
@@ -358,7 +360,10 @@ pub(super) fn declared_facts(
                 weaker,
             });
         }
-        for column in columns_of(spec, "not_null") {
+        for column in columns_of(spec, "not_null")
+            .into_iter()
+            .chain(stated_not_null)
+        {
             let by = not_null.get(&(lower.clone(), column.clone()));
             out.push(DeclaredFact {
                 table: lower.clone(),
@@ -403,18 +408,25 @@ pub(super) fn strip_where(
         }
         let Some(spec) = sources
             .iter_mut()
-            .find(|(k, _)| k.to_lowercase() == fact.table)
-            .and_then(|(_, v)| v.as_object_mut())
+            .find(|(k, v)| k.to_lowercase() == fact.table && v.is_object())
+            .map(|(_, v)| v)
         else {
             continue;
         };
-        if let Some(column) = fact.fact.strip_prefix("not null ") {
-            if let Some(list) = spec.get_mut("not_null").and_then(Value::as_array_mut) {
-                list.retain(|c| c.as_str().map(str::to_lowercase).as_deref() != Some(column));
+        let (is_key, columns) = fact.columns();
+        let (mut unique, mut not_null) = crate::table_minimizer::stated_facts(spec);
+        if is_key {
+            if columns_of(spec, "key") == columns {
+                spec.as_object_mut().map(|spec| spec.remove("key"));
             }
+            unique.retain(|k| *k != columns);
         } else {
-            spec.remove("key");
+            if let Some(list) = spec.get_mut("not_null").and_then(Value::as_array_mut) {
+                list.retain(|c| c.as_str().map(str::to_lowercase).as_ref() != columns.first());
+            }
+            not_null.retain(|c| Some(c) != columns.first());
         }
+        crate::table_minimizer::write_facts(spec, unique, not_null);
         removed.push(fact.key());
     }
     removed

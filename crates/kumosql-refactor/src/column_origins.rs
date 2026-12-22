@@ -213,6 +213,7 @@ fn lookup<'a>(known: &'a BTreeMap<String, KnownColumns>, table: &str) -> Option<
 ///
 /// A table that already has a spec with columns is `declared` and left as it is. One without is
 /// given the compiled or inferred names `known` holds, as a marked spec (see [`names_spec`]).
+/// A spec that holds only `facts` keeps them: an assertion states those, not the column list.
 /// The rest are `unknown`. `reads` are table keys as the pipeline spells them; the order of
 /// `reads` does not change the result.
 pub fn complete_sources(
@@ -229,9 +230,22 @@ pub fn complete_sources(
                 continue;
             }
         }
-        match lookup(known, table) {
-            Some(found) if existing.is_none() => {
-                sources.insert(table.clone(), names_spec(&found.columns, found.origin));
+        let facts = match &existing {
+            None => Some(None),
+            Some(key) => sources[key]
+                .as_object()
+                .filter(|spec| spec.len() == 1)
+                .and_then(|spec| spec.get("facts"))
+                .cloned()
+                .map(Some),
+        };
+        match (lookup(known, table), facts) {
+            (Some(found), Some(facts)) => {
+                let mut spec = names_spec(&found.columns, found.origin);
+                if let Some(facts) = facts {
+                    spec["facts"] = facts;
+                }
+                sources.insert(existing.unwrap_or_else(|| table.clone()), spec);
                 counts.note(Some(found.origin));
             }
             _ => counts.note(None),

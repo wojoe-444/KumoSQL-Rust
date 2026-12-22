@@ -1953,13 +1953,18 @@ pub(crate) fn parse_table_facts(
         return Ok(BTreeMap::new());
     };
     let text = load_json_input(input, "table facts JSON")?;
-    let map: BTreeMap<String, TableFactsSpec> = serde_json::from_str(&text).map_err(|_| {
+    let invalid = |_| {
         CliError::new(
             ErrorKind::BadInput,
-            "expected JSON object mapping table names to {unique_keys, not_null, not_nan, functional_dependencies}",
+            "expected JSON object mapping table names to {unique_keys, not_null, not_nan, functional_dependencies}, or a saved fd-contracts report",
         )
-    })?;
-    Ok(map)
+    };
+    let mut value: serde_json::Value = serde_json::from_str(&text).map_err(invalid)?;
+    if value["schema"] == Command::FdContracts.schema_id() {
+        // what the entity contracts of the report state
+        value = value["table_facts"].take();
+    }
+    serde_json::from_value(value).map_err(invalid)
 }
 
 pub(crate) fn build_prover_schema(
@@ -2055,10 +2060,12 @@ pub struct SimplifyFdOutput {
     pub assumptions: Vec<String>,
 }
 
-/// Functional-dependency-driven query simplification (`kumosql_prover::fd_rewrite`).
+/// Functional-dependency-driven query simplification (`kumosql_prover::fd_rewrite`). `contracts`
+/// is a contract manifest or a saved facts report whose facts count beside `fds`.
 pub fn simplify_fd(
     sql: &str,
     fds: Option<&JsonInput>,
+    contracts: Option<&Path>,
     representative: RepresentativeKind,
     distinct: bool,
     partition_by: bool,
@@ -2067,6 +2074,7 @@ pub fn simplify_fd(
     simplify_fd_with_schema(
         sql,
         fds,
+        contracts,
         representative,
         distinct,
         partition_by,
@@ -2077,6 +2085,7 @@ pub fn simplify_fd(
 pub(crate) fn simplify_fd_with_schema(
     sql: &str,
     fds: Option<&JsonInput>,
+    contracts: Option<&Path>,
     representative: RepresentativeKind,
     distinct: bool,
     partition_by: bool,
@@ -2085,6 +2094,9 @@ pub(crate) fn simplify_fd_with_schema(
     let facts = parse_table_facts(fds)?;
     let mut prover_schema = build_prover_schema(schema, &facts);
     crate::proof_project::add_tables(&mut prover_schema, schema)?;
+    if let Some(path) = contracts {
+        crate::proofs::apply_contracts(&crate::proofs::load_contracts(path)?, &mut prover_schema);
+    }
     align_prover_schema_to_sql(&mut prover_schema, sql);
     let defaults = SimplifyOptions::default();
     let opts = SimplifyOptions {
@@ -2229,19 +2241,23 @@ pub struct TiesOutput {
     pub unsupported: Option<String>,
 }
 
-/// Tie-determinism inspection (`kumosql_prover::tie_determinism`).
+/// Tie-determinism inspection (`kumosql_prover::tie_determinism`). `contracts` is a contract
+/// manifest or a saved facts report whose facts count beside `facts_input`.
 pub fn ties(
     sql: &str,
     facts_input: Option<&JsonInput>,
+    contracts: Option<&Path>,
     schema: Option<&Path>,
 ) -> Result<Envelope<TiesOutput>, CliError> {
-    ties_with_schema(sql, facts_input, load_schema(schema)?.as_ref())
+    ties_with_schema(sql, facts_input, contracts, load_schema(schema)?.as_ref())
 }
 
 /// The column types of `schema` and the keys, `NOT NULL` columns and dependencies of a table facts
-/// input, for the tie analysis.
+/// input, of contracts and of the project of this run ([`crate::ProofProject`]), for the tie
+/// analysis.
 pub(crate) fn tie_facts(
     facts_input: Option<&JsonInput>,
+    contracts: Option<&Path>,
     schema: Option<&SchemaFile>,
 ) -> Result<TieFacts, CliError> {
     let parsed_facts = parse_table_facts(facts_input)?;
@@ -2276,15 +2292,43 @@ pub(crate) fn tie_facts(
                 .insert(table, spec.functional_dependencies);
         }
     }
+    let mut more = ProverSchema::new();
+    crate::proof_project::add_tables(&mut more, schema)?;
+    if let Some(path) = contracts {
+        crate::proofs::apply_contracts(&crate::proofs::load_contracts(path)?, &mut more);
+    }
+    let TieFacts {
+        unique_keys,
+        types,
+        not_null,
+        functional_dependencies,
+    } = more.tie_facts();
+    for (table, columns) in types {
+        let known = facts.types.entry(table).or_default();
+        for (column, ty) in columns {
+            known.entry(column).or_insert(ty);
+        }
+    }
+    for (table, keys) in unique_keys {
+        facts.unique_keys.entry(table).or_default().extend(keys);
+    }
+    for (table, columns) in not_null {
+        facts.not_null.entry(table).or_default().extend(columns);
+    }
+    for (table, fds) in functional_dependencies {
+        let known = facts.functional_dependencies.entry(table).or_default();
+        known.extend(fds);
+    }
     Ok(facts)
 }
 
 pub(crate) fn ties_with_schema(
     sql: &str,
     facts_input: Option<&JsonInput>,
+    contracts: Option<&Path>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<TiesOutput>, CliError> {
-    let facts = tie_facts(facts_input, schema)?;
+    let facts = tie_facts(facts_input, contracts, schema)?;
     let report = check_tie_determinism_with(sql, &facts);
     let unsupported = report.unsupported.as_deref().map(|msg| {
         if msg.starts_with("parse error:") {
@@ -4157,6 +4201,8 @@ pub enum ParityCoreRequest {
     SimplifyFd {
         sql: String,
         fds: Option<JsonInput>,
+        /// A contract manifest or a saved facts report.
+        contracts: Option<PathBuf>,
         representative: RepresentativeKind,
         distinct: bool,
         partition_by: bool,
@@ -4165,6 +4211,8 @@ pub enum ParityCoreRequest {
     Ties {
         sql: String,
         facts: Option<JsonInput>,
+        /// A contract manifest or a saved facts report.
+        contracts: Option<PathBuf>,
         schema: Option<PathBuf>,
     },
     PipelineGraph {
@@ -4360,6 +4408,7 @@ impl ParityCoreRequest {
             ParityCoreRequest::SimplifyFd {
                 sql,
                 fds,
+                contracts,
                 representative,
                 distinct,
                 partition_by,
@@ -4368,6 +4417,7 @@ impl ParityCoreRequest {
                 simplify_fd_with_schema(
                     sql,
                     fds.as_ref(),
+                    contracts.as_deref(),
                     *representative,
                     *distinct,
                     *partition_by,
@@ -4375,9 +4425,15 @@ impl ParityCoreRequest {
                 ),
                 pretty,
             ),
-            ParityCoreRequest::Ties { sql, facts, .. } => {
-                Output::document(ties_with_schema(sql, facts.as_ref(), schema), pretty)
-            }
+            ParityCoreRequest::Ties {
+                sql,
+                facts,
+                contracts,
+                ..
+            } => Output::document(
+                ties_with_schema(sql, facts.as_ref(), contracts.as_deref(), schema),
+                pretty,
+            ),
             ParityCoreRequest::PipelineGraph {
                 project_dir,
                 compiled,
@@ -4561,6 +4617,7 @@ mod tests {
         let env = simplify_fd_with_schema(
             "SELECT DISTINCT id, amt FROM RAW_SALES.ORDERS",
             Some(&fds),
+            None,
             RepresentativeKind::Auto,
             true,
             true,

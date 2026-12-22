@@ -10,7 +10,7 @@ const PROJECT: &str = "project";
 const COMPILED: &str = "compiled";
 
 /// The commands that take the flags.
-pub const COMMANDS: [&str; 11] = [
+pub const COMMANDS: [&str; 12] = [
     "prove",
     "query-containment",
     "difference",
@@ -22,6 +22,7 @@ pub const COMMANDS: [&str; 11] = [
     "sample-data",
     "prove-backend",
     "contracts-withdraw",
+    "ties",
 ];
 
 /// Add the flags to each of their commands.

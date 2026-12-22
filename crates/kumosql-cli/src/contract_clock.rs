@@ -5,7 +5,7 @@ use clap::{value_parser, Arg, ArgMatches, Command};
 
 const NOW: &str = "contracts_now";
 
-const COMMANDS: [&str; 17] = [
+const COMMANDS: [&str; 20] = [
     "rewrite",
     "replay",
     "query-containment",
@@ -23,6 +23,9 @@ const COMMANDS: [&str; 17] = [
     "sample-check",
     "sample-data",
     "prove-backend",
+    "ties",
+    "check",
+    "simplify-fd",
 ];
 
 /// Add the option to each of its commands.

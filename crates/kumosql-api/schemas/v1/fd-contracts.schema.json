@@ -10,6 +10,7 @@
     "contracts",
     "errors",
     "skipped_documents",
+    "table_facts",
     "unread",
     "resolution"
   ],
@@ -133,6 +134,18 @@
               },
               "reason": {
                 "type": "string"
+              },
+              "query_sql": {
+                "description": "The picking query that was judged. Absent when the pick is not by an order.",
+                "type": "string",
+                "minLength": 1
+              },
+              "judged_assuming": {
+                "description": "The keys and NOT NULL columns the verdict rests on.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
               },
               "findings": {
                 "type": "array",
@@ -286,6 +299,32 @@
           },
           "error": {
             "type": "string"
+          }
+        }
+      }
+    },
+    "table_facts": {
+      "description": "What the contracts with usable_in_proofs state, by table: the format of prove --facts, which also takes this report.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["functional_dependencies"],
+        "additionalProperties": false,
+        "properties": {
+          "functional_dependencies": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["determinant", "dependent"],
+              "additionalProperties": false,
+              "properties": {
+                "determinant": {"type": "array", "items": {"type": "string"}},
+                "dependent": {"type": "array", "items": {"type": "string"}},
+                "scope": {"description": "SQL conditions a row must meet for the dependency to speak about it.", "type": "array", "items": {"type": "string"}},
+                "determinant_matching": {"enum": ["null_safe", "sql"]}
+              }
+            }
           }
         }
       }

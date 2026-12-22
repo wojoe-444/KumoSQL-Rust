@@ -151,6 +151,11 @@ impl RefactorAdmission {
                 ));
             }
         }
+        if policy.admit.data && data.is_some() && policy.data != DataRule::Authorize {
+            return Err(bad_args(
+                "--admit data authorizes every declared fact, so it cannot be combined with --data refuse or --data require_check_sql",
+            ));
+        }
         let authorize = policy.admit.data || policy.data == DataRule::Authorize;
         if authorize && !*assume_assertions {
             return Err(bad_args(

@@ -10,7 +10,8 @@
     "changed",
     "sql",
     "steps",
-    "reason"
+    "reason",
+    "assumptions"
   ],
   "additionalProperties": false,
   "properties": {
@@ -59,6 +60,14 @@
       "type": "string",
       "minLength": 1
     },
+    "assumptions": {
+      "description": "What the proofs of `steps` rest on: the declared facts and modeling assumptions that were admitted. Empty when nothing is assumed.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
     "candidates": {
       "description": "With --candidates: every form that was tried.",
       "type": "array",
@@ -81,9 +90,10 @@
             "type": "string"
           },
           "source": {
-            "description": "The relational rules, or folding and tidying.",
+            "description": "The relational rules, one clause deleted, or folding and tidying.",
             "enum": [
               "rules",
+              "deletions",
               "simplify"
             ]
           },

@@ -206,6 +206,9 @@ pub struct Outcome {
     pub sql: Option<String>,
     pub reason: String,
     pub steps: Vec<String>,
+    /// What the proofs of `steps` rest on: declared facts and modeling assumptions the policy
+    /// admitted. Empty when the proofs are unconditional, and when there is no rewrite.
+    pub assumptions: Vec<String>,
 }
 
 /// A rewritten statement and how it was reached.
@@ -1631,7 +1634,7 @@ pub fn prove_admitted(
     catalog: &Catalog,
     policy: &AdmissionPolicy,
 ) -> bool {
-    prove_reason(original, rewritten, catalog, policy).0
+    prove_reason(original, rewritten, catalog, policy).ok
 }
 
 /// [`prove_admitted`], and why the rewrite is or is not proven.
@@ -1641,7 +1644,15 @@ pub fn prove_with_reason(
     catalog: &Catalog,
     policy: &AdmissionPolicy,
 ) -> (bool, String) {
-    prove_reason(original, rewritten, catalog, policy)
+    let judged = prove_reason(original, rewritten, catalog, policy);
+    (judged.ok, judged.reason)
+}
+
+/// Whether one rewrite is proven and admitted, why, and what the proof rests on.
+struct Judged {
+    ok: bool,
+    reason: String,
+    assumptions: Vec<String>,
 }
 
 fn prove_reason(
@@ -1649,38 +1660,59 @@ fn prove_reason(
     rewritten: &str,
     catalog: &Catalog,
     policy: &AdmissionPolicy,
-) -> (bool, String) {
+) -> Judged {
     let options = ProveOptions::default().with_schema(catalog.prover_schema());
     if kumosql_sql::looks_like_sqlx(original) || kumosql_sql::looks_like_sqlx(rewritten) {
         // The rewrite verifier checks the blocks and uses content-based identities. A
         // positional mask would equate unrelated refs and treat dynamic SQL as a column.
-        let ok = parse_single_query(original).is_some()
-            && parse_single_query(rewritten).is_some()
-            && crate::verify_rewrite_admitting(original, rewritten, None, &options, policy)
-                .trusted();
-        return (
-            ok,
-            if ok {
-                "proven equivalent"
-            } else {
-                "SQLX equivalence not proven"
-            }
-            .into(),
-        );
+        let trusted = (parse_single_query(original).is_some()
+            && parse_single_query(rewritten).is_some())
+        .then(|| crate::verify_rewrite_admitting(original, rewritten, None, &options, policy))
+        .filter(crate::Verification::trusted);
+        return match trusted {
+            Some(verification) => Judged {
+                ok: true,
+                reason: "proven equivalent".into(),
+                assumptions: verification.assumptions(),
+            },
+            None => Judged {
+                ok: false,
+                reason: "SQLX equivalence not proven".into(),
+                assumptions: Vec::new(),
+            },
+        };
     }
     let r = prove_equivalent(original, rewritten, &options);
     let admission = r.admission(original, rewritten, &options, policy);
     if r.proven() && !admission.permitted {
         let reasons: Vec<String> = admission.reasons.into_iter().map(|r| r.detail).collect();
-        return (
-            false,
-            format!(
+        return Judged {
+            ok: false,
+            reason: format!(
                 "proven, but automatic use is refused: {}",
                 reasons.join("; ")
             ),
-        );
+            assumptions: Vec::new(),
+        };
     }
-    (admission.permitted, r.reason)
+    Judged {
+        ok: admission.permitted,
+        reason: r.reason,
+        assumptions: if admission.permitted {
+            r.assumptions
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+/// Add the texts of `more` that `all` does not hold yet.
+fn extend_new(all: &mut Vec<String>, more: Vec<String>) {
+    for text in more {
+        if !all.contains(&text) {
+            all.push(text);
+        }
+    }
 }
 
 /// A rough size used to rank proven candidates: syntax-tree nodes.
@@ -1713,22 +1745,26 @@ pub fn size(sql: &str) -> usize {
     c.0
 }
 
-/// The whole candidate if proven, else the longest proven chain of steps.
+/// The whole candidate if proven, else the longest proven chain of steps: the text, its steps,
+/// what the proofs rest on, and why the rest is not proven.
+#[allow(clippy::type_complexity)]
 fn prove_chain(
     sql: &str,
     candidate: &Candidate,
     catalog: &Catalog,
     policy: &AdmissionPolicy,
-) -> (Option<String>, Vec<String>, Vec<String>) {
-    let (ok, reason) = prove_reason(sql, &candidate.sql, catalog, policy);
-    if ok {
+) -> (Option<String>, Vec<String>, Vec<String>, Vec<String>) {
+    let whole = prove_reason(sql, &candidate.sql, catalog, policy);
+    if whole.ok {
         return (
             Some(candidate.sql.clone()),
             candidate.steps.clone(),
+            whole.assumptions,
             Vec::new(),
         );
     }
-    let mut reasons = vec![format!("whole: {reason}")];
+    let mut reasons = vec![format!("whole: {}", whole.reason)];
+    let mut assumptions = Vec::new();
     let mut current = sql.to_string();
     let mut done = 0;
     for (index, (step, text)) in candidate.steps.iter().zip(&candidate.snapshots).enumerate() {
@@ -1736,18 +1772,20 @@ fn prove_chain(
             done = index + 1;
             continue;
         }
-        let (ok, reason) = prove_reason(&current, text, catalog, policy);
-        if !ok {
-            reasons.push(format!("step {} {step}: {reason}", index + 1));
+        let judged = prove_reason(&current, text, catalog, policy);
+        if !judged.ok {
+            reasons.push(format!("step {} {step}: {}", index + 1, judged.reason));
             break;
         }
+        extend_new(&mut assumptions, judged.assumptions);
         current = text.clone();
         done = index + 1;
     }
     if done == 0 || key(&current) == key(sql) {
-        return (None, Vec::new(), reasons);
+        return (None, Vec::new(), Vec::new(), reasons);
     }
-    (Some(current), candidate.steps[..done].to_vec(), reasons)
+    let steps = candidate.steps[..done].to_vec();
+    (Some(current), steps, assumptions, reasons)
 }
 
 // ------------------------------------------------------------------ deletions
@@ -2065,8 +2103,54 @@ pub fn search_deletions_admitting(
     cost: Option<&CostFn>,
     policy: &AdmissionPolicy,
 ) -> (String, Vec<String>) {
+    let (text, steps, _) = deletions_with_assumptions(sql, catalog, max_proofs, cost, policy);
+    (text, steps)
+}
+
+/// Every form of `sql` with one `DISTINCT`, `GROUP BY` key, join or predicate deleted, which
+/// [`search_deletions`] tries first. None is proven yet.
+pub fn deletion_candidates(sql: &str) -> Vec<Candidate> {
+    let mut out: Vec<Candidate> = Vec::new();
+    let Some(input) = Input::new(sql) else {
+        return out;
+    };
+    let Some(tree) = parse_body(input.masked()) else {
+        return out;
+    };
+    let violations = grouping_violations(&tree);
+    for (target, edit) in deletion_edits(&tree) {
+        let Some(edited) = apply_deletion(&tree, target, edit) else {
+            continue;
+        };
+        let Some(text) = input.restore(kumosql_sql::query_to_sql(&edited)) else {
+            continue;
+        };
+        if key(&text) == key(sql)
+            || parse_single_query(&text).is_none()
+            || grouping_violations(&edited) > violations
+        {
+            continue;
+        }
+        out.push(Candidate {
+            sql: text.clone(),
+            steps: vec![edit.name().to_string()],
+            snapshots: vec![text],
+        });
+    }
+    out
+}
+
+/// [`search_deletions_admitting`], and what the proofs of the deletions rest on.
+fn deletions_with_assumptions(
+    sql: &str,
+    catalog: &Catalog,
+    max_proofs: usize,
+    cost: Option<&CostFn>,
+    policy: &AdmissionPolicy,
+) -> (String, Vec<String>, Vec<String>) {
     let mut current = sql.to_string();
     let mut steps = Vec::new();
+    let mut assumptions = Vec::new();
     let mut proofs = 0;
     'outer: while let Some(input) = Input::new(&current) {
         let Some(tree) = parse_body(input.masked()) else {
@@ -2091,7 +2175,8 @@ pub fn search_deletions_admitting(
                 break 'outer;
             }
             proofs += 1;
-            if prove_admitted(&current, &text, catalog, policy) {
+            let judged = prove_reason(&current, &text, catalog, policy);
+            if judged.ok {
                 if let (Some(c), Some(before)) = (cost, current_cost) {
                     match c(&text) {
                         Some(after) if after <= before * 1.02 => {}
@@ -2100,12 +2185,13 @@ pub fn search_deletions_admitting(
                 }
                 current = text;
                 steps.push(edit.name().to_string());
+                extend_new(&mut assumptions, judged.assumptions);
                 continue 'outer;
             }
         }
         break;
     }
-    (current, steps)
+    (current, steps, assumptions)
 }
 
 /// The best proven rewrite of `sql`, or `Outcome { sql: None, .. }` with the reason.
@@ -2125,6 +2211,7 @@ pub fn optimize_with_rules(
             sql: None,
             reason: "not rewritten: the input is not one query that parses".into(),
             steps: Vec::new(),
+            assumptions: Vec::new(),
         };
     }
     let candidates = rewrite_candidates_with(sql, catalog, rule_list, options.max_steps);
@@ -2133,13 +2220,14 @@ pub fn optimize_with_rules(
             sql: None,
             reason: "no rule applies".into(),
             steps: Vec::new(),
+            assumptions: Vec::new(),
         };
     }
     let base_cost = options.cost.as_ref().and_then(|c| c(sql));
     let mut reasons = Vec::new();
-    let mut proven: Vec<(usize, String, Vec<String>)> = Vec::new();
+    let mut proven: Vec<(usize, String, Vec<String>, Vec<String>)> = Vec::new();
     for candidate in &candidates {
-        let (text, steps, why) = prove_chain(sql, candidate, catalog, &options.admission);
+        let (text, steps, rests_on, why) = prove_chain(sql, candidate, catalog, &options.admission);
         reasons.extend(why);
         let Some(text) = text else { continue };
         if let (Some(cost), Some(base)) = (&options.cost, base_cost) {
@@ -2154,7 +2242,7 @@ pub fn optimize_with_rules(
                 }
             }
         }
-        proven.push((size(&text), text, steps));
+        proven.push((size(&text), text, steps, rests_on));
     }
     proven.sort();
     if options.deletions {
@@ -2162,7 +2250,7 @@ pub fn optimize_with_rules(
             .first()
             .map(|p| p.1.clone())
             .unwrap_or_else(|| sql.to_string());
-        let (text, extra) = search_deletions_admitting(
+        let (text, extra, extra_rests_on) = deletions_with_assumptions(
             &base,
             catalog,
             options.max_deletion_proofs,
@@ -2170,16 +2258,21 @@ pub fn optimize_with_rules(
             &options.admission,
         );
         if !extra.is_empty() {
-            let mut steps = proven.first().map(|p| p.2.clone()).unwrap_or_default();
+            let (mut steps, mut rests_on) = proven
+                .first()
+                .map(|p| (p.2.clone(), p.3.clone()))
+                .unwrap_or_default();
             steps.extend(extra);
-            proven = vec![(size(&text), text, steps)];
+            extend_new(&mut rests_on, extra_rests_on);
+            proven = vec![(size(&text), text, steps, rests_on)];
         }
     }
     match proven.into_iter().next() {
-        Some((_, text, steps)) => Outcome {
+        Some((_, text, steps, assumptions)) => Outcome {
             sql: Some(text),
             reason: "proven equivalent".into(),
             steps,
+            assumptions,
         },
         None => Outcome {
             sql: None,
@@ -2189,6 +2282,7 @@ pub fn optimize_with_rules(
                 reasons.join("; ")
             },
             steps: Vec::new(),
+            assumptions: Vec::new(),
         },
     }
 }

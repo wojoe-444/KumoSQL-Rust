@@ -134,11 +134,8 @@ fn an_action_the_compiled_graph_resolved_gives_compiled_columns() {
 
 fn keyed() -> Vec<(String, String)> {
     [
-        ("d", "SELECT DISTINCT id FROM raw.orders"),
-        (
-            "g",
-            "SELECT id, MAX(amount) AS amount FROM raw.orders GROUP BY id",
-        ),
+        ("d", "SELECT DISTINCT id, amount FROM raw.orders"),
+        ("g", "SELECT id, amount FROM raw.orders"),
         (
             "report",
             "SELECT d.id, g.amount FROM d JOIN g ON g.id = d.id",
@@ -149,9 +146,10 @@ fn keyed() -> Vec<(String, String)> {
     .collect()
 }
 
-/// `(moves, rejected, assumptions of the proofs)` of minimizing `keyed()` over `raw.orders`
-/// described by `spec`, under the default admission (a declared fact is not authorized).
-fn minimize_with(spec: Value) -> (Vec<String>, usize, Vec<String>) {
+/// `(moves, assumptions of the proofs, why moves were rejected)` of minimizing `keyed()` over
+/// `raw.orders` described by `spec`, under the default admission (a declared fact is not
+/// authorized). `d` and `g` hold the same rows only when `id` is a key.
+fn minimize_with(spec: Value) -> (Vec<String>, Vec<String>, Vec<String>) {
     let sources: Map<String, Value> = [("raw.orders".to_string(), spec)].into_iter().collect();
     let options = MinimizeOptions {
         sources,
@@ -171,17 +169,21 @@ fn minimize_with(spec: Value) -> (Vec<String>, usize, Vec<String>) {
         })
         .filter_map(|a| a.as_str().map(str::to_string))
         .collect();
-    (result.moves, result.rejected, assumptions)
+    let reasons = result.rejected_moves.iter().map(Value::to_string);
+    (result.moves, assumptions, reasons.collect())
 }
 
 #[test]
 fn names_that_were_not_declared_never_become_a_key_or_a_not_null_column() {
     let columns = json!({"id": "INT64", "amount": "INT64"});
-    // a declared key is a premise the default admission refuses: it rejects the move it proves
-    let (_, declared_rejected, _) = minimize_with(json!({"columns": columns, "key": ["id"]}));
-    assert!(declared_rejected > 0);
+    let on_key = |reasons: &[String]| reasons.iter().any(|why| why.contains("(id) is unique"));
+    // a declared key is a premise the default admission refuses: it rejects the move that needs
+    // it, and leaves the others as they are without it
+    let declared = minimize_with(json!({"columns": columns, "key": ["id"]}));
+    assert!(on_key(&declared.2), "{:?}", declared.2);
     let plain = minimize_with(json!({"columns": columns}));
-    assert_eq!(plain.1, 0);
+    assert!(!on_key(&plain.2), "{:?}", plain.2);
+    assert_eq!((&declared.0, &declared.1), (&plain.0, &plain.1));
     for origin in [ColumnOrigin::Compiled, ColumnOrigin::Inferred] {
         // even a spec that says it has a key and NOT NULL columns, once it is marked as not
         // declared, gives the search exactly the names: the result of a spec with no facts
@@ -191,11 +193,11 @@ fn names_that_were_not_declared_never_become_a_key_or_a_not_null_column() {
         assert_eq!(marked, plain, "{}", origin.as_str());
         assert!(
             marked
-                .2
+                .1
                 .iter()
                 .all(|a| !a.contains("declared key") && !a.contains("NOT NULL")),
             "{:?}",
-            marked.2
+            marked.1
         );
     }
 }

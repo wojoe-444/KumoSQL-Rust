@@ -497,6 +497,7 @@ pub fn check(sql: &str) -> Result<Envelope<CheckOutput>, CliError> {
         sql: sql.into(),
         sources: Default::default(),
         facts: None,
+        contracts: None,
         fail_on_findings: false,
         fail_on_ties: false,
         fail_on_cautions: false,

@@ -28,7 +28,9 @@ use kumosql_prover::{
     Counterexample, DifferenceSurface, EquivalenceResult, EquivalenceStatus, ProveOptions,
     ProverSchema, SearchConfig, Value, VerdictReason,
 };
-use kumosql_rewrite::query_optimizer::{optimize, prove_with_reason, rewrite_candidates};
+use kumosql_rewrite::query_optimizer::{
+    deletion_candidates, optimize, prove_with_reason, rewrite_candidates,
+};
 use kumosql_rewrite::sql_simplify::{simpler_forms_with_limit, Columns};
 use kumosql_rewrite::{Catalog, EvalRunner, OptimizeOptions, DEFAULT_SEEDS};
 use serde::Serialize;
@@ -178,7 +180,8 @@ pub struct OptimizeArgs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OptimizeCandidate {
     pub sql: String,
-    /// `rules` (the relational rules) or `simplify` (folding and tidying).
+    /// `rules` (the relational rules), `deletions` (one clause deleted) or `simplify` (folding and
+    /// tidying).
     pub source: &'static str,
     /// The rules applied, in order. Empty for `simplify`.
     pub steps: Vec<String>,
@@ -198,6 +201,9 @@ pub struct OptimizeReport {
     /// The rules and deletions that led to it.
     pub steps: Vec<String>,
     pub reason: String,
+    /// What the proofs of `steps` rest on: the declared facts and modeling assumptions that were
+    /// admitted. Empty when nothing is assumed.
+    pub assumptions: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub candidates: Option<Vec<OptimizeCandidate>>,
 }
@@ -268,6 +274,12 @@ pub fn optimize_sql(args: &OptimizeArgs) -> Result<Envelope<OptimizeReport>, Cli
         for candidate in rewrite_candidates(&args.sql, &catalog) {
             add(candidate.sql, "rules", candidate.steps);
         }
+        if !args.no_deletions {
+            let forms = deletion_candidates(&args.sql);
+            for candidate in forms.into_iter().take(defaults.max_deletion_proofs) {
+                add(candidate.sql, "deletions", candidate.steps);
+            }
+        }
         let columns: Columns = catalog
             .columns
             .iter()
@@ -288,6 +300,7 @@ pub fn optimize_sql(args: &OptimizeArgs) -> Result<Envelope<OptimizeReport>, Cli
             sql: outcome.sql.unwrap_or_else(|| args.sql.clone()),
             steps: outcome.steps,
             reason: outcome.reason,
+            assumptions: outcome.assumptions,
             candidates,
         },
     ))

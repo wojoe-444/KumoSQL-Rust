@@ -221,7 +221,7 @@ kumosql prove "$(git show main:definitions/orders.sqlx)" "$(cat definitions/orde
 {"shop.orders": {"unique_keys": [["id"]], "not_null": ["id"], "not_nan": ["score"]}}
 ```
 
-`ties`, `check`, `rewrite` and `optimize` read the same format. A proof that uses a declared fact is conditional, and `--admit data` accepts it. When an `unknown` lists a `not_nan` condition, this is the way to state it.
+`ties`, `check`, `rewrite` and `optimize` read the same format, and `--facts` also takes a saved `fd-contracts` report. A proof that uses a declared fact is conditional, and `--admit data` accepts it. When an `unknown` lists a `not_nan` condition, this is the way to state it.
 
 #### Declarations from a project
 
@@ -231,7 +231,7 @@ kumosql optimize - --project . --compiled graph.json < query.sql
 kumosql sample-data --project . --rows 50 > rows.json
 ```
 
-`--project DIR` reads the declarations from a Dataform project instead of a schema you write: the columns of its sources and models, the types that can be derived, and the unique keys and `NOT NULL` columns that its assertions state. `--compiled FILE` reads the project's compiled graph as well. `prove`, `prove-backend`, `query-containment`, `difference`, `rewrite`, `optimize`, `canonicalize`, `simplify-fd`, `sample-check`, `sample-data` and `contracts-withdraw` take both.
+`--project DIR` reads the declarations from a Dataform project instead of a schema you write: the columns of its sources and models, the types that can be derived, and the unique keys and `NOT NULL` columns that its assertions state, those of its tables and the assertion files about its sources. `--compiled FILE` reads the project's compiled graph as well. `prove`, `prove-backend`, `query-containment`, `difference`, `rewrite`, `optimize`, `canonicalize`, `simplify-fd`, `ties`, `sample-check`, `sample-data` and `contracts-withdraw` take both.
 
 - `--schema` can be given too. It adds tables that the project does not know, and columns, types and keys to those it does. A type that it states replaces a derived one.
 - A key that an assertion states is a declared fact, so a proof that uses it is conditional and `--admit data` accepts it.
@@ -310,7 +310,7 @@ Most teams already run `dataform compile --json` (or an equivalent compile scrip
 | `change-report`, `ci-check` | `--base-compiled FILE` for `BASE`, `--compiled FILE` (or `--head-compiled`) for `HEAD` |
 | `warehouse-lineage`, `fingerprint-sql`, `check-malloy`, `serve`, `to-sqlx`, `cube-plan`, and the commands that take [declarations from a project](#declarations-from-a-project) | `--compiled FILE` for the folder of `--project` |
 | `lineage` | `--compiled FILE` alone, as before with `--compiled-graph` |
-| `minimize` | `--compiled FILE` for the graph that defines the columns of the tables `TABLES_JSON` reads but does not define (see [column sources](#reduce-and-minimize-shared-with-tables-and-column-sources)) |
+| `minimize` | `--compiled FILE` for the graph that defines the columns of the tables `TABLES_JSON` reads but does not define (see [column sources](#reduce-and-minimize-shared-with-tables-and-column-sources)); `--facts FILE` for the `unique_keys` and `not_null` columns of those tables (a step rests on one only with `--admit data`) |
 
 `model-reuse` compares two SQL texts, so it has no project to compile. `table-profile --sql`, `view-candidates --workload` and `incremental --sqlx` run on a query, a workload or a single model instead of a project folder: there `--compiled` (and the `compiled` key of `kumosql.yaml`) is ignored and the output has no `resolution` member. The same holds for the commands of `--project` when that flag is absent, except that a `--compiled` given on the command line without `--project` is then refused (`cube-plan` ignores it). `--compiled` and the `compiled` key work the same on every command in the table: the flag wins over the file, and `--no-config` ignores the file.
 
@@ -570,7 +570,7 @@ What the proof may rest on follows [refactor admission](#refactor-admission-asse
 
 ### Refactor admission: assertions assumed to pass
 
-`reduce`, `verify`, `apply-plan`, `consolidate`, `model-reuse` and `prove-models` may rest a proof on a declared unique key or NOT NULL column when an **enabled, retained** Dataform assertion of the project states it: KumoSQL assumes the assertion passes. This is the default. Such a proof is reported with `proof_outcome: "conditional"`, never as unconditional or verified; every fact it rests on is listed in `fact_dependencies` (`admitted_as: "assumed_passing_assertion"`, with the assertion that states it) and in `assumptions` ("assumed to pass: the enabled assertion ... (not checked by KumoSQL)"). `fact_admission` reports what the run allowed: `assume_assertions`, `authorized_facts`, `accept_error_scope`, the facts `assumed`, and the facts `withheld` with a reason.
+`reduce`, `verify`, `apply-plan`, `consolidate`, `model-reuse` and `prove-models` may rest a proof on a declared unique key or NOT NULL column when an **enabled, retained** Dataform assertion of the project states it: KumoSQL assumes the assertion passes. The assertion may be in the `config` of a table, or a file of its own, also about a declared source. This is the default. Such a proof is reported with `proof_outcome: "conditional"`, never as unconditional or verified; every fact it rests on is listed in `fact_dependencies` (`admitted_as: "assumed_passing_assertion"`, with the assertion that states it) and in `assumptions` ("assumed to pass: the enabled assertion ... (not checked by KumoSQL)"). `fact_admission` reports what the run allowed: `assume_assertions`, `authorized_facts`, `accept_error_scope`, the facts `assumed`, and the facts `withheld` with a reason.
 
 A fact is never assumed when:
 
@@ -586,7 +586,7 @@ Because the prover cannot say which fact a proof used, the facts that no enabled
 | (none) | Assume enabled, retained assertions pass (also `refactor_admission: active_assertions` in `kumosql.yaml`). |
 | `--strict-admission`, `--no-assume-assertions` | Assume nothing: only an unconditional proof is accepted (also `refactor_admission: strict`). `--assume-assertions` overrides the config file. |
 | `--data refuse` | Assume nothing. |
-| `--data authorize`, `--admit data` | Admit every declared fact, assertion-backed or not (`admitted_as: "authorized_declaration"`). |
+| `--data authorize`, `--admit data` | Admit every declared fact, assertion-backed or not (`admitted_as: "authorized_declaration"`). `--admit data` with another `--data` rule is refused. |
 | `--data require_check_sql` | Assume nothing, and give the read-only check SQL of each declared fact a proof would need (`fact_dependencies[].check_sql`, or `fact_admission.checks`). Run it, then rerun with `--data authorize`. |
 | `--admit universal` | Also accept a proof that holds wherever both sides run without a runtime error (`proof_outcome: "scoped"`). |
 | `--contracts FILE` | A local contract manifest or saved `facts` report: a fact it records a failed check of is never used. `model-reuse` reads no project, so its enabled assertion contracts are the assertions it assumes; a key given only with `--unique-keys` is a declaration. `prove-models` assumes them beside the assertions of the project, and `--admit data` lets its proof use the other contracts too. |
@@ -1181,7 +1181,7 @@ kumosql contracts-admit manifest.json --policy contractual --nonempty shop.order
 kumosql contracts-withdraw manifest.json --contract orders_key --schema schema.sql --pairs pairs.json
 ```
 
-- `fd-contracts` finds the tables of each contract in the project and lists the models that read a column it covers. For a `pick` contract, `ties` says whether the tie-breaker always picks the same row, from the unique keys of the project and `--facts`. `check_sql` returns the rows that break the contract. KumoSQL prints the query and does not run it. `assertion` is the same check as a Dataform assertion: a `file_name` and the `source` to save in `definitions/`.
+- `fd-contracts` finds the tables of each contract in the project and lists the models that read a column it covers. For a `pick` contract, `ties` says whether the tie-breaker always picks the same row, from the unique keys of the project and `--facts`. `check_sql` returns the rows that break the contract. KumoSQL prints the query and does not run it. `assertion` is the same check as a Dataform assertion: a `file_name` and the `source` to save in `definitions/`. `table_facts` is what the `entity` contracts state: save the report and give it to `prove --facts` or `simplify-fd --fds`.
 - `stand-ins` lists every model that reads a stand-in table. A reader is `compliant` when the contract covers each column it reads, and `reduce --stand-ins` can then rewrite it. `checks` has, for each contract, the query that returns the rows that break it (`check_sql`) and the same check as a Dataform `assertion`. A contract is only as good as this check: run it before you rely on `compliant`.
 - `semantic-coverage` gives a covered share per layer, such as `sqlx_to_malloy`. `--min-coverage LAYER=RATIO` sets the least share of a layer, and `--fail-on catalog` fails when the catalog names a table or metric that does not exist.
 - `contracts-admit --nonempty TABLE` says that a table has rows. Contracts that no row can satisfy together are then `conflicts`. Without it they are `only_when_empty`, because an empty table satisfies them. The search covers common contradictions only, so an empty list does not prove that the contracts agree.
@@ -1232,7 +1232,7 @@ With `--schema` or `--functions`, `check` adds the same result as `types` and kn
 
 A table that the schema lacks is a gap. With `--complete-schema` it is an `unknown_table` error. `--functions` takes `CREATE FUNCTION` statements (`.sql` files or folders, or an `INFORMATION_SCHEMA.ROUTINES` export), so calls to your own functions have a type.
 
-`--facts FILE` or `--facts-json JSON` declares keys, `NOT NULL` columns and functional dependencies, in the [format of `prove --facts`](#comparing-scripts-and-dml). A window or `LIMIT` that orders by a declared key does not depend on ties. KumoSQL trusts these facts and does not check them. A `PRIMARY KEY` in the DDL of `--schema` is not used, because BigQuery does not enforce it.
+`--facts FILE` or `--facts-json JSON` declares keys, `NOT NULL` columns and functional dependencies, in the [format of `prove --facts`](#comparing-scripts-and-dml). A window or `LIMIT` that orders by a declared key does not depend on ties. `--contracts FILE` adds the facts of a contract manifest or of a saved `facts` report, and `unused_contracts` lists those it could not use (`ties` and `simplify-fd` take it too). KumoSQL trusts these facts and does not check them. A `PRIMARY KEY` in the DDL of `--schema` is not used, because BigQuery does not enforce it.
 
 With `--facts` or `--project`, `check` also looks at every join. A join whose other side can have several rows per key repeats rows, and a `SUM` or `COUNT` after it counts them twice. That is a finding. When no key of a table is known, the join is listed under `gaps`.
 
@@ -1280,7 +1280,7 @@ kumosql sample-data --schema schema.sql --rows 50 > rows.json
 kumosql eval "SELECT COUNT(*) FROM mart.orders" --tables rows.json
 ```
 
-- `optimize` proposes simpler forms with relational rules and single deletions, and the prover decides. `sql` is the query as given unless a form is proven. `--facts` and `--contracts` are your word that the keys hold, so a proof may rest on them. `rewrite` applies the named, layout-preserving rules instead.
+- `optimize` proposes simpler forms with relational rules and single deletions, and the prover decides. `sql` is the query as given unless a form is proven. `--facts` and `--contracts` are your word that the keys hold, so a proof may rest on them; `assumptions` lists what it rests on. `--candidates` prints every form that was tried with its `source` (`rules`, `deletions` or `simplify`) and why it was not used. `rewrite` applies the named, layout-preserving rules instead.
 - `canonicalize` prints the form that the prover compares. Equal `fingerprint` values mean equal rows, up to `assumptions`. Different ones mean nothing.
 - `difference` answers "the same, except on rows where P holds". `surface.predicate_sql` is verified: without such a row the queries agree. `surface.check_sql` counts these rows; run it yourself. `rule` is the predicate as a known-difference rule, and `--save-rule FILE` writes it to a new file for `reconcile --rules`.
 - `certificate` covers three rewrites only: a filter that a stronger one implies, a `LEFT JOIN` to grouped rows that nothing reads, and `GROUP BY` of one key against `DISTINCT`. The simpler query comes second. `--save FILE` writes the certificate to a new file, and `--check FILE` replays it on the queries and the schema given now: `still_holds`, `invalid` or `unsupported`. See [proof certificates](proof-certificates.md).
