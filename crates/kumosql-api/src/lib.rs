@@ -166,6 +166,16 @@ mod local;
 pub use local::*;
 mod local_data;
 pub use local_data::*;
+mod workbooks;
+pub use workbooks::*;
+mod saved_assets;
+pub use saved_assets::*;
+mod catalog_files;
+pub use catalog_files::{
+    catalog_check, catalog_export, CatalogCheckOutput, CatalogCounts, CatalogExportOutput,
+};
+/// A change to a Tableau workbook ([`workbook_patch`]).
+pub use kumosql_assets::bi_workbook::patch::Patch as WorkbookChange;
 mod mcp_serve;
 pub use kumosql_mcp::default_profiles_dir;
 pub use mcp_serve::{mcp_cache_dir, mcp_serve, McpPrincipals, McpServeOptions};
@@ -389,9 +399,21 @@ define_commands! {
     RulesCheck => ("rules-check", false),
     CompareOutputs => ("compare-outputs", false),
     AuditColumns => ("audit-columns", false),
+    WorkbookView => ("workbook-view", false),
+    WorkbookFind => ("workbook-find", false),
+    WorkbookTables => ("workbook-tables", false),
+    WorkbookPatch => ("workbook-patch", false),
+    NotebookTimeline => ("notebook-timeline", false),
+    AssetIndexAdd => ("asset-index-add", false),
+    AssetIndexRefresh => ("asset-index-refresh", false),
+    AssetIndexShow => ("asset-index-show", false),
+    AssetIndexAsk => ("asset-index-ask", false),
+    RenameAsset => ("rename-asset", false),
     Replay => ("replay", false),
     CacheClear => ("cache-clear", false),
     CatalogImport => ("catalog-import", false),
+    CatalogCheck => ("catalog-check", false),
+    CatalogExport => ("catalog-export", false),
     Capabilities => ("capabilities", false),
     Error => ("error", false),
 }
@@ -1744,6 +1766,20 @@ pub enum Request {
     Equivalence(EquivalenceRequest),
     /// Profile, key-check or reconcile local rows, or read the results of `fingerprint-sql`.
     LocalData(LocalDataRequest),
+    /// Read or change one Tableau workbook, or read one notebook.
+    Workbook(WorkbookRequest),
+    /// Build or question the saved asset index, or rename tables with it.
+    SavedAssets(SavedAssetsRequest),
+    /// [`catalog_check`].
+    CatalogCheck {
+        paths: Vec<PathBuf>,
+        /// Exit with status 3 when the catalog has findings.
+        fail_on_findings: bool,
+    },
+    /// [`catalog_export`].
+    CatalogExport {
+        paths: Vec<PathBuf>,
+    },
     /// `change-report`, `untangle` or `project-checks` printed as Markdown or SARIF
     /// (`--format`): the request runs as usual and its document is rendered.
     Rendered(Box<RenderedRequest>),
@@ -2386,6 +2422,10 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::CacheClear { .. }
         | Request::Equivalence(_)
         | Request::LocalData(_)
+        | Request::Workbook(_)
+        | Request::SavedAssets(_)
+        | Request::CatalogCheck { .. }
+        | Request::CatalogExport { .. }
         | Request::Usage { .. }
         | Request::McpTools
         | Request::Config { .. }
@@ -2419,6 +2459,10 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::CacheClear { .. }
         | Request::Equivalence(_)
         | Request::LocalData(_)
+        | Request::Workbook(_)
+        | Request::SavedAssets(_)
+        | Request::CatalogCheck { .. }
+        | Request::CatalogExport { .. }
         | Request::Usage { .. }
         | Request::McpTools
         | Request::Config { .. }
@@ -2819,6 +2863,13 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         Request::ProjectReport(inner) => inner.run(schema, pretty),
         Request::Equivalence(inner) => inner.run(pretty),
         Request::LocalData(inner) => inner.run(pretty),
+        Request::Workbook(inner) => inner.run(pretty),
+        Request::SavedAssets(inner) => inner.run(pretty),
+        Request::CatalogCheck {
+            paths,
+            fail_on_findings,
+        } => catalog_files::run_check(paths, *fail_on_findings, pretty),
+        Request::CatalogExport { paths } => Output::document(catalog_export(paths), pretty),
         Request::Rendered(_) => Output::error(&CliError::internal("unrendered request"), pretty),
         Request::TableProfile {
             project_dir,

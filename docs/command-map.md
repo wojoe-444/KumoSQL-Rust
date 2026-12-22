@@ -119,9 +119,21 @@ schema` name is the first column.
 | `rules-check` | `kumosql rules-check` | `kumosql_api::rules_check` | `kumosql_analysis::reconcile` | `kumosql/rules-check/v1` |
 | `compare-outputs` | `kumosql compare-outputs` | `kumosql_api::compare_outputs` | `kumosql_analysis::fingerprint` | `kumosql/compare-outputs/v1` |
 | `audit-columns` | `kumosql audit-columns` | `kumosql_api::audit_columns` | `kumosql_analysis::audit_columns` | `kumosql/audit-columns/v1` |
+| `workbook-view` | `kumosql workbook view` | `kumosql_api::workbook_view` | `kumosql_assets::bi_workbook` | `kumosql/workbook-view/v1` |
+| `workbook-find` | `kumosql workbook find` | `kumosql_api::workbook_find` | `kumosql_assets::bi_workbook` | `kumosql/workbook-find/v1` |
+| `workbook-tables` | `kumosql workbook tables` | `kumosql_api::workbook_tables` | `kumosql_assets::bi_workbook` | `kumosql/workbook-tables/v1` |
+| `workbook-patch` | `kumosql workbook patch` | `kumosql_api::workbook_patch` | `kumosql_assets::bi_workbook` | `kumosql/workbook-patch/v1` |
+| `notebook-timeline` | `kumosql notebook timeline` | `kumosql_api::notebook_timeline` | `kumosql_assets::notebook_text` | `kumosql/notebook-timeline/v1` |
+| `asset-index-add` | `kumosql asset-index add` | `kumosql_api::asset_index_add` | `kumosql_assets::asset_index` | `kumosql/asset-index-add/v1` |
+| `asset-index-refresh` | `kumosql asset-index refresh` | `kumosql_api::asset_index_refresh` | `kumosql_assets::asset_index` | `kumosql/asset-index-refresh/v1` |
+| `asset-index-show` | `kumosql asset-index show` | `kumosql_api::asset_index_show` | `kumosql_assets::asset_index` | `kumosql/asset-index-show/v1` |
+| `asset-index-ask` | `kumosql asset-index ask` | `kumosql_api::asset_index_ask` | `kumosql_assets::asset_index` | `kumosql/asset-index-ask/v1` |
+| `rename-asset` | `kumosql rename-asset` | `kumosql_api::rename_asset` | `kumosql_assets::asset_index` | `kumosql/rename-asset/v1` |
 | `replay` | `kumosql replay` | `kumosql_api::replay` | `kumosql_prover::record` | `kumosql/replay/v1` |
 | `cache-clear` | `kumosql cache clear` | `kumosql_api::cache_clear` | `kumosql_pipeline::analysis_cache` | `kumosql/cache-clear/v1` |
 | `catalog-import` | `kumosql catalog import` | `kumosql_api::catalog_import` | `kumosql_assets::openmetadata_import` | `kumosql/catalog-import/v1` |
+| `catalog-check` | `kumosql catalog check` | `kumosql_api::catalog_check` | `kumosql_assets::semantic_catalog` | `kumosql/catalog-check/v1` |
+| `catalog-export` | `kumosql catalog export` | `kumosql_api::catalog_export` | `kumosql_assets::openmetadata_export` | `kumosql/catalog-export/v1` |
 | `capabilities` | `kumosql capabilities` | `kumosql_api::capabilities` | `kumosql_api` | `kumosql/capabilities/v1` |
 
 The request documents of `business-checks` and `cube-plan`, the `output-spec` document `cube-plan --outputs` reads, and the plan file of `apply-plan` have their own schemas in
@@ -166,6 +178,10 @@ schema (`kumosql schema error`) but no command line of its own.
 | `crosswalk` | The saved crosswalk: equivalences.json (equal) and crosswalk.json (differs, missing) in the KumoSQL data folder or the folder given with --data-dir |
 | `data-file` | Rows in a local file: CSV or TSV with a header line, a JSON array of objects, or JSON lines (at most 256 MB) |
 | `duckdb-database` | A local DuckDB database file, read by the DuckDB program the user installed |
+| `asset-index` | A saved asset index (kumosql asset-index add): one local JSON file of who reads, writes, defines and names each table |
+| `report-dependencies` | Tables that reports read, declared in version 1 JSON |
+| `rename-plan` | A rename plan saved with kumosql rename-asset --output, or OLD NEW pairs (text, YAML or JSON) |
+| `semantic-catalog` | A semantic catalog (kumosql/catalog/v1, YAML or JSON): domains, glossaries, data products, metrics and annotations |
 | `reconcile-rules` | Named known-difference rules (YAML or JSON): each a name, a predicate over the joined rows l and r, the date it was verified, and optionally how many rows it explained |
 
 ## Library modules and their commands

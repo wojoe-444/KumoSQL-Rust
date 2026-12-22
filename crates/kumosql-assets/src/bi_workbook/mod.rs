@@ -1121,7 +1121,7 @@ pub fn render_text(view: &WorkbookView, options: &TextOptions) -> String {
     clip_lines(
         &lines,
         options.max_chars,
-        "narrow it with --sheet or --datasource, raise --max-chars, or use --json",
+        "narrow it with --sheet or --datasource, raise --max-chars, or use --format json",
     )
 }
 

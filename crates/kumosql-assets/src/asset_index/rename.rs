@@ -444,7 +444,7 @@ pub fn resolve_pairs(
                 ));
             } else if !lenient {
                 return err(format!(
-                    "{} is not a table the asset index knows; ingest the project that defines or reads it through asset_index::ingest",
+                    "{} is not a table the asset index knows; add the project that defines or reads it with kumosql asset-index add",
                     py_repr(old_text)
                 ));
             }
@@ -1723,7 +1723,7 @@ impl Planner<'_> {
             Vec::new()
         } else {
             unknown.push(json!({"what": "files outside the ingested folders",
-                                "reason": "only the files the index searched are planned; --check searches the same folders again, so a reference added since the index read them is caught there"}));
+                                "reason": "only the files under the index's folders are planned; --check searches the same folders again, so a reference added since the plan was made is caught there"}));
             index_roots(self.index)
         };
         let all_targets: Vec<Target> = targets.values().cloned().collect();
@@ -1996,7 +1996,7 @@ pub fn load_plan(path: &Path) -> Result<Value, RenameError> {
         .map_err(|_| RenameError(format!("{name} is not a rename plan (not JSON)")))?;
     if plan.get("rename_asset_plan").and_then(Value::as_u64) != Some(PLAN_VERSION) {
         return err(format!(
-            "{name} is not a rename plan of this version; make one with --plan -o FILE"
+            "{name} is not a rename plan of this version; make one with kumosql rename-asset OLD NEW -o FILE"
         ));
     }
     Ok(plan)
@@ -2883,7 +2883,7 @@ pub fn render_plan(plan: &Value, limit: usize) -> String {
         }
         if items.len() > limit {
             lines.push(format!(
-                "  ... {} more (raise --limit, or see --json / -o PLAN.json)",
+                "  ... {} more (raise --limit, or use --format json)",
                 items.len() - limit
             ));
         }
@@ -2954,9 +2954,7 @@ pub fn render_plan(plan: &Value, limit: usize) -> String {
             let reason = s_of(&r["reason"]);
             reason.contains("changed since") || reason.contains("cannot be read now")
         }) {
-            lines.push(
-                "Refresh the asset index or enable rescanning, then generate a new plan.".into(),
-            );
+            lines.push("Make a new plan.".into());
         }
     }
     lines.join("\n")
@@ -3012,7 +3010,10 @@ pub fn render_check(result: &Value, limit: usize) -> String {
             ));
         }
         if items.len() > limit {
-            lines.push(format!("  ... {} more (see --json)", items.len() - limit));
+            lines.push(format!(
+                "  ... {} more (raise --limit, or use --format json)",
+                items.len() - limit
+            ));
         }
     }
     let books = result["workbooks"].as_array().cloned().unwrap_or_default();
@@ -3047,7 +3048,7 @@ pub fn render_check(result: &Value, limit: usize) -> String {
         );
         if not_searched.len() > limit {
             lines.push(format!(
-                "  ... {} more (see --json)",
+                "  ... {} more (raise --limit, or use --format json)",
                 not_searched.len() - limit
             ));
         }
@@ -3087,10 +3088,7 @@ pub fn render_apply(result: &Value, plan: &Value) -> String {
                 s_of(&r["reason"])
             )
         }));
-        lines.push(
-            "Refresh the asset index or enable rescanning, then generate and apply a new plan."
-                .into(),
-        );
+        lines.push("Make a new plan and apply it.".into());
         return lines.join("\n");
     }
     let count = |key: &str| result[key].as_array().map_or(0, Vec::len);

@@ -1,0 +1,203 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/catalog-check.schema.json",
+  "title": "kumosql catalog-check",
+  "description": "Whether semantic catalog files, taken together, are a valid kumosql/catalog/v1 catalog.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "valid",
+    "findings"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/catalog-check/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "valid": {
+      "type": "boolean"
+    },
+    "findings": {
+      "description": "Names used twice, and references to entries that are not there. Empty for a valid catalog.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/finding"
+      }
+    },
+    "counts": {
+      "description": "Entries by kind. Absent when the files cannot be merged.",
+      "type": "object",
+      "required": [
+        "domains",
+        "metrics",
+        "tables",
+        "glossary",
+        "dashboards",
+        "column_descriptions",
+        "measure_descriptions",
+        "metric_groups",
+        "pipelines",
+        "data_products"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "domains": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "metrics": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tables": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "glossary": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dashboards": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "column_descriptions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "measure_descriptions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "metric_groups": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "pipelines": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "data_products": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "gates": {
+      "description": "With --fail-on findings. A failed gate sets exit status 3.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/gateResult"
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "finding": {
+      "type": "object",
+      "required": [
+        "kind",
+        "entity_kind",
+        "entity_name",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "invalid_schema",
+            "empty_name",
+            "duplicate_domain",
+            "duplicate_metric",
+            "duplicate_table",
+            "duplicate_glossary_term",
+            "duplicate_dashboard",
+            "dangling_domain",
+            "dangling_glossary_term",
+            "dangling_related_term",
+            "invalid_source_ref",
+            "missing_source_ref",
+            "missing_table",
+            "duplicate_column_description",
+            "duplicate_measure_description",
+            "duplicate_metric_group",
+            "duplicate_pipeline",
+            "duplicate_data_product",
+            "dangling_metric",
+            "conflicting_extension"
+          ]
+        },
+        "entity_kind": {
+          "type": "string"
+        },
+        "entity_name": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "gateResult": {
+      "type": "object",
+      "required": [
+        "gate",
+        "passed",
+        "measured",
+        "threshold",
+        "offenders",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "gate": {
+          "const": "findings"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "measured": {
+          "type": "number"
+        },
+        "threshold": {
+          "type": "number"
+        },
+        "offenders": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

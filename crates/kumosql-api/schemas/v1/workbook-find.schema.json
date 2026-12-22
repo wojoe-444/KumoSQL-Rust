@@ -1,0 +1,202 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/workbook-find.schema.json",
+  "title": "kumosql workbook-find",
+  "description": "Where one field or parameter of a Tableau workbook is used, and its formula.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "file",
+    "query",
+    "matches"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/workbook-find/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "file": {
+      "type": "string"
+    },
+    "query": {
+      "type": "string"
+    },
+    "matches": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/match"
+      }
+    },
+    "suggestions": {
+      "description": "Near names, when nothing matched.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "match": {
+      "type": "object",
+      "required": [
+        "datasource",
+        "name",
+        "caption",
+        "kind",
+        "reads",
+        "read_by",
+        "sheets",
+        "sheets_through_calculations",
+        "filters",
+        "dashboards"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "datasource": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "caption": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "formula": {
+          "type": "string"
+        },
+        "formula_raw": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        },
+        "datatype": {
+          "type": "string"
+        },
+        "default_format": {
+          "type": "string"
+        },
+        "remote": {
+          "description": "The warehouse column.",
+          "type": "string"
+        },
+        "reads": {
+          "description": "The fields its formula reads.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "read_by": {
+          "description": "The calculated fields that read it.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sheets": {
+          "description": "The sheets that use it directly.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sheets_through_calculations": {
+          "description": "The sheets that reach it only through calculated fields, with the path.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "sheet",
+              "via"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "sheet": {
+                "type": "string"
+              },
+              "via": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "filters": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "summary"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "sheet": {
+                "type": "string"
+              },
+              "datasource": {
+                "type": "string"
+              },
+              "summary": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "dashboards": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "sheets"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "sheets": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

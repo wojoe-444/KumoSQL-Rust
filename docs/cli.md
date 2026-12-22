@@ -78,6 +78,13 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql capabilities` | The commands, schemas, input formats and optional features of this binary, as `kumosql/capabilities/v1` |
 | `kumosql cache clear [--cache-dir DIR]` | Empty the local [analysis cache](analysis-cache.md) folder created by `--cache` (`kumosql/cache-clear/v1`) |
 | `kumosql catalog import <path>...` | A [`kumosql/catalog/v1` catalog](semantic-catalog.md#importing-openmetadata) imported from local OpenMetadata entity files or folders (JSON or YAML), with validation `findings`, `skipped` entities and the server-managed `ignored_fields` (`kumosql/catalog-import/v1`). Reads local files only |
+| `kumosql catalog check <path>... [--fail-on findings]` | Whether catalog files, taken together, are a valid [`kumosql/catalog/v1` catalog](semantic-catalog.md) |
+| `kumosql catalog export <path>...` | A valid catalog as [OpenMetadata entities](semantic-catalog.md#deterministic-openmetadata-export). Printed, never sent |
+| `kumosql workbook view\|find\|tables <workbook>` | The data sources, fields, formulas, custom SQL and sheets of a Tableau workbook, what uses a field, and the warehouse tables it reads; see [workbooks and notebooks](#workbooks-and-notebooks) |
+| `kumosql workbook patch <workbook> CHANGE` | Rename a field, move a data source to other tables, or set a color or number format. Shows the change; writes only with `--apply` or `--output FILE` |
+| `kumosql notebook timeline <notebook>` | The cells of a Jupyter notebook in order, with their outputs and errors, cut to a few lines each |
+| `kumosql asset-index add\|refresh\|show\|ask` | A saved index of who reads, writes, owns and names each table, across code, scheduled SQL, job history, workbooks, notebooks and docs; see [the asset index](#the-asset-index-and-renames) |
+| `kumosql rename-asset OLD NEW` | A plan that renames a table everywhere it is named. Writes only with `--apply`; `--check` finds the names that are left |
 
 ### Analysis, verification and refactor commands
 
@@ -210,7 +217,7 @@ The `prove` and `query-containment` responses include `proof_outcome` and `admis
 
 ## Offline guarantee
 
-kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files unless you ask: `prove --record FILE` writes one [proof record](proof-records.md), `reduce --proof-cache DIR` and `minimize --proof-cache DIR` keep a cache folder, `--cache` (or `--cache-dir DIR`, or `cache: true` in `kumosql.yaml`) keeps an [analysis cache](analysis-cache.md) folder that `kumosql cache clear` empties, `reduce --resume FILE` writes a search state file, `apply-plan --write` writes a proven final state into the project folder (`plan-refactor` never writes), and `data-profile --save` writes profiles in the profile folder. It reads local inputs, including scripts referenced by a job manifest. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
+kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files unless you ask: `prove --record FILE` writes one [proof record](proof-records.md), `reduce --proof-cache DIR` and `minimize --proof-cache DIR` keep a cache folder, `--cache` (or `--cache-dir DIR`, or `cache: true` in `kumosql.yaml`) keeps an [analysis cache](analysis-cache.md) folder that `kumosql cache clear` empties, `reduce --resume FILE` writes a search state file, `apply-plan --write` writes a proven final state into the project folder (`plan-refactor` never writes), `data-profile --save` writes profiles in the profile folder, `asset-index add` and `refresh` write the index file, `workbook patch` writes a workbook with `--apply` or `--output FILE`, and `rename-asset` writes its plan with `--output FILE` and edits the files that name a table with `--apply`. It reads local inputs, including scripts referenced by a job manifest. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
 
 ## Common flags
 
@@ -840,6 +847,57 @@ Empties the [analysis cache](analysis-cache.md) folder (`--cache-dir`, else the 
 ### `kumosql catalog import <path>...`
 
 Reads OpenMetadata entity documents (`.json`, `.yaml`, `.yml` files; folders are read recursively in sorted order) and prints one `kumosql/catalog-import/v1` document whose `catalog` member is a `kumosql/catalog/v1` catalog. Nothing is fetched over the network and nothing is written; save the catalog with, for example, `kumosql catalog import om/ | jq .catalog > catalog.json`. See [importing OpenMetadata](semantic-catalog.md#importing-openmetadata) for what is mapped.
+
+### `kumosql catalog check <path>...` and `kumosql catalog export <path>...`
+
+Both read [`kumosql/catalog/v1`](semantic-catalog.md) files (`.yaml`, `.yml`, `.json`) and folders of them, and merge all of them into one catalog first, so a table in one file may name a domain in another. `check` prints the `findings` (names used twice, references to entries that are not there) and how many entries of each kind there are; `--fail-on findings` exits with status 3. `export` prints the catalog as OpenMetadata entities and refuses an invalid one. Nothing is sent to a server.
+
+### Workbooks and notebooks
+
+```sh
+kumosql workbook view sales.twbx --format text
+kumosql workbook find sales.twbx "Net revenue"
+kumosql workbook tables sales.twbx --table mart.orders
+kumosql workbook patch sales.twbx rename-field "Net revenue" "Revenue (net)"
+kumosql workbook patch sales.twbx swap-datasource Orders --table mart.orders=mart.orders_v2 --output new.twbx
+kumosql notebook timeline analysis.ipynb --errors-only --format text
+```
+
+`view` lists data sources, fields with their formulas, custom SQL, parameters, sheets and dashboards; `--sheet` or `--datasource` shows one with what belongs to it. `find` says which sheets, filters and dashboards use a field, directly or through other calculated fields. `tables` lists the warehouse tables each data source reads, custom SQL included. `--format text` prints a short text form for a terminal or an agent.
+
+`patch` has four changes: `rename-field`, `swap-datasource` (BigQuery connections), `set-color` and `set-format`. Each edits only the XML it must, parses the result again and compares it with the original. The document shows the diff. Nothing is written without `--apply` (change the workbook itself) or `--output FILE` (a new file; an existing one is never replaced). A change that cannot be made safely is `refused` with the reason, and the exit status is 3.
+
+These reports hold what the file holds: custom SQL, formulas, filter values, cell sources and cell outputs.
+
+### The asset index and renames
+
+An asset index is one local JSON file that knows who writes, reads, owns and names each table.
+
+```sh
+kumosql asset-index add --dataform shop --sql-jobs jobs --workbooks reports --docs docs
+kumosql asset-index add --job-history jobs.json --covers my-project
+kumosql asset-index ask readers mart.orders --since 90d --outside-project
+kumosql asset-index ask where-defined net_revenue
+kumosql asset-index refresh
+```
+
+- **`add`** reads sources into the index: Dataform projects or compiled graphs, folders of scheduled SQL, job history exports, Tableau workbooks, notebooks, [boundary files](external-consumers.md), folders of docs and [report dependency files](report-dependencies.md). A source that is there already is replaced. All sources are read first and the file is written once, so a source that fails leaves the index as it was.
+- **`refresh`** reads every source again. A source that is gone keeps what it said before and is counted in `kept`.
+- **`show`** lists the sources and the `gaps`: what could not be read, and why.
+- **`ask`** answers one of `writers`, `readers`, `freshness`, `owner`, `where-defined` and `references`. An answer is limited to `--max-bytes` and names what the index cannot see as `unknown`, for example a project without job history. `--strict-freshness` refuses to answer from job history that ended more than two days ago.
+
+The file is `asset-index/assets.json` in the KumoSQL data folder, or `--index FILE`. It holds file paths, table and column names, and the identities in job history. It never holds query text. Answers show people as pseudonyms unless you pass `--principals show`; `--hash-principals`, for a new index, stores them hashed. `add` asks `git` in the source folders when each file last changed and by whom, unless you pass `--no-git`. [`kumosql mcp serve --asset-index FILE`](mcp-server.md) answers agents from the same file.
+
+**Renaming a table.** `rename-asset` finds every reference to a table with the index, reading the folders again so that recent edits count.
+
+```sh
+kumosql rename-asset mart.orders orders_v2 --format text
+kumosql rename-asset mart.orders orders_v2 --output plan.json
+kumosql rename-asset --plan plan.json --apply
+kumosql rename-asset --plan plan.json --check
+```
+
+Without `--apply` it only prints the plan: the edits by file, the references it leaves for you with the reason, and the workbooks that read the table. `--apply` writes all edits, or none when a file changed since the plan was made, and then searches again. It exits with status 3 while an old name is left; `--check` runs that search alone. Generated files are listed to regenerate (`--edit-generated` edits them), and workbooks change only with `--edit-workbooks`. The tables in the warehouse are not renamed.
 
 ### `kumosql config [--explain]`
 

@@ -1,0 +1,187 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/workbook-patch.schema.json",
+  "title": "kumosql workbook-patch",
+  "description": "One verified change to a Tableau workbook: previewed, written, or refused.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "file",
+    "patch",
+    "status"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/workbook-patch/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "file": {
+      "type": "string"
+    },
+    "patch": {
+      "enum": [
+        "rename-field",
+        "swap-datasource",
+        "set-color",
+        "set-format"
+      ]
+    },
+    "status": {
+      "description": "preview: verified, no file written. refused: the change cannot be made as asked or failed a check; no file was written.",
+      "enum": [
+        "preview",
+        "written",
+        "refused"
+      ]
+    },
+    "written": {
+      "description": "The name of the file written.",
+      "type": "string"
+    },
+    "refused": {
+      "description": "Why the patch was refused.",
+      "type": "string"
+    },
+    "change": {
+      "description": "The verified change. Absent for a refused patch.",
+      "type": "object",
+      "required": [
+        "description",
+        "values_changed",
+        "changes",
+        "view_diff",
+        "xml_diff",
+        "xml_diff_lines",
+        "checks",
+        "warnings",
+        "sha256_before",
+        "sha256_after"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "values_changed": {
+          "description": "Attribute values and texts that differ in the XML.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "changes": {
+          "description": "Every difference between the workbook views, as path: old -> new.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "view_diff": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "xml_diff": {
+          "description": "Cut to --max-diff-lines.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "xml_diff_lines": {
+          "description": "The lines of the whole XML diff.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "checks": {
+          "description": "What was checked.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sha256_before": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "sha256_after": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "gates": {
+      "description": "The failed gate of a refused patch, which sets exit status 3. Absent otherwise.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/gateResult"
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "gateResult": {
+      "type": "object",
+      "required": [
+        "gate",
+        "passed",
+        "measured",
+        "threshold",
+        "offenders",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "gate": {
+          "const": "patch"
+        },
+        "passed": {
+          "const": false
+        },
+        "measured": {
+          "type": "number"
+        },
+        "threshold": {
+          "type": "number"
+        },
+        "offenders": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

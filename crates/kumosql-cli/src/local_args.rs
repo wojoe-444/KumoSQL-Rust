@@ -66,7 +66,7 @@ pub enum Local {
     /// Serve MCP to an agent over stdio, or discover and call one local, read-only MCP tool.
     #[command(subcommand)]
     Mcp(Mcp),
-    /// Semantic catalogs (kumosql/catalog/v1): import governance metadata from local files.
+    /// Semantic catalogs (kumosql/catalog/v1): check them, import or export OpenMetadata.
     #[command(subcommand)]
     Catalog(Catalog),
 }
@@ -83,6 +83,33 @@ pub enum Catalog {
         #[command(flatten)]
         output: OutputFlags,
     },
+    /// Check that catalog files, taken together, are a valid catalog: unique names, and no
+    /// reference to a domain, glossary term or metric that is not there.
+    Check {
+        /// Catalog files (.yaml, .yml, .json) or folders, read recursively.
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<PathBuf>,
+        /// Exit with status 3 when the gate trips.
+        #[arg(long = "fail-on", value_enum, value_name = "GATE")]
+        fail_on: Option<CatalogGate>,
+        #[command(flatten)]
+        output: OutputFlags,
+    },
+    /// Print a valid catalog as OpenMetadata entities. Nothing is sent to a server.
+    Export {
+        /// Catalog files (.yaml, .yml, .json) or folders, read recursively.
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<PathBuf>,
+        #[command(flatten)]
+        output: OutputFlags,
+    },
+}
+
+/// The gate `catalog check --fail-on` knows.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum CatalogGate {
+    /// The catalog has a finding.
+    Findings,
 }
 
 #[derive(Debug, ValueEnum, Clone)]
@@ -179,6 +206,20 @@ impl Local {
             Self::Mcp(Mcp::Tools { output }) => (Request::McpTools, output.pretty),
             Self::Catalog(Catalog::Import { paths, output }) => {
                 (Request::CatalogImport { paths }, output.pretty)
+            }
+            Self::Catalog(Catalog::Check {
+                paths,
+                fail_on,
+                output,
+            }) => (
+                Request::CatalogCheck {
+                    paths,
+                    fail_on_findings: fail_on.is_some(),
+                },
+                output.pretty,
+            ),
+            Self::Catalog(Catalog::Export { paths, output }) => {
+                (Request::CatalogExport { paths }, output.pretty)
             }
             Self::Mcp(Mcp::Call {
                 project_dir,
