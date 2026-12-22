@@ -175,9 +175,11 @@ fn decode_escape(chars: &mut std::str::Chars<'_>, out: &mut String) -> Res<()> {
         Some('b') => out.push('\u{0008}'),
         Some('f') => out.push('\u{000c}'),
         Some('v') => out.push('\u{000b}'),
-        Some('0') => out.push('\0'),
-        // Line continuation: backslash immediately followed by LF, CR, or CRLF yields no characters.
-        Some('\n') => {}
+        // `\01` and `\1` are legacy octal escapes
+        Some('0') if !chars.as_str().starts_with(|c: char| c.is_ascii_digit()) => out.push('\0'),
+        Some('0'..='7') => return Err(Fail::syntax("octal escape")),
+        // Line continuation: a backslash before a line terminator yields no characters.
+        Some('\n' | '\u{2028}' | '\u{2029}') => {}
         Some('\r') => {
             if chars.as_str().starts_with('\n') {
                 chars.next();
@@ -266,19 +268,39 @@ fn number_literal(text: &str, start: usize) -> (usize, Option<f64>) {
 fn lex(text: &str) -> Res<Vec<Tok>> {
     let mut toks: Vec<Tok> = Vec::new();
     let mut i = 0;
+    let line_end = |c: char| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}');
+    // whether a line ended since the last token
+    let mut broke = false;
     while i < text.len() {
         let c = text[i..].chars().next().unwrap_or(' ');
-        let operand = toks.last().is_none_or(expects_operand);
         if c.is_whitespace() {
+            broke |= line_end(c);
             i += c.len_utf8();
-        } else if text[i..].starts_with("//") {
-            i = text[i..].find('\n').map_or(text.len(), |e| i + e);
-        } else if text[i..].starts_with("/*") {
-            i = text[i + 2..]
+            continue;
+        }
+        if text[i..].starts_with("//") {
+            i = text[i..].find(line_end).map_or(text.len(), |e| i + e);
+            continue;
+        }
+        if text[i..].starts_with("/*") {
+            let end = text[i + 2..]
                 .find("*/")
                 .map(|e| i + 2 + e + 2)
                 .ok_or_else(|| Fail::syntax("unterminated comment"))?;
-        } else if c == '/' && operand {
+            broke |= text[i..end].contains(line_end);
+            i = end;
+            continue;
+        }
+        // `return` at the end of a line returns nothing, whatever the next line says
+        if broke
+            && matches!(toks.last(), Some(Tok::Ident(word)) if word == "return")
+            && !matches!(toks.iter().rev().nth(1), Some(Tok::Punct(".")))
+        {
+            toks.push(Tok::Punct(";"));
+        }
+        broke = false;
+        let operand = toks.last().is_none_or(expects_operand);
+        if c == '/' && operand {
             let end = regex_end(text, i).ok_or_else(|| Fail::syntax("regular expression"))?;
             let close = i + 1 + text[i + 1..end].rfind('/').unwrap_or_default();
             toks.push(Tok::Regex(
@@ -343,7 +365,13 @@ fn template_pieces(inner: &str) -> Res<Vec<TemplatePiece>> {
             continue;
         }
         let c = inner[i..].chars().next().unwrap_or(' ');
-        if c == '\\' {
+        // a template reads `\r\n` and a lone `\r` as `\n`
+        if c == '\r' {
+            if !inner[i + 1..].starts_with('\n') {
+                text.push('\n');
+            }
+            i += 1;
+        } else if c == '\\' {
             let mut chars = inner[i + 1..].chars();
             let before = chars.as_str().len();
             decode_escape(&mut chars, &mut text)?;
@@ -507,6 +535,19 @@ impl Parser {
 
     fn done(&self) -> bool {
         self.at >= self.toks.len()
+    }
+
+    /// The end of a top-level statement: a `;`, or a point where another can begin. Anything else
+    /// means the expression goes on with something that is not read.
+    fn end_statement(&mut self) -> Res<()> {
+        if self.eat_punct(";") {
+            return Ok(());
+        }
+        match self.peek() {
+            None | Some(Tok::Punct("}")) => Ok(()),
+            Some(Tok::Ident(word)) if !matches!(word.as_str(), "in" | "instanceof") => Ok(()),
+            _ => Err(Fail::syntax("an operator that is not supported")),
+        }
     }
 
     // expression := conditional
@@ -893,6 +934,7 @@ impl Parser {
     fn function_rest(&mut self, name: String) -> Res<Expr> {
         let params = self.params()?;
         let body = self.block()?;
+        check_captures(&params, &body)?;
         Ok(Expr::Func(Arc::new(FuncDef { name, params, body })))
     }
 
@@ -908,6 +950,7 @@ impl Parser {
         } else {
             vec![Stmt::Return(self.expr()?)]
         };
+        check_captures(&params, &body)?;
         Ok(Expr::Func(Arc::new(FuncDef {
             name: String::new(),
             params,
@@ -995,6 +1038,10 @@ impl Parser {
                         _ => return Err(Fail::syntax("object member")),
                     };
                     self.at += 1;
+                    // sets the prototype rather than a property
+                    if key == "__proto__" {
+                        return Err(Fail::syntax("`__proto__`"));
+                    }
                     if self.eat_punct(":") {
                         props.push((key, self.expr()?));
                     } else if self.is_punct("(") {
@@ -1279,8 +1326,12 @@ struct Module {
     /// A top-level `throw` that runs while the module loads: every member of the module fails
     /// with it, as `require` would.
     load_failure: Option<Fail>,
-    /// Some `push` of the module may be onto an array that outlives the call that makes it.
+    /// `module.exports` has been replaced, so `exports` no longer names it.
+    replaced_exports: bool,
+    /// Some `push` or other change may reach an array or object that outlives the call making it.
     shared_push: bool,
+    /// Names written through that are not locals: another module's, perhaps.
+    writes_modules: Vec<String>,
 }
 
 /// The `includes/*.js` modules of a project, ready to evaluate expressions.
@@ -1320,6 +1371,18 @@ impl Includes {
             let module = read_module(path, text);
             includes.shared_push |= module.shared_push;
             includes.modules.push(module);
+        }
+        // a change to another module's exports is seen by whoever reads them
+        let names = &includes.names;
+        let foreign = includes.modules.iter().any(|module| {
+            module.writes_modules.iter().any(|name| {
+                name == "require" || (names.contains(name) && !module.bindings.contains_key(name))
+            })
+        });
+        if foreign {
+            for module in &mut includes.modules {
+                module.unread(Fail::syntax("a module changes another module"));
+            }
         }
         includes
     }
@@ -1564,6 +1627,246 @@ fn expression_name(expression: &str) -> String {
         .to_string()
 }
 
+// ------------------------------------------------------------------------ what a function reads
+
+fn each_child<'a>(expr: &'a Expr, visit: &mut dyn FnMut(&'a Expr)) {
+    match expr {
+        Expr::Template(parts) => {
+            for part in parts {
+                if let TemplatePart::Expr(part) = part {
+                    visit(part);
+                }
+            }
+        }
+        Expr::Array(items) => items.iter().for_each(visit),
+        Expr::Object(props) => props.iter().for_each(|(_, value)| visit(value)),
+        Expr::Member(object, _) | Expr::Unary(_, object) => visit(object),
+        Expr::Index(a, b) | Expr::Binary(_, a, b) => {
+            visit(a);
+            visit(b);
+        }
+        Expr::Call(callee, args) => {
+            visit(callee);
+            args.iter().for_each(visit);
+        }
+        Expr::Cond(a, b, c) => {
+            visit(a);
+            visit(b);
+            visit(c);
+        }
+        Expr::Str(_)
+        | Expr::Num(_)
+        | Expr::Bool(_)
+        | Expr::Null
+        | Expr::Undefined
+        | Expr::Ident(_)
+        | Expr::Regex(..)
+        | Expr::Func(_) => {}
+    }
+}
+
+/// The names `expr` reads from outside itself.
+fn free_names(expr: &Expr, into: &mut HashSet<String>) {
+    match expr {
+        Expr::Ident(name) => {
+            into.insert(name.clone());
+        }
+        Expr::Func(def) => function_names(def, into),
+        _ => each_child(expr, &mut |child| free_names(child, into)),
+    }
+}
+
+/// The names a function reads or assigns that it does not declare for its whole body.
+fn function_names(def: &FuncDef, into: &mut HashSet<String>) {
+    let mut read = HashSet::new();
+    let mut own = HashSet::new();
+    for (pattern, default) in &def.params {
+        pattern_names(pattern, &mut own, &mut read);
+        if let Some(default) = default {
+            free_names(default, &mut read);
+        }
+    }
+    for stmt in &def.body {
+        if let Stmt::Bind { pat, .. } = stmt {
+            pattern_names(pat, &mut own, &mut read);
+        }
+        statement_names(stmt, &mut read);
+    }
+    into.extend(read.into_iter().filter(|name| !own.contains(name)));
+}
+
+/// The names a pattern declares, and the names its defaults read.
+fn pattern_names(pattern: &Pattern, declared: &mut HashSet<String>, read: &mut HashSet<String>) {
+    match pattern {
+        Pattern::Ident(name) => {
+            declared.insert(name.clone());
+        }
+        Pattern::Object(props) => {
+            for prop in props {
+                declared.insert(prop.binding.clone());
+                if let Some(default) = &prop.default {
+                    free_names(default, read);
+                }
+            }
+        }
+    }
+}
+
+fn statement_names(stmt: &Stmt, into: &mut HashSet<String>) {
+    match stmt {
+        Stmt::Bind { expr, .. } | Stmt::Expr(expr) | Stmt::Return(expr) => free_names(expr, into),
+        Stmt::Assign(name, expr) => {
+            into.insert(name.clone());
+            free_names(expr, into);
+        }
+        Stmt::If {
+            cond,
+            then_body,
+            else_body,
+        } => {
+            free_names(cond, into);
+            for stmt in then_body.iter().chain(else_body.iter().flatten()) {
+                statement_names(stmt, into);
+            }
+        }
+        Stmt::Throw => {}
+    }
+}
+
+/// The names the functions written in `expr` close over.
+fn captured_names(expr: &Expr, into: &mut HashSet<String>) {
+    match expr {
+        Expr::Func(def) => function_names(def, into),
+        _ => each_child(expr, &mut |child| captured_names(child, into)),
+    }
+}
+
+/// Refuses a body that declares or assigns a name after a function has closed over it: the
+/// evaluator copies what a function closes over when it makes it, where JavaScript reads it when
+/// the function is called.
+fn check_captures(params: &[(Pattern, Option<Expr>)], body: &[Stmt]) -> Res<()> {
+    fn walk(stmts: &[Stmt], captured: &mut HashSet<String>) -> Res<()> {
+        for stmt in stmts {
+            let mut declared = HashSet::new();
+            match stmt {
+                Stmt::Bind { pat, expr, .. } => {
+                    captured_names(expr, captured);
+                    pattern_names(pat, &mut declared, &mut HashSet::new());
+                }
+                Stmt::Assign(name, expr) => {
+                    captured_names(expr, captured);
+                    declared.insert(name.clone());
+                }
+                Stmt::Expr(expr) | Stmt::Return(expr) => captured_names(expr, captured),
+                Stmt::If {
+                    cond,
+                    then_body,
+                    else_body,
+                } => {
+                    captured_names(cond, captured);
+                    walk(then_body, captured)?;
+                    if let Some(else_body) = else_body {
+                        walk(else_body, captured)?;
+                    }
+                }
+                Stmt::Throw => {}
+            }
+            if declared.iter().any(|name| captured.contains(name)) {
+                return Err(Fail::syntax("a name that changes after a function uses it"));
+            }
+        }
+        Ok(())
+    }
+    let mut captured = HashSet::new();
+    for (_, default) in params {
+        if let Some(default) = default {
+            captured_names(default, &mut captured);
+        }
+    }
+    walk(body, &mut captured)
+}
+
+impl Module {
+    /// Nothing of the module is read: something it does while it loads is not.
+    fn unread(&mut self, fail: Fail) {
+        self.load_failure.get_or_insert(fail);
+    }
+
+    /// `name` is about to be declared or assigned again. A value taken from it before is not what
+    /// the new one gives, so it is not read.
+    fn outdate(&mut self, name: &str) {
+        let mentions = |expr: &Expr| {
+            let mut read = HashSet::new();
+            free_names(expr, &mut read);
+            read.contains(name)
+        };
+        let mentioned = self.exports.iter().any(|(_, expr)| mentions(expr))
+            || self.bindings.values().any(|binding| match binding {
+                Binding::Expr(expr) => mentions(expr),
+                Binding::DestructureProp { source, .. } => mentions(source),
+                Binding::Value(_) | Binding::Opaque(_) => false,
+            });
+        if !mentioned {
+            return;
+        }
+        let takes = |expr: &Expr| self.takes(expr, name, &mut HashSet::new());
+        let old: Vec<String> = self
+            .bindings
+            .iter()
+            .filter(|(other, binding)| {
+                *other != name
+                    && match binding {
+                        Binding::Expr(expr) => takes(expr),
+                        Binding::DestructureProp { source, .. } => takes(source),
+                        Binding::Value(_) | Binding::Opaque(_) => false,
+                    }
+            })
+            .map(|(other, _)| other.clone())
+            .collect();
+        let exported = self.exports.iter().any(|(_, expr)| takes(expr));
+        let fail = Fail::syntax("a value taken from a name that changes later");
+        for other in old {
+            self.bindings.insert(other, Binding::Opaque(fail.clone()));
+        }
+        if exported {
+            self.unread(fail);
+        }
+    }
+
+    /// Whether evaluating `expr` reads `name`. A function does not: it reads when it is called.
+    fn takes(&self, expr: &Expr, name: &str, seen: &mut HashSet<String>) -> bool {
+        match expr {
+            Expr::Func(_) => false,
+            Expr::Ident(other) if other == name => true,
+            Expr::Ident(other) => match self.bindings.get(other) {
+                Some(Binding::Expr(expr)) if seen.insert(other.clone()) => {
+                    self.takes(expr, name, seen)
+                }
+                _ => false,
+            },
+            Expr::Array(_) | Expr::Object(_) => {
+                let mut found = false;
+                each_child(expr, &mut |child| {
+                    found = found || self.takes(child, name, seen);
+                });
+                found
+            }
+            _ => self.reaches(expr, name, &mut HashSet::new()),
+        }
+    }
+
+    /// Whether `name` is among what `expr` reads, through functions too.
+    fn reaches(&self, expr: &Expr, name: &str, seen: &mut HashSet<String>) -> bool {
+        let mut read = HashSet::new();
+        free_names(expr, &mut read);
+        read.iter().any(|other| {
+            other == name
+                || matches!(self.bindings.get(other), Some(Binding::Expr(expr))
+                    if seen.insert(other.clone()) && self.reaches(expr, name, seen))
+        })
+    }
+}
+
 // ------------------------------------------------------------------------ reading a module
 
 fn read_module(file: &str, text: &str) -> Module {
@@ -1574,7 +1877,9 @@ fn read_module(file: &str, text: &str) -> Module {
         exports: Vec::new(),
         export_failure: None,
         load_failure: None,
+        replaced_exports: false,
         shared_push: false,
+        writes_modules: Vec::new(),
     };
     let toks = match lex(text) {
         Ok(t) => t,
@@ -1584,7 +1889,9 @@ fn read_module(file: &str, text: &str) -> Module {
             return module;
         }
     };
-    module.shared_push = pushes_onto_more_than_locals(&toks);
+    let writes = module_writes(&toks);
+    module.shared_push = writes.shared;
+    module.writes_modules = writes.through;
     let mut parser = Parser {
         toks,
         at: 0,
@@ -1602,19 +1909,92 @@ fn read_module(file: &str, text: &str) -> Module {
                 // name the binding(s) the statement would have made, then skip to its end
                 let names = binding_names(&parser.toks, start);
                 parser.at = skip_statement(&parser.toks, start);
-                if names.is_empty() {
-                    if module.export_failure.is_none() {
-                        module.export_failure = Some(fail);
-                    }
+                // anything else may change what is read elsewhere in the module
+                if names.is_empty() || !is_one_declaration(&parser.toks, start, parser.at) {
+                    module.unread(fail);
                 } else {
                     for name in names {
+                        module.outdate(&name);
                         module.bindings.insert(name, Binding::Opaque(fail.clone()));
                     }
                 }
             }
         }
     }
+    for name in writes.rebound {
+        if module.bindings.contains_key(&name) {
+            let fail = Fail::syntax("a name a function of the module assigns");
+            module.bindings.insert(name, Binding::Opaque(fail));
+        }
+    }
+    if writes.own_exports {
+        module.unread(Fail::syntax("a function changes what the module exports"));
+    }
     module
+}
+
+/// Whether a top-level statement that is not read, from `start` to `end`, is one declaration and
+/// nothing else, so that it affects no more than the names it declares.
+fn is_one_declaration(toks: &[Tok], start: usize, end: usize) -> bool {
+    let is = |i: usize, set: &[&str]| matches!(toks.get(i), Some(Tok::Punct(p)) if set.contains(p));
+    if matches!(toks.get(start), Some(Tok::Ident(word)) if word == "function" || word == "async") {
+        return true;
+    }
+    let mut depth = 0usize;
+    let mut assigned = false;
+    let mut i = start + 1;
+    while i < end {
+        match &toks[i] {
+            // the body of a function runs when it is called
+            Tok::Punct("{") if is(i - 1, &["=>", ")"]) => {
+                let mut open = 0usize;
+                while i < end {
+                    if is(i, &["{"]) {
+                        open += 1;
+                    } else if is(i, &["}"]) {
+                        open -= 1;
+                        if open == 0 {
+                            break;
+                        }
+                    }
+                    i += 1;
+                }
+            }
+            Tok::Punct("(" | "[" | "{") => depth += 1,
+            Tok::Punct(")" | "]" | "}") => depth = depth.saturating_sub(1),
+            Tok::Punct("=") if depth == 0 && !assigned => assigned = true,
+            Tok::Punct("=" | "+=" | "-=" | "++" | "--") if assigned => return false,
+            Tok::Ident(word) if !is(i - 1, &["."]) && !is(i + 1, &[":"]) => {
+                let statement = matches!(
+                    word.as_str(),
+                    "const"
+                        | "let"
+                        | "var"
+                        | "module"
+                        | "exports"
+                        | "if"
+                        | "for"
+                        | "while"
+                        | "do"
+                        | "switch"
+                        | "try"
+                        | "class"
+                        | "throw"
+                );
+                // `function` begins a statement unless it is part of an expression
+                let declares = word == "function"
+                    && depth == 0
+                    && !is(i - 1, &["=", "(", ",", ":", "[", "?", "=>"])
+                    && !matches!(&toks[i - 1], Tok::Ident(before) if before == "async");
+                if statement || declares {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    true
 }
 
 /// The tokens with the code of each template interpolation written out in parentheses, so a scan
@@ -1643,13 +2023,43 @@ fn with_template_code(toks: &[Tok]) -> Option<Vec<Tok>> {
     Some(all)
 }
 
-/// Whether some `push` in a module may reach an array that outlives the call that makes it: any
-/// that is not `name.push(...)` in the very function body that declares `name` as a `const` or
-/// `let` array literal, where `name` is never bound or assigned another way. A module is loaded
-/// once, so a closure that pushes onto an array from outside it changes what later calls read.
-fn pushes_onto_more_than_locals(toks: &[Tok]) -> bool {
+/// What the functions and statements of a module change.
+#[derive(Default)]
+struct Writes {
+    /// An array or object that outlives the call that changes it may change.
+    shared: bool,
+    /// Names a function assigns that it does not declare.
+    rebound: Vec<String>,
+    /// A function changes the module's own exports.
+    own_exports: bool,
+    /// Names written through, such as the `a` of `a.b = 1`, that are not locals.
+    through: Vec<String>,
+}
+
+/// Methods that change the array they are called on, and those whose result is a new array.
+const MUTATORS: &[&str] = &[
+    "pop",
+    "shift",
+    "unshift",
+    "splice",
+    "sort",
+    "reverse",
+    "fill",
+    "copyWithin",
+];
+const FRESH: &[&str] = &[
+    "slice", "map", "filter", "concat", "split", "keys", "values", "entries",
+];
+
+/// What a module changes. A change is its function's own only when it is made to an array or object
+/// that the very function body making it declares as a literal, under a name never bound or
+/// assigned another way. A module is loaded once, so a closure that changes one from outside it
+/// changes what later calls read.
+fn module_writes(toks: &[Tok]) -> Writes {
+    let mut writes = Writes::default();
     let Some(toks) = with_template_code(toks) else {
-        return true;
+        writes.shared = true;
+        return writes;
     };
     let punct = |i: usize, p: &str| matches!(toks.get(i), Some(Tok::Punct(q)) if *q == p);
     let any = |i: usize, set: &[&str]| set.iter().any(|p| punct(i, p));
@@ -1658,51 +2068,42 @@ fn pushes_onto_more_than_locals(toks: &[Tok]) -> bool {
         _ => None,
     };
     let member = |i: usize| i > 0 && any(i - 1, &[".", "?."]);
+    // a token that can end a value, so that a `[` after it is an index
+    let value_end = |i: usize| word(i).is_some() || any(i, &[")", "]"]);
 
-    // the receivers: the token of each `name` in `name.push(`
-    let mut pushed: Vec<(usize, &str)> = Vec::new();
-    for (i, tok) in toks.iter().enumerate() {
-        match tok {
-            Tok::Ident(n) if n == "push" && member(i) => match i.checked_sub(2) {
-                Some(at) if !member(at) && punct(i + 1, "(") => match word(at) {
-                    Some(name) => pushed.push((at, name)),
-                    None => return true,
-                },
-                _ => return true,
-            },
-            Tok::Str(s) if s == "push" && i > 0 && punct(i - 1, "[") => return true,
-            _ => {}
-        }
-    }
-    if pushed.is_empty() {
-        return false;
-    }
-    let names: HashSet<&str> = pushed.iter().map(|(_, name)| *name).collect();
-
-    // where each bracket closes
+    // where each bracket closes and opens
     let mut closes = vec![toks.len(); toks.len()];
+    let mut opens = vec![0; toks.len()];
     let mut open: Vec<usize> = Vec::new();
-    for i in 0..toks.len() {
+    for (i, start) in opens.iter_mut().enumerate() {
         if any(i, &["(", "[", "{"]) {
             open.push(i);
         } else if any(i, &[")", "]", "}"]) {
             if let Some(at) = open.pop() {
                 closes[at] = i;
+                *start = at;
             }
         }
     }
 
     // names bound some other way than a declaration, and the functions: the braces of each body,
-    // and the extent of each body that is an expression
+    // the extent of each body that is an expression, and the parameters of each
     let mut other: HashSet<&str> = HashSet::new();
     let mut bodies: HashSet<usize> = HashSet::new();
     let mut functions: Vec<(usize, usize)> = Vec::new();
+    // destructured declarations, and whether each takes from another module
+    let mut patterns: Vec<(usize, usize, bool)> = Vec::new();
+    // `(parameters, body)`: where each starts
+    let mut parameter_lists: Vec<(usize, usize, usize)> = Vec::new();
     for (i, &close) in closes.iter().enumerate() {
         if punct(i, "=>") {
             if punct(i + 1, "{") {
                 bodies.insert(i + 1);
             } else {
                 functions.push((i + 1, expression_end(&toks, i + 1)));
+            }
+            if i > 0 && word(i - 1).is_some() {
+                parameter_lists.push((i - 1, i, i + 1));
             }
         }
         if !any(i, &["(", "[", "{"]) {
@@ -1719,6 +2120,10 @@ fn pushes_onto_more_than_locals(toks: &[Tok]) -> bool {
         if parameters && punct(close + 1, "{") && before != Some("catch") {
             bodies.insert(close + 1);
         }
+        if parameters {
+            let body = close + 1 + usize::from(punct(close + 1, "=>"));
+            parameter_lists.push((i + 1, close, body));
+        }
         let pattern = !punct(i, "(")
             && (matches!(before, Some("const" | "let" | "var"))
                 // a destructuring assignment, or the target of a loop
@@ -1727,16 +2132,244 @@ fn pushes_onto_more_than_locals(toks: &[Tok]) -> bool {
         if parameters || pattern {
             other.extend((i + 1..close).filter_map(word));
         }
+        if matches!(before, Some("const" | "let" | "var")) {
+            let from_module = punct(close + 1, "=") && word(close + 2) == Some("require");
+            patterns.push((i, close, from_module));
+        }
     }
     functions.extend(bodies.iter().map(|body| (*body, closes[*body])));
     functions.sort_unstable();
     // the innermost function of each token, named by where it starts
     let mut inside: Vec<Option<usize>> = vec![None; toks.len()];
-    for (start, end) in functions {
+    for &(start, end) in &functions {
         for slot in &mut inside[start.min(toks.len())..end.min(toks.len())] {
             *slot = Some(start);
         }
     }
+
+    // the names each function declares, by where it starts
+    let mut locals: HashMap<usize, HashSet<&str>> = HashMap::new();
+    for &(from, to, body) in &parameter_lists {
+        locals
+            .entry(body)
+            .or_default()
+            .extend((from..to).filter_map(word));
+    }
+    // the names bound to another module
+    let mut required: HashSet<&str> = HashSet::new();
+    for (i, around) in inside.iter().enumerate().skip(1) {
+        let Some(name) = word(i) else { continue };
+        let declares = matches!(
+            word(i - 1),
+            Some("const" | "let" | "var" | "function" | "class")
+        );
+        if let (true, Some(function)) = (declares, *around) {
+            locals.entry(function).or_default().insert(name);
+        }
+        if punct(i + 1, "=") && word(i + 2) == Some("require") {
+            required.insert(name);
+        }
+    }
+    for &(from, to, from_module) in &patterns {
+        let names = (from + 1..to).filter_map(word);
+        if from_module {
+            required.extend(names.clone());
+        }
+        if let Some(function) = inside[from] {
+            locals.entry(function).or_default().extend(names);
+        }
+    }
+    // every name the module declares or takes as a parameter
+    let declared_here: HashSet<&str> = (1..toks.len())
+        .filter(|i| {
+            matches!(
+                word(i - 1),
+                Some("const" | "let" | "var" | "function" | "class")
+            )
+        })
+        .filter_map(word)
+        .chain(locals.values().flatten().copied())
+        .chain(
+            patterns
+                .iter()
+                .flat_map(|&(from, to, _)| (from + 1..to).filter_map(word)),
+        )
+        .collect();
+    let local = |name: &str, at: usize| {
+        functions.iter().any(|&(start, end)| {
+            start <= at && at < end && locals.get(&start).is_some_and(|l| l.contains(name))
+        })
+    };
+
+    // the receivers: the token of each `name` in a change such as `name.push(` or `name.a = 1`
+    let mut changed: Vec<usize> = Vec::new();
+    // a change to the object whose expression ends at `end`
+    let through = |writes: &mut Writes, changed: &mut Vec<usize>, mut end: usize| {
+        let mut deep = false;
+        loop {
+            if word(end).is_some() && member(end) && end >= 2 {
+                end -= 2;
+            } else if punct(end, "]") && opens[end] > 0 && value_end(opens[end] - 1) {
+                end = opens[end] - 1;
+            } else {
+                break;
+            }
+            deep = true;
+        }
+        // at the top of the module these add to its exports, and are read
+        let exports = matches!(word(end), Some("module" | "exports" | "this"));
+        if exports && inside[end].is_none() {
+            return;
+        }
+        writes.own_exports |= exports;
+        match word(end) {
+            Some(name) => {
+                if required.contains(name) {
+                    writes.through.push("require".to_string());
+                } else if !local(name, end) {
+                    writes.through.push(name.to_string());
+                }
+                if deep {
+                    writes.shared = true;
+                } else {
+                    // `name` is changed directly
+                    changed.push(end);
+                }
+            }
+            None => {
+                if punct(end, ")") && word(opens[end].saturating_sub(1)) == Some("require") {
+                    writes.through.push("require".to_string());
+                }
+                writes.shared = true;
+            }
+        }
+    };
+    // a plain assignment to the name at `at`
+    let rebinds = |writes: &mut Writes, at: usize| {
+        if let Some(name) = word(at) {
+            if inside[at].is_some() && !local(name, at) {
+                writes.rebound.push(name.to_string());
+            }
+        }
+    };
+    for (i, tok) in toks.iter().enumerate() {
+        match tok {
+            Tok::Ident(n) if n == "push" && member(i) => match i.checked_sub(2) {
+                Some(at) if !member(at) && punct(i + 1, "(") && word(at).is_some() => {
+                    changed.push(at)
+                }
+                _ => writes.shared = true,
+            },
+            Tok::Str(s) if s == "push" && i > 0 && punct(i - 1, "[") => writes.shared = true,
+            // whoever is handed the exports can change them
+            Tok::Ident(n)
+                if (n == "exports" || n == "this")
+                    && (!member(i) || (i >= 2 && word(i - 2) == Some("module")))
+                    && !any(i + 1, &[".", "[", "=", ":"]) =>
+            {
+                writes.own_exports = true;
+            }
+            Tok::Ident(n)
+                if MUTATORS.contains(&n.as_str()) && member(i) && punct(i + 1, "(") && i >= 2 =>
+            {
+                let object = i - 2;
+                let fresh = if punct(object, ")") {
+                    let call = opens[object].saturating_sub(1);
+                    member(call) && word(call).is_some_and(|w| FRESH.contains(&w))
+                } else {
+                    // an array literal, not an index
+                    punct(object, "]") && !opens[object].checked_sub(1).is_some_and(value_end)
+                };
+                // on a name this module does not declare, it is a function of another one
+                let elsewhere = !member(object)
+                    && word(object).is_some_and(|name| {
+                        required.contains(name) || !declared_here.contains(name)
+                    });
+                if !fresh && !elsewhere {
+                    // an array method cannot replace a module's exports
+                    let others = writes.through.len();
+                    through(&mut writes, &mut changed, object);
+                    writes.through.truncate(others);
+                }
+            }
+            Tok::Ident(n)
+                if n == "Object"
+                    && punct(i + 1, ".")
+                    && matches!(
+                        word(i + 2),
+                        Some("assign" | "defineProperty" | "defineProperties" | "setPrototypeOf")
+                    )
+                    && !any(i + 4, &["{", "["]) =>
+            {
+                if word(i + 4).is_some() && any(i + 5, &[",", ")"]) {
+                    through(&mut writes, &mut changed, i + 4);
+                } else {
+                    writes.shared = true;
+                }
+            }
+            Tok::Ident(n) if n == "delete" && !member(i) && !punct(i + 1, ":") => {
+                writes.shared = true;
+            }
+            Tok::Punct(op @ ("=" | "+=" | "-=" | "++" | "--" | "<=" | ">=")) if i > 0 => {
+                // the operators of a compound assignment, such as `||=` or `<<=`
+                let mut start = i;
+                while start > 0
+                    && any(
+                        start - 1,
+                        &["*", "/", "%", "&", "|", "^", "<", ">", "||", "&&", "??"],
+                    )
+                {
+                    start -= 1;
+                }
+                if matches!(*op, "<=" | ">=") && start == i {
+                    continue;
+                }
+                // `++x`
+                if matches!(*op, "++" | "--") && !value_end(i - 1) {
+                    if any(i + 2, &[".", "["]) {
+                        writes.shared = true;
+                    } else {
+                        rebinds(&mut writes, i + 1);
+                    }
+                    continue;
+                }
+                let Some(target) = start.checked_sub(1) else {
+                    continue;
+                };
+                if word(target).is_some() && !member(target) {
+                    let declaration = matches!(
+                        target.checked_sub(1).and_then(word),
+                        Some("const" | "let" | "var")
+                    ) || parameter_lists
+                        .iter()
+                        .any(|&(from, to, _)| from <= target && target < to);
+                    if !declaration {
+                        rebinds(&mut writes, target);
+                    }
+                } else if word(target).is_some() {
+                    through(&mut writes, &mut changed, target.saturating_sub(2));
+                } else if punct(target, "]") && opens[target].checked_sub(1).is_some_and(value_end)
+                {
+                    through(&mut writes, &mut changed, opens[target] - 1);
+                } else if any(target, &["]", "}"]) {
+                    let from = opens[target];
+                    if !matches!(
+                        from.checked_sub(1).and_then(word),
+                        Some("const" | "let" | "var")
+                    ) {
+                        for at in from + 1..target {
+                            rebinds(&mut writes, at);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if changed.is_empty() {
+        return writes;
+    }
+    let names: HashSet<&str> = changed.iter().filter_map(|at| word(*at)).collect();
 
     // each declaration: its name, its token and the brace around it
     let mut declared: Vec<(&str, usize, usize)> = Vec::new();
@@ -1753,7 +2386,7 @@ fn pushes_onto_more_than_locals(toks: &[Tok]) -> bool {
         match i.checked_sub(1).and_then(word) {
             Some("const" | "let") => {
                 let literal = punct(i + 1, "=")
-                    && punct(i + 2, "[")
+                    && any(i + 2, &["[", "{"])
                     // the literal is the whole value: not `[list][0]`
                     && matches!(
                         toks.get(closes[i + 2] + 1),
@@ -1762,10 +2395,10 @@ fn pushes_onto_more_than_locals(toks: &[Tok]) -> bool {
                 let in_function = inside[i].is_some_and(|start| bodies.contains(&start));
                 match braces.last() {
                     Some(brace) if literal && in_function => declared.push((name, i, *brace)),
-                    _ => return true,
+                    _ => writes.shared = true,
                 }
             }
-            Some("var" | "function" | "class") => return true,
+            Some("var" | "function" | "class") => writes.shared = true,
             _ => {
                 // `=`, a compound assignment such as `||=`, `++`, or a loop target
                 let mut end = i + 1;
@@ -1782,12 +2415,13 @@ fn pushes_onto_more_than_locals(toks: &[Tok]) -> bool {
                     || any(i + 1, &["+=", "-=", "++", "--", "=>"])
                     || matches!(word(i + 1), Some("of" | "in"))
                 {
-                    return true;
+                    writes.shared = true;
                 }
             }
         }
     }
-    pushed.iter().any(|&(at, name)| {
+    writes.shared |= changed.iter().any(|&at| {
+        let name = word(at).unwrap_or_default();
         other.contains(name)
             || !declared.iter().any(|&(declares, declaration, brace)| {
                 declares == name
@@ -1795,7 +2429,8 @@ fn pushes_onto_more_than_locals(toks: &[Tok]) -> bool {
                     && at < closes[brace]
                     && inside[declaration] == inside[at]
             })
-    })
+    });
+    writes
 }
 
 /// Where the expression body of an arrow that starts at `start` ends, or later: at a `,`, a `;`,
@@ -1838,6 +2473,10 @@ fn expression_end(toks: &[Tok], start: usize) -> usize {
 }
 
 fn binding_names(toks: &[Tok], start: usize) -> Vec<String> {
+    let start = match (toks.get(start), toks.get(start + 1)) {
+        (Some(Tok::Ident(a)), Some(Tok::Ident(b))) if a == "async" && b == "function" => start + 1,
+        _ => start,
+    };
     match (toks.get(start), toks.get(start + 1)) {
         (Some(Tok::Ident(k)), Some(Tok::Ident(n)))
             if matches!(k.as_str(), "const" | "let" | "var" | "function") =>
@@ -1896,7 +2535,7 @@ fn skip_statement(toks: &[Tok], start: usize) -> usize {
                 if depth <= 0 {
                     let function_like = matches!(
                         toks.get(start),
-                        Some(Tok::Ident(k)) if matches!(k.as_str(), "function" | "class" | "if" | "for" | "while" | "switch" | "try")
+                        Some(Tok::Ident(k)) if matches!(k.as_str(), "async" | "function" | "class" | "if" | "for" | "while" | "switch" | "try")
                     );
                     if function_like {
                         return i + 1;
@@ -1929,29 +2568,25 @@ fn eval_in_module(module: &Module, expr: &Expr, fuel: &mut usize) -> Res<Value> 
     result
 }
 
-/// Collect identifiers bound or assigned inside a token range of a skipped/opaque `if` branch.
-fn collect_branch_targets(toks: &[Tok], from: usize, to: usize) -> Vec<String> {
+/// The names a skipped `if` branch assigns, when it does nothing but assign names.
+fn assigned_names(toks: &[Tok]) -> Option<Vec<String>> {
+    let mut parser = Parser {
+        toks: toks.to_vec(),
+        at: 0,
+        depth: 0,
+    };
+    let braced = parser.eat_punct("{");
     let mut names = Vec::new();
-    let mut i = from;
-    while i < to {
-        match (toks.get(i), toks.get(i + 1)) {
-            (Some(Tok::Ident(k)), Some(Tok::Ident(n)))
-                if matches!(k.as_str(), "const" | "let" | "var" | "function") =>
-            {
-                names.push(n.clone());
-                i += 2;
-                continue;
-            }
-            (Some(Tok::Ident(n)), Some(Tok::Punct("="))) if n != "module" && n != "exports" => {
-                names.push(n.clone());
-                i += 2;
-                continue;
-            }
-            _ => {}
+    while !parser.done() && !(braced && parser.is_punct("}")) {
+        if parser.eat_punct(";") {
+            continue;
         }
-        i += 1;
+        names.push(parser.ident().ok()?);
+        parser.expect_punct("=").ok()?;
+        parser.expr().ok()?;
+        parser.end_statement().ok()?;
     }
-    names
+    Some(names)
 }
 
 fn top_level_block_or_stmt(
@@ -2015,21 +2650,51 @@ fn top_level_statement(
     fuel: &mut usize,
     active: bool,
 ) -> Res<()> {
+    // a directive such as `"use strict"`
+    if matches!(parser.peek(), Some(Tok::Str(_)))
+        && matches!(
+            parser.peek_at(1),
+            None | Some(Tok::Ident(_) | Tok::Punct(";"))
+        )
+    {
+        parser.at += 1;
+        return parser.end_statement();
+    }
     if parser.is_ident("const") || parser.is_ident("let") || parser.is_ident("var") {
         let is_const = parser.is_ident("const");
+        let is_var = parser.is_ident("var");
         parser.at += 1;
         let pat = parser.pattern()?;
+        let mut initialised = true;
         let expr = if !is_const
             && matches!(pat, Pattern::Ident(_))
             && (parser.is_punct(";") || parser.is_punct("}") || parser.done())
         {
+            initialised = false;
             Expr::Undefined
         } else {
             parser.expect_punct("=")?;
             parser.expr()?
         };
-        parser.eat_punct(";");
+        parser.end_statement()?;
+        // inside a block, `const` and `let` are not the module's
+        if !is_var && parser.depth > 0 {
+            return Err(Fail::syntax("a declaration inside a block"));
+        }
+        // `var x;` leaves an earlier `x` as it was
+        if matches!(&pat, Pattern::Ident(name) if !initialised && module.bindings.contains_key(name))
+        {
+            return Ok(());
+        }
         if active {
+            match &pat {
+                Pattern::Ident(name) => module.outdate(name),
+                Pattern::Object(props) => {
+                    for prop in props {
+                        module.outdate(&prop.binding);
+                    }
+                }
+            }
             match pat {
                 Pattern::Ident(name) => {
                     if is_const {
@@ -2065,6 +2730,10 @@ fn top_level_statement(
         let name = parser.ident()?;
         let func = parser.function_rest(name.clone())?;
         if active {
+            // a first declaration is hoisted above everything that reads it
+            if module.bindings.contains_key(&name) {
+                module.outdate(&name);
+            }
             module.consts.remove(&name);
             module.bindings.insert(name, Binding::Expr(func));
         }
@@ -2094,29 +2763,32 @@ fn top_level_statement(
                 return Ok(());
             }
             Err(fail) => {
-                let (t_from, t_to) = skip_top_branch(parser)?;
-                let mut touched = collect_branch_targets(&parser.toks, t_from, t_to);
+                let (from, to) = skip_top_branch(parser)?;
+                let mut touched = assigned_names(&parser.toks[from..to]);
                 if parser.is_ident("else") {
                     parser.at += 1;
-                    let (e_from, e_to) = skip_top_branch(parser)?;
-                    touched.extend(collect_branch_targets(&parser.toks, e_from, e_to));
+                    let (from, to) = skip_top_branch(parser)?;
+                    let other = assigned_names(&parser.toks[from..to]);
+                    touched = touched.zip(other).map(|(mut names, other)| {
+                        names.extend(other);
+                        names
+                    });
                 }
-                if touched.is_empty() {
-                    if module.export_failure.is_none() {
-                        module.export_failure = Some(fail);
+                match touched {
+                    Some(names) if !names.is_empty() => {
+                        for name in names {
+                            module.outdate(&name);
+                            module.bindings.insert(name, Binding::Opaque(fail.clone()));
+                        }
                     }
-                } else {
-                    for name in touched {
-                        module.bindings.insert(name, Binding::Opaque(fail.clone()));
-                    }
+                    _ => module.unread(fail),
                 }
                 return Ok(());
             }
         }
     }
     if parser.is_ident("throw") {
-        parser.at += 1;
-        parser.skip_thrown()?;
+        parser.at = expression_end(&parser.toks, parser.at + 1);
         parser.eat_punct(";");
         // a guard whose branch is not taken changes nothing; one that is taken stops the module
         // while it loads, as Dataform would
@@ -2142,8 +2814,9 @@ fn top_level_statement(
             let member = parser.ident()?;
             parser.expect_punct("=")?;
             let expr = parser.expr()?;
-            parser.eat_punct(";");
-            if active {
+            parser.end_statement()?;
+            // `exports.a` is not an export once `module.exports` is another object
+            if active && (whole || !module.replaced_exports) {
                 module.exports.retain(|(n, _)| *n != member);
                 module.exports.push((member, expr));
             }
@@ -2154,8 +2827,10 @@ fn top_level_statement(
         }
         parser.expect_punct("=")?;
         let expr = parser.expr()?;
-        parser.eat_punct(";");
+        parser.end_statement()?;
         if active {
+            module.exports.clear();
+            module.replaced_exports = true;
             match expr {
                 Expr::Object(props) => {
                     for (name, value) in props {
@@ -2176,7 +2851,7 @@ fn top_level_statement(
         let name = parser.ident()?;
         parser.expect_punct("=")?;
         let expr = parser.expr()?;
-        parser.eat_punct(";");
+        parser.end_statement()?;
         if active {
             if module.consts.contains(&name) {
                 return Err(Fail::syntax("assignment to const"));
@@ -2187,7 +2862,9 @@ fn top_level_statement(
                     format!("`{name}` is not defined by the module"),
                 ));
             }
-            match eval_in_module(module, &expr, fuel) {
+            let value = eval_in_module(module, &expr, fuel);
+            module.outdate(&name);
+            match value {
                 Ok(value) => {
                     module.bindings.insert(name, Binding::Value(value));
                 }
@@ -2277,7 +2954,7 @@ impl Run<'_> {
             {
                 return Err(Fail::new(
                     HelperReasonKind::UnsupportedCall,
-                    "a value a closure keeps that a `push` may change",
+                    "a value a closure keeps that a change may reach",
                 ));
             }
             return Ok(value);
@@ -2351,13 +3028,13 @@ impl Run<'_> {
         }
     }
 
-    /// What a binding or export of a module gives. A module is loaded once, so when some `push`
-    /// could change it, what an array or object holds depends on what ran before.
+    /// What a binding or export of a module gives. A module is loaded once, so when some change
+    /// could reach it, what an array or object holds depends on what ran before.
     fn module_value(&self, module: usize, name: &str, value: Value) -> Res<Value> {
         if self.shared_push && matches!(value, Value::Array(_) | Value::Object(_)) {
             let mut fail = Fail::new(
                 HelperReasonKind::UnsupportedCall,
-                "a module value that a `push` may change",
+                "a module value that a change elsewhere may reach",
             );
             fail.site = site(Some(self.module(module)), name);
             return Err(fail);
@@ -2408,9 +3085,17 @@ impl Run<'_> {
                     }
                 }
             }
-            Value::Object(map) => Ok(map.get(name).cloned().unwrap_or(Value::Undefined)),
+            Value::Object(map) => match map.get(name) {
+                Some(value) => Ok(value.clone()),
+                // every object has these from its prototype
+                None if PROTOTYPE_MEMBERS.contains(&name) => Err(Fail::new(
+                    HelperReasonKind::UnsupportedCall,
+                    format!("`{name}` of an object's prototype"),
+                )),
+                None => Ok(Value::Undefined),
+            },
             Value::Array(items) if name == "length" => Ok(Value::Num(lock(&items).len() as f64)),
-            Value::Str(s) if name == "length" => Ok(Value::Num(s.chars().count() as f64)),
+            Value::Str(s) if name == "length" => Ok(Value::Num(s.encode_utf16().count() as f64)),
             _ => Err(Fail::new(
                 HelperReasonKind::NonScalarResult,
                 format!("a property `{name}` of a value that has none"),
@@ -2841,11 +3526,22 @@ impl Run<'_> {
                 format!("`Object.{name}` needs an object argument"),
             ));
         };
+        // keys that are array positions come first, in numeric order; the rest as written
+        let position = |key: &str| {
+            key.parse::<u32>()
+                .ok()
+                .filter(|n| *n != u32::MAX && n.to_string() == key)
+        };
+        let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+        entries.sort_by_key(|(key, _)| position(key).map_or((true, 0), |n| (false, n)));
         Ok(array(match name {
-            "keys" => map.keys().cloned().map(Value::Str).collect(),
-            "values" => map.values().cloned().collect(),
-            _ => map
-                .iter()
+            "keys" => entries
+                .into_iter()
+                .map(|(k, _)| Value::Str(k.clone()))
+                .collect(),
+            "values" => entries.into_iter().map(|(_, v)| v.clone()).collect(),
+            _ => entries
+                .into_iter()
                 .map(|(k, v)| array(vec![Value::Str(k.clone()), v.clone()]))
                 .collect(),
         }))
@@ -2862,9 +3558,20 @@ impl Run<'_> {
             }
         };
         match (object, name) {
-            (Value::Str(s), "toUpperCase") => Ok(Value::Str(s.to_uppercase())),
-            (Value::Str(s), "toLowerCase") => Ok(Value::Str(s.to_lowercase())),
-            (Value::Str(s), "trim") => Ok(Value::Str(s.trim().to_string())),
+            (Value::Str(s), "toUpperCase" | "toLowerCase") => {
+                if s.chars().any(case_is_unsettled) {
+                    return Err(Fail::new(
+                        HelperReasonKind::UnsupportedCall,
+                        "a letter whose case depends on the version of Unicode",
+                    ));
+                }
+                Ok(Value::Str(if name == "toUpperCase" {
+                    s.to_uppercase()
+                } else {
+                    s.to_lowercase()
+                }))
+            }
+            (Value::Str(s), "trim") => Ok(Value::Str(s.trim_matches(is_js_space).to_string())),
             (Value::Str(s), "toString") => Ok(Value::Str(s)),
             (Value::Str(s), "replace" | "replaceAll") => {
                 let all = name == "replaceAll";
@@ -2936,7 +3643,7 @@ impl Run<'_> {
                 }
                 Ok(Value::Str(parts.join(&separator)))
             }
-            (Value::Array(items), "map") => {
+            (Value::Array(list), "map") => {
                 let Some(Value::Func(function)) = args.first() else {
                     return Err(Fail::new(
                         HelperReasonKind::UnsupportedCall,
@@ -2945,9 +3652,10 @@ impl Run<'_> {
                 };
                 let mut mapped = Vec::new();
                 // `map` visits the items the array had when it was called
-                let items = lock(&items).clone();
+                let items = lock(&list).clone();
                 for (i, item) in items.into_iter().enumerate() {
-                    mapped.push(self.apply(function, vec![item, Value::Num(i as f64)])?);
+                    let args = vec![item, Value::Num(i as f64), Value::Array(Arc::clone(&list))];
+                    mapped.push(self.apply(function, args)?);
                 }
                 Ok(array(mapped))
             }
@@ -2989,6 +3697,38 @@ fn ref_arguments(args: &[Value]) -> Option<String> {
     let names: Option<Vec<String>> = args.iter().map(quoted).collect();
     Some(names?.join(", "))
 }
+
+/// Letters that newer versions of Node and this build do not case alike.
+fn case_is_unsettled(c: char) -> bool {
+    matches!(
+        c,
+        '\u{277}'
+            | '\u{27c}'
+            | '\u{a7dd}'
+            | '\u{a7e2}'
+            | '\u{ab4b}'
+            | '\u{ab4c}'
+            | '\u{ab6c}'
+            | '\u{ab6d}'
+            | '\u{1df40}'..='\u{1df95}'
+    )
+}
+
+/// The members every plain object inherits.
+const PROTOTYPE_MEMBERS: &[&str] = &[
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
+    "__proto__",
+    "constructor",
+    "hasOwnProperty",
+    "isPrototypeOf",
+    "propertyIsEnumerable",
+    "toLocaleString",
+    "toString",
+    "valueOf",
+];
 
 /// A function value takes the name it was bound or exported under when it has none.
 fn named(value: Value, name: &str) -> Value {
@@ -3064,7 +3804,8 @@ fn binary(op: &str, l: Value, r: Value) -> Res<Value> {
         "<" | ">" | "<=" | ">=" => {
             let ordering = match (&l, &r) {
                 (Value::Num(a), Value::Num(b)) => a.partial_cmp(b),
-                (Value::Str(a), Value::Str(b)) => Some(a.cmp(b)),
+                // by UTF-16 code units, as JavaScript compares
+                (Value::Str(a), Value::Str(b)) => Some(a.encode_utf16().cmp(b.encode_utf16())),
                 _ => return Err(numbers()),
             };
             let Some(ordering) = ordering else {
@@ -3369,11 +4110,6 @@ mod tests {
             if (UNINIT) {
                 DATASET = "wrong";
             }
-            if (true) {
-                exports.MODE = "active";
-            } else {
-                exports.MODE = "inactive";
-            }
             function classify(val) {
                 if (!val) {
                     return "falsy";
@@ -3396,6 +4132,12 @@ mod tests {
                 else return "no";
             }
             module.exports = { DATASET, classify, isTruthy };
+            // after the line above, which replaces whatever `exports` held
+            if (true) {
+                module.exports.MODE = "active";
+            } else {
+                module.exports.MODE = "inactive";
+            }
             "#,
         )]);
         let eval = |e: &str| {
@@ -3961,6 +4703,272 @@ mod tests {
                  const read = () => L.join();\nmodule.exports = {{ add, read }};\n"
             );
             refuses(&helpers("includes/m.js", &text), "m.read()");
+        }
+    }
+
+    #[test]
+    fn values_are_computed_as_javascript_computes_them() {
+        let text = "// a comment ends at a lone return\rconst R = \"r\";\n\
+             const face = () => \"\u{1F600}\".length;\n\
+             const order = () => Object.keys({ b: 0, \"10\": 0, \"1\": 0, a: 0, \"01\": 0, 2: 0,\n\
+               \"4294967295\": 0, \"4294967294\": 0 }).join();\n\
+             const values = () => Object.values({ b: \"b\", \"1\": \"one\" }).join();\n\
+             const entries = () => Object.entries({ b: 0, \"0\": 1 }).map((e) => e[0]).join();\n\
+             const third = () => [\"y\"].map((x, i, all) => all[i]).join();\n\
+             const trim = () => \"\u{feff}a\u{a0}\".trim();\n\
+             const before = () => (\"\u{1F600}\" < \"\u{ff61}\" ? \"yes\" : \"no\");\n\
+             const lines = `a\r\nb\rc`;\n\
+             const joined = \"a\\\u{2028}b\";\n\
+             module.exports = { R, face, order, values, entries, third, trim, before, lines, joined };\n";
+        let module = helpers("includes/v.js", text);
+        for (expression, expected) in [
+            ("v.R", "r"),
+            ("v.face()", "2"),
+            ("v.order()", "1,2,10,4294967294,b,a,01,4294967295"),
+            ("v.values()", "one,b"),
+            ("v.entries()", "0,b"),
+            ("v.third()", "y"),
+            ("v.trim()", "a"),
+            ("v.before()", "yes"),
+            ("v.lines", "a\nb\nc"),
+            ("v.joined", "ab"),
+        ] {
+            assert_eq!(value(&module, expression), expected, "{expression}");
+        }
+    }
+
+    #[test]
+    fn a_case_change_that_depends_on_the_unicode_version_is_refused() {
+        let module = helpers(
+            "includes/m.js",
+            "const up = (v) => v.toUpperCase();\nconst low = (v) => v.toLowerCase();\n\
+             module.exports = { up, low };\n",
+        );
+        refuses(&module, "m.up(\"\u{277}\")");
+        refuses(&module, "m.low(\"\u{a7dd}\")");
+        assert_eq!(value(&module, "m.up(\"\u{e9}\u{df}\")"), "\u{c9}SS");
+    }
+
+    #[test]
+    fn an_expression_that_is_only_partly_read_is_refused() {
+        for body in [
+            "const v = 1 | 2;",
+            "const v = 1 & 3;",
+            "const v = 1 ^ 3;",
+            "const v = 1 << 2;",
+            "const v = 8 >> 1;",
+            "const v = 2 ** 3;",
+            "const v = null ?? \"q\";",
+            "const v = \"a\" in {};",
+            "const v = 1++;",
+            "const v = \"a\" `b`;",
+            "const v = 1, w = 2;",
+            "exports.v = 1 | 2;",
+            "const v = () => {\n  return\n  \"a\";\n};",
+            "const v = \"\\01\";",
+            "const v = \"\\1\";",
+            "const o = {}; const v = o.constructor ? \"a\" : \"b\";",
+            "const v = Object.keys({ __proto__: \"x\" }).join();",
+        ] {
+            let text = if body.starts_with("exports") {
+                format!("{body}\n")
+            } else {
+                format!("{body}\nmodule.exports = {{ v }};\n")
+            };
+            let module = helpers("includes/m.js", &text);
+            for expression in ["m.v", "m.v()"] {
+                refuses(&module, expression);
+            }
+        }
+    }
+
+    #[test]
+    fn a_statement_that_is_not_read_hides_what_it_could_change() {
+        for statement in [
+            "T.n = \"b\";",
+            "T[\"n\"] = \"b\";",
+            "L.reverse();",
+            "Object.assign(T, { n: \"b\" });",
+            "for (let i = 0; i < 1; i++) { x = \"b\"; }",
+            "{ x = \"b\"; }",
+            "x += \"b\";",
+            "delete T.n;",
+            "init();",
+            "const a = 1, b = (x = \"b\");",
+            "if (dataform.on) { module.exports.x = \"b\"; }",
+            "if (true) { const x = \"b\"; }",
+        ] {
+            let text = format!(
+                "let x = \"a\";\nconst T = {{ n: \"a\" }};\nconst L = [\"a\", \"b\"];\n\
+                 function init() {{ x = \"b\"; }}\nmodule.exports = {{ x, T, L }};\n{statement}\n"
+            );
+            let module = helpers("includes/m.js", &text);
+            let changed: &[&str] = match statement {
+                s if s.starts_with('T') || s.starts_with("Object") || s.starts_with("delete") => {
+                    &["m.T.n"]
+                }
+                s if s.starts_with('L') => &["m.L.join()"],
+                _ => &["m.x"],
+            };
+            for expression in changed {
+                refuses(&module, expression);
+            }
+        }
+    }
+
+    #[test]
+    fn a_write_inside_a_function_hides_what_it_writes() {
+        for (write, read) in [
+            ("x = \"b\";", "x"),
+            ("x++;", "x"),
+            ("T.n = \"b\";", "T.n"),
+            ("T[\"n\"] = \"b\";", "T.n"),
+            ("delete T.n;", "T.n"),
+            ("L.splice(0, 1);", "L.join()"),
+            ("L.length = 0;", "L.join()"),
+            ("Object.assign(T, { n: \"b\" });", "T.n"),
+            ("const same = T; same.n = \"b\";", "T.n"),
+        ] {
+            let text = format!(
+                "let x = \"a\";\nconst T = {{ n: \"a\" }};\nconst L = [\"a\", \"b\"];\n\
+                 const set = () => {{ {write} return \"\"; }};\nconst z = set();\n\
+                 const read = () => {read};\nmodule.exports = {{ read, z }};\n"
+            );
+            refuses(&helpers("includes/m.js", &text), "m.read()");
+        }
+        // what a function makes for itself is its own
+        let module = helpers(
+            "includes/m.js",
+            "const T = { n: \"a\" };\n\
+             function own(v) { let i = 0; i++; v = v || \"d\"; const out = {}; out.a = v; return out; }\n\
+             function list() { const out = [\"b\"]; out.sort(); return out; }\n\
+             const names = [\"q\"].map((c) => c).sort();\n\
+             module.exports = { T, own, list };\n",
+        );
+        assert_eq!(value(&module, "m.T.n"), "a");
+    }
+
+    #[test]
+    fn a_closure_does_not_keep_an_old_value() {
+        for body in [
+            "let x = \"a\"; const g = () => x; x = \"b\"; return g();",
+            "let x = \"a\"; const g = () => x; if (true) { x = \"b\"; } return g();",
+            "const g = () => h; const h = \"local\"; return g();",
+            "const g = (n) => (n ? g(0) : \"a\"); return g(1);",
+        ] {
+            let text = format!(
+                "const h = \"module\";\nconst g = () => \"module\";\n\
+                 const v = () => {{ {body} }};\nmodule.exports = {{ v }};\n"
+            );
+            refuses(&helpers("includes/m.js", &text), "m.v()");
+        }
+        // a name the closure binds for itself is not the one declared later
+        let module = helpers(
+            "includes/m.js",
+            "const v = () => { const out = [\"a\"].map((s) => s).join(); const s = \"-\"; return out + s; };\n\
+             module.exports = { v };\n",
+        );
+        assert_eq!(value(&module, "m.v()"), "a-");
+    }
+
+    #[test]
+    fn a_value_taken_before_a_name_changes_is_not_read_as_the_new_one() {
+        for (body, expression) in [
+            ("let x = \"a\";\nconst y = x;\nx = \"b\";", "m.y"),
+            ("let x = \"a\";\nconst y = [x];\nx = \"b\";", "m.y.join()"),
+            (
+                "let x = \"a\";\nconst f = () => x;\nconst y = f();\nx = \"b\";",
+                "m.y",
+            ),
+            ("const y = x;\nvar x = \"b\";", "m.y"),
+            ("let x = \"a\";\nexports.y = x;\nx = \"b\";", "m.y"),
+            (
+                "let x = \"a\";\nmodule.exports = { y: x };\nx = \"b\";",
+                "m.y",
+            ),
+        ] {
+            let text = if body.contains("exports") {
+                format!("{body}\n")
+            } else {
+                format!("{body}\nmodule.exports = {{ y }};\n")
+            };
+            refuses(&helpers("includes/m.js", &text), expression);
+        }
+        // functions see the latest value, and `var` without a value changes nothing
+        let module = helpers(
+            "includes/m.js",
+            "let x = \"a\";\nconst f = () => x;\nconst g = f;\nvar w = \"w\";\n\
+             module.exports = { f, g };\nx = \"b\";\nvar w;\nexports.w = \"\";\n\
+             module.exports.w = w;\n",
+        );
+        for (expression, expected) in [("m.f()", "b"), ("m.g()", "b"), ("m.w", "w")] {
+            assert_eq!(value(&module, expression), expected, "{expression}");
+        }
+    }
+
+    #[test]
+    fn exports_handed_around_are_not_read() {
+        // whoever holds the object can change what the module exports
+        for body in [
+            "const m = module.exports;\nconst set = () => { m.x = \"b\"; return \"\"; };",
+            "const set = () => { Object.assign(module.exports, { x: \"b\" }); return \"\"; };",
+            "const put = (o) => { o.x = \"b\"; return \"\"; };\nconst set = () => put(exports);",
+        ] {
+            let text = format!("exports.x = \"a\";\n{body}\nexports.set = set;\n");
+            refuses(&helpers("includes/m.js", &text), "m.x");
+        }
+    }
+
+    #[test]
+    fn a_write_into_another_module_hides_what_it_could_change() {
+        for write in [
+            "a.MODE = \"y\";",
+            "const b = require(\"includes/a\"); b.MODE = \"y\";",
+            "require(\"includes/a\").MODE = \"y\";",
+        ] {
+            let other = format!(
+                "const set = () => {{ {write} return \"\"; }};\nmodule.exports = {{ set }};\n"
+            );
+            let module = Includes::from_files([
+                ("includes/a.js", "module.exports = { MODE: \"x\" };\n"),
+                ("includes/b.js", other.as_str()),
+            ]);
+            refuses(&module, "a.MODE");
+        }
+    }
+
+    #[test]
+    fn calling_a_function_named_like_an_array_method_changes_nothing() {
+        let module = Includes::from_files([
+            (
+                "includes/a.js",
+                "const shift = (v) => v;\nmodule.exports = { L: [\"a\"], shift };\n",
+            ),
+            (
+                "includes/b.js",
+                "const d = require(\"includes/a\");\n\
+                 const f = (v) => a.shift(v);\nconst g = (v) => d.fill(v);\n\
+                 const h = (make) => { const k = (sep = \"-\") => sep; return make; };\n\
+                 const sep = \"+\";\nmodule.exports = { f, g, h, sep };\n",
+            ),
+        ]);
+        for (expression, expected) in [("a.L.join()", "a"), ("b.sep", "+")] {
+            assert_eq!(value(&module, expression), expected, "{expression}");
+        }
+    }
+
+    #[test]
+    fn replacing_module_exports_drops_the_earlier_exports() {
+        let module = helpers(
+            "includes/m.js",
+            "exports.a = \"1\";\nmodule.exports = { b: \"2\" };\nexports.c = \"3\";\n\
+             module.exports.d = \"4\";\n",
+        );
+        for (expression, expected) in [("m.b", "2"), ("m.d", "4")] {
+            assert_eq!(value(&module, expression), expected, "{expression}");
+        }
+        for expression in ["m.a", "m.c"] {
+            refuses(&module, expression);
         }
     }
 }
