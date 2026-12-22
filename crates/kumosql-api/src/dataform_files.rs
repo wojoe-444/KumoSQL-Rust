@@ -519,7 +519,8 @@ pub struct SchedulesOutput {
 const MAX_SCHEDULE_BYTES: u64 = 20_000_000;
 
 fn schedule_file(path: &Path, role: &str) -> Result<Value, CliError> {
-    let text = crate::proofs::read_text(path, role, MAX_SCHEDULE_BYTES)?;
+    let limit = MAX_SCHEDULE_BYTES;
+    let text = crate::input::read_text_file(path, role, limit, ErrorKind::NotReadable)?;
     let yaml = !path
         .extension()
         .is_some_and(|x| x.to_string_lossy().eq_ignore_ascii_case("json"));

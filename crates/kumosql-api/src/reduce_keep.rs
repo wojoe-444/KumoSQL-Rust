@@ -9,7 +9,7 @@ use kumosql_refactor::project_reduction::keep_set::{KeepPolicy, KeepSet, UsageRe
 use serde_json::Value;
 
 use crate::parity_analysis::FloatArg;
-use crate::{display_name, require_file, CliError, ErrorKind};
+use crate::{display_name, CliError, ErrorKind};
 
 /// The schema id of a `kumosql assets` report, accepted as a usage export.
 const ASSETS_SCHEMA: &str = "kumosql/assets/v1";
@@ -93,29 +93,8 @@ fn bad_input(message: impl Into<String>) -> CliError {
 }
 
 pub(crate) fn read_text(path: &Path, role: &str) -> Result<String, CliError> {
-    require_file(path, role)?;
-    let unreadable = || {
-        CliError::new(
-            ErrorKind::NotReadable,
-            format!("the {role} {} could not be read", display_name(path)),
-        )
-    };
-    let size = crate::fs_paths::metadata(path)
-        .map_err(|_| unreadable())?
-        .len();
-    if size > MAX_USAGE_BYTES as u64 {
-        return Err(bad_input(format!(
-            "the {role} {} exceeds the {MAX_USAGE_BYTES}-byte limit",
-            display_name(path)
-        )));
-    }
-    let bytes = crate::fs_paths::read(path).map_err(|_| unreadable())?;
-    String::from_utf8(bytes).map_err(|_| {
-        bad_input(format!(
-            "the {role} {} is not UTF-8 text",
-            display_name(path)
-        ))
-    })
+    let limit = MAX_USAGE_BYTES as u64;
+    crate::input::read_text_file(path, role, limit, ErrorKind::BadInput)
 }
 
 /// The tables one export names. A `kumosql assets` report names the tables its workbooks and

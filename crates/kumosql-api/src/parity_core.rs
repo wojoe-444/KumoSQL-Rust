@@ -321,24 +321,13 @@ pub enum JsonInput {
 
 /// Read bounded UTF-8 JSON text from a reader without quoting input contents on error.
 pub fn read_bounded_json(reader: impl Read, role: &str) -> Result<String, CliError> {
-    let limit = MAX_PARITY_JSON_BYTES as u64;
-    let mut text = String::new();
-    reader
-        .take(limit + 1)
-        .read_to_string(&mut text)
-        .map_err(|_| {
-            CliError::new(
-                ErrorKind::NotReadable,
-                format!("cannot read {role} as UTF-8"),
-            )
-        })?;
-    if text.len() as u64 > limit {
-        return Err(CliError::new(
-            ErrorKind::BadInput,
-            format!("{role} exceeds the {limit}-byte limit"),
-        ));
-    }
-    Ok(text)
+    crate::input::read_bounded_utf8(
+        reader,
+        MAX_PARITY_JSON_BYTES as u64,
+        ErrorKind::NotReadable,
+        || format!("cannot read {role} as UTF-8"),
+        || format!("{role} exceeds the {MAX_PARITY_JSON_BYTES}-byte limit"),
+    )
 }
 
 fn load_json_input(input: &JsonInput, role: &str) -> Result<String, CliError> {
