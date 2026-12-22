@@ -62,6 +62,13 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql duplicate-drift <project-dir> [--timeout-seconds N]` | For each table that more than one file defines: every file in load order, the kept file and the rule that picked it, and a class (`identical`, `equivalent` or `drifted`) with a unified diff for the drifted ones, plus a count of groups by class. See [duplicate definitions](pipeline-analysis.md#duplicate-definitions) |
 | `kumosql job-lineage-compare <project-dir> --job-lineage FILE [--map FIELD=COLUMN] [--from T --to T]` | A staged table of what jobs read (CSV or JSON lines) against the project's lineage, both ways: reads no model explains and project edges no job exercised in the window, with counts and bounded examples. See [job-lineage table](job-lineage-compare.md) |
 | `kumosql repeated-work <project-dir>` | Repeated logic, repeated table scans and repeated joins of several tables across the models of a Dataform project |
+| `kumosql find-expression <project-dir> -e SQL` | Every model that computes an expression, whatever its aliases and layout, and the variants that differ in a constant or a `CASE` branch |
+| `kumosql definition-conflicts <project-dir> [--malloy DIR]... [--term NAME]...` | Business terms that mean different things in different models and Malloy sources |
+| `kumosql policy-tags <project-dir> [--table NAME]...` | The BigQuery policy tags the project declares per column and nested field |
+| `kumosql boundary <project-dir> --file FILE [--table T [--column C]]` | Who builds the project's sources and who reads its tables outside the repository, from a boundary file |
+| `kumosql shared-logic <project-dir> [--jobs FILE]...` | SELECTs repeated, exactly or nearly, across models, each as a proposed shared model with its proof |
+| `kumosql filter-pushdown <project-dir> [--jobs FILE]...` | Filters every reader of a model applies, so the model could apply them once |
+| `kumosql report-map <project-dir> --report MODEL [--models DIR]` | The columns of a SQL report mapped onto the fields of a Malloy model, with a draft Malloy query |
 | `kumosql infer-schema <project-dir>` | The columns of undeclared source tables, derived from how the project reads them: [labeled `inferred_from_usage`](pipeline-analysis.md#column-lists-from-a-snapshot-or-from-usage), never complete, with a read-only SQL existence check |
 | `kumosql capabilities` | The commands, schemas, input formats and optional features of this binary, as `kumosql/capabilities/v1` |
 | `kumosql cache clear [--cache-dir DIR]` | Empty the local [analysis cache](analysis-cache.md) folder created by `--cache` (`kumosql/cache-clear/v1`) |
@@ -209,7 +216,7 @@ Most teams already run `dataform compile --json` (or an equivalent compile scrip
 
 | Command | Flag |
 | --- | --- |
-| `actions`, `transforms`, `reduce`, `shared-models`, `overlap`, `rollups`, `consolidate`, `view-candidates`, `repeated-work`, `advisor`, `table-profile`, `duplicate-drift`, `metric-candidates`, `metric-diff`, `incremental` | `--compiled FILE` for `PROJECT_DIR` |
+| `actions`, `transforms`, `reduce`, `shared-models`, `overlap`, `rollups`, `consolidate`, `view-candidates`, `repeated-work`, `advisor`, `table-profile`, `duplicate-drift`, `metric-candidates`, `metric-diff`, `incremental`, `find-expression`, `definition-conflicts`, `policy-tags`, `boundary`, `shared-logic`, `filter-pushdown`, `report-map` | `--compiled FILE` for `PROJECT_DIR` |
 | `untangle` | `--compiled FILE` for `PROJECT_DIR`, `--compare-compiled FILE` for `--compare` |
 | `change-report` | `--base-compiled FILE` for `BASE`, `--compiled FILE` (or `--head-compiled`) for `HEAD` |
 | `lineage` | `--compiled FILE` alone, as before with `--compiled-graph` |
@@ -593,6 +600,10 @@ The `kumosql/lineage/v1` document lists `column_lineage` rows in node and column
 
 Check the top-level `complete` flag for compilation errors or gaps that block lineage. `gaps` counts issues by code, including informational gaps. Partial results still exit with status 0. An unusable graph or job input returns an error document and status 2.
 
+### `kumosql column-docs <project-dir> [--table NAME] [--schema FILE]`
+
+Reports each table's documented columns and the coverage. A description, timezone, unit or scale that is a plain reference to an `includes/` property, such as `columns: { id: docs.order_id }`, is read without running the project. It is not read when the file may bind that name to something else (a `js` block or `.js` file that declares `docs` or takes it as a parameter). Every other value that is not a plain string, including a whole `columns: docs.orders` block, a call, a spread and a string built from parts, is left out and listed under `unread` with code `column_doc_unread` (or `config_unreadable` when the whole config block could not be read). A reference is named there; other expressions are not quoted.
+
 ### `kumosql transforms <project-dir> [--table NAME]`
 
 For each table built by a query, sorts every output column into a transform class: `passthrough`, `rename`, `cast`, `unpivot`, `unnest`, `pivot`, `lookup_label`, `aggregate`, `window`, `derived_expression`, `literal`, or `unknown`. A column of a set operation that is a constant in one branch and an input value in another is a `derived_expression`; it is a `literal` only when every branch is. The report also gives the `reshape_only` verdict, the row filters, and the input tables. `unknown` lists any `--table` names that could not be summarized. `unread` lists project files that could not be read.
@@ -794,6 +805,46 @@ Finds work that repeats across the models of a Dataform project: identical logic
 
 A `repeated_join` finding is the same join of several tables read in several models (or twice in one): the same set of base tables joined on the same keys, whatever the aliases, the order of the tables or the side of each equality. Its cluster key is the sorted table set plus the normalized join predicates (`join_keys`, one `table.column = table.column` each); only inner and cross joins of plain tables count, and a cluster whose places are all already reported as identical or similar logic is not reported again. Single-table scans (`repeated_scan`) are unchanged.
 
+### `kumosql find-expression <project-dir> --expression SQL`
+
+Finds every place in the project that computes an expression: `kumosql find-expression . -e "amount - discount"`. Copies are matched after normalization, so aliases, layout and the order of equivalent terms do not matter. `variants` groups the copies: the group that is exactly yours has `same_as_yours`, and the others say in `differs` which constant or `CASE` branch is not the same. For a `CASE`, `related` lists the ones that contain, extend or overlap it. A model that could not be searched is in `not_searched`, so an empty answer is never mistaken for "nowhere". A bare column or constant is refused as too small to search for. Pass `-` to read the expression from stdin.
+
+### `kumosql definition-conflicts <project-dir> [--malloy DIR]... [--term NAME]... [--variants] [--include-keys] [--limit N] [--data-dir DIR]`
+
+A term is an output column name. The command compares what each model means by it (source columns, aggregate, row filters, grain) and lists the terms with two or more definitions, computed ones first, with one sentence per difference. `--malloy` adds the dimensions and measures of a folder of `.malloy` files. `--term` reports named terms even when their definitions agree. `--variants` treats names that differ in a unit or total affix (`revenue`, `total_revenue_usd`) as one term. Keys and housekeeping columns are skipped unless `--include-keys` is given. With `--data-dir`, conflicts that a saved crosswalk already records are `acknowledged`; no crosswalk is read without it.
+
+### `kumosql policy-tags <project-dir> [--table NAME]...`
+
+Lists the `bigqueryPolicyTags` that Dataform configs declare, per column and nested field (`payload.email`). A tag built by code is `unresolved` with a reason, never treated as "no tag". These are declarations: the command does not say that BigQuery enforces them, and columns derived from a tagged one do not inherit its tags.
+
+### `kumosql boundary <project-dir> --file FILE [--table T [--column C]]`
+
+Reads a boundary file: a YAML or JSON list of the jobs outside the repository that build a declared source (`producers`) and of the dashboards, notebooks and semantic models that read project tables (`consumers`).
+
+```yaml
+producers:
+  - table: shop.raw.orders
+    by: {kind: scheduled_query, id: load-orders}
+    sql: external/load_orders.sql
+consumers:
+  - {name: weekly_dashboard, kind: dashboard, sql: external/weekly.sql}
+  - {name: sales_model, kind: semantic, path: "malloy/*.malloy"}
+```
+
+The report traces each producer's SQL and lists the tables each consumer reads. `--table` (and `--column`) adds who outside the project reads that table or column, and how that is known: `reads (SQL)`, `reads (Malloy)` or `reads (by text)`. A consumer whose files cannot be read is `unknown`, never "no reader". Paths are relative to the boundary file, and nothing it names is contacted.
+
+### `kumosql shared-logic <project-dir> [--jobs FILE]... [--min-nodes N] [--threshold X] [--no-verify] [--verify-limit N]`
+
+Proposes a shared model for each SELECT that repeats, exactly or nearly, across models. A proposal has the `shared_sql`, the `sites` to replace, the filters a site still needs (`residual_filters`), every model that reads an edited one, and the proof of each edit: it is `ready` only when every edited model is proven equal or unchanged. `--jobs` counts the tables that job history reads as consumers. `shared-models` covers repeated `WITH` tables and writes patches; this command looks at every SELECT and writes none.
+
+### `kumosql filter-pushdown <project-dir> [--jobs FILE]...`
+
+Finds filters that every reader of a model applies, so the model could apply them once. Models whose readers do not agree, or cannot all be read, are in `refusals` with a reason. Proposals are advice and are never `ready`: a reader outside the project would lose rows, so pass `--jobs` to count the readers that job history shows.
+
+### `kumosql report-map <project-dir> --report MODEL [--models DIR] [--top N]`
+
+Maps each output column of a SQL report onto the measures and dimensions of a Malloy model. A column is `proven` when the field has the same table, aggregate, columns and filters, `likely` when part of that evidence is missing, and `no_measure_yet` otherwise; a similar name alone never proves anything. The report also has Malloy to add for what the model lacks and `draft_malloy`, a query that keeps the report's filters and grain. `--models` defaults to `semantic.models` of `kumosql.yaml`. Give `--schema` when the report reads undeclared columns.
+
 ### `kumosql overlap <project-dir> (--model MODEL | --sql SQL) [--min-coverage RATIO]`
 
 Compares the target with every other table of the project. A column whose lineage or type is unknown no longer rules a table out: the known columns are compared and each match carries `coverage` (`known_columns`, `total_columns`, `ratio`) and `unknown_columns` (names only). A match that holds for the known columns of a partly known target has the kind `known_columns_match` (confidence `low`), never `same_meaning` or `contains`, and sorts after both. `--min-coverage` (0 to 1, default 0.5) is the smallest share of the target's columns that must be known; a table under it, or a target with no known column, is skipped as `incomplete_lineage` and counted in `skipped`.
@@ -816,7 +867,7 @@ Lists the CTEs repeated across models and, with `--group-id`, a dry-run patch th
 
 Every patch and every `--group-id` check names the route that proved it (`proved_by`: `by_construction`, `congruence` or `prover`) and, when it is not proved, a typed `unknown_reason` and the `unlockers` that would settle it. `--tiers` also proves each extractable group (up to 25) and returns the groups proved first, then conditional ones ranked by their unlockers, then unknown and refuted, with a `tiers` summary. `consolidate` adds the same `tier`, `proved_by`, `unknown_reason` and `unlockers` to its result. See [proof routes, tiers and unlockers](refactor.md#proof-routes-tiers-and-unlockers).
 
-`--near-duplicates` adds `near_duplicate_groups`: a shared superset model for each near-duplicate cluster that `duplicates` finds (`extra_columns`, `extra_filters`, `extra_columns_and_filters`, `literal_parameters`), with a thin caller per variant. The superset is planned again from the variants themselves (the cluster's suggested SQL is never used): it keeps the FROM clause and the filters every variant has, returns the union of their columns plus every column a variant's own filters read, and, when every variant has its own filter (`status = 'paid'` against `status = 'refunded'`), keeps their disjunction (`widened_filter`). Each caller is `SELECT <its columns> FROM <superset> WHERE <its own filters>`, and each is proved equal to its variant with the superset inlined. A group is `proven` only when every caller is proved and admitted, and only a proven group carries `shared_sql` and the callers' `sql`; any other group keeps its `status` (`proven_with_assumptions`, `unproven` or `unsupported`), a `reason_code` and a reason that names no SQL. DISTINCT, windows, QUALIFY, ORDER BY or LIMIT, grouped variants whose filters differ, and nondeterministic variants are never planned. Without the flag the output is as before. Each absorbable cluster costs a proof per variant.
+`--near-duplicates` adds `near_duplicate_groups`: a shared superset model for each near-duplicate cluster that `duplicates` finds, with a thin caller per variant. A cluster's `kind` says how its variants differ (`extra_columns`, `extra_filters`, `extra_columns_and_filters`, `literal_parameters`, `conflicting_columns`, `distinct_rows`, `grouped_filters`, `unabsorbable_filters`, or `mixed` when the FROM source, joins, GROUP BY keys or other clauses differ), and `reason` says what stops it. The superset is planned again from the variants themselves (the cluster's suggested SQL is never used): it keeps the FROM clause and the filters every variant has, returns the union of their columns plus every column a variant's own filters read, and, when every variant has its own filter (`status = 'paid'` against `status = 'refunded'`), keeps their disjunction (`widened_filter`). Each caller is `SELECT <its columns> FROM <superset> WHERE <its own filters>`, and each is proved equal to its variant with the superset inlined. When two variants define one column name differently (`conflicting_columns`), the superset keeps each definition under a generated name (`label_1`, `label_2`) that no variant already uses, and each caller selects its own back under the original name. A group is `proven` only when every caller is proved and admitted, and only a proven group carries `shared_sql` and the callers' `sql`; any other group keeps its `status` (`proven_with_assumptions`, `unproven` or `unsupported`), a `reason_code` and a reason that names no SQL. A `proven_with_assumptions` or `unproven` group in which no caller differs also carries `candidate_shared_sql` and per caller `candidate_sql`, which are **not** proved safe, and `check_sql`: one row, `violations`, counting the rows the variant and the candidate do not return equally often (0 means they agree on the data it ran on). A definition that can raise a runtime error (arithmetic, a cast) is `proven_with_assumptions`, because the shared model computes it on rows where one caller alone did not. Variants that differ in DISTINCT, or are DISTINCT over different columns or filters (`distinct_rows`), share the rows before deduplication and each DISTINCT caller keeps its `DISTINCT`. Windows, QUALIFY, HAVING, ORDER BY or LIMIT, grouped variants whose filters differ, and nondeterministic variants are never planned. Without the flag the output is as before. Each absorbable cluster costs a proof per variant.
 
 ### `kumosql model-reuse [<query>] [<model>] [--query-file FILE] [--model-file FILE] [--schema FILE] [--unique-keys JSON] [--not-null JSON]`
 

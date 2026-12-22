@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 use std::time::Instant;
 
+use kumosql_pipeline::cycles::cyclic_components;
 use kumosql_prover::{work, EquivalenceStatus, ProofCache, ProverSchema, TableSchema};
 use kumosql_sql::ast::*;
 use regex::Regex;
@@ -983,35 +984,13 @@ fn prepare(
         reuse: RefCell::default(),
         near: RefCell::default(),
     };
-    // cycles
-    let keys: Vec<String> = setup.original.keys().cloned().collect();
-    let mut done: BTreeSet<String> = BTreeSet::new();
-    for start in &keys {
-        let mut stack: Vec<(String, Vec<String>)> = vec![(
-            start.clone(),
-            setup.reads(&setup.original[start]).into_iter().collect(),
-        )];
-        let mut path: BTreeSet<String> = BTreeSet::from([start.clone()]);
-        while let Some((node, children)) = stack.last_mut() {
-            match children.pop() {
-                None => {
-                    path.remove(node.as_str());
-                    done.insert(node.clone());
-                    stack.pop();
-                }
-                Some(child) if path.contains(&child) => {
-                    return Err(err("the tables read each other in a cycle"));
-                }
-                Some(child) => {
-                    if let (false, Some(sql)) = (done.contains(&child), setup.original.get(&child))
-                    {
-                        path.insert(child.clone());
-                        let next: Vec<String> = setup.reads(sql).into_iter().collect();
-                        stack.push((child, next));
-                    }
-                }
-            }
-        }
+    let reads: BTreeMap<String, BTreeSet<String>> = setup
+        .original
+        .iter()
+        .map(|(k, sql)| (k.clone(), setup.reads(sql).into_iter().collect()))
+        .collect();
+    if !cyclic_components(&reads).is_empty() {
+        return Err(err("the tables read each other in a cycle"));
     }
     let mut setup = setup;
     // an unreadable table's text is not renamed: any table whose name it mentions counts as read
@@ -2141,6 +2120,9 @@ fn finish_check_keys(
         // a proof that was found but not admitted is the reason reported, unless another route
         // is admitted
         let mut refused: Option<Checked> = None;
+        // otherwise the first failure is reported: later attempts expand further from the
+        // table being checked, so their reasons are less about what was edited
+        let mut local_failure: Option<Checked> = None;
         let mut stops: Vec<BTreeSet<String>> = vec![composed_stop];
         for stop in [common, BTreeSet::new()] {
             if !stops.contains(&stop) {
@@ -2165,12 +2147,13 @@ fn finish_check_keys(
             if refused.is_none() && outcome.2.contains(NOT_ADMITTED) {
                 refused = Some(outcome.clone());
             }
+            local_failure.get_or_insert_with(|| outcome.clone());
             if deadline.is_some_and(|d| Instant::now() >= d) {
                 break;
             }
         }
         if !outcome.0 {
-            let outcome = refused.unwrap_or(outcome);
+            let outcome = refused.or(local_failure).unwrap_or(outcome);
             let code = classify_proof(&outcome.3);
             admissions.push(outcome.3);
             return setup.reject(code, outcome.2);
@@ -5136,6 +5119,7 @@ pub fn verify_tables(
                         not_proved("not proved"),
                     );
                     let mut refused: Option<Checked> = None;
+                    let mut local_failure: Option<Checked> = None;
                     let mut proved_stop: Option<usize> = None;
                     for (si, (stop, schema)) in stops_with_schema.iter().enumerate() {
                         let (res, entry, timed_out) = snap.prove_expanded(
@@ -5158,11 +5142,12 @@ pub fn verify_tables(
                         if refused.is_none() && outcome.2.contains(NOT_ADMITTED) {
                             refused = Some(outcome.clone());
                         }
+                        local_failure.get_or_insert_with(|| outcome.clone());
                     }
                     let final_outcome = if outcome.0 {
                         outcome
                     } else {
-                        refused.unwrap_or(outcome)
+                        refused.or(local_failure).unwrap_or(outcome)
                     };
                     (final_outcome, proved_stop, entries_to_cache, any_timed_out)
                 });

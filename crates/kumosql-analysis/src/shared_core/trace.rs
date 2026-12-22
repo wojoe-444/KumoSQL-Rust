@@ -9,9 +9,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use kumosql_pipeline::sqlutil::{
-    base_function_name, children, has_aggregate, has_subquery, has_window, is_aggregate_call,
-    is_column, node_count, replace_columns, split_and, split_and_opt, transform_bottom_up,
-    visit_columns,
+    base_function_name, has_aggregate, has_subquery, has_window, is_aggregate_call, is_column,
+    node_count, replace_columns, split_and, split_and_opt, transform_bottom_up, visit_columns,
 };
 use kumosql_pipeline::{Pipeline, SchemaFile};
 use kumosql_sql::ast::*;
@@ -1255,7 +1254,7 @@ impl<'a> Tracer<'a> {
         while let Some((e, whole)) = stack.pop() {
             if has_aggregate(e) || has_window(e) {
                 if !matches!(e, Expr::Function(f) if f.over.is_some()) {
-                    stack.extend(children(e).into_iter().map(|c| (c, false)));
+                    stack.extend(e.children().into_iter().map(|c| (c, false)));
                 }
                 continue;
             }

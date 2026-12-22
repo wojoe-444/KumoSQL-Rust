@@ -1,0 +1,8 @@
+source: web_events is bigquery.table('acme-shop.raw.web_events') extend {
+  primary_key: event_id
+  dimension: event_day is event_ts::date
+  measure:
+    event_count is count()
+    visitors is count(distinct visitor_id)
+    signups is count() { where: page = 'signup' }
+}

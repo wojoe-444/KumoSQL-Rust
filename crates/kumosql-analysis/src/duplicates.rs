@@ -19,7 +19,9 @@
 //!    against its centre;
 //! 4. when the differences have a shape a shared model can absorb, the cluster carries a
 //!    suggested shared SELECT (`literal_parameters`, `extra_filters`, `extra_columns`,
-//!    `extra_columns_and_filters`); anything else is `mixed`, with its differences but no SQL.
+//!    `extra_columns_and_filters`). Anything else has its differences but no SQL, a `kind` naming
+//!    what stands in the way (`conflicting_columns`, `distinct_rows`, `grouped_filters`,
+//!    `unabsorbable_filters`, or `mixed` when other clauses differ) and a `reason` saying it.
 //!
 //! Suggestions are candidates, not proven rewrites: check them with the prover.
 
@@ -106,7 +108,11 @@ pub struct NearDuplicateVariant {
 /// Variants clustered around a representative (listed first).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NearDuplicateCluster {
+    /// The shape of the difference (see the module documentation).
     pub kind: String,
+    /// Why no shared SELECT is suggested. Empty when one is. Names no SQL.
+    #[serde(default)]
+    pub reason: String,
     pub representative: NearDuplicateVariant,
     pub variants: Vec<NearDuplicateVariant>,
     pub shared_sql: Option<String>,
@@ -126,7 +132,7 @@ impl NearDuplicateCluster {
     }
 
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut out = json!({
             "kind": self.kind,
             "min_similarity": round3(self.min_similarity()),
             "variants": self.variants.iter().map(|v| {
@@ -148,7 +154,11 @@ impl NearDuplicateCluster {
             }).collect::<Vec<_>>(),
             "shared_sql": self.shared_sql,
             "parameters": self.parameters.iter().map(|p| json!({"name": p.name, "type": p.r#type, "values": p.values})).collect::<Vec<_>>(),
-        })
+        });
+        if !self.reason.is_empty() {
+            out["reason"] = json!(self.reason);
+        }
+        out
     }
 }
 
@@ -286,143 +296,15 @@ fn scope_key(
 }
 
 fn collect_single_part_tables(q: &Query, out: &mut BTreeSet<String>) {
-    fn visit_query(q: &Query, scopes: &mut Vec<Vec<String>>, out: &mut BTreeSet<String>) {
-        if let Some(with) = &q.with {
-            let mut local = Vec::with_capacity(with.ctes.len());
-            for cte in &with.ctes {
-                if with.recursive {
-                    local.push(cte.name.value.to_lowercase());
-                }
-                scopes.push(local.clone());
-                visit_query(&cte.query, scopes, out);
-                scopes.pop();
-                if !with.recursive {
-                    local.push(cte.name.value.to_lowercase());
-                }
-            }
-            scopes.push(local);
-            visit_set_expr(&q.body, scopes, out);
-            for o in &q.order_by {
-                visit_expr(&o.expr, scopes, out);
-            }
-            scopes.pop();
-        } else {
-            visit_set_expr(&q.body, scopes, out);
-            for o in &q.order_by {
-                visit_expr(&o.expr, scopes, out);
+    let _ = kumosql_sql::visit_tables_cf::<()>(q, &mut |factor, is_cte| {
+        if let TableFactor::Table { name, .. } = factor {
+            let parts = name.parts();
+            if parts.len() == 1 && !is_cte {
+                out.insert(parts[0].to_lowercase());
             }
         }
-    }
-    fn visit_set_expr(b: &SetExpr, scopes: &mut Vec<Vec<String>>, out: &mut BTreeSet<String>) {
-        match b {
-            SetExpr::Select(s) => {
-                for item in &s.projection {
-                    match item {
-                        SelectItem::Expr { expr, .. } => visit_expr(expr, scopes, out),
-                        SelectItem::Wildcard(o)
-                        | SelectItem::QualifiedWildcard { options: o, .. } => {
-                            for r in &o.replace {
-                                visit_expr(&r.expr, scopes, out);
-                            }
-                        }
-                    }
-                }
-                for t in &s.from {
-                    visit_twj(t, scopes, out);
-                }
-                for e in s
-                    .where_clause
-                    .iter()
-                    .chain(s.having.iter())
-                    .chain(s.qualify.iter())
-                {
-                    visit_expr(e, scopes, out);
-                }
-                if let Some(GroupBy::Items(items)) = &s.group_by {
-                    for item in items {
-                        if let GroupByItem::Expr(e) = item {
-                            visit_expr(e, scopes, out);
-                        }
-                    }
-                }
-            }
-            SetExpr::Query(q) => visit_query(q, scopes, out),
-            SetExpr::SetOperation { left, right, .. } => {
-                visit_set_expr(left, scopes, out);
-                visit_set_expr(right, scopes, out);
-            }
-            SetExpr::From(from) => {
-                for t in from {
-                    visit_twj(t, scopes, out);
-                }
-            }
-        }
-    }
-    fn visit_twj(t: &TableWithJoins, scopes: &mut Vec<Vec<String>>, out: &mut BTreeSet<String>) {
-        visit_factor(&t.relation, scopes, out);
-        for j in &t.joins {
-            visit_factor(&j.relation, scopes, out);
-            if let JoinConstraint::On(e) = &j.constraint {
-                visit_expr(e, scopes, out);
-            }
-        }
-    }
-    fn is_bound(name: &str, scopes: &[Vec<String>]) -> bool {
-        scopes.iter().any(|s| s.iter().any(|c| c == name))
-    }
-    fn visit_factor(f: &TableFactor, scopes: &mut Vec<Vec<String>>, out: &mut BTreeSet<String>) {
-        match f {
-            TableFactor::Table { name, .. } => {
-                let parts = name.parts();
-                if parts.len() == 1 {
-                    let lower = parts[0].to_lowercase();
-                    if !is_bound(&lower, scopes) {
-                        out.insert(lower);
-                    }
-                }
-            }
-            TableFactor::Derived { subquery, .. } => visit_query(subquery, scopes, out),
-            TableFactor::NestedJoin { table, .. } => visit_twj(table, scopes, out),
-            TableFactor::Pivot { table, .. }
-            | TableFactor::Unpivot { table, .. }
-            | TableFactor::MatchRecognize { table, .. }
-            | TableFactor::Align { table, .. } => visit_factor(table, scopes, out),
-            TableFactor::Unnest { array, .. } => visit_expr(array, scopes, out),
-            TableFactor::TableFunction { function, .. } => {
-                for a in &function.args {
-                    if let FunctionArg::Expr(e) = a {
-                        visit_expr(e, scopes, out);
-                    }
-                }
-            }
-        }
-    }
-    fn visit_expr(e: &Expr, scopes: &mut Vec<Vec<String>>, out: &mut BTreeSet<String>) {
-        match e {
-            Expr::Subquery(q) | Expr::Exists(q) | Expr::ArraySubquery(q) => {
-                visit_query(q, scopes, out);
-            }
-            Expr::InSubquery { expr, subquery, .. } => {
-                visit_expr(expr, scopes, out);
-                visit_query(subquery, scopes, out);
-            }
-            Expr::LikeQuantified {
-                expr,
-                patterns: LikePatterns::Subquery(q),
-                ..
-            } => {
-                visit_expr(expr, scopes, out);
-                visit_query(q, scopes, out);
-            }
-            other => {
-                for child in sqlutil::children(other) {
-                    visit_expr(child, scopes, out);
-                }
-            }
-        }
-    }
-    let mut scopes = Vec::new();
-    visit_query(q, &mut scopes, out);
+        std::ops::ControlFlow::Continue(())
+    });
 }
 
 /// `(fingerprint, own text, scope key)` of a select site, reusing per-run caches.
@@ -1550,8 +1432,7 @@ fn expr_tree(e: &Expr) -> LNode {
             }
         }
         Expr::Function(f) => {
-            let mut children: Vec<LNode> =
-                sqlutil::children(e).into_iter().map(expr_tree).collect();
+            let mut children: Vec<LNode> = e.children().into_iter().map(expr_tree).collect();
             if f.distinct {
                 children.insert(0, leaf("Distinct"));
             }
@@ -1567,17 +1448,16 @@ fn expr_tree(e: &Expr) -> LNode {
         }
         Expr::BinaryOp { op, .. } => node(
             format!("{op:?}"),
-            sqlutil::children(e).into_iter().map(expr_tree).collect(),
+            e.children().into_iter().map(expr_tree).collect(),
         ),
         Expr::UnaryOp { op, .. } => node(
             format!("{op:?}"),
-            sqlutil::children(e).into_iter().map(expr_tree).collect(),
+            e.children().into_iter().map(expr_tree).collect(),
         ),
         Expr::Cast {
             data_type, safe, ..
         } => {
-            let mut children: Vec<LNode> =
-                sqlutil::children(e).into_iter().map(expr_tree).collect();
+            let mut children: Vec<LNode> = e.children().into_iter().map(expr_tree).collect();
             children.push(leaf(format!(
                 "type:{}",
                 kumosql_sql::printer::data_type_to_sql(data_type)
@@ -1586,10 +1466,7 @@ fn expr_tree(e: &Expr) -> LNode {
         }
         other => node(
             expr_variant_label(other),
-            sqlutil::children(other)
-                .into_iter()
-                .map(expr_tree)
-                .collect(),
+            other.children().into_iter().map(expr_tree).collect(),
         ),
     }
 }
@@ -2261,7 +2138,7 @@ fn collect_literals<'e>(e: &'e mut Expr, hint: &str, out: &mut Vec<(&'e mut Expr
             }
         }),
     };
-    for child in sqlutil::children_mut(e) {
+    for child in e.children_mut() {
         collect_literals(child, &child_hint, out);
     }
 }
@@ -2402,16 +2279,34 @@ fn describe_cluster(
         layers.iter().map(|c| differences(&layers[0], c)).collect();
     let changed: BTreeSet<String> = diffs.iter().flatten().map(|d| d.clause.clone()).collect();
 
-    let mut kind = "mixed".to_string();
+    let mut kind = "mixed";
+    let mut reason = String::new();
     let mut shared_sql = None;
     let mut parameters = Vec::new();
     let mut residuals: Vec<Vec<String>> = vec![Vec::new(); ordered.len()];
 
+    let blocking: Vec<&str> = changed
+        .iter()
+        .map(String::as_str)
+        .filter(|c| !matches!(*c, "columns" | "where"))
+        .collect();
     if let Some((sql, params)) = literal_parameters(&ordered) {
-        kind = "literal_parameters".into();
+        kind = "literal_parameters";
         shared_sql = Some(sql);
         parameters = params;
-    } else if !changed.is_empty() && changed.iter().all(|c| c == "columns" || c == "where") {
+    } else if blocking == ["distinct"] {
+        kind = "distinct_rows";
+        reason = "the variants differ in DISTINCT".into();
+    } else if !blocking.is_empty() {
+        reason = format!(
+            "the variants differ in {}, which one shared model cannot absorb",
+            clause_names(&blocking)
+        );
+    } else if changed.is_empty() {
+        reason = "the variants differ only inside nested queries or in parts the clause \
+                  comparison does not read"
+            .into();
+    } else {
         let full: Vec<Clauses> = ordered
             .iter()
             .map(|v| {
@@ -2420,16 +2315,22 @@ fn describe_cluster(
                 clauses(&u)
             })
             .collect();
-        if let Some((sql, r)) = merge_columns_and_filters(&ordered, &full, &changed) {
-            shared_sql = Some(sql);
-            residuals = r;
-            kind = if changed.len() == 2 {
-                "extra_columns_and_filters".into()
-            } else if changed.contains("columns") {
-                "extra_columns".into()
-            } else {
-                "extra_filters".into()
-            };
+        match merge_columns_and_filters(&ordered, &full, &changed) {
+            Ok((sql, r)) => {
+                shared_sql = Some(sql);
+                residuals = r;
+                kind = if changed.len() == 2 {
+                    "extra_columns_and_filters"
+                } else if changed.contains("columns") {
+                    "extra_columns"
+                } else {
+                    "extra_filters"
+                };
+            }
+            Err(blocker) => {
+                kind = blocker.kind();
+                reason = blocker.reason().into();
+            }
         }
     }
     let described: Vec<NearDuplicateVariant> = ordered
@@ -2451,11 +2352,79 @@ fn describe_cluster(
         })
         .collect();
     NearDuplicateCluster {
-        kind,
+        kind: kind.to_string(),
+        reason,
         representative: described[0].clone(),
         variants: described,
         shared_sql,
         parameters,
+    }
+}
+
+/// The clauses of `blocking`, as a reader says them.
+fn clause_names(blocking: &[&str]) -> String {
+    let names: Vec<&str> = blocking
+        .iter()
+        .map(|c| match *c {
+            "from" => "the FROM source",
+            "joins" => "joins",
+            "group" => "GROUP BY keys",
+            "distinct" => "DISTINCT",
+            "having" => "HAVING",
+            "qualify" => "QUALIFY",
+            "order" => "ORDER BY",
+            "limit" => "LIMIT",
+            other => other,
+        })
+        .collect();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.concat(),
+    }
+}
+
+/// Why [`merge_columns_and_filters`] has no shared SELECT for variants that differ only in their
+/// columns and filters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MergeBlocker {
+    ConflictingColumns,
+    DistinctColumns,
+    DistinctFilters,
+    GroupedFilters,
+    LaterClauses,
+    UnnamedFilterColumn,
+}
+
+impl MergeBlocker {
+    fn kind(self) -> &'static str {
+        match self {
+            MergeBlocker::ConflictingColumns => "conflicting_columns",
+            MergeBlocker::DistinctColumns | MergeBlocker::DistinctFilters => "distinct_rows",
+            MergeBlocker::GroupedFilters => "grouped_filters",
+            MergeBlocker::LaterClauses | MergeBlocker::UnnamedFilterColumn => {
+                "unabsorbable_filters"
+            }
+        }
+    }
+
+    fn reason(self) -> &'static str {
+        match self {
+            MergeBlocker::ConflictingColumns => {
+                "two variants return a column of one name with different definitions"
+            }
+            MergeBlocker::DistinctColumns => "the variants are DISTINCT over different columns",
+            MergeBlocker::DistinctFilters => {
+                "the variants are DISTINCT and differ in their filters"
+            }
+            MergeBlocker::GroupedFilters => "the variants aggregate and differ in their filters",
+            MergeBlocker::LaterClauses => {
+                "the variants differ in their filters and have HAVING, QUALIFY, LIMIT or a window \
+                 function"
+            }
+            MergeBlocker::UnnamedFilterColumn => {
+                "a variant's own filter reads a column the suggested SQL cannot name"
+            }
+        }
     }
 }
 
@@ -2464,14 +2433,14 @@ fn merge_columns_and_filters(
     variants: &[&Variant],
     clauses: &[Clauses],
     changed: &BTreeSet<String>,
-) -> Option<(String, Vec<Vec<String>>)> {
+) -> Result<(String, Vec<Vec<String>>), MergeBlocker> {
     let rep = &variants[0].unit;
     let mut columns: Vec<(String, String, SelectItem)> = Vec::new();
     for clause in clauses {
         for (name, sql, item) in &clause.columns {
             if let Some((_, existing, _)) = columns.iter().find(|(n, _, _)| n == name) {
                 if existing != sql {
-                    return None;
+                    return Err(MergeBlocker::ConflictingColumns);
                 }
                 continue;
             }
@@ -2479,7 +2448,7 @@ fn merge_columns_and_filters(
         }
     }
     if changed.contains("columns") && rep.select.distinct {
-        return None;
+        return Err(MergeBlocker::DistinctColumns);
     }
     let mut residuals: Vec<Vec<String>> = vec![Vec::new(); variants.len()];
     let mut common: Vec<Expr> = clauses[0].conjuncts["where"]
@@ -2488,7 +2457,17 @@ fn merge_columns_and_filters(
         .collect();
     if changed.contains("where") {
         if !filters_safe_downstream(rep) {
-            return None;
+            let s = &rep.select;
+            let aggregates = s.projection.iter().any(|item| {
+                matches!(item, SelectItem::Expr { expr, .. } if sqlutil::has_aggregate(expr))
+            });
+            return Err(if s.distinct {
+                MergeBlocker::DistinctFilters
+            } else if s.group_by.is_some() || aggregates {
+                MergeBlocker::GroupedFilters
+            } else {
+                MergeBlocker::LaterClauses
+            });
         }
         let mut shared: BTreeSet<String> = clauses[0].conjuncts["where"]
             .iter()
@@ -2514,8 +2493,12 @@ fn merge_columns_and_filters(
                 .collect();
             for node in &extra {
                 for column in sqlutil::columns_of(node) {
-                    let parts = sqlutil::column_parts(column)?;
-                    let name = parts.last()?.to_lowercase();
+                    let parts =
+                        sqlutil::column_parts(column).ok_or(MergeBlocker::UnnamedFilterColumn)?;
+                    let name = parts
+                        .last()
+                        .ok_or(MergeBlocker::UnnamedFilterColumn)?
+                        .to_lowercase();
                     let qualifier = if parts.len() >= 2 {
                         Some(parts[parts.len() - 2].to_lowercase())
                     } else {
@@ -2538,21 +2521,25 @@ fn merge_columns_and_filters(
                         }
                         Some((_, _, item)) => {
                             let SelectItem::Expr { expr: output, .. } = item else {
-                                return None;
+                                return Err(MergeBlocker::UnnamedFilterColumn);
                             };
-                            let out_parts = sqlutil::column_parts(output.unnested())?;
-                            let out_name = out_parts.last()?.to_lowercase();
+                            let out_parts = sqlutil::column_parts(output.unnested())
+                                .ok_or(MergeBlocker::UnnamedFilterColumn)?;
+                            let out_name = out_parts
+                                .last()
+                                .ok_or(MergeBlocker::UnnamedFilterColumn)?
+                                .to_lowercase();
                             let out_q = if out_parts.len() >= 2 {
                                 Some(out_parts[out_parts.len() - 2].to_lowercase())
                             } else {
                                 None
                             };
                             if out_name != name {
-                                return None;
+                                return Err(MergeBlocker::UnnamedFilterColumn);
                             }
                             if let (Some(a), Some(b)) = (&out_q, &qualifier) {
                                 if a != b {
-                                    return None;
+                                    return Err(MergeBlocker::UnnamedFilterColumn);
                                 }
                             }
                         }
@@ -2566,7 +2553,7 @@ fn merge_columns_and_filters(
     shared_unit.with = None;
     shared_unit.select.projection = columns.into_iter().map(|(_, _, item)| item).collect();
     shared_unit.select.where_clause = sqlutil::and_all(common);
-    Some((render_unit(&shared_unit), residuals))
+    Ok((render_unit(&shared_unit), residuals))
 }
 
 fn unqualify(e: &Expr) -> Expr {

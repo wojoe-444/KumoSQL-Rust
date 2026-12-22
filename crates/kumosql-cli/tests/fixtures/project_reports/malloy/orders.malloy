@@ -1,0 +1,4 @@
+source: orders is duckdb.table('shop.raw.orders') extend {
+  measure: revenue is amount.sum() { where: status = 'paid' }
+  measure: order_count is count()
+}

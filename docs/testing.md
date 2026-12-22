@@ -8,9 +8,18 @@ cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --locked --workspace --all-features
 ```
 
+Pull requests run a subset on Ubuntu: rustfmt, clippy, the library unit tests of every crate, and the `kumosql-cli` and `kumosql-api` integration tests.
+
+```sh
+cargo nextest run --locked --workspace --lib --test integration \
+  -E 'not kind(test) | package(kumosql-cli) | package(kumosql-api)'
+```
+
+The other crates' integration tests, `--all-features`, doc tests, the 10,000-script lineage oracle, the language server check, the feature profiles, Windows and macOS run nightly and on manual dispatch.
+
 `scripts/check-feature-profiles.sh all` checks the `kumosql` features one by one, the example applications for each [feature profile](feature-profiles.md), their dependency counts and release sizes.
 
-To investigate a smaller area, use `cargo test -p CRATE`. The workspace exercises the Rust APIs and MCP protocol with local data and mocked services. See the [Windows build notes](../README.md#windows).
+To investigate a smaller area, use `cargo test -p CRATE`. Before pushing a change, follow [Local testing](../AGENTS.md#local-testing): unit and integration tests of each touched crate, plus the CLI integration test for the changed commands. The workspace exercises the Rust APIs and MCP protocol with local data and mocked services. See the [Windows build notes](../README.md#windows).
 
 ## Lean SQL and SQLX checks
 

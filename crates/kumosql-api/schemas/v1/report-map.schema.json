@@ -1,0 +1,522 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/report-map.schema.json",
+  "title": "kumosql report-map",
+  "description": "The columns of a SQL report mapped onto the fields of a Malloy model, with evidence, what the model lacks, and a draft Malloy query.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "report",
+    "primary_sources",
+    "columns",
+    "draft_malloy",
+    "unmapped",
+    "not_carried_over",
+    "summary",
+    "warnings",
+    "unread",
+    "resolution"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/report-map/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "project": {
+      "$ref": "#/$defs/projectLocation"
+    },
+    "projects": {
+      "description": "Several project folders were read (a comparison): one entry per folder, in load order.",
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "$ref": "#/$defs/projectLocation"
+      }
+    },
+    "report": {
+      "description": "The report's model key.",
+      "type": "string",
+      "minLength": 1
+    },
+    "primary_sources": {
+      "description": "The Malloy sources the draft runs.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "columns": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/column"
+      }
+    },
+    "draft_malloy": {
+      "description": "A thin .malloy file that imports the model and queries it as the report does.",
+      "type": "string"
+    },
+    "unmapped": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "column",
+          "branch",
+          "reason",
+          "check"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "column": {
+            "type": "string",
+            "minLength": 1
+          },
+          "branch": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "check": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "not_carried_over": {
+      "description": "Parts of the report the draft does not express.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "proven",
+        "likely",
+        "no_measure_yet"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "proven": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "likely": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "no_measure_yet": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "warnings": {
+      "description": "Parts of the Malloy files that could not be read.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "unread": {
+      "description": "Actions the project loader could not read.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/unread"
+      }
+    },
+    "resolution": {
+      "description": "How many actions were resolved from a compiled graph (--compiled) and how many from raw files.",
+      "type": "object",
+      "required": [
+        "from_compiled_graph",
+        "from_sqlx",
+        "assertions"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "from_compiled_graph": {
+          "description": "Actions whose SQL, target, dependencies or declaration came from the compiled Dataform graph (--compiled).",
+          "type": "integer",
+          "minimum": 0
+        },
+        "from_sqlx": {
+          "description": "Actions read from the raw SQLX, SQL or JavaScript files.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "assertions": {
+          "description": "The assertions among those actions: the part of both counts above that is assertions, so the models and declarations are the difference.",
+          "type": "object",
+          "required": [
+            "from_compiled_graph",
+            "from_sqlx"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "from_compiled_graph": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "from_sqlx": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "projectLocation": {
+      "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
+      "type": "object",
+      "required": [
+        "folder",
+        "ignored"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "folder": {
+          "description": "The project folder relative to the given folder, forward slashes; '.' is the given folder itself.",
+          "type": "string",
+          "minLength": 1
+        },
+        "ignored": {
+          "type": "object",
+          "required": [
+            "count",
+            "folders"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "folders": {
+              "description": "Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "path",
+                  "reason"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "unread": {
+      "type": "object",
+      "required": [
+        "file",
+        "code",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "column": {
+      "type": "object",
+      "required": [
+        "column",
+        "branch",
+        "role",
+        "formula",
+        "label",
+        "candidates",
+        "suggested_malloy",
+        "check"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "column": {
+          "type": "string",
+          "minLength": 1
+        },
+        "branch": {
+          "description": "The UNION branch, from 1; null when the report is not a union.",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "role": {
+          "enum": [
+            "measure",
+            "dimension",
+            "constant"
+          ]
+        },
+        "formula": {
+          "type": "object",
+          "required": [
+            "text",
+            "aggregate",
+            "columns",
+            "filters",
+            "grain",
+            "trace",
+            "unresolved"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "aggregate": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "columns": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "filters": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "grain": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "trace": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "unresolved": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "part",
+                  "reason"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "part": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "label": {
+          "enum": [
+            "proven",
+            "likely",
+            "no_measure_yet"
+          ]
+        },
+        "candidates": {
+          "description": "Best first, at most --top.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/candidate"
+          }
+        },
+        "suggested_malloy": {
+          "anyOf": [
+            {
+              "type": "object",
+              "required": [
+                "source",
+                "file",
+                "text"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "source": {
+                  "type": "string"
+                },
+                "file": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "check": {
+          "description": "The concrete check that settles a column that is not proven.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "candidate": {
+      "type": "object",
+      "required": [
+        "field",
+        "source",
+        "kind",
+        "file",
+        "line",
+        "score",
+        "evidence",
+        "differences",
+        "notes",
+        "label"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "measure",
+            "dimension",
+            "column"
+          ]
+        },
+        "file": {
+          "type": "string"
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "score": {
+          "type": "number"
+        },
+        "evidence": {
+          "type": "object",
+          "required": [
+            "same_table",
+            "same_aggregate",
+            "same_column",
+            "same_filter",
+            "similar_name",
+            "name_score"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "same_table": {
+              "type": "boolean"
+            },
+            "same_aggregate": {
+              "type": "boolean"
+            },
+            "same_column": {
+              "type": "boolean"
+            },
+            "same_filter": {
+              "type": "boolean"
+            },
+            "similar_name": {
+              "type": "boolean"
+            },
+            "name_score": {
+              "type": "number"
+            }
+          }
+        },
+        "differences": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "label": {
+          "enum": [
+            "proven",
+            "likely",
+            "name_only"
+          ]
+        }
+      }
+    }
+  }
+}

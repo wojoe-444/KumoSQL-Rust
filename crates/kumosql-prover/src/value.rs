@@ -123,7 +123,7 @@ impl Value {
                 }
             }
             Value::Numeric(d) => format!("NUMERIC '{d}'"),
-            Value::Str(s) => format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'")),
+            Value::Str(s) => kumosql_sql::quote_string_literal(s),
             Value::Date(d) => format!("DATE '{}'", format_date(*d)),
             Value::Array(a) => format!(
                 "[{}]",

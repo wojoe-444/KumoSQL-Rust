@@ -65,7 +65,7 @@ pub(crate) fn literal(v: &Value) -> Option<String> {
             }
         }
         Value::Numeric(n) => format!("NUMERIC '{n}'"),
-        Value::String(s) => string_literal(s),
+        Value::String(s) => kumosql_sql::quote_string_literal(s),
         Value::Date(d) => format!("DATE '{}'", d.format("%Y-%m-%d")),
         Value::Datetime(d) => format!("DATETIME '{}'", d.format("%Y-%m-%d %H:%M:%S%.f")),
         Value::Time(t) => format!("TIME '{}'", t.format("%H:%M:%S%.f")),
@@ -107,22 +107,6 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     (if m <= 2 { y + 1 } else { y }, m, d)
-}
-
-pub(crate) fn string_literal(s: &str) -> String {
-    let mut out = String::from("'");
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '\'' => out.push_str("\\'"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c => out.push(c),
-        }
-    }
-    out.push('\'');
-    out
 }
 
 /// The string a constant SQL literal holds (`'abc'`, `"abc"`, `r'...'`, `'''...'''`).

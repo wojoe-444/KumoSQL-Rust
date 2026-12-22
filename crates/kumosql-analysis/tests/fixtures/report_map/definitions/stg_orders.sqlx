@@ -1,0 +1,11 @@
+config { type: "view", database: "acme-shop", schema: "staging", name: "stg_orders" }
+SELECT
+  order_id AS ORDER_KEY,
+  customer_id AS buyer_id,
+  status AS order_state,
+  gross_amount AS GROSS,
+  net_amount AS amt,
+  discount_amount AS disc,
+  created_ts AS TS,
+  channel AS chan
+FROM `acme-shop.raw.orders`

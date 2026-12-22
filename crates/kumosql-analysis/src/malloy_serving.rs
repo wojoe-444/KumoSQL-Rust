@@ -124,11 +124,15 @@ use kumosql_prover::synthetic::{
     check_result_equivalence_with_runner, synthetic_schema_for, BuiltinRunner, QueryOutput,
     QueryRunner, ResultEquivalenceStatus, RunnerError, SyntheticDataset,
 };
+use kumosql_prover::util::quote_ident as quote;
 use kumosql_prover::{
     build_bag_verifier_sql, prove_equivalent, EquivalenceStatus, ProveOptions, ProverSchema,
     TableSchema,
 };
-use kumosql_sql::{Expr, GroupBy, GroupByItem, SelectItem, SetExpr};
+use kumosql_sql::{
+    quote_backtick_ident_escaped, quote_string_literal as sql_string, Expr, GroupBy, GroupByItem,
+    SelectItem, SetExpr,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::malloy_timeframe::{ExtractUnit, Offset, TimeUnit};
@@ -2314,37 +2318,9 @@ fn wrap_sql(e: &Ir) -> String {
     }
 }
 
-fn quote(name: &str) -> String {
-    let plain = name
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if plain && !kumosql_sql::token::is_reserved_keyword(name) {
-        name.to_string()
-    } else {
-        format!("`{}`", name.replace('`', ""))
-    }
-}
-
 fn quote_table(path: &str) -> String {
-    format!("`{}`", path.replace('`', ""))
-}
-
-fn sql_string(s: &str) -> String {
-    let mut out = String::from("'");
-    for c in s.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '\'' => out.push_str("\\'"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            other => out.push(other),
-        }
-    }
-    out.push('\'');
-    out
+    // Paths arrive quoted per part or not at all; one pair of backticks goes round the whole.
+    quote_backtick_ident_escaped(&path.replace('`', ""))
 }
 
 impl Ir {
@@ -4147,7 +4123,16 @@ fn render_malloy_tokens(tokens: &[Tok]) -> String {
     tokens
         .iter()
         .map(|t| match t.kind {
-            K::Str => sql_string(&t.text),
+            // Malloy's lexer reads only these escapes, so this is not a SQL literal.
+            K::Str => format!(
+                "'{}'",
+                t.text
+                    .replace('\\', "\\\\")
+                    .replace('\'', "\\'")
+                    .replace('\n', "\\n")
+                    .replace('\r', "\\r")
+                    .replace('\t', "\\t")
+            ),
             K::Quoted => format!("`{}`", t.text.replace('`', "")),
             K::Word | K::Num | K::Punct | K::At => t.text.clone(),
         })

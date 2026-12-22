@@ -39,6 +39,7 @@ mod model_reuse_shared;
 mod overlap_rollups;
 mod reconcile;
 mod repeated_and_shared;
+mod report_map;
 mod reuse_admission;
 mod roles_and_grain;
 mod semantic_wiring;

@@ -1,0 +1,9 @@
+config { type: "table", schema: "reports" }
+SELECT
+  region,
+  SUM(amount) AS revenue,
+  COUNT(*) AS orders,
+  COUNTIF(CASE WHEN amount >= 100 THEN 'large' WHEN amount >= 20 THEN 'medium' ELSE 'small' END = 'large') AS large_orders
+FROM ${ref("staging", "stg_orders")}
+WHERE status = 'paid'
+GROUP BY region

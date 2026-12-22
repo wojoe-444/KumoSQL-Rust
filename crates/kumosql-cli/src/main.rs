@@ -26,6 +26,7 @@ mod local_args;
 mod metrics_args;
 mod parity_analysis_args;
 mod parity_core_args;
+mod project_report_args;
 
 const ABOUT: &str =
     "Offline, deterministic JSON reports on SQL, SQLX, Dataform projects, Malloy models, \
@@ -665,6 +666,8 @@ enum Cmd {
     },
     #[command(flatten)]
     ParityCore(parity_core_args::ParityCore),
+    #[command(flatten)]
+    ProjectReports(project_report_args::ProjectReports),
     /// Print the settings of kumosql.yaml after flags are applied; --explain shows each origin.
     Config {
         /// The project folder, overriding project_dir.
@@ -1082,6 +1085,11 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
                 Some(common) => (&mut common.schema, common.pretty, in_use),
                 None => return Ok(None),
             }
+        }
+        Cmd::ProjectReports(cmd) => {
+            let in_use = cmd.stdin_in_use();
+            let common = cmd.common_mut();
+            (&mut common.schema, common.pretty, in_use)
         }
         Cmd::Metrics(args) => {
             let common = args.common_mut();
@@ -1819,6 +1827,7 @@ fn request(
             action: CacheAction::Clear { output },
         } => (Request::CacheClear { dir: cache_dir }, output.pretty),
         Cmd::ParityCore(inner) => inner.request()?,
+        Cmd::ProjectReports(inner) => inner.request()?,
         Cmd::Config {
             project_dir,
             schema,

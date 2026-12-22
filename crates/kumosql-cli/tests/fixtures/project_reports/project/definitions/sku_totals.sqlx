@@ -1,0 +1,2 @@
+config { type: "table", schema: "reports" }
+SELECT sku, SUM(quantity) AS units FROM ${ref("staging", "stg_items")} WHERE quantity > 0 GROUP BY sku

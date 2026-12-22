@@ -8,7 +8,8 @@
 //! Supported Malloy measure forms:
 //! * Method-style aggregates: `amount.sum()`, `order_id.count()`, `customer_id.count_distinct()`,
 //!   `amount.avg()`, `amount.min()`, `amount.max()`, `count()`, `count(order_id)`,
-//!   `count(distinct customer_id)`.
+//!   `count(distinct customer_id)`. As in Malloy, a `count` of a column (`count(x)`, `x.count()`)
+//!   counts its distinct values.
 //! * SQL-style aggregate calls: `sum(amount)`, `count(*)`, `count(distinct customer_id)`,
 //!   `avg(amount)`, `min(amount)`, `max(amount)`.
 //! * Filtered measures: `<expr> { where: <predicate> }` (captured as `conditional` with
@@ -17,6 +18,11 @@
 //!   `refund_amount / revenue`, expanded with a cycle guard), plus leading/trailing numeric scale
 //!   factors such as `* 100`.
 //! * Source-level `where:` filters (captured in `row_scope` with [`PredicateOrigin::Where`]).
+//!
+//! Filters keep Malloy's `NULL` handling: `a != b` and `not p` keep the rows where the comparison
+//! is `NULL`, so they lower to `a != b OR a IS NULL` and `COALESCE(NOT p, TRUE)`, not to the SQL
+//! operator that drops them. A reference to a computed dimension is expanded in a filter and is
+//! unresolved as an aggregate argument.
 //!
 //! Anything that cannot be lowered cleanly is still emitted with an [`Unresolved`] entry rather
 //! than silently skipped or guessed.
@@ -27,7 +33,7 @@ use kumosql_pipeline::malloy::{MalloyField, MalloySource, MalloySources};
 use kumosql_pipeline::malloy_model::{MalloyModel, MalloySourceRecord};
 use kumosql_pipeline::table_profile::meaning_text;
 use kumosql_pipeline::Pipeline;
-use kumosql_sql::ast::Expr;
+use kumosql_sql::ast::{BinaryOperator, Expr, Literal, UnaryOperator};
 use serde::{Deserialize, Serialize};
 
 use super::consistency::{metric_consistency, MetricConsistencyOptions, MetricConsistencyReport};
@@ -243,6 +249,11 @@ fn lower_one_field(
     sibling_measures: &BTreeMap<String, String>,
     sibling_dims: &BTreeMap<String, String>,
 ) -> MalloyMetric {
+    let joins: BTreeSet<String> = source
+        .joins
+        .iter()
+        .map(|j| j.name.to_ascii_lowercase())
+        .collect();
     let ctx = LowerCtx {
         source_name: &source.name,
         table: resolved_table,
@@ -251,6 +262,7 @@ fn lower_one_field(
         filters: &source.filters,
         sibling_measures,
         sibling_dims,
+        joins: &joins,
     };
     let mut visited = BTreeSet::new();
     visited.insert(field.name.to_ascii_lowercase());
@@ -279,6 +291,11 @@ fn lower_one_record_measure(
     sibling_measures: &BTreeMap<String, String>,
     sibling_dims: &BTreeMap<String, String>,
 ) -> MalloyMetric {
+    let joins: BTreeSet<String> = source
+        .joins
+        .iter()
+        .map(|j| j.alias.to_ascii_lowercase())
+        .collect();
     let ctx = LowerCtx {
         source_name: &source.name,
         table: resolved_table,
@@ -287,6 +304,7 @@ fn lower_one_record_measure(
         filters: &source.filters,
         sibling_measures,
         sibling_dims,
+        joins: &joins,
     };
     let mut visited = BTreeSet::new();
     visited.insert(measure.name.to_ascii_lowercase());
@@ -315,6 +333,8 @@ struct LowerCtx<'a> {
     filters: &'a [String],
     sibling_measures: &'a BTreeMap<String, String>,
     sibling_dims: &'a BTreeMap<String, String>,
+    /// The names of the source's joins: `x.count()` over one counts rows, not values.
+    joins: &'a BTreeSet<String>,
 }
 
 impl LowerCtx<'_> {
@@ -329,15 +349,34 @@ impl LowerCtx<'_> {
         format!("{MALLOY_ORIGIN}:{}", self.source_name)
     }
 
-    fn col_meaning(&self, col: &str) -> String {
-        let trimmed = col.trim().trim_matches('`');
-        let resolved = self
-            .sibling_dims
-            .get(&trimmed.to_ascii_lowercase())
-            .filter(|expr| is_simple_ident(expr))
+    /// The dimension `col` renames, followed through further renames.
+    fn renamed<'c>(&'c self, col: &'c str) -> &'c str {
+        let mut current = col.trim().trim_matches('`');
+        for _ in 0..MAX_EXPAND_DEPTH {
+            match self.sibling_dims.get(&current.to_ascii_lowercase()) {
+                Some(expr) if is_simple_ident(expr) => {
+                    let next = expr.trim().trim_matches('`');
+                    if next.eq_ignore_ascii_case(current) {
+                        break;
+                    }
+                    current = next;
+                }
+                _ => break,
+            }
+        }
+        current
+    }
+
+    /// The expression of the computed dimension `col` names, if it is one.
+    fn computed_dimension(&self, col: &str) -> Option<&str> {
+        self.sibling_dims
+            .get(&self.renamed(col).to_ascii_lowercase())
             .map(String::as_str)
-            .unwrap_or(trimmed);
-        let resolved = resolved.trim().trim_matches('`');
+            .filter(|expr| !is_simple_ident(expr))
+    }
+
+    fn col_meaning(&self, col: &str) -> String {
+        let resolved = self.renamed(col);
         if resolved.contains('.') {
             format!("col:{}", resolved.to_ascii_lowercase())
         } else if let Some(table) = self.table {
@@ -376,141 +415,195 @@ impl LowerCtx<'_> {
 
     fn normalize_predicate(&self, raw: &str) -> String {
         let cleaned = raw.trim();
-        let Ok(mut expr) = kumosql_sql::parse_expr(cleaned) else {
+        let mut columns = Vec::new();
+        let Some(expr) = kumosql_sql::parse_expr(cleaned)
+            .ok()
+            .and_then(|e| self.lower_filter(e, &mut columns, 0))
+        else {
             return format!("opaque:{cleaned}");
         };
-        qualify_expr_cols_mut(&mut expr, self);
-        let rendered = kumosql_sql::printer::expr_to_sql(&expr);
-        // Convert back to canonical `col:<table.col>` meaning text via `meaning_tree`/`meaning_text`
-        // so predicates match SQLX definitions byte-for-byte in `diff_metrics`.
-        let qualified = rewrite_compound_to_col_tokens(&rendered);
-        match kumosql_pipeline::table_profile::meaning_tree(&qualified) {
+        // Columns stood in as plain names while printing, so that a table name the printer would
+        // quote (`my-project.data.orders`) does not break its column meaning.
+        let mut rendered = kumosql_sql::printer::expr_to_sql(&expr);
+        for (index, meaning) in columns.iter().enumerate().rev() {
+            rendered = rendered.replace(&format!("{COLUMN_STAND_IN}{index}"), meaning);
+        }
+        match kumosql_pipeline::table_profile::meaning_tree(&rendered) {
             Some((tree, tokens)) => meaning_text(&tree, &tokens),
-            None => qualified,
+            None => rendered,
         }
     }
-}
 
-fn qualify_expr_cols_mut(expr: &mut Expr, ctx: &LowerCtx<'_>) {
-    match expr {
-        Expr::Identifier(ident) => {
-            let meaning = ctx.col_meaning(&ident.value);
-            if let Some(rest) = meaning.strip_prefix("col:") {
-                let parts: Vec<kumosql_sql::ast::Ident> = rest
-                    .split('.')
-                    .map(|p| kumosql_sql::ast::Ident::new(p.to_string()))
-                    .collect();
-                *expr = Expr::CompoundIdentifier(parts);
-            }
+    /// A Malloy condition as SQL over stand-ins for its columns, with Malloy's `NULL` handling;
+    /// `None` when a part of it is not read.
+    fn lower_filter(&self, expr: Expr, columns: &mut Vec<String>, depth: usize) -> Option<Expr> {
+        if depth > MAX_FILTER_DEPTH {
+            return None;
         }
-        Expr::BinaryOp { left, right, .. } => {
-            qualify_expr_cols_mut(left, ctx);
-            qualify_expr_cols_mut(right, ctx);
-        }
-        Expr::UnaryOp { expr: inner, .. }
-        | Expr::Nested(inner)
-        | Expr::IsNull { expr: inner, .. }
-        | Expr::IsBool { expr: inner, .. }
-        | Expr::Cast { expr: inner, .. } => {
-            qualify_expr_cols_mut(inner, ctx);
-        }
-        Expr::InList { expr, list, .. } => {
-            qualify_expr_cols_mut(expr, ctx);
-            for item in list {
-                qualify_expr_cols_mut(item, ctx);
-            }
-        }
-        Expr::Between {
-            expr, low, high, ..
-        } => {
-            qualify_expr_cols_mut(expr, ctx);
-            qualify_expr_cols_mut(low, ctx);
-            qualify_expr_cols_mut(high, ctx);
-        }
-        Expr::Like { expr, pattern, .. } => {
-            qualify_expr_cols_mut(expr, ctx);
-            qualify_expr_cols_mut(pattern, ctx);
-        }
-        Expr::Function(f) => {
-            for arg in &mut f.args {
-                if let kumosql_sql::ast::FunctionArg::Expr(inner) = arg {
-                    qualify_expr_cols_mut(inner, ctx);
+        let sub = |e: Box<Expr>, columns: &mut Vec<String>| {
+            self.lower_filter(*e, columns, depth + 1).map(Box::new)
+        };
+        Some(match expr {
+            Expr::Identifier(ident) => match self.computed_dimension(&ident.value) {
+                Some(body) => {
+                    let parsed = kumosql_sql::parse_expr(body).ok()?;
+                    Expr::Nested(Box::new(self.lower_filter(parsed, columns, depth + 1)?))
                 }
+                None => self.stand_in(&ident.value, columns),
+            },
+            Expr::CompoundIdentifier(parts) => {
+                let written = parts
+                    .iter()
+                    .map(|p| p.value.as_str())
+                    .collect::<Vec<_>>()
+                    .join(".");
+                self.stand_in(&written, columns)
             }
-        }
-        Expr::Case {
-            operand,
-            branches,
-            else_result,
-        } => {
-            if let Some(op) = operand {
-                qualify_expr_cols_mut(op, ctx);
-            }
-            for b in branches {
-                qualify_expr_cols_mut(&mut b.condition, ctx);
-                qualify_expr_cols_mut(&mut b.result, ctx);
-            }
-            if let Some(el) = else_result {
-                qualify_expr_cols_mut(el, ctx);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Prefix dotted column identifiers outside string literals with `col:` so `meaning_tree`
-/// parses them into canonical meaning strings (e.g. `proj.ds.orders.status = 'paid'` becomes
-/// `col:proj.ds.orders.status = 'paid'`).
-fn rewrite_compound_to_col_tokens(sql: &str) -> String {
-    let mut out = String::with_capacity(sql.len() + 16);
-    let bytes = sql.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let ch = bytes[i] as char;
-        if ch == '\'' || ch == '"' {
-            let quote = ch;
-            out.push(ch);
-            i += 1;
-            while i < bytes.len() {
-                let c = bytes[i] as char;
-                out.push(c);
-                i += 1;
-                if c == '\\' && i < bytes.len() {
-                    out.push(bytes[i] as char);
-                    i += 1;
-                } else if c == quote {
-                    break;
-                }
-            }
-            continue;
-        }
-        if ch.is_ascii_alphabetic() || ch == '_' {
-            let start = i;
-            while i < bytes.len() {
-                let c = bytes[i] as char;
-                if c.is_ascii_alphanumeric() || c == '_' || c == '.' {
-                    i += 1;
+            Expr::Literal(l) => Expr::Literal(l),
+            Expr::Nested(inner) => Expr::Nested(sub(inner, columns)?),
+            Expr::BinaryOp { left, op, right } => {
+                let left = sub(left, columns)?;
+                let right = sub(right, columns)?;
+                if op == BinaryOperator::NotEq {
+                    // Malloy keeps the rows where a side is NULL.
+                    let mut kept = Expr::BinaryOp {
+                        left: left.clone(),
+                        op,
+                        right: right.clone(),
+                    };
+                    for side in [left, right] {
+                        if !matches!(side.unnested(), Expr::Literal(_)) {
+                            kept = Expr::binary(
+                                kept,
+                                BinaryOperator::Or,
+                                Expr::IsNull {
+                                    expr: side,
+                                    negated: false,
+                                },
+                            );
+                        }
+                    }
+                    Expr::Nested(Box::new(kept))
                 } else {
-                    break;
+                    Expr::BinaryOp { left, op, right }
                 }
             }
-            let word = &sql[start..i];
-            if word.contains('.')
-                && !word.starts_with("col:")
-                && word.split('.').all(is_simple_ident)
-            {
-                out.push_str("col:");
-                out.push_str(&word.to_ascii_lowercase());
-            } else {
-                out.push_str(word);
+            Expr::UnaryOp {
+                op: UnaryOperator::Not,
+                expr,
+            } => {
+                let inner = sub(expr, columns)?;
+                match inner.unnested() {
+                    Expr::IsNull { expr, negated } => Expr::IsNull {
+                        expr: expr.clone(),
+                        negated: !negated,
+                    },
+                    _ => Expr::function(
+                        "COALESCE",
+                        vec![
+                            Expr::UnaryOp {
+                                op: UnaryOperator::Not,
+                                expr: inner,
+                            },
+                            Expr::Literal(Literal::Bool(true)),
+                        ],
+                    ),
+                }
             }
-            continue;
-        }
-        out.push(ch);
-        i += 1;
+            Expr::UnaryOp { op, expr } => Expr::UnaryOp {
+                op,
+                expr: sub(expr, columns)?,
+            },
+            Expr::IsNull { expr, negated } => Expr::IsNull {
+                expr: sub(expr, columns)?,
+                negated,
+            },
+            Expr::IsBool {
+                expr,
+                value,
+                negated,
+            } => Expr::IsBool {
+                expr: sub(expr, columns)?,
+                value,
+                negated,
+            },
+            Expr::Cast {
+                expr,
+                data_type,
+                safe,
+                format,
+                time_zone,
+            } => Expr::Cast {
+                expr: sub(expr, columns)?,
+                data_type,
+                safe,
+                format,
+                time_zone,
+            },
+            Expr::InList {
+                expr,
+                list,
+                negated: false,
+            } => Expr::InList {
+                expr: sub(expr, columns)?,
+                list: list
+                    .into_iter()
+                    .map(|e| self.lower_filter(e, columns, depth + 1))
+                    .collect::<Option<_>>()?,
+                negated: false,
+            },
+            Expr::Between {
+                expr,
+                low,
+                high,
+                negated: false,
+            } => Expr::Between {
+                expr: sub(expr, columns)?,
+                low: sub(low, columns)?,
+                high: sub(high, columns)?,
+                negated: false,
+            },
+            Expr::Like {
+                expr,
+                pattern,
+                negated: false,
+            } => Expr::Like {
+                expr: sub(expr, columns)?,
+                pattern: sub(pattern, columns)?,
+                negated: false,
+            },
+            Expr::Function(mut f) => {
+                for arg in &mut f.args {
+                    if let kumosql_sql::ast::FunctionArg::Expr(inner) = arg {
+                        let value = std::mem::replace(inner, Expr::Literal(Literal::Null));
+                        *inner = self.lower_filter(value, columns, depth + 1)?;
+                    }
+                }
+                Expr::Function(f)
+            }
+            _ => return None,
+        })
     }
-    out
+
+    fn stand_in(&self, written: &str, columns: &mut Vec<String>) -> Expr {
+        let meaning = self.col_meaning(written);
+        let index = match columns.iter().position(|c| *c == meaning) {
+            Some(index) => index,
+            None => {
+                columns.push(meaning);
+                columns.len() - 1
+            }
+        };
+        Expr::Identifier(kumosql_sql::ast::Ident::new(format!(
+            "{COLUMN_STAND_IN}{index}"
+        )))
+    }
 }
+
+/// The name a column stands in as while a filter is printed.
+const COLUMN_STAND_IN: &str = "kumo_column_";
+/// Deepest filter expression lowered.
+const MAX_FILTER_DEPTH: usize = 64;
 
 fn lower_measure_expr(
     ctx: &LowerCtx<'_>,
@@ -571,11 +664,29 @@ fn lower_measure_expr(
             denominator: den,
             zero_denominator: zero_den,
         }));
+        // a filtered ratio filters both sides
+        if let Some(condition) = def.conditional.take() {
+            add_condition(&mut def, &condition);
+        }
         return def;
     }
 
     // Method-style Malloy aggregate: `col.sum()`, `col.count_distinct()`, etc.
-    if let Some((func, distinct, expr_arg)) = parse_method_aggregate(core) {
+    if let Some((func, mut distinct, mut expr_arg)) = parse_method_aggregate(core) {
+        if func == AggregateFunction::Count && !distinct {
+            let target = expr_arg.clone().unwrap_or_default().to_ascii_lowercase();
+            if target == "source" || target == ctx.source_name.to_ascii_lowercase() {
+                expr_arg = None;
+            } else if ctx.joins.contains(&target) {
+                def.unresolved.push(Unresolved {
+                    part: "measure".into(),
+                    reason: "joined_row_count".into(),
+                });
+            } else {
+                // `field.count()` counts the field's distinct values
+                distinct = true;
+            }
+        }
         apply_aggregate(&mut def, ctx, func, distinct, expr_arg);
         return def;
     }
@@ -593,13 +704,21 @@ fn lower_measure_expr(
             visited.insert(lower.clone());
             let mut expanded = lower_measure_expr(ctx, name, target_expr, visited, depth + 1);
             visited.remove(&lower);
-            // Keep outer conditional/scale when present.
-            if let Some(outer_cond) = def.conditional {
-                expanded.conditional = Some(outer_cond);
+            // The outer filter adds to the measure's own; so does the outer factor.
+            if let Some(outer) = &def.conditional {
+                add_condition(&mut expanded, outer);
             }
             if def.scale.multiplier != "1" {
-                expanded.scale.multiplier = def.scale.multiplier;
+                if expanded.scale.multiplier == "1" {
+                    expanded.scale.multiplier = def.scale.multiplier;
+                } else {
+                    expanded.unresolved.push(Unresolved {
+                        part: "scale".into(),
+                        reason: "nested_scale_factors".into(),
+                    });
+                }
             }
+            expanded.unresolved.append(&mut def.unresolved);
             return expanded;
         }
     }
@@ -617,6 +736,25 @@ fn lower_measure_expr(
     def
 }
 
+/// `condition` as well as what already filters the aggregate, or each side of the ratio.
+fn add_condition(def: &mut MetricDefinition, condition: &ScopedPredicate) {
+    if let Some(ratio) = &mut def.ratio {
+        add_condition(&mut ratio.numerator, condition);
+        add_condition(&mut ratio.denominator, condition);
+        return;
+    }
+    let mut combined = condition.clone();
+    if let Some(own) = &def.conditional {
+        let (a, b) = (&own.predicate, &condition.predicate);
+        combined.predicate = if a.starts_with("opaque:") || b.starts_with("opaque:") {
+            format!("opaque:{a} and {b}")
+        } else {
+            format!("({a}) AND ({b})")
+        };
+    }
+    def.conditional = Some(combined);
+}
+
 fn apply_aggregate(
     def: &mut MetricDefinition,
     ctx: &LowerCtx<'_>,
@@ -628,6 +766,12 @@ fn apply_aggregate(
     let (expr, sources) = match arg.as_deref().map(str::trim) {
         None | Some("") | Some("*") => ("*".to_string(), Vec::new()),
         Some(col) if is_simple_ident_or_dotted(col) => {
+            if ctx.computed_dimension(col).is_some() {
+                def.unresolved.push(Unresolved {
+                    part: "measure".into(),
+                    reason: "computed_dimension_argument".into(),
+                });
+            }
             let meaning = ctx.col_meaning(col);
             (meaning.clone(), vec![meaning])
         }
@@ -705,7 +849,8 @@ fn parse_call_aggregate(text: &str) -> Option<(AggregateFunction, bool, Option<S
             } else if let Some(rest) = strip_leading_keyword(raw_arg, "distinct") {
                 Some((AggregateFunction::Count, true, Some(rest.to_string())))
             } else {
-                Some((AggregateFunction::Count, false, Some(raw_arg.to_string())))
+                // `count(x)` counts distinct values in Malloy, like `count(distinct x)`
+                Some((AggregateFunction::Count, true, Some(raw_arg.to_string())))
             }
         }
         "count_distinct" | "countd" => {
@@ -921,7 +1066,7 @@ fn is_number_literal(text: &str) -> bool {
     t.parse::<f64>().is_ok_and(|v| v.is_finite() && v > 0.0)
 }
 
-fn resolve_table_name(raw: &str, pipeline: Option<&Pipeline>) -> String {
+pub(crate) fn resolve_table_name(raw: &str, pipeline: Option<&Pipeline>) -> String {
     let cleaned = raw.replace('`', "").trim().to_ascii_lowercase();
     let Some(pipeline) = pipeline else {
         return cleaned;

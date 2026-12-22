@@ -656,3 +656,27 @@ fn a_flat_output_spec_plans_its_product_and_matches_both_schemas() {
     assert!(text.contains("'ORDERS' AS row_family"), "{text}");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn reserved_column_names_and_line_breaks_in_filters_stay_quoted_sql() {
+    let request = json!({
+        "request": "kumosql/cube-plan-request/v1",
+        "tables": [{"name": "shop.orders", "rows": 100000, "distinct": {"group": 8}}],
+        "outputs": [{
+            "id": "by_group", "fact": "shop.orders", "group_by": ["shop.orders.group"],
+            "filters": [{"column": "shop.orders.note", "op": "=", "value": "a\nb"}],
+            "measures": [{"name": "orders", "agg": "count"}]
+        }]
+    });
+    let (stdout, code) = cli(
+        &["cube-plan", "-", "--offline"],
+        request.to_string().as_bytes(),
+    );
+    assert_eq!(code, Some(0), "{stdout}");
+    let doc: Value = serde_json::from_str(&stdout).unwrap();
+    let sql = doc.to_string();
+    assert!(sql.contains("`group`"), "{doc:#}");
+    // no raw line break inside a string literal
+    assert!(!sql.contains(r"'a\nb'"), "{doc:#}");
+    assert!(sql.contains(r"'a\\nb'"), "{doc:#}");
+}

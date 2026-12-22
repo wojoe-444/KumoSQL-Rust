@@ -966,7 +966,7 @@ impl<'a, 'o> SiteWalker<'a, 'o> {
                 self.query(q, "subquery:<anonymous>".to_string());
             }
             other => {
-                for child in children(other) {
+                for child in other.children() {
                     self.expr(child);
                 }
             }
@@ -1113,14 +1113,19 @@ pub fn query_expr_nodes(e: &Expr) -> usize {
             ..
         } => 1 + query_expr_nodes(expr) + query_nodes(q),
         Expr::Function(f) => {
-            1 + children(e).into_iter().map(query_expr_nodes).sum::<usize>()
+            1 + e
+                .children()
+                .into_iter()
+                .map(query_expr_nodes)
+                .sum::<usize>()
                 + f.args
                     .iter()
                     .filter(|a| !matches!(a, FunctionArg::Expr(_)))
                     .count()
         }
         other => {
-            1 + children(other)
+            1 + other
+                .children()
                 .into_iter()
                 .map(query_expr_nodes)
                 .sum::<usize>()

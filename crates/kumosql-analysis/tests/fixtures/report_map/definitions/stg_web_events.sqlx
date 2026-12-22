@@ -1,0 +1,2 @@
+config { type: "view", database: "acme-shop", schema: "staging", name: "stg_web_events" }
+SELECT * FROM `acme-shop.raw.web_events`

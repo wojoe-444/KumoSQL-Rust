@@ -187,7 +187,7 @@ fn every_project_command_accepts_the_graph_and_counts_actions() {
     let dir = project("everywhere");
     let root = dir.path("");
     let graph = dir.path("graph.json");
-    let commands: [(&str, &[&str]); 11] = [
+    let commands: [(&str, &[&str]); 16] = [
         ("shared-models", &[]),
         ("overlap", &["--model", "weekly"]),
         ("rollups", &["--model", "weekly"]),
@@ -202,6 +202,11 @@ fn every_project_command_accepts_the_graph_and_counts_actions() {
             &["--left", "weekly.d", "--right", "weekly.n"],
         ),
         ("incremental", &[]),
+        ("find-expression", &["-e", "amount * 2 + 1"]),
+        ("definition-conflicts", &[]),
+        ("policy-tags", &[]),
+        ("shared-logic", &[]),
+        ("filter-pushdown", &[]),
     ];
     for (command, extra) in commands {
         for flag in ["--compiled", "--compiled-graph"] {

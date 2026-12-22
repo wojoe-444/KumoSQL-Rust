@@ -1,0 +1,25 @@
+# Written by hand from the SQL and Malloy text, before the matcher existed. Do not regenerate it
+# from the command's output. `expect` is the one right field; `null` means the model has none.
+# `label` is the label the evidence supports; `trap` names the field a name match would pick.
+- { report: daily_sales, column: SALES_DATE, expect: orders.order_day, label: proven, why: renamed upper-case alias }
+- { report: daily_sales, column: origin, expect: orders.sales_channel, label: proven, why: renamed twice }
+- { report: daily_sales, column: turnover, expect: orders.net_revenue, label: proven, why: renamed }
+- { report: daily_sales, column: net_sales, expect: orders.gross_revenue, label: proven, trap: orders.net_revenue, why: sums the gross amount despite its name }
+- { report: daily_sales, column: settled, expect: orders.paid_orders, label: proven, why: filtered count }
+- { report: daily_sales, column: shoppers, expect: orders.customers, label: proven, why: distinct count }
+- { report: daily_sales, column: tickets, expect: orders.order_count, label: proven, why: renamed }
+- { report: daily_sales, column: basket, expect: orders.average_order_value, label: proven, why: ratio }
+- { report: daily_sales, column: banked, expect: orders.net_revenue, label: likely, why: the measure has no status filter }
+- { report: daily_sales, column: markdowns, expect: null, label: no_measure_yet, why: nothing sums the discount }
+- { report: web_traffic, column: day, expect: web_events.event_day, label: proven, why: through SELECT * }
+- { report: web_traffic, column: hits, expect: web_events.event_count, label: proven, why: through SELECT * }
+- { report: web_traffic, column: uniques, expect: web_events.visitors, label: proven, why: upper-case reference }
+- { report: cash_movements, branch: 1, column: movement_date, expect: orders.order_day, label: proven, why: union by name }
+- { report: cash_movements, branch: 1, column: amount, expect: orders.net_revenue, label: proven, why: union by name }
+- { report: cash_movements, branch: 2, column: movement_date, expect: refunds.refund_day, label: proven, why: union by name }
+- { report: cash_movements, branch: 2, column: amount, expect: refunds.refund_total, label: proven, why: union by name }
+- { report: regional_orders, column: territory, expect: orders.buyer.region, label: proven, why: through a join }
+- { report: regional_orders, column: customers, expect: orders.order_count, label: proven, trap: orders.customers, why: counts orders despite its name }
+- { report: regional_orders, column: biggest_ticket, expect: orders.largest_order, label: proven, why: renamed }
+- { report: cash_movements, branch: 1, column: kind, expect: null, label: no_measure_yet, why: a constant that names the branch }
+- { report: cash_movements, branch: 2, column: kind, expect: null, label: no_measure_yet, why: a constant that names the branch }
