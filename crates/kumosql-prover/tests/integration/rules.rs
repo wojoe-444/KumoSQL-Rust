@@ -298,6 +298,40 @@ fn exists_subqueries_ignore_what_they_select() {
 // ------------------------------------------------------------ stars and constants
 
 #[test]
+fn bare_names_resolve_through_a_pass_through_star() {
+    let joined = "SELECT t.a, u.v FROM t JOIN u ON t.b = u.k";
+    for through in [
+        "WITH s AS (SELECT * FROM t) SELECT a, v FROM s JOIN u ON b = k",
+        "WITH r AS (SELECT * FROM t), s AS (SELECT * FROM r) SELECT a, v FROM s JOIN u ON b = k",
+        "SELECT a, v FROM (SELECT * FROM t) AS s JOIN (SELECT * FROM u) AS q ON b = k",
+    ] {
+        assert!(proves(through, joined), "{through}");
+    }
+    for other in [
+        // another column, another join
+        "WITH s AS (SELECT * FROM t) SELECT f AS a, v FROM s JOIN u ON b = k",
+        "WITH s AS (SELECT * FROM t) SELECT a, v FROM s LEFT JOIN u ON b = k",
+        // `a` is gone from the star, or is another value
+        "WITH s AS (SELECT * EXCEPT (a) FROM t) SELECT a, v FROM s JOIN u ON b = k",
+        "WITH s AS (SELECT * REPLACE (b AS a) FROM t) SELECT a, v FROM s JOIN u ON b = k",
+    ] {
+        assert!(!proves(other, joined), "{other}");
+    }
+    // both sides have a `k`: a bare one is ambiguous
+    assert!(!proves(
+        "WITH s AS (SELECT * FROM u) SELECT k FROM s JOIN w ON v = y",
+        "SELECT u.k FROM u JOIN w ON u.v = w.y"
+    ));
+    // no declared columns: the name may be of either table
+    let undeclared = prove_equivalent(
+        "WITH s AS (SELECT * FROM x) SELECT a, v FROM s JOIN z ON b = k",
+        "SELECT x.a, z.v FROM x JOIN z ON x.b = z.k",
+        &options(),
+    );
+    assert!(!undeclared.proven());
+}
+
+#[test]
 fn star_is_the_declared_column_list() {
     assert!(proves("SELECT * FROM u", "SELECT k, v FROM u"));
     assert!(proves(

@@ -231,3 +231,34 @@ fn consumers_whose_joins_cannot_move_read_the_base_by_table() {
         assert!(notes.contains("from the base one at a time"), "{notes}");
     }
 }
+
+#[test]
+fn unknown_columns_and_unresolved_expressions_still_get_a_rewrite_and_a_check() {
+    let stars = "SELECT * FROM ${ref(\"raw\", \"orders\")} JOIN ${ref(\"raw\", \"shipments\")} USING (order_id) JOIN ${ref(\"raw\", \"carriers\")} USING (carrier_id)";
+    let cutoff = "SELECT DISTINCT s.shipment_id, c.carrier_name {joins} WHERE s.weight > ${rules.lightest()}";
+    let core = "SELECT s.shipment_id, o.order_id, c.carrier_name {joins}";
+    let cluster = cluster(&project(
+        "unknown",
+        &[
+            ("shipment_core", core),
+            ("all_columns", stars),
+            ("heavy", cutoff),
+        ],
+    ));
+    every_consumer_is_rewritten(&cluster);
+    let consumer = |name: &str| -> &Value {
+        let all = cluster["consumers"].as_array().unwrap();
+        all.iter()
+            .find(|c| c["model"] == format!("p.rpt.{name}"))
+            .unwrap_or_else(|| panic!("{name}: {cluster:#}"))
+    };
+    for name in ["all_columns", "heavy"] {
+        let consumer = consumer(name);
+        let rewrite = sql(&consumer["rewrite_sql"], consumer);
+        assert!(rewrite.contains("p.mart.shipment_core"), "{rewrite}");
+        sql(&consumer["check_sql"], consumer);
+        assert_eq!(consumer["status"], "hypothesis", "{consumer:#}");
+    }
+    let notes = consumer("heavy")["notes"].to_string();
+    assert!(notes.contains("${rules.lightest()}"), "{notes}");
+}

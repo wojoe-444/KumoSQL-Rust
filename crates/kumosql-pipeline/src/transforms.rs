@@ -2685,7 +2685,7 @@ fn collect_names(expr: &Expr, out: &mut HashSet<String>) {
 }
 
 /// The column name a `PIVOT ... IN (value)` makes.
-fn literal_name(expr: &Expr) -> String {
+pub(crate) fn literal_name(expr: &Expr) -> String {
     match expr.unnested() {
         Expr::Literal(Literal::String(s)) => s.value.clone(),
         Expr::Literal(Literal::Int(i)) => i.clone(),

@@ -867,8 +867,10 @@ fn compute_second_step(
         Some(includes) => includes
             .module_names()
             .iter()
+            .map(String::as_str)
+            .chain(["ref"])
             .filter(|name| !name.contains('/') && declares_name(&asset.raw, name))
-            .cloned()
+            .map(str::to_string)
             .collect(),
         None => Vec::new(),
     };

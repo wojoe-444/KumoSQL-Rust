@@ -1403,32 +1403,8 @@ fn regrains_select(select: &Select, limited: bool) -> bool {
         || select.qualify.is_some()
 }
 
-const DATE_PARTS: [&str; 21] = [
-    "MICROSECOND",
-    "MILLISECOND",
-    "NANOSECOND",
-    "SECOND",
-    "MINUTE",
-    "HOUR",
-    "DAY",
-    "DAYOFWEEK",
-    "DAYOFYEAR",
-    "WEEK",
-    "ISOWEEK",
-    "MONTH",
-    "QUARTER",
-    "YEAR",
-    "ISOYEAR",
-    "DATE",
-    "TIME",
-    "DATETIME",
-    "DECADE",
-    "CENTURY",
-    "MILLENNIUM",
-];
-
 fn is_keyword_ref(e: &Expr) -> bool {
-    matches!(e, Expr::Identifier(i) if DATE_PARTS.contains(&i.value.to_ascii_uppercase().as_str()))
+    matches!(e, Expr::Identifier(i) if kumosql_sql::catalog::is_date_part(&i.value))
 }
 
 /// The column references of an expression at its own query level (not inside subqueries).

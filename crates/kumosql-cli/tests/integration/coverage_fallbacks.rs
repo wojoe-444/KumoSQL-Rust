@@ -88,6 +88,7 @@ fn overlap_and_rollups_take_a_minimum_coverage() {
             sql: None,
             assume_grain: Vec::new(),
             min_coverage: Some(FloatArg::from_f64(0.5).unwrap()),
+            scope: Default::default(),
             schema: Some(PathBuf::from(&schema)),
         },
         false,

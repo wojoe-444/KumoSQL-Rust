@@ -120,7 +120,7 @@ impl CongruenceArgs {
 }
 
 /// `--admit` of the commands that edit or re-prove a project: `minimize`, `reduce`, `verify`,
-/// `apply-plan` and `plan-refactor`.
+/// `apply-plan`, `plan-refactor` and `shared-models`.
 #[derive(Args, Debug, Clone, Default)]
 pub(crate) struct EditAdmitArgs {
     /// Assumption categories a kept step may rest on, comma-separated: universal (runtime

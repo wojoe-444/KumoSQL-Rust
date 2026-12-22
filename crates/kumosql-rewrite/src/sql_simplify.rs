@@ -31,10 +31,10 @@ use kumosql_sql::ast::*;
 
 use crate::ast_util::{
     and_all, body_selects_mut, collect_refs, for_each_column_mut, for_each_query_mut,
-    has_aggregate, has_subquery, has_window, one_part, query_is_volatile, walk_refs_mut,
+    has_aggregate, has_window, one_part, query_is_volatile, walk_refs_mut,
 };
 use crate::cleanup::{factor_name, simplify_select, strip_query_parens};
-use crate::query_optimizer::{rewrite_candidates, Catalog};
+use crate::query_optimizer::{cte_name_counts, rewrite_candidates, Catalog};
 use crate::sqlx::Input;
 
 /// Table (`"m.orders"`) -> its column names, in order.
@@ -473,22 +473,6 @@ pub fn tidy(sql: &str, _columns: Option<&Columns>) -> String {
 
 // ------------------------------------------------------------------ passes
 
-fn cte_counts(query: &Query) -> BTreeMap<String, usize> {
-    struct Counts(BTreeMap<String, usize>);
-    impl Visitor for Counts {
-        fn visit_query(&mut self, q: &Query) {
-            if let Some(w) = &q.with {
-                for c in &w.ctes {
-                    *self.0.entry(c.name.value.to_lowercase()).or_default() += 1;
-                }
-            }
-        }
-    }
-    let mut c = Counts(BTreeMap::new());
-    walk_query(query, &mut c);
-    c.0
-}
-
 /// One-part table references by lower-case name, anywhere in the tree (CTE names are unique
 /// wherever this is used, so a count is the number of reads of that CTE).
 fn cte_ref_counts(query: &Query) -> BTreeMap<String, usize> {
@@ -605,7 +589,7 @@ type StarFold = ((usize, Option<usize>), TableFactor, Option<Expr>);
 /// that form (without `WHERE`). Needs no column list.
 fn fold_star_sources(root: &mut Query) -> bool {
     // CTEs first
-    let counts = cte_counts(root);
+    let counts = cte_name_counts(root);
     let mut target: Option<(String, TableFactor)> = None;
     {
         struct Find<'a>(&'a BTreeMap<String, usize>, Option<(String, TableFactor)>);
@@ -697,7 +681,7 @@ fn fold_star_sources(root: &mut Query) -> bool {
                     };
                     let mut moved = None;
                     if let Some(c) = condition {
-                        if has_subquery(&c) || crate::ast_util::expr_is_volatile(&c) {
+                        if c.has_subquery() || crate::ast_util::expr_is_volatile(&c) {
                             continue;
                         }
                         let inner = factor_name(&source).unwrap_or_default();
@@ -769,7 +753,7 @@ fn mergeable(body: &Query) -> Option<(Select, BTreeMap<String, Expr>)> {
         let SelectItem::Expr { expr, alias } = item else {
             return None;
         };
-        if has_aggregate(expr) || has_window(expr) || has_subquery(expr) {
+        if has_aggregate(expr) || has_window(expr) || expr.has_subquery() {
             return None;
         }
         let name = alias
@@ -806,7 +790,7 @@ fn select_has_subquery(select: &Select, order: &[OrderByExpr]) -> bool {
 
 /// Fold one derived table or single-use CTE into the select that reads it.
 fn merge_once(root: &mut Query) -> bool {
-    let counts = cte_counts(root);
+    let counts = cte_name_counts(root);
     if counts.values().any(|c| *c > 1) {
         return false;
     }
@@ -1106,7 +1090,7 @@ fn merge_once(root: &mut Query) -> bool {
 /// `SELECT k, COUNT(*) AS n FROM t GROUP BY k HAVING COUNT(*) > 1`; over `SELECT DISTINCT` the
 /// filter moves to the inner `WHERE` when the outer query keeps every column.
 fn fold_outer_filter(root: &mut Query) -> bool {
-    let counts = cte_counts(root);
+    let counts = cte_name_counts(root);
     let refs = cte_ref_counts(root);
     let snapshot = root.clone();
     let mut merged_cte: Option<String> = None;
@@ -1143,7 +1127,7 @@ fn fold_outer_filter(root: &mut Query) -> bool {
         }
         if own_parts
             .iter()
-            .any(|e| has_subquery(e) || has_aggregate(e) || has_window(e))
+            .any(|e| e.has_subquery() || has_aggregate(e) || has_window(e))
         {
             return;
         }
@@ -1517,7 +1501,7 @@ fn shadowed_paths(query: &Query) -> bool {
             datasets.insert(parts[0].to_lowercase());
         }
     }
-    cte_counts(query).keys().any(|c| datasets.contains(c))
+    cte_name_counts(query).keys().any(|c| datasets.contains(c))
 }
 
 fn score(sql: &str) -> Option<f64> {

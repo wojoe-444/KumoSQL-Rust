@@ -585,7 +585,7 @@ pub struct RulesCheckArgs {
     pub fail_on_flagged: bool,
 }
 
-fn load_rules(path: &Path) -> Result<Vec<KnownDiffRule>, CliError> {
+pub(crate) fn load_rules(path: &Path) -> Result<Vec<KnownDiffRule>, CliError> {
     require_file(path, "rules file")?;
     reconcile_rules::load_rules(path).map_err(|e| bad_input(e.0))
 }
@@ -604,15 +604,21 @@ fn load_map(spec: &str, data_dir: Option<&Path>) -> Result<reconciling::Crosswal
     reconciling::load_crosswalk_spec(spec, &dir, None, None).map_err(|e| bad_input(e.to_string()))
 }
 
+/// The crosswalk of `--map` and `--data-dir`.
+pub(crate) fn crosswalk(
+    map: Option<&str>,
+    data_dir: Option<&Path>,
+) -> Result<Option<reconciling::Crosswalk>, CliError> {
+    match map {
+        Some(spec) => load_map(spec, data_dir).map(Some),
+        None if data_dir.is_some() => Err(bad_args("--data-dir needs --map saved")),
+        None => Ok(None),
+    }
+}
+
 /// The two sides as the engine reads them, and the options they share.
 fn prepare(sides: &ReconcileSides) -> Result<(Data, String, String, ReconcileOptions), CliError> {
-    let crosswalk = match &sides.map {
-        Some(spec) => Some(load_map(spec, sides.data_dir.as_deref())?),
-        None if sides.data_dir.is_some() => {
-            return Err(bad_args("--data-dir needs --map saved"));
-        }
-        None => None,
-    };
+    let crosswalk = crosswalk(sides.map.as_deref(), sides.data_dir.as_deref())?;
     let mut data = Data::open(&sides.from)?;
     let left = data.side(&sides.left, "--left")?;
     let right = data.side(&sides.right, "--right")?;

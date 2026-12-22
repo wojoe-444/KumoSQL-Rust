@@ -30,6 +30,157 @@
   ],
   "additionalProperties": false,
   "properties": {
+    "move_details": {
+      "description": "Every move of the search with its stable id, in the order taken. Pass an id to --exclude-move to leave the move out (the search then goes on without it and the result is proved again).",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "move"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^m-[0-9a-f]{10}$"
+          },
+          "move": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "excluded_moves": {
+      "description": "What became of each move excluded with --exclude-move: excluded (the search met it and left it out) or not_found (no such move came up; the id may come from another project or other options).",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "move",
+          "status"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^m-[0-9a-f]{10}$"
+          },
+          "move": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "enum": [
+              "excluded",
+              "not_found"
+            ]
+          }
+        }
+      }
+    },
+    "move_ranking": {
+      "description": "The moves of the answer measured on separate axes, flagged and ranked, the moves refused for their axes, and the totals. Present with --score-weight, --max-axis-worsening or --allow-worsening. It does not change which moves are proved.",
+      "type": "object",
+      "required": [
+        "formula",
+        "weights",
+        "weighted_objective",
+        "max_axis_worsening",
+        "allow_worsening",
+        "moves",
+        "refused",
+        "totals"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "formula": {
+          "description": "The score of a move: benefit / (1 + risk), with benefit and risk defined.",
+          "type": "string"
+        },
+        "weights": {
+          "description": "The weight of each objective axis (1 unless score_weights sets it).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          }
+        },
+        "weighted_objective": {
+          "description": "True when score_weights were given: the search took a move only when the weighted change of the axes was below 0.",
+          "type": "boolean"
+        },
+        "max_axis_worsening": {
+          "description": "The most a move may worsen an axis while improving another (weighted units); null when no move was refused for it.",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "allow_worsening": {
+          "type": "boolean"
+        },
+        "moves": {
+          "description": "The moves of the answer, best score first (ties by id).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ranked_move"
+          }
+        },
+        "refused": {
+          "description": "Moves the search left out because of the axes, with the reason. The result was proved without them, as for --exclude-move.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "move",
+              "reason",
+              "axes",
+              "flags"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^m-[0-9a-f]{10}$"
+              },
+              "move": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "axes": {
+                "$ref": "#/$defs/axis_changes"
+              },
+              "flags": {
+                "$ref": "#/$defs/move_flags"
+              }
+            }
+          }
+        },
+        "totals": {
+          "description": "The whole rewrite search: the tables it handled before and after, on every axis.",
+          "type": "object",
+          "required": [
+            "axes",
+            "flags"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "axes": {
+              "$ref": "#/$defs/axis_changes"
+            },
+            "flags": {
+              "$ref": "#/$defs/move_flags"
+            }
+          }
+        }
+      }
+    },
     "schema": { "const": "kumosql/minimize/v1" },
     "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
     "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
@@ -59,6 +210,145 @@
     "proof_cache": { "$ref": "#/$defs/proof_cache" }
   },
   "$defs": {
+    "axis_change": {
+      "type": "object",
+      "required": [
+        "before",
+        "after",
+        "delta"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "before": {
+          "type": "number"
+        },
+        "after": {
+          "type": "number"
+        },
+        "delta": {
+          "type": "number"
+        }
+      }
+    },
+    "axis_changes": {
+      "description": "Per axis: complexity (the structural score), duplication and depth (the totals of those axes of untangle), duplicate_groups and duplicate_sites (groups of exact or near-duplicate SELECTs and the places they sit in), max_depth (the longest chain of actions) and, with --stats, scan_bytes (estimated bytes read).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "complexity": {
+          "$ref": "#/$defs/axis_change"
+        },
+        "duplication": {
+          "$ref": "#/$defs/axis_change"
+        },
+        "depth": {
+          "$ref": "#/$defs/axis_change"
+        },
+        "duplicate_groups": {
+          "$ref": "#/$defs/axis_change"
+        },
+        "duplicate_sites": {
+          "$ref": "#/$defs/axis_change"
+        },
+        "max_depth": {
+          "$ref": "#/$defs/axis_change"
+        },
+        "scan_bytes": {
+          "$ref": "#/$defs/axis_change"
+        }
+      }
+    },
+    "move_flags": {
+      "description": "creates_duplicate_group: more duplicate SELECT groups afterwards; adds_duplicate_sites: more places in duplicate groups; deepens_graph: a longer chain of actions; increases_scan_cost: more estimated bytes scanned.",
+      "type": "array",
+      "items": {
+        "enum": [
+          "creates_duplicate_group",
+          "adds_duplicate_sites",
+          "deepens_graph",
+          "increases_scan_cost"
+        ]
+      }
+    },
+    "ranked_move": {
+      "type": "object",
+      "required": [
+        "id",
+        "move",
+        "rank",
+        "score",
+        "score_inputs",
+        "axes",
+        "flags"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^m-[0-9a-f]{10}$"
+        },
+        "move": {
+          "type": "string"
+        },
+        "rank": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "score": {
+          "type": "number"
+        },
+        "score_inputs": {
+          "type": "object",
+          "required": [
+            "benefit",
+            "risk",
+            "downstream_readers",
+            "usage_appearances",
+            "assumption_categories",
+            "assumptions"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "benefit": {
+              "description": "Minus the weighted change of complexity, duplication and depth.",
+              "type": "number"
+            },
+            "risk": {
+              "description": "downstream_readers + usage_appearances + assumption_categories.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "downstream_readers": {
+              "description": "Actions that read, directly or through other actions, a table the move changes or removes.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "usage_appearances": {
+              "description": "Tables the move touches that a usage export names.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "assumption_categories": {
+              "description": "Distinct assumptions the move's proof rested on.",
+              "type": "integer",
+              "minimum": 0
+            },
+            "assumptions": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "axes": {
+          "$ref": "#/$defs/axis_changes"
+        },
+        "flags": {
+          "$ref": "#/$defs/move_flags"
+        }
+      }
+    },
     "column_sources": {
       "description": "How many tables the search read without rewriting had their columns from each origin, counted once each. declared: the caller's schema (--schema) or a schema the project's files declare. compiled: the columns the project analysis works out for an action the compiled graph (--compiled) resolved, or for a table such an action's script defines (names only). inferred: the columns it works out from the project's SQL when no graph resolved it (reduce only). unknown: no complete list; the search treats those columns as unknown. Precedence is declared, then compiled, then inferred. Compiled and inferred lists carry names only: a unique key or NOT NULL column is never taken from them.",
       "type": "object",

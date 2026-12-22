@@ -38,6 +38,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use kumosql_prover::admission::{
     assess, decide, Admission, AdmissionCode, AdmissionPolicy, AdmissionReason, ProofOutcome,
 };
+use kumosql_prover::volatile::{scan_query, value_variation};
 use kumosql_prover::{
     prove_equivalent, EquivalenceStatus, ProveOptions, ProverSchema, TableSchema,
 };
@@ -2128,8 +2129,11 @@ fn merge_derived(q: &Query) -> Option<Query> {
     if inner.distinct || inner.select_as.is_some() {
         return None;
     }
-    let volatile = kumosql_prover::volatile::scan_query(subquery);
-    if !volatile.per_row.is_empty() || !volatile.stable.is_empty() {
+    let mut found = scan_query(subquery);
+    // windows are judged below, where a filter would move in
+    found.positional_windows.clear();
+    found.row_frames.clear();
+    if value_variation(&found).is_some() {
         return None;
     }
     let mut defs: BTreeMap<String, Expr> = BTreeMap::new();

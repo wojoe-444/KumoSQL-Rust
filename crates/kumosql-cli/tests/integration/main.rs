@@ -45,6 +45,7 @@ mod verify_cycles;
 mod verify_reason;
 
 mod analysis_cache;
+mod analysis_options;
 mod asof_check;
 mod asset_index;
 mod baseline_gates;

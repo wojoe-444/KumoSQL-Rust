@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use kumosql_prover::volatile::{scan_query, value_variation};
 use kumosql_sql::ast::*;
 
 use super::{
@@ -100,14 +101,8 @@ fn read_cte(name: &str, body: Query, ctx: &mut Context) -> Result<Flat, Reject> 
     if body.limit.is_some() || !body.pipes.is_empty() {
         return Err(not_inlinable(name, "LIMIT, OFFSET or pipe syntax"));
     }
-    let volatile = {
-        let found = kumosql_prover::volatile::scan_query(&body);
-        !(found.per_row.is_empty()
-            && found.stable.is_empty()
-            && found.system.is_empty()
-            && found.routines.is_empty())
-            || found.sampling
-    };
+    let found = scan_query(&body);
+    let volatile = value_variation(&found).is_some() || !found.routines.is_empty();
     let SetExpr::Select(mut select) = body.body else {
         return Err(not_inlinable(name, "a set operation"));
     };
