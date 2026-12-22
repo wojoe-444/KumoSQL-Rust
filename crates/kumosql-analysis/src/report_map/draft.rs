@@ -170,7 +170,7 @@ pub(super) fn write(
                 (None, Err(_)) => None,
             };
             if mapped[i].map.label != ColumnLabel::Proven {
-                if let Ok(expr) = &suggestion {
+                if let (Ok(expr), false) = (&suggestion, role == ColumnRole::Constant) {
                     let keyword = if role == ColumnRole::Measure {
                         "measure"
                     } else {
@@ -187,7 +187,12 @@ pub(super) fn write(
                         text: format!("{keyword}: {name} is {expr}"),
                     });
                 }
-                let check = check_of(catalogue, shape, &mapped[i], &suggestion);
+                let mut check = check_of(catalogue, shape, &mapped[i], &suggestion);
+                for (field, computes) in &mapped[i].lookalikes {
+                    check.push_str(&format!(
+                        "; `{field}` has a similar name but computes {computes}, so it is not this column"
+                    ));
+                }
                 set_check(&mut mapped[i], check);
             }
             match expression {
@@ -619,7 +624,7 @@ fn single_malloy(
         (f, distinct, _) => {
             return Err(format!(
                 "Malloy has no {}{} of this form",
-                matching::function_name(f),
+                f.sql_name(),
                 if distinct { " DISTINCT" } else { "" }
             ))
         }
@@ -675,11 +680,12 @@ fn scaled(core: String, definition: &MetricDefinition) -> Result<String, String>
 /// The SQL of an aggregate over the base table, with the field's source filters when given.
 fn sql_of(definition: &MetricDefinition, table: Option<&str>, more: &[String]) -> Option<String> {
     if let Some(r) = &definition.ratio {
-        return Some(format!(
+        let ratio = format!(
             "SAFE_DIVIDE({}, {})",
             sql_of(&r.numerator, table, more)?,
             sql_of(&r.denominator, table, more)?
-        ));
+        );
+        return scaled(ratio, definition).ok();
     }
     let measure = definition.measure.as_ref()?;
     let aggregate = definition.aggregate.as_ref()?;
@@ -691,14 +697,15 @@ fn sql_of(definition: &MetricDefinition, table: Option<&str>, more: &[String]) -
         .collect();
     conditions.extend(more.iter().map(|c| canon::to_sql(c, table)));
     let condition = conditions.join(" AND ");
-    let name = matching::function_name(&aggregate.function);
+    let name = aggregate.function.sql_name();
     let distinct = if aggregate.distinct { "DISTINCT " } else { "" };
-    Some(match (value.as_str(), condition.is_empty()) {
+    let value = match (value.as_str(), condition.is_empty()) {
         ("*", true) => format!("{name}(*)"),
         ("*", false) => format!("COUNTIF({condition})"),
         (_, true) => format!("{name}({distinct}{value})"),
         (_, false) => format!("{name}({distinct}IF({condition}, {value}, NULL))"),
-    })
+    };
+    scaled(value, definition).ok()
 }
 
 fn comparison_query(
@@ -742,6 +749,9 @@ fn check_of(
 ) -> String {
     let definition = &mapped.definition;
     let table = shape.driving.as_deref();
+    if mapped.map.role == ColumnRole::Constant && suggestion.is_ok() {
+        return "nothing to add to the model: the draft writes the constant itself".to_string();
+    }
     if let Some(u) = definition.unresolved.first() {
         let place = definition
             .location

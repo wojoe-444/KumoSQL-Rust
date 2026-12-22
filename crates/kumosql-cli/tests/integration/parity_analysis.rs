@@ -1929,3 +1929,72 @@ fn admit_execution_lets_minimize_rely_on_stable_calls_and_bad_categories_are_ref
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn an_asserted_unique_key_is_not_read_as_the_incremental_merge_key() {
+    // every run reads the whole source again, so appending and merging differ
+    let body = "SELECT order_id, amount FROM ${ref(\"orders\")}\n";
+    let run = |config: &str| {
+        let sqlx = format!("config {{ type: \"incremental\"{config} }}\n{body}");
+        let (out, err, code) = cli(&[
+            "incremental",
+            "--sqlx",
+            &sqlx,
+            "--seeds",
+            "3",
+            "--batches",
+            "2",
+        ]);
+        assert_eq!(code, Some(0), "{err}\n{out}");
+        assert_valid(Command::Incremental, &out)["models"].clone()
+    };
+    // Dataform appends without a top-level `uniqueKey`; an assertion only checks afterwards
+    let appended = run("");
+    assert_eq!(run(", assertions: { uniqueKey: [\"order_id\"] }"), appended);
+    assert_ne!(run(", uniqueKey: [\"order_id\"]"), appended);
+}
+
+#[test]
+fn table_profile_does_not_compare_rows_filtered_by_a_volatile_call() {
+    for call in ["CURRENT_USER()", "GENERATE_UUID()"] {
+        let sql = format!("SELECT id FROM orders WHERE owner = {call}");
+        let (out, err, code) = cli(&["table-profile", "--sql", &sql]);
+        assert_eq!(code, Some(0), "{err}\n{out}");
+        assert!(out.contains("non_deterministic_filter"), "{call}: {out}");
+    }
+}
+
+#[test]
+fn advisor_reports_that_storing_a_tie_dependent_view_changes_results() {
+    let dir = std::env::temp_dir().join(format!("kumosql_cli_advisor_ties_{}", std::process::id()));
+    let definitions = dir.join("definitions");
+    std::fs::create_dir_all(&definitions).unwrap();
+    std::fs::write(
+        dir.join("workflow_settings.yaml"),
+        "defaultProject: proj\ndefaultDataset: core\ndefaultLocation: US\n",
+    )
+    .unwrap();
+    std::fs::write(
+        definitions.join("latest.sqlx"),
+        "config { type: \"view\" }\nSELECT customer_id, ANY_VALUE(status) AS status FROM `proj.raw.orders` GROUP BY customer_id\n",
+    )
+    .unwrap();
+    let jobs = dir.join("jobs.json");
+    std::fs::write(
+        &jobs,
+        r#"[{"job_id": "j", "referenced_tables": ["proj.core.latest"], "total_bytes_billed": 25000000}]"#,
+    )
+    .unwrap();
+    let (out, err, code) = cli(&[
+        "advisor",
+        dir.to_str().unwrap(),
+        "--jobs",
+        jobs.to_str().unwrap(),
+    ]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc = assert_valid(Command::Advisor, &out);
+    let labels = serde_json::to_string(&doc).unwrap();
+    assert!(labels.contains("changes_results"), "{out}");
+    assert!(labels.contains("ANY_VALUE"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

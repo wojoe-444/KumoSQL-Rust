@@ -289,6 +289,7 @@ fn each_blocker_is_named() {
         ("select a.order_id from ${ref(\"orders\")} a join ${ref(\"orders\")} b on a.order_id = b.parent_id", "read_twice", "read 2 times"),
         ("select id, v from ${ref(\"events\")} where v > (select avg(amount) from ${ref(\"orders\")})", "subquery_expression", "subquery expression"),
         ("select id, created_at, rand() as r from ${ref(\"events\")}", "nondeterministic", "not deterministic"),
+        ("select id, created_at, session_user() as who from ${ref(\"events\")}", "nondeterministic", "not deterministic"),
         ("select id, created_at from ${ref(\"events\")} where created_at < current_timestamp()", "nondeterministic", "when it runs"),
         ("select order_id from ${ref(\"orders\")} union all select id from ${ref(\"events\")}", "set_operation", "set operation"),
     ];
@@ -693,4 +694,29 @@ fn every_sketch_is_one_read_only_query() {
                 .contains("add MAX(last_upd_ts) AS last_upd_ts_max"));
         }
     }
+}
+
+#[test]
+fn only_the_config_keys_dataform_reads_name_a_model() {
+    let dir = project();
+    table(
+        dir.path(),
+        "daily",
+        "SELECT day, amount FROM ${ref(\"events\")}",
+        ", dependencies: [{ name: \"events\" }]",
+    );
+    let names: Vec<String> = plain(dir.path()).into_keys().collect();
+    assert_eq!(names, ["daily"]);
+}
+
+#[test]
+fn installed_packages_and_nested_projects_are_not_part_of_the_project() {
+    let dir = project();
+    let sql = "SELECT day, amount FROM ${ref(\"events\")}";
+    table(dir.path(), "daily", sql, "");
+    table(dir.path(), "node_modules/pkg/vendored", sql, "");
+    table(dir.path(), "other/copied", sql, "");
+    std::fs::write(dir.path().join("definitions/other/dataform.json"), "{}").unwrap();
+    let names: Vec<String> = plain(dir.path()).into_keys().collect();
+    assert_eq!(names, ["daily"]);
 }

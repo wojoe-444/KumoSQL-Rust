@@ -35,6 +35,8 @@ use kumosql_sql::ast::{
     BinaryOperator, Expr, Function, FunctionArg, GroupBy, GroupByItem, Literal, ObjectName, Query,
     Select, SelectItem, SetExpr, TableFactor, TableName,
 };
+use kumosql_sql::catalog::{volatility, Volatility};
+use kumosql_sql::token::quoted_end;
 use kumosql_sql::{expr_to_sql, parse_expr};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -175,7 +177,7 @@ fn constant(node: &Expr) -> bool {
                 let name = function_name(f);
                 if f.over.is_some()
                     || crate::signatures::is_aggregate(&name)
-                    || name == "RAND"
+                    || volatility(&name) == Some(Volatility::PerRow)
                     || f.args.iter().any(|a| matches!(a, FunctionArg::Wildcard))
                 {
                     found = false;
@@ -493,7 +495,11 @@ pub(crate) fn walk_tree<'q>(q: &'q Query, f: &mut dyn FnMut(Node<'q>)) {
                         factor(&j.relation, f);
                     }
                 }
-                for e in select_exprs(select) {
+                for e in select
+                    .clause_exprs()
+                    .into_iter()
+                    .chain(select.on_conditions())
+                {
                     expr(e, f);
                 }
             }
@@ -555,47 +561,6 @@ fn ctes(tree: &Query) -> Ctes<'_> {
     found
 }
 
-/// Every expression a `SELECT` owns at its own level (projection, filters, grouping).
-fn select_exprs(select: &Select) -> Vec<&Expr> {
-    let mut out: Vec<&Expr> = Vec::new();
-    for item in &select.projection {
-        match item {
-            SelectItem::Expr { expr, .. } => out.push(expr),
-            SelectItem::Wildcard(opts) | SelectItem::QualifiedWildcard { options: opts, .. } => {
-                out.extend(opts.replace.iter().map(|r| &r.expr));
-            }
-        }
-    }
-    out.extend(select.where_clause.iter());
-    if let Some(GroupBy::Items(items)) = &select.group_by {
-        fn group<'s>(item: &'s GroupByItem, out: &mut Vec<&'s Expr>) {
-            match item {
-                GroupByItem::Expr(e) => out.push(e),
-                GroupByItem::Rollup(list) | GroupByItem::Cube(list) => out.extend(list.iter()),
-                GroupByItem::GroupingSets(items) => {
-                    for i in items {
-                        group(i, out);
-                    }
-                }
-                GroupByItem::Empty => {}
-            }
-        }
-        for item in items {
-            group(item, &mut out);
-        }
-    }
-    out.extend(select.having.iter());
-    out.extend(select.qualify.iter());
-    for item in &select.from {
-        for j in &item.joins {
-            if let kumosql_sql::ast::JoinConstraint::On(e) = &j.constraint {
-                out.push(e);
-            }
-        }
-    }
-    out
-}
-
 fn is_star(item: &SelectItem) -> bool {
     item.is_star()
 }
@@ -637,7 +602,11 @@ fn scope_labels(tree: &Query, out: &mut HashMap<usize, String>) {
                         factor(&j.relation, out);
                     }
                 }
-                for e in select_exprs(select) {
+                for e in select
+                    .clause_exprs()
+                    .into_iter()
+                    .chain(select.on_conditions())
+                {
                     expr(e, out);
                 }
             }
@@ -1139,27 +1108,6 @@ fn placeholder_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\b__kumo_m(\d+)\b").expect("valid"))
 }
 
-fn skip_quoted(text: &[u8], start: usize) -> usize {
-    let quote = text[start];
-    let mut index = start + 1;
-    while index < text.len() {
-        if text[index] == b'\\' {
-            // skip the backslash and the whole escaped character (UTF-8 continuation bytes too),
-            // so the index stays on a character boundary
-            index += 2;
-            while index < text.len() && (text[index] & 0b1100_0000) == 0b1000_0000 {
-                index += 1;
-            }
-            continue;
-        }
-        if text[index] == quote {
-            return index + 1;
-        }
-        index += 1;
-    }
-    text.len()
-}
-
 /// The index after the parenthesis that closes the one at `start`.
 fn close(text: &str, start: usize) -> Option<usize> {
     let bytes = text.as_bytes();
@@ -1168,7 +1116,7 @@ fn close(text: &str, start: usize) -> Option<usize> {
     while index < bytes.len() {
         let c = bytes[index];
         if matches!(c, b'\'' | b'"' | b'`') {
-            index = skip_quoted(bytes, index);
+            index = quoted_end(bytes, index);
             continue;
         }
         if c == b'(' {
@@ -1211,7 +1159,7 @@ pub fn meaning_tree(text: &str) -> Option<(Expr, Vec<String>)> {
     while index < text.len() {
         let c = bytes[index];
         if matches!(c, b'\'' | b'"' | b'`') {
-            let end = skip_quoted(bytes, index);
+            let end = quoted_end(bytes, index);
             out.push_str(&text[index..end]);
             index = end;
             continue;
@@ -1756,7 +1704,11 @@ pub fn aggregates(tree: &Query) -> Vec<(&Function, &Select)> {
     let mut selects: Vec<&Select> = Vec::new();
     collect_selects(tree, &mut selects);
     for select in selects {
-        for e in select_exprs(select) {
+        for e in select
+            .clause_exprs()
+            .into_iter()
+            .chain(select.on_conditions())
+        {
             e.walk_shallow(&mut |node| {
                 if let Expr::Function(f) = node {
                     if f.over.is_none() && matches!(function_name(f).as_str(), "AVG" | "SUM") {

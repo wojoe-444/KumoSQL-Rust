@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/asset-index-add.schema.json",
+  "title": "kumosql asset-index-add",
+  "description": "What kumosql asset-index add read into the index file.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "index",
+    "added",
+    "references",
+    "tables"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/asset-index-add/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "index": {
+      "description": "The index file.",
+      "type": "string",
+      "minLength": 1
+    },
+    "added": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "kind",
+          "name",
+          "summary"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "dataform",
+              "sql_jobs",
+              "job_history",
+              "workbook",
+              "notebooks",
+              "boundary",
+              "docs",
+              "report_dependencies"
+            ]
+          },
+          "name": {
+            "description": "The file or folder, by its last part.",
+            "type": "string"
+          },
+          "summary": {
+            "description": "What was found, by kind.",
+            "type": "object",
+            "additionalProperties": {
+              "type": [
+                "integer",
+                "number",
+                "boolean"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "references": {
+      "description": "The files searched for table names, and the references found in them.",
+      "type": "object",
+      "additionalProperties": {
+        "type": [
+          "integer",
+          "number",
+          "boolean"
+        ]
+      }
+    },
+    "tables": {
+      "description": "The tables the index knows.",
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    }
+  }
+}

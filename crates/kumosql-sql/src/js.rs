@@ -172,7 +172,9 @@ impl<'a> JsScanner<'a> {
     }
 }
 
-fn regex_end(text: &str, start: usize) -> Option<usize> {
+/// End (exclusive) of the regular expression literal opening at `start` (a `/`), flags included:
+/// escapes and `[...]` classes are skipped, so a `/` or a quote inside them does not end it.
+pub fn regex_end(text: &str, start: usize) -> Option<usize> {
     let bytes = text.as_bytes();
     let mut i = start + 1;
     let mut class = false;

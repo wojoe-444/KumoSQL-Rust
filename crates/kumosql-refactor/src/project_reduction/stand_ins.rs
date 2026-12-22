@@ -586,6 +586,21 @@ pub(super) fn verify_with_premises(
                 .cloned()
                 .collect::<Vec<String>>(),
         ),
+        // a cycle either part could not clear stays unproved
+        skipped_cycles: {
+            let mut cycles = second.skipped_cycles.clone();
+            for c in &first.skipped_cycles {
+                if c.status == "unknown"
+                    && !cycles
+                        .iter()
+                        .any(|o| o.models == c.models && o.status == "unknown")
+                {
+                    cycles.retain(|o| o.models != c.models);
+                    cycles.push(c.clone());
+                }
+            }
+            cycles
+        },
         // the plan reports the rewrites and refusals of its steps itself
         stand_in_rewrites: Vec::new(),
         stand_in_checks: Vec::new(),

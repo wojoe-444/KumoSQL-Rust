@@ -68,12 +68,18 @@ pub fn project_edit_admission(admit: Option<&str>) -> Result<CategorySet, CliErr
 pub(crate) fn edit_policy(
     admit: CategorySet,
 ) -> (kumosql_prover::admission::AdmissionPolicy, bool) {
+    let CategorySet {
+        universal,
+        execution,
+        data,
+        user: _, // refused by `project_edit_admission`
+    } = admit;
     (
         kumosql_prover::admission::AdmissionPolicy {
-            authorized_facts: admit.data,
-            accept_error_scope: admit.universal,
+            authorized_facts: data,
+            accept_error_scope: universal,
         },
-        admit.execution,
+        execution,
     )
 }
 
@@ -112,6 +118,8 @@ pub use business::{
 mod containment_input;
 mod cost_options;
 pub use cost_options::CostOptions;
+mod proof_options;
+pub use proof_options::CongruenceArgs;
 mod cube_plan;
 pub use cube_plan::{
     cube_plan, cube_plan_json, cube_plan_json_with_contracts, cube_plan_json_with_options,
@@ -124,6 +132,8 @@ pub use cube_plan::{
 };
 mod config;
 pub use config::*;
+mod equivalence;
+pub use equivalence::*;
 mod untangle_options;
 pub use kumosql_analysis::untangle_groups::GroupBy;
 pub use untangle_options::{check_score_weights, UntangleGates, UntangleOptions};
@@ -162,6 +172,21 @@ pub use format_files::{
 };
 mod local;
 pub use local::*;
+mod local_data;
+pub use local_data::*;
+mod workbooks;
+pub use workbooks::*;
+mod saved_assets;
+pub use saved_assets::*;
+mod catalog_files;
+pub use catalog_files::{
+    catalog_check, catalog_export, CatalogCheckOutput, CatalogCounts, CatalogExportOutput,
+};
+/// A change to a Tableau workbook ([`workbook_patch`]).
+pub use kumosql_assets::bi_workbook::patch::Patch as WorkbookChange;
+mod mcp_serve;
+pub use kumosql_mcp::default_profiles_dir;
+pub use mcp_serve::{mcp_cache_dir, mcp_serve, McpPrincipals, McpServeOptions};
 mod capabilities;
 pub use capabilities::{
     api_function, capabilities, invocation, library_module, Capabilities, CommandCapability,
@@ -372,9 +397,31 @@ define_commands! {
     SharedLogic => ("shared-logic", false),
     FilterPushdown => ("filter-pushdown", false),
     ReportMap => ("report-map", false),
+    EquivalenceList => ("equivalence-list", false),
+    EquivalenceAdd => ("equivalence-add", false),
+    EquivalenceRemove => ("equivalence-remove", false),
+    EquivalenceSuggest => ("equivalence-suggest", false),
+    DataProfile => ("data-profile", false),
+    KeyCheck => ("key-check", false),
+    Reconcile => ("reconcile", false),
+    RulesCheck => ("rules-check", false),
+    CompareOutputs => ("compare-outputs", false),
+    AuditColumns => ("audit-columns", false),
+    WorkbookView => ("workbook-view", false),
+    WorkbookFind => ("workbook-find", false),
+    WorkbookTables => ("workbook-tables", false),
+    WorkbookPatch => ("workbook-patch", false),
+    NotebookTimeline => ("notebook-timeline", false),
+    AssetIndexAdd => ("asset-index-add", false),
+    AssetIndexRefresh => ("asset-index-refresh", false),
+    AssetIndexShow => ("asset-index-show", false),
+    AssetIndexAsk => ("asset-index-ask", false),
+    RenameAsset => ("rename-asset", false),
     Replay => ("replay", false),
     CacheClear => ("cache-clear", false),
     CatalogImport => ("catalog-import", false),
+    CatalogCheck => ("catalog-check", false),
+    CatalogExport => ("catalog-export", false),
     Capabilities => ("capabilities", false),
     Error => ("error", false),
 }
@@ -1545,6 +1592,8 @@ pub enum Request {
         broad: String,
         set: bool,
         same_tie_breaking: bool,
+        /// A table schema file (column names and types for the prover).
+        schema: Option<PathBuf>,
     },
     Assets {
         kind: AssetKind,
@@ -1723,6 +1772,24 @@ pub enum Request {
     ParityCore(ParityCoreRequest),
     /// One analysis over one project folder (see [`ProjectReport`]).
     ProjectReport(ProjectReportRequest),
+    /// List, add or remove entries of the saved crosswalk.
+    Equivalence(EquivalenceRequest),
+    /// Profile, key-check or reconcile local rows, or read the results of `fingerprint-sql`.
+    LocalData(LocalDataRequest),
+    /// Read or change one Tableau workbook, or read one notebook.
+    Workbook(WorkbookRequest),
+    /// Build or question the saved asset index, or rename tables with it.
+    SavedAssets(SavedAssetsRequest),
+    /// [`catalog_check`].
+    CatalogCheck {
+        paths: Vec<PathBuf>,
+        /// Exit with status 3 when the catalog has findings.
+        fail_on_findings: bool,
+    },
+    /// [`catalog_export`].
+    CatalogExport {
+        paths: Vec<PathBuf>,
+    },
     /// `change-report`, `untangle` or `project-checks` printed as Markdown or SARIF
     /// (`--format`): the request runs as usual and its document is rendered.
     Rendered(Box<RenderedRequest>),
@@ -1824,6 +1891,7 @@ pub enum Request {
         normalize: BTreeMap<String, String>,
         keys: Vec<String>,
         limit: Option<usize>,
+        scope: FingerprintScope,
         schema: Option<PathBuf>,
     },
     KeyCheckSql {
@@ -1927,6 +1995,8 @@ pub enum Request {
         /// [`project_edit_admission`]). With `execution`, tables whose only nondeterminism is
         /// stable-per-query calls may be rewritten, resting on the `stable_query` assumption.
         admit: CategorySet,
+        /// `--congruence` and `--shared-choice`: prove a step by congruence too.
+        congruence: CongruenceArgs,
         schema: Option<PathBuf>,
     },
     Reduce {
@@ -2280,6 +2350,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Assertions { schema, .. }
         | Request::ProveWithContracts { schema, .. }
         | Request::Rewrite { schema, .. }
+        | Request::QueryContainment { schema, .. }
         | Request::Replay { schema, .. }
         | Request::SemanticParity { schema, .. }
         | Request::Checks { schema, .. }
@@ -2350,7 +2421,6 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Prove { .. }
         | Request::Check { .. }
         | Request::Lineage { .. }
-        | Request::QueryContainment { .. }
         | Request::Assets { .. }
         | Request::CatalogImport { .. }
         | Request::BusinessChecks { .. }
@@ -2362,6 +2432,12 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::JoinOrder { .. }
         | Request::Capabilities { .. }
         | Request::CacheClear { .. }
+        | Request::Equivalence(_)
+        | Request::LocalData(_)
+        | Request::Workbook(_)
+        | Request::SavedAssets(_)
+        | Request::CatalogCheck { .. }
+        | Request::CatalogExport { .. }
         | Request::Usage { .. }
         | Request::McpTools
         | Request::Config { .. }
@@ -2381,7 +2457,6 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Prove { .. }
         | Request::Check { .. }
         | Request::Lineage { .. }
-        | Request::QueryContainment { .. }
         | Request::Assets { .. }
         | Request::CatalogImport { .. }
         | Request::BusinessChecks { .. }
@@ -2393,6 +2468,12 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::JoinOrder { .. }
         | Request::Capabilities { .. }
         | Request::CacheClear { .. }
+        | Request::Equivalence(_)
+        | Request::LocalData(_)
+        | Request::Workbook(_)
+        | Request::SavedAssets(_)
+        | Request::CatalogCheck { .. }
+        | Request::CatalogExport { .. }
         | Request::Usage { .. }
         | Request::McpTools
         | Request::Config { .. }
@@ -2595,8 +2676,9 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             broad,
             set,
             same_tie_breaking,
+            ..
         } => Output::document(
-            query_containment(narrow, broad, *set, *same_tie_breaking),
+            sql::query_containment_with_schema(narrow, broad, *set, *same_tie_breaking, schema),
             pretty,
         ),
         Request::Assets { kind, path } => Output::document(scan_assets(*kind, path), pretty),
@@ -2791,6 +2873,15 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         ),
         Request::ParityCore(inner) => inner.run(schema, pretty),
         Request::ProjectReport(inner) => inner.run(schema, pretty),
+        Request::Equivalence(inner) => inner.run(pretty),
+        Request::LocalData(inner) => inner.run(pretty),
+        Request::Workbook(inner) => inner.run(pretty),
+        Request::SavedAssets(inner) => inner.run(pretty),
+        Request::CatalogCheck {
+            paths,
+            fail_on_findings,
+        } => catalog_files::run_check(paths, *fail_on_findings, pretty),
+        Request::CatalogExport { paths } => Output::document(catalog_export(paths), pretty),
         Request::Rendered(_) => Output::error(&CliError::internal("unrendered request"), pretty),
         Request::TableProfile {
             project_dir,
@@ -2982,6 +3073,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             normalize,
             keys,
             limit,
+            scope,
             ..
         } => Output::document(
             parity_analysis::fingerprint_sql_with_schema(
@@ -2996,6 +3088,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 normalize,
                 keys,
                 *limit,
+                scope,
                 schema,
             ),
             pretty,
@@ -3141,6 +3234,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             proof_cache,
             max_sql_bytes,
             admit,
+            congruence,
             ..
         } => Output::document(
             parity_analysis::minimize_with_schema(
@@ -3157,6 +3251,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                     work_budget: *work_budget,
                     proof_cache: proof_cache.clone(),
                     admit: *admit,
+                    congruence: *congruence,
                 },
                 *max_sql_bytes,
                 schema,

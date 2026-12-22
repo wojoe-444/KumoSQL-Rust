@@ -553,7 +553,7 @@ fn read_join(
         ));
     }
     let mut keys = Vec::new();
-    for conjunct in conjuncts(on) {
+    for conjunct in on.split_conjuncts() {
         let bad = || {
             unread(
                 "join_not_representable",
@@ -612,27 +612,11 @@ fn read_join(
     })
 }
 
-/// The operands of a chain of `AND`.
-fn conjuncts(expr: &Expr) -> Vec<&Expr> {
-    match expr.unnested() {
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::And,
-            right,
-        } => {
-            let mut all = conjuncts(left);
-            all.extend(conjuncts(right));
-            all
-        }
-        other => vec![other],
-    }
-}
-
 // ---------------------------------------------------------------------------- filters
 
 fn read_filters(expr: &Expr, shape: &Shape) -> Result<Vec<Filter>, (&'static str, String)> {
     let mut filters = Vec::new();
-    for conjunct in conjuncts(expr) {
+    for conjunct in expr.split_conjuncts() {
         read_filter(conjunct, shape, &mut filters)?;
     }
     Ok(filters)
@@ -659,6 +643,13 @@ fn read_filter(
     let bad = || not_a_filter("a WHERE condition is not a comparison of a column with literals");
     match expr.unnested() {
         Expr::BinaryOp { left, op, right } => {
+            let (column, op, value) = match (shape.column(left), literal(right)) {
+                (Ok(column), Some(value)) => (column, *op, value),
+                _ => match (literal(left), shape.column(right)) {
+                    (Some(value), Ok(column)) => (column, op.flipped(), value),
+                    _ => return Err(bad()),
+                },
+            };
             let op = match op {
                 BinaryOperator::Eq => FilterOp::Eq,
                 BinaryOperator::NotEq => FilterOp::Ne,
@@ -668,20 +659,7 @@ fn read_filter(
                 BinaryOperator::GtEq => FilterOp::Ge,
                 _ => return Err(bad()),
             };
-            if let (Ok(column), Some(value)) = (shape.column(left), literal(right)) {
-                out.push(filter(column, op, value));
-            } else if let (Some(value), Ok(column)) = (literal(left), shape.column(right)) {
-                let flipped = match op {
-                    FilterOp::Lt => FilterOp::Gt,
-                    FilterOp::Le => FilterOp::Ge,
-                    FilterOp::Gt => FilterOp::Lt,
-                    FilterOp::Ge => FilterOp::Le,
-                    other => other,
-                };
-                out.push(filter(column, flipped, value));
-            } else {
-                return Err(bad());
-            }
+            out.push(filter(column, op, value));
         }
         Expr::IsNull { expr, negated } => {
             let column = shape.column(expr).map_err(|_| bad())?;
@@ -1030,6 +1008,8 @@ fn read_measure(f: &Function, name: &str, shape: &Shape) -> Result<Measure, &'st
         name: name.to_string(),
         agg,
         column,
+        expr: None,
         filters: Vec::new(),
+        empty_as_zero: false,
     })
 }

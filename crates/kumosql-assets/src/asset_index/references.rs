@@ -27,11 +27,11 @@
 //! where a tool reads them as a table name (refs, configs, YAML names, Markdown headings, links and
 //! inline code, file names), never in prose, so the word "orders" in a sentence is not a reference.
 
+pub use kumosql_core::sha256_bytes_hex as sha256;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 pub const MAX_FILE_BYTES: u64 = 2_000_000;
 pub const MAX_FILES: usize = 20_000;
@@ -117,10 +117,6 @@ pub fn is_generated(path: &str) -> bool {
         || folders
             .iter()
             .any(|f| GENERATED_DIRS.contains(&f.to_lowercase().as_str()))
-}
-
-pub fn sha256(data: &[u8]) -> String {
-    hex::encode(Sha256::digest(data))
 }
 
 /// One known table and the names a reference may use for it (all folded to lower case).

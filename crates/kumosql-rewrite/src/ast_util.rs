@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use kumosql_prover::volatile::Nondeterminism;
 use kumosql_sql::ast::*;
 
 /// The query a statement's rewrite may change: the statement itself, the `AS` query of
@@ -211,7 +212,9 @@ fn refs_set_expr(body: &mut SetExpr, ctx: &RefCtx, f: &mut dyn FnMut(&mut TableF
             }
             if let Some(GroupBy::Items(items)) = &mut s.group_by {
                 for item in items {
-                    refs_group_item(item, ctx, f);
+                    for e in item.exprs_mut() {
+                        refs_expr(e, ctx, f);
+                    }
                 }
             }
             for w in &mut s.window {
@@ -237,27 +240,6 @@ fn refs_set_expr(body: &mut SetExpr, ctx: &RefCtx, f: &mut dyn FnMut(&mut TableF
                 refs_twj(t, &piped, f);
             }
         }
-    }
-}
-
-fn refs_group_item(
-    item: &mut GroupByItem,
-    ctx: &RefCtx,
-    f: &mut dyn FnMut(&mut TableFactor, &RefCtx),
-) {
-    match item {
-        GroupByItem::Expr(e) => refs_expr(e, ctx, f),
-        GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-            for e in es {
-                refs_expr(e, ctx, f);
-            }
-        }
-        GroupByItem::GroupingSets(items) => {
-            for i in items {
-                refs_group_item(i, ctx, f);
-            }
-        }
-        GroupByItem::Empty => {}
     }
 }
 
@@ -591,60 +573,37 @@ pub(crate) fn uses_pipe_syntax(statement: &Statement) -> bool {
     p.0
 }
 
-/// Split an `AND` chain (through parentheses) into its conjuncts.
+/// Split an `AND` chain into its conjuncts, as written.
 pub(crate) fn conjuncts(expr: &Expr) -> Vec<Expr> {
-    match expr {
-        Expr::Nested(inner) => match inner.as_ref() {
-            Expr::BinaryOp {
-                op: BinaryOperator::And,
-                ..
-            }
-            | Expr::Nested(_) => conjuncts(inner),
-            _ => vec![expr.clone()],
-        },
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::And,
-            right,
-        } => {
-            let mut out = conjuncts(left);
-            out.extend(conjuncts(right));
-            out
-        }
-        _ => vec![expr.clone()],
-    }
+    let parts = expr.split_chain_as_written(BinaryOperator::And);
+    parts.into_iter().cloned().collect()
 }
 
 /// `a AND b AND ...`, parenthesizing `OR` operands, or `None` for no conjuncts.
 pub(crate) fn and_all(items: Vec<Expr>) -> Option<Expr> {
-    let mut out: Option<Expr> = None;
-    for item in items {
-        let item = match item {
-            e @ Expr::BinaryOp {
-                op: BinaryOperator::Or,
-                ..
-            } => Expr::Nested(Box::new(e)),
-            e => e,
-        };
-        out = Some(match out {
-            None => item,
-            Some(left) => Expr::binary(left, BinaryOperator::And, item),
-        });
-    }
-    out
+    Expr::and_all(items.into_iter().map(Expr::parenthesized_if_or))
+}
+
+/// Why two evaluations of what was scanned can differ within one run, or `None`. Routine calls,
+/// `LIMIT` and where a table is read from are the caller's question.
+pub fn value_variation(scan: &Nondeterminism) -> Option<String> {
+    let ties = scan.positional_windows.first().or(scan.row_frames.first());
+    scan.blocking()
+        .into_iter()
+        .next()
+        .or_else(|| (scan.stable.first()).map(|s| format!("value nondeterminism: {s}")))
+        .or_else(|| ties.map(|s| format!("depends on how ties are broken: {s}")))
 }
 
 /// Whether an expression holds a function call whose value changes between evaluations or
 /// depends on the order of rows (`RAND()`, `CURRENT_TIMESTAMP()`, `ANY_VALUE`, ...).
 pub(crate) fn expr_is_volatile(expr: &Expr) -> bool {
-    let scan = kumosql_prover::volatile::scan_expr(expr);
-    !scan.blocking().is_empty() || !scan.stable.is_empty() || !scan.positional_windows.is_empty()
+    value_variation(&kumosql_prover::volatile::scan_expr(expr)).is_some()
 }
 
 /// [`expr_is_volatile`] for a whole query.
 pub(crate) fn query_is_volatile(query: &Query) -> bool {
-    let scan = kumosql_prover::volatile::scan_query(query);
-    !scan.blocking().is_empty() || !scan.stable.is_empty() || !scan.positional_windows.is_empty()
+    value_variation(&kumosql_prover::volatile::scan_query(query)).is_some()
 }
 
 /// Whether an expression holds a subquery.
@@ -691,4 +650,41 @@ pub(crate) fn columns_of(expr: &Expr) -> Vec<Vec<String>> {
         std::ops::ControlFlow::<()>::Continue(())
     });
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_class_of_the_prover_scan_counts_as_variation() {
+        // no `..`: a class added to the scan fails to build here until it is placed
+        let Nondeterminism {
+            per_row: _,
+            stable: _,
+            order_dependent: _,
+            approximate: _,
+            positional_windows: _,
+            row_frames: _,
+            sampling: _,
+            system: _,
+            // judged by the callers that doubt routines or `LIMIT`
+            routines: _,
+            inner_limits: _,
+        } = Nondeterminism::default();
+        let site = || vec!["f()".to_string()];
+        let mut scans: [Nondeterminism; 8] = Default::default();
+        scans[0].per_row = site();
+        scans[1].stable = site();
+        scans[2].order_dependent = site();
+        scans[3].approximate = site();
+        scans[4].positional_windows = site();
+        scans[5].row_frames = site();
+        scans[6].sampling = true;
+        scans[7].system = site();
+        for scan in scans {
+            assert!(value_variation(&scan).is_some(), "{scan:?}");
+        }
+        assert_eq!(value_variation(&Nondeterminism::default()), None);
+    }
 }

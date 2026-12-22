@@ -197,3 +197,14 @@ fn plain_sql_literals_and_comments_do_not_enable_sqlx() {
     );
     assert_eq!(qualify_sql(sql, &catalog()).unwrap().sql, sql);
 }
+
+#[test]
+fn a_parenthesized_filter_on_another_column_is_still_reported() {
+    let (issues, _) = partition_pruning::check_sql(
+        "SELECT id FROM raw.events WHERE (region = 'eu') AND id > 0",
+        &|_| Some(Partitioning::new("event_day", Some("DATE"))),
+    )
+    .unwrap();
+    assert_eq!(issues.len(), 1, "{issues:?}");
+    assert_eq!(issues[0].rule, "other_column");
+}

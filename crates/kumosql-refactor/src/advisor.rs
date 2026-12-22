@@ -16,7 +16,7 @@
 //! its basis (`measured` for the work as it ran, `estimate` after a change).
 //!
 //! **When results stay the same.** Storing a view changes when its rows are computed, so it is safe
-//! only when no read can tell: `changes_results` when the view reads a clock, `RAND()` or a UUID;
+//! only when no read can tell: `changes_results` when the view's rows can differ between runs (a clock, `RAND()`, ties, `LIMIT`);
 //! `proven` for a deterministic query without stored inputs. Matching schedules and past
 //! builds leave refresh order and intervening reads unverified. Such candidates remain
 //! conditional and never count toward estimated savings.
@@ -32,7 +32,7 @@ use serde_json::{json, Map, Value};
 use crate::cost_model::{error_summary, Pricing, MIN_BYTES_PER_TABLE};
 use crate::costs::ObservedJob;
 use crate::materialization::{select, Candidate, Evidence, Problem, Selection, Work};
-use crate::sqltools::{parse_single, physical_reads, run_dependent, single_query};
+use crate::sqltools::{parse_single, physical_reads, rows_vary, single_query};
 use crate::workload::{runs_per_day, workload, Workload};
 use kumosql_prover::admission::{Admission, AdmissionCode, AdmissionReason};
 
@@ -503,7 +503,7 @@ pub fn columns_read(
 
 fn model_run_dependent(sql: &str) -> String {
     match single_query(sql) {
-        Some(q) => run_dependent(&q),
+        Some(q) => rows_vary(&q),
         None => "the model does not parse".into(),
     }
 }
@@ -650,9 +650,7 @@ impl<'a> Freshness<'a> {
             let site = why.split_once(": ").map(|(_, s)| s).unwrap_or(&why);
             return Evidence::of(
                 "changes_results",
-                format!(
-                    "{site} is evaluated at read time by a view and at refresh time by a table"
-                ),
+                format!("{site}: a view evaluates it at read time, a table at refresh time"),
             );
         }
         let (inputs, _) = self.stored_inputs(node, stored);

@@ -187,3 +187,38 @@ fn actionable_clusters_rank_first_whatever_the_score() {
         ["rewrite", "sql", "existing_a", "existing_b", "nothing"]
     );
 }
+
+#[test]
+fn a_date_cut_from_another_column_is_a_definition_and_another_period_is_not() {
+    let core = "FROM p.raw.stops s JOIN p.raw.routes r ON s.route_id = r.route_id JOIN p.raw.orders o ON o.stop_id = s.stop_id";
+    let models = [
+        (
+            "planned",
+            "DATE_TRUNC(r.planned_date, MONTH)",
+            "r.planned_date",
+        ),
+        (
+            "weekly",
+            "DATE_TRUNC(r.planned_date, WEEK)",
+            "r.planned_date",
+        ),
+        ("arrived", "r.planned_date", "DATE(s.arrived_ts)"),
+    ]
+    .map(|(name, period, day)| {
+        let sql = format!("SELECT o.order_id, {period} AS period, {day} AS route_date {core}");
+        (name.to_string(), sql)
+    });
+    let report = run(&models);
+    let conflicts = &report.clusters[0].conflicts;
+    let disputed: Vec<&str> = conflicts.iter().map(|c| c.concept.as_str()).collect();
+    assert_eq!(disputed, ["route_date"]);
+    let texts: Vec<&str> = conflicts[0]
+        .definitions
+        .iter()
+        .map(|d| d.expression.as_str())
+        .collect();
+    assert_eq!(
+        texts,
+        ["p.raw.routes.planned_date", "DATE(p.raw.stops.arrived_ts)"]
+    );
+}

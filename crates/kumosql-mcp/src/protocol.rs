@@ -42,7 +42,7 @@ pub const INSTRUCTIONS: &str = concat!(
     "join_profile: cardinality, match rates and null keys. Paired left_rows and right_rows run in memory. BigQuery needs project for a dry run and run=true for execution. ",
     "rows_filtered: where rows are dropped on the way to a column, and with a predicate which conditions remove the rows you expect. ",
     "deployed_status: is a table built, and does it match the repository, compared offline from the schema snapshot. ",
-    "writers, readers (since=90d, outside_project=true), freshness, owner, where_defined, references: the asset index (Inputs::asset_index, or the loaded ",
+    "writers, readers (since=90d, outside_project=true), freshness, owner, where_defined, references: the asset index (--asset-index FILE, or the loaded ",
     "project's code): who writes and reads a table with each edge's origin and confidence, when it was last loaded, who owns it, which tables compute ",
     "a column, and every place a table is named; each names the job history it could not see. People in job history are pseudonymised unless the server ",
     "was started with --principals show. ",
@@ -226,7 +226,7 @@ impl Server {
                     }
                     Err(problem) => (
                         crate::answer::ToolError::new(problem)
-                            .with_next("Build and save an asset index with the asset_index APIs, then pass its path in Inputs::asset_index.")
+                            .with_next("Build one with kumosql asset-index add, then start the server with --asset-index FILE.")
                             .body(),
                         true,
                     ),

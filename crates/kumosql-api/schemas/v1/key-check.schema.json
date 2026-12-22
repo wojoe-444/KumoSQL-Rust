@@ -1,0 +1,396 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/key-check.schema.json",
+  "title": "kumosql key-check",
+  "description": "Whether a key is unique and never NULL and, with --join, how far the join fans out.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "table",
+    "dialect",
+    "key",
+    "rows",
+    "distinct_keys",
+    "unique",
+    "duplicates",
+    "nulls",
+    "join",
+    "ok",
+    "problems",
+    "samples_included",
+    "estimated_bytes",
+    "bytes_billed",
+    "notes",
+    "files"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/key-check/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "table": {
+      "type": "string"
+    },
+    "dialect": {
+      "description": "The engine the query ran on.",
+      "enum": [
+        "local",
+        "duckdb"
+      ]
+    },
+    "key": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "rows": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "distinct_keys": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "unique": {
+      "description": "No key value that is not NULL repeats.",
+      "type": "boolean"
+    },
+    "duplicates": {
+      "type": "object",
+      "required": [
+        "groups",
+        "rows",
+        "extra_rows",
+        "max_rows_per_key",
+        "largest_groups"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "groups": {
+          "description": "Key values that repeat.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "rows": {
+          "description": "The rows they cover.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "extra_rows": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_rows_per_key": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "largest_groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/group"
+          }
+        }
+      }
+    },
+    "nulls": {
+      "type": "object",
+      "required": [
+        "rows",
+        "by_column"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "rows": {
+          "description": "Rows with a NULL in the key.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "by_column": {
+          "description": "NULLs per key column.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "join": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/join"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "problems": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "duplicate_keys",
+          "null_keys",
+          "join_fans_out"
+        ]
+      }
+    },
+    "samples_included": {
+      "type": "boolean"
+    },
+    "estimated_bytes": {
+      "description": "Always null: nothing here is billed.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "bytes_billed": {
+      "description": "Always null: nothing here is billed.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "files": {
+      "description": "The data files read, and the table each became. Empty with --duckdb.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "table",
+          "file"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "table": {
+            "type": "string"
+          },
+          "file": {
+            "description": "The file's name, without its folder.",
+            "type": "string"
+          }
+        }
+      }
+    },
+    "gates": {
+      "description": "The gate asked for with --fail-on. Absent without one; a tripped gate sets exit status 3.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/gateResult"
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "group": {
+      "type": "object",
+      "required": [
+        "rows"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "rows": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "key": {
+          "description": "The key values, with --include-samples."
+        }
+      }
+    },
+    "join": {
+      "type": "object",
+      "required": [
+        "other",
+        "on",
+        "cardinality",
+        "other_rows",
+        "other_null_key_rows",
+        "other_distinct_keys",
+        "other_duplicate_groups",
+        "other_max_rows_per_key",
+        "matched_keys",
+        "unmatched",
+        "fan_out"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "other": {
+          "type": "string"
+        },
+        "on": {
+          "description": "Key column to the joined table's column.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "cardinality": {
+          "type": "string"
+        },
+        "other_rows": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "other_null_key_rows": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "other_distinct_keys": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "other_duplicate_groups": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "other_max_rows_per_key": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "matched_keys": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unmatched": {
+          "type": "object",
+          "required": [
+            "rows",
+            "keys",
+            "other_rows",
+            "other_keys"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "rows": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "keys": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "other_rows": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "other_keys": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "fan_out": {
+          "type": "object",
+          "required": [
+            "max_rows_per_key",
+            "keys_with_several_rows",
+            "rows_multiplied",
+            "inner_join_rows",
+            "left_join_rows",
+            "added_rows"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "max_rows_per_key": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "keys_with_several_rows": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "rows_multiplied": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "inner_join_rows": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "left_join_rows": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "added_rows": {
+              "type": "integer"
+            }
+          }
+        }
+      }
+    },
+    "gateResult": {
+      "type": "object",
+      "required": [
+        "gate",
+        "passed",
+        "measured",
+        "threshold",
+        "offenders",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "gate": {
+          "type": "string"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "measured": {
+          "description": "How many were found.",
+          "type": "number"
+        },
+        "threshold": {
+          "description": "0: none are allowed.",
+          "type": "number"
+        },
+        "offenders": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

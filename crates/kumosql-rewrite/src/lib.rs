@@ -53,6 +53,7 @@ pub mod sql_simplify;
 mod sqlx;
 pub mod synthetic_check;
 
+pub use ast_util::value_variation;
 pub use cleanup::{
     cost_rule_catalog, distinct_is_redundant, simplify_predicate, CostRuleSpec,
     DeduplicateCtesRule, RemoveRedundantDistinctRule, RemoveRedundantParenthesesRule,

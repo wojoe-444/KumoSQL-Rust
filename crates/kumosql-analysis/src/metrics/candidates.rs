@@ -569,11 +569,6 @@ fn glob(pattern: &str, text: &str) -> bool {
     pi == p.len()
 }
 
-/// Round to four decimals: scores in the JSON are stable across platforms.
-pub(crate) fn round4(x: f64) -> f64 {
-    (x * 10_000.0).round() / 10_000.0
-}
-
 #[cfg(test)]
 mod tests {
     use super::glob;

@@ -118,6 +118,7 @@ extensions:
 - `parse_catalog_yaml` / `parse_catalog_json` parse a single document and verify `schema: "kumosql/catalog/v1"`.
 - `load_catalog_file` reads, parses, and validates a single `.yaml`, `.yml`, or `.json` file.
 - `load_catalog_dir` recursively reads all `.yaml`, `.yml`, and `.json` files under a directory in deterministic POSIX relative path order, merges them, and validates the combined catalog. Catalog-wide `extensions` keys merge; the same key with two different values is a `conflicting_extension` error.
+- `read_catalog_paths` reads files and folders into one catalog and does not validate it. `kumosql catalog check <path>...` prints the findings of `validate` for the whole.
 - `SemanticCatalog::validate` checks schema identity, empty names, duplicate names per entity kind, dotted `source_ref` syntax, and dangling `domain`, `glossary_terms`, and `related_terms` references. For the optional entries it also reports duplicate or blank column descriptions, duplicate or non-dotted measure descriptions, duplicate metric groups, pipelines and data products, their dangling domains, and metric groups that name an unknown metric.
 - `SemanticCatalog::check_against_sources` runs `validate` and checks `metrics[].source_ref`, `measure_descriptions[].source_ref`, and `tables[].name` against caller-supplied sets of known Malloy `source.measure` references and project table names.
 - `SemanticCatalog::metric_description` returns a metric's description, else the description of its `source_ref` measure; `table_column_descriptions` returns the column descriptions of one table.
@@ -126,7 +127,7 @@ Semantic coverage (`kumosql_analysis::semantic_coverage`) ignores the empty `sou
 
 ## Deterministic OpenMetadata export
 
-`export_openmetadata(&catalog)` validates the catalog and produces an `OpenMetadataExport` containing `domains`, `glossary_terms`, `metrics`, `tables`, `dashboards`, `data_models`, and `lineage`, plus `data_products` and `pipelines` when the catalog has them (the keys are absent otherwise).
+`export_openmetadata(&catalog)`, or `kumosql catalog export <path>...`, validates the catalog and produces an `OpenMetadataExport` containing `domains`, `glossary_terms`, `metrics`, `tables`, `dashboards`, `data_models`, and `lineage`, plus `data_products` and `pipelines` when the catalog has them (the keys are absent otherwise).
 
 - Entity IDs are deterministic RFC 4122-formatted UUIDs computed with SHA-256 from `(entity_type, fully_qualified_name)` via `deterministic_entity_id`.
 - Output collections, tags, synonyms, nodes, and lineage edges are sorted deterministically so diffs and snapshots are reproducible.

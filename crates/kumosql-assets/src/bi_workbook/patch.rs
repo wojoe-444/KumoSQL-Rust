@@ -137,7 +137,7 @@ impl PatchResult {
         lines.extend(self.changes.iter().take(limit).map(|c| format!("  {c}")));
         if self.changes.len() > limit {
             lines.push(format!(
-                "  ... {} more changes (raise --max-diff-lines, or use --json)",
+                "  ... {} more changes (raise --max-diff-lines)",
                 self.changes.len() - limit
             ));
         }
@@ -159,7 +159,7 @@ impl PatchResult {
         lines.extend(self.xml_diff.iter().take(limit).cloned());
         if self.xml_diff.len() > limit {
             lines.push(format!(
-                "... {} more diff lines (raise --max-diff-lines, or use --json)",
+                "... {} more diff lines (raise --max-diff-lines)",
                 self.xml_diff.len() - limit
             ));
         }

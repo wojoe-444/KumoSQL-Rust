@@ -1,0 +1,219 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/workbook-tables.schema.json",
+  "title": "kumosql workbook-tables",
+  "description": "The warehouse tables each data source of a Tableau workbook reads.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "file",
+    "datasources"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/workbook-tables/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "file": {
+      "type": "string"
+    },
+    "datasources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "datasource",
+          "name",
+          "connection_class",
+          "tables",
+          "unparsed"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "datasource": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "connection_class": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tables": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "table",
+                "via",
+                "relation"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "table": {
+                  "type": "string"
+                },
+                "written": {
+                  "description": "How custom SQL writes it, when parts were left out.",
+                  "type": "string"
+                },
+                "completed_from": {
+                  "type": "string"
+                },
+                "via": {
+                  "enum": [
+                    "table",
+                    "custom_sql"
+                  ]
+                },
+                "relation": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "unparsed": {
+            "description": "Custom SQL that could not be parsed: its tables are unknown.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "relation",
+                "reason"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "relation": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "search": {
+      "description": "With --table: what reads it.",
+      "type": "object",
+      "required": [
+        "query",
+        "reads",
+        "sheets",
+        "dashboards"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "query": {
+          "type": "string"
+        },
+        "reads": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "datasource",
+              "table",
+              "via",
+              "relation"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "datasource": {
+                "type": "string"
+              },
+              "table": {
+                "type": "string"
+              },
+              "written": {
+                "description": "How custom SQL writes it, when parts were left out.",
+                "type": "string"
+              },
+              "completed_from": {
+                "type": "string"
+              },
+              "via": {
+                "enum": [
+                  "table",
+                  "custom_sql"
+                ]
+              },
+              "relation": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "sheets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "dashboards": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "unknown": {
+          "description": "Custom SQL that could not be parsed, so it may read the table too.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "datasource",
+              "relation",
+              "reason"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "datasource": {
+                "type": "string"
+              },
+              "relation": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    }
+  }
+}

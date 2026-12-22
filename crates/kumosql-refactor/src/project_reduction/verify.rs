@@ -15,6 +15,7 @@
 //! Nothing here reads the file system or writes; the caller supplies the files.
 
 use super::*;
+use kumosql_pipeline::Model;
 
 /// Why one output got the verdict it did.
 #[derive(Debug, Clone, PartialEq)]
@@ -96,6 +97,27 @@ impl OutputVerdict {
     }
 }
 
+/// A dependency cycle that no kept output reads. There is no output of it to prove and the
+/// prover does not read cycles, so it is left out of the proofs and reported here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedCycle {
+    /// The actions on the cycle, as project keys.
+    pub models: Vec<String>,
+    /// `unchanged`, `removed` (the head has none of these actions) or `unknown` (the head changes
+    /// what the cycle runs or reads, which nothing proves: the run is not verified).
+    pub status: &'static str,
+    /// The actions on the cycle, or upstream of it, that differ between the two states.
+    pub changed: Vec<String>,
+    pub reason: String,
+}
+
+impl SkippedCycle {
+    pub fn to_json(&self) -> Value {
+        json!({"models": self.models, "status": self.status, "changed": self.changed,
+               "reason": self.reason})
+    }
+}
+
 /// The result of proving a head state against a base state.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Verification {
@@ -122,6 +144,8 @@ pub struct Verification {
     pub stand_in_rewrites: Vec<Value>,
     /// The stand-in rewrites of the base refused or left unverified, with the check SQL.
     pub stand_in_checks: Vec<Value>,
+    /// Dependency cycles no kept output reads (see [`SkippedCycle`]).
+    pub skipped_cycles: Vec<SkippedCycle>,
 }
 
 impl Verification {
@@ -130,6 +154,7 @@ impl Verification {
         if !self.diagnostics.is_empty()
             || self.outputs.is_empty()
             || self.outputs.iter().any(|o| !o.holds())
+            || self.skipped_cycles.iter().any(|c| c.status == "unknown")
         {
             return "unknown";
         }
@@ -295,6 +320,8 @@ pub(super) fn verify_loaded(
         verdict.label = "proven_with_assumptions";
     }
     let rewrites = pass.rewrites_json();
+    // a cycle is compared with the base as the caller gave it, not the rewritten one
+    alt.skipped_cycles = direct.skipped_cycles.clone();
     if alt.verified() {
         alt.files = direct.files;
         alt.actions_base = direct.actions_base;
@@ -411,6 +438,12 @@ fn verify_base(
             return Ok(out);
         }
     }
+    // a compiled graph gives the base more than its files say: compare file with file
+    let base_files = (!unchanged_project && !project.pipeline.compiled_keys.is_empty())
+        .then(|| load_project(project.files.clone(), None).ok())
+        .flatten();
+    let base_view = base_files.as_ref().unwrap_or(project);
+    out.skipped_cycles = skipped_cycles(project, base_view, reloaded, &plan.needed);
     if unchanged_project && unchanged_fast_path(project, &plan, &mut out) {
         let proof_notes: BTreeMap<String, Vec<String>> = out
             .outputs
@@ -421,10 +454,12 @@ fn verify_base(
         out.fact_dependencies = fact_dependencies(project, &plan, &proof_notes);
         return Ok(out);
     }
+    let skipped: BTreeSet<&String> = out.skipped_cycles.iter().flat_map(|c| &c.models).collect();
     let after: Vec<(String, String)> = reloaded
         .pipeline
         .models
         .keys()
+        .filter(|k| !skipped.contains(k))
         .map(|k| (k.clone(), reloaded.sql[k].clone()))
         .collect();
     let after_keys: BTreeSet<String> = reloaded.pipeline.models.keys().cloned().collect();
@@ -434,27 +469,53 @@ fn verify_base(
         .filter(|p| after_keys.contains(*p))
         .cloned()
         .collect();
-    let minimize = MinimizeOptions {
-        sources: plan.sources.clone(),
-        fixed: plan
-            .fixed
-            .iter()
-            .filter(|(k, _)| after_keys.contains(*k))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect(),
-        checked: plan
-            .checked
-            .iter()
-            .filter(|c| after_keys.contains(*c))
-            .cloned()
-            .collect(),
-        timeout: options.timeout,
-        admission: plan.admission,
-        admit_execution: plan.admit_execution,
-        proof_cache: plan.cache.clone(),
-        ..MinimizeOptions::default()
-    };
-    let verdicts = match verify_tables(&plan.tables, &after, &protected, &minimize) {
+    let mut minimize = plan.check_options(&after_keys, options.timeout);
+    // the kept outputs of a head are read under the default cap, whatever cap the search had
+    minimize.max_sql_bytes = None;
+    // An action kept as written that the head changed or removed cannot be proved, and neither can
+    // what reads it. Every other output still gets its own verdict, so the prover is given the
+    // base's text for the kept actions and the outputs that read a changed one are failed below.
+    let tables: BTreeMap<&String, &String> = plan.tables.iter().map(|(k, v)| (k, v)).collect();
+    let after_map: BTreeMap<&String, &String> = after.iter().map(|(k, v)| (k, v)).collect();
+    let mut stale: BTreeMap<&String, String> = plan
+        .fixed
+        .keys()
+        .filter(|k| !same_sql_opt(after_map.get(k).copied(), tables.get(k).copied()))
+        .map(|k| {
+            let kept = plan.fixed_why.get(k).map_or("", String::as_str);
+            let why = format!("{k} is kept as written ({kept}) but the head changed or removed it");
+            (k, why)
+        })
+        .collect();
+    // nor can one whose query reads the same but that a run now executes differently
+    for key in &plan.needed {
+        let pair = (
+            base_view.pipeline.models.get(key),
+            reloaded.pipeline.models.get(key),
+        );
+        if let (Some(a), Some(b)) = pair {
+            if !same_execution(a, b) {
+                stale.entry(key).or_insert_with(|| {
+                    format!(
+                        "the head changes how {key} runs (kind, disabled, pre or post operations, \
+                         or what an incremental run executes), which is not proved"
+                    )
+                });
+            }
+        }
+    }
+    let candidate: Vec<(String, String)> = after
+        .iter()
+        .filter(|(k, _)| !plan.fixed.contains_key(k))
+        .cloned()
+        .chain(
+            plan.tables
+                .iter()
+                .filter(|(k, _)| plan.fixed.contains_key(k))
+                .cloned(),
+        )
+        .collect();
+    let verdicts = match verify_tables(&plan.tables, &candidate, &protected, &minimize) {
         Ok(v) => v,
         Err(error) => {
             fail_all(
@@ -467,8 +528,6 @@ fn verify_base(
     out.timed_out = verdicts
         .values()
         .any(|v| kumosql_prover::deadline::is_timeout_reason(&v.reason));
-    let tables: BTreeMap<&String, &String> = plan.tables.iter().map(|(k, v)| (k, v)).collect();
-    let after_map: BTreeMap<&String, &String> = after.iter().map(|(k, v)| (k, v)).collect();
     for name in &plan.kept {
         let verdict = if !after_keys.contains(name) {
             OutputVerdict::plain(
@@ -558,6 +617,8 @@ fn verify_base(
             ));
         }
     }
+    fail_readers_of(&mut out, &stale, project, reloaded);
+    fail_new_readers_of_cycles(&mut out, reloaded);
     let proof_notes: BTreeMap<String, Vec<String>> = out
         .outputs
         .iter()
@@ -566,6 +627,171 @@ fn verify_base(
         .collect();
     out.fact_dependencies = fact_dependencies(project, &plan, &proof_notes);
     Ok(out)
+}
+
+/// Withdraw the verdict of every output that is, or reads, one of the `stale` actions (each with
+/// why nothing about it is proved). One no output covers is listed on its own.
+fn fail_readers_of(
+    out: &mut Verification,
+    stale: &BTreeMap<&String, String>,
+    base: &Project,
+    head: &Project,
+) {
+    for verdict in &mut out.outputs {
+        if verdict.label == "missing" {
+            continue;
+        }
+        let reason = match stale.get(&verdict.model) {
+            Some(why) => why.clone(),
+            None => {
+                let mut reads = upstream(base, &verdict.model);
+                reads.extend(upstream(head, &verdict.model));
+                let Some((read, why)) = reads.iter().find_map(|m| Some((m, stale.get(m)?))) else {
+                    continue;
+                };
+                format!("it reads {read}: {why}")
+            }
+        };
+        *verdict = OutputVerdict::plain(&verdict.model, verdict.role, "unknown", &reason);
+    }
+    for (model, why) in stale {
+        if !out.outputs.iter().any(|o| o.model == **model) {
+            out.outputs.push(OutputVerdict::plain(
+                model,
+                "read_as_written",
+                "unknown",
+                why,
+            ));
+        }
+    }
+}
+
+/// Withdraw the verdict of every output that reads an action on a skipped cycle. No output of the
+/// base does, so the head added the read, and nothing was established about what it reads.
+fn fail_new_readers_of_cycles(out: &mut Verification, head: &Project) {
+    let skipped: BTreeSet<&String> = out.skipped_cycles.iter().flat_map(|c| &c.models).collect();
+    for verdict in &mut out.outputs {
+        if !verdict.holds() {
+            continue;
+        }
+        if let Some(read) = upstream(head, &verdict.model)
+            .iter()
+            .find(|m| skipped.contains(m))
+        {
+            let why = format!("it now reads {read}, on a dependency cycle that is not proved");
+            *verdict = OutputVerdict::plain(&verdict.model, verdict.role, "unknown", &why);
+        }
+    }
+}
+
+/// Whether an action differs between the two states, in its query or in how it runs.
+fn differs(base: &Project, head: &Project, key: &str) -> bool {
+    match (base.pipeline.models.get(key), head.pipeline.models.get(key)) {
+        (Some(a), Some(b)) => {
+            !same_sql_opt(base.sql.get(key), head.sql.get(key)) || !same_execution(a, b)
+        }
+        (None, None) => false,
+        _ => true,
+    }
+}
+
+/// Whether a run of the action does the same apart from its query (see [`same_sql`]): the
+/// statements around it, and for an incremental table what a later run executes and merges on.
+fn same_execution(a: &Model, b: &Model) -> bool {
+    let stateful = |kind| matches!(kind, ModelKind::Incremental | ModelKind::Operations);
+    let same_statements = |x: &[String], y: &[String]| {
+        x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same_sql(x, y))
+    };
+    (a.kind == b.kind || !(stateful(a.kind) || stateful(b.kind)))
+        && a.disabled == b.disabled
+        && same_statements(&a.pre_operations, &b.pre_operations)
+        && same_statements(&a.post_operations, &b.post_operations)
+        && (a.kind != ModelKind::Incremental
+            || (a.masked_expressions == b.masked_expressions
+                && match (&a.incremental_execution, &b.incremental_execution) {
+                    (Some(x), Some(y)) => {
+                        same_sql(&x.query, &y.query)
+                            && same_statements(&x.pre_operations, &y.pre_operations)
+                            && same_statements(&x.post_operations, &y.post_operations)
+                            && x.merge_key == y.merge_key
+                            && x.update_partition_filter == y.update_partition_filter
+                            && x.unread == y.unread
+                            // settings that were not read may differ without showing here
+                            && (x.unread.is_empty() || a.raw_text == b.raw_text)
+                    }
+                    (x, y) => x == y,
+                }))
+}
+
+/// The cycles of either state that no action in `needed` is on (`needed` is closed upstream, so no
+/// kept output reads one), each with whether the head changes what it runs or reads. `graph` is
+/// the base as loaded, `base` the base as its files alone say it.
+fn skipped_cycles(
+    graph: &Project,
+    base: &Project,
+    head: &Project,
+    needed: &BTreeSet<String>,
+) -> Vec<SkippedCycle> {
+    let cycles = |project: &Project| {
+        let all = project.pipeline.models.keys().cloned().collect();
+        model_cycles(&all, &project.reads, &project.sql)
+    };
+    // one entry for actions that share a cycle in either state
+    let mut groups: Vec<BTreeSet<String>> = Vec::new();
+    for cycle in cycles(graph).into_iter().chain(cycles(head)) {
+        if cycle.iter().any(|m| needed.contains(m)) {
+            continue;
+        }
+        let mut members: BTreeSet<String> = cycle.into_iter().collect();
+        let (shared, mut rest): (Vec<_>, Vec<_>) =
+            groups.into_iter().partition(|g| !g.is_disjoint(&members));
+        members.extend(shared.into_iter().flatten());
+        rest.push(members);
+        groups = rest;
+    }
+    groups.sort();
+    groups
+        .into_iter()
+        .map(|members| {
+            let mut read = members.clone();
+            for m in &members {
+                read.extend(upstream(base, m));
+                read.extend(upstream(head, m));
+            }
+            let changed: Vec<String> = read
+                .into_iter()
+                .filter(|m| differs(base, head, m))
+                .collect();
+            let gone = members
+                .iter()
+                .all(|m| !head.pipeline.models.contains_key(m));
+            let (status, reason) = if gone {
+                ("removed", "the head has none of these actions".to_string())
+            } else if changed.is_empty() {
+                (
+                    "unchanged",
+                    "a dependency cycle no kept output reads; the head changes nothing it runs or reads"
+                        .to_string(),
+                )
+            } else {
+                let mut reason = format!(
+                    "a dependency cycle cannot be proved, and the head changes what it runs or \
+                     reads: {}",
+                    changed.join(", ")
+                );
+                if !changed.iter().any(|m| members.contains(m)) {
+                    reason.push_str("; --keep one of its actions to prove the changes it reads");
+                }
+                ("unknown", reason)
+            };
+            SkippedCycle {
+                models: members.into_iter().collect(),
+                status,
+                changed,
+                reason,
+            }
+        })
+        .collect()
 }
 
 /// Fast path when `base` and `head` have byte-for-byte identical files: every kept and checked

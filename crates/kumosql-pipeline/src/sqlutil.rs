@@ -8,17 +8,15 @@ use std::ops::ControlFlow;
 
 use kumosql_sql::ast::*;
 use kumosql_sql::printer::{expr_to_sql, query_to_sql_compact};
-use sha2::{Digest, Sha256};
 
 /// The first 16 hex characters of the SHA-256 of `text`: a short stable digest.
 pub fn digest16(text: &str) -> String {
-    hex::encode(Sha256::digest(text.as_bytes()))[..16].to_string()
+    digest(text, 16)
 }
 
 /// A digest of `text` with `len` hex characters (at most 64).
 pub fn digest(text: &str, len: usize) -> String {
-    let full = hex::encode(Sha256::digest(text.as_bytes()));
-    full[..len.min(full.len())].to_string()
+    kumosql_core::sha256_prefix(text.as_bytes(), len)
 }
 
 /// Date parts that GoogleSQL spells as bare words inside function calls.
@@ -229,32 +227,17 @@ pub fn unparen(e: &Expr) -> &Expr {
 
 /// The conjuncts of a condition, through parentheses.
 pub fn split_and(e: &Expr) -> Vec<&Expr> {
-    let e = e.unnested();
-    if let Expr::BinaryOp {
-        left,
-        op: BinaryOperator::And,
-        right,
-    } = e
-    {
-        let mut out = split_and(left);
-        out.extend(split_and(right));
-        return out;
-    }
-    vec![e]
+    e.split_conjuncts()
 }
 
 /// The conjuncts of an optional condition.
 pub fn split_and_opt(e: Option<&Expr>) -> Vec<&Expr> {
-    e.map(split_and).unwrap_or_default()
+    e.map(Expr::split_conjuncts).unwrap_or_default()
 }
 
 /// `a AND b AND ...` (left-deep), `None` for no items.
 pub fn and_all(items: Vec<Expr>) -> Option<Expr> {
-    let mut iter = items.into_iter();
-    let first = iter.next()?;
-    Some(iter.fold(first, |acc, item| {
-        Expr::binary(acc, BinaryOperator::And, item)
-    }))
+    Expr::and_all(items)
 }
 
 /// The name parts of a column reference: `a`, `t.a`, `t.s.f`, and `(t.s).f` field accesses on
@@ -621,11 +604,7 @@ pub fn canon_pass(node: &mut Expr, vars: &Vars) {
             right,
         } => {
             std::mem::swap(left, right);
-            *op = if *op == BinaryOperator::Lt {
-                BinaryOperator::Gt
-            } else {
-                BinaryOperator::GtEq
-            };
+            *op = op.flipped();
         }
         Expr::BinaryOp { op, .. } if matches!(op, BinaryOperator::And | BinaryOperator::Or) => {
             let kind = *op;
@@ -883,27 +862,12 @@ impl<'a, 'o> SiteWalker<'a, 'o> {
         }
         if let Some(GroupBy::Items(items)) = &s.group_by {
             for item in items {
-                self.group_item(item);
-            }
-        }
-        self.stack.pop();
-    }
-
-    fn group_item(&mut self, item: &'a GroupByItem) {
-        match item {
-            GroupByItem::Expr(e) => self.expr(e),
-            GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-                for e in es {
+                for e in item.exprs() {
                     self.expr(e);
                 }
             }
-            GroupByItem::GroupingSets(items) => {
-                for i in items {
-                    self.group_item(i);
-                }
-            }
-            GroupByItem::Empty => {}
         }
+        self.stack.pop();
     }
 
     fn table_with_joins(&mut self, t: &'a TableWithJoins) {

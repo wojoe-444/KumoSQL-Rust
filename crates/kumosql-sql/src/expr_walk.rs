@@ -383,6 +383,41 @@ impl Expr {
         out
     }
 
+    /// The operands of a chain of `op` (`AND` or `OR`), each keeping its own parentheses: they
+    /// are looked through only around such a chain (or around more parentheses). Use this where
+    /// operands are printed or written back; [`Expr::split_conjuncts`] drops them.
+    pub fn split_chain_as_written(&self, op: BinaryOperator) -> Vec<&Expr> {
+        fn go<'a>(e: &'a Expr, op: BinaryOperator, out: &mut Vec<&'a Expr>) {
+            match e {
+                Expr::Nested(inner)
+                    if matches!(&**inner, Expr::Nested(_))
+                        || matches!(&**inner, Expr::BinaryOp { op: o, .. } if *o == op) =>
+                {
+                    go(inner, op, out)
+                }
+                Expr::BinaryOp { left, op: o, right } if *o == op => {
+                    go(left, op, out);
+                    go(right, op, out);
+                }
+                other => out.push(other),
+            }
+        }
+        let mut out = Vec::new();
+        go(self, op, &mut out);
+        out
+    }
+
+    /// `self`, in parentheses when it is an `OR`, so that it can be an operand of `AND`.
+    pub fn parenthesized_if_or(self) -> Expr {
+        match self {
+            Expr::BinaryOp {
+                op: BinaryOperator::Or,
+                ..
+            } => Expr::Nested(Box::new(self)),
+            other => other,
+        }
+    }
+
     /// Combine expressions with left-associative `AND`; returns `None` when empty.
     pub fn and_all(exprs: impl IntoIterator<Item = Expr>) -> Option<Expr> {
         exprs
@@ -534,22 +569,10 @@ fn visit_group_item_exprs_cf<'a, B>(
     item: &'a GroupByItem,
     f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
-    match item {
-        GroupByItem::Expr(e) => walk_expr_cf(e, true, f),
-        GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-            for e in es {
-                walk_expr_cf(e, true, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-        GroupByItem::GroupingSets(items) => {
-            for i in items {
-                visit_group_item_exprs_cf(i, f)?;
-            }
-            ControlFlow::Continue(())
-        }
-        GroupByItem::Empty => ControlFlow::Continue(()),
+    for e in item.exprs() {
+        walk_expr_cf(e, true, f)?;
     }
+    ControlFlow::Continue(())
 }
 
 fn visit_select_items_exprs_cf<'a, B>(
@@ -970,31 +993,8 @@ fn visit_set_expr_mut_top_down<B>(
             {
                 visit_expr_mut_top_down(e, true, f)?;
             }
-            if let Some(GroupBy::Items(items)) = &mut s.group_by {
-                fn group<B>(
-                    item: &mut GroupByItem,
-                    f: &mut impl FnMut(&mut Expr) -> TopDown<B>,
-                ) -> ControlFlow<B> {
-                    match item {
-                        GroupByItem::Expr(e) => visit_expr_mut_top_down(e, true, f),
-                        GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-                            for e in es {
-                                visit_expr_mut_top_down(e, true, f)?;
-                            }
-                            ControlFlow::Continue(())
-                        }
-                        GroupByItem::GroupingSets(items) => {
-                            for i in items {
-                                group(i, f)?;
-                            }
-                            ControlFlow::Continue(())
-                        }
-                        GroupByItem::Empty => ControlFlow::Continue(()),
-                    }
-                }
-                for item in items {
-                    group(item, f)?;
-                }
+            for e in s.group_by.iter_mut().flat_map(GroupBy::exprs_mut) {
+                visit_expr_mut_top_down(e, true, f)?;
             }
             for w in &mut s.window {
                 visit_window_spec_exprs_mut_cf(&mut w.spec, &mut |e| {
@@ -1581,31 +1581,8 @@ fn visit_set_expr_queries_mut_cf<B>(
             {
                 visit_expr_subqueries_mut_cf(e, f)?;
             }
-            if let Some(GroupBy::Items(items)) = &mut s.group_by {
-                fn group<B>(
-                    item: &mut GroupByItem,
-                    f: &mut impl FnMut(&mut Query) -> ControlFlow<B>,
-                ) -> ControlFlow<B> {
-                    match item {
-                        GroupByItem::Expr(e) => visit_expr_subqueries_mut_cf(e, f),
-                        GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-                            for e in es {
-                                visit_expr_subqueries_mut_cf(e, f)?;
-                            }
-                            ControlFlow::Continue(())
-                        }
-                        GroupByItem::GroupingSets(items) => {
-                            for i in items {
-                                group(i, f)?;
-                            }
-                            ControlFlow::Continue(())
-                        }
-                        GroupByItem::Empty => ControlFlow::Continue(()),
-                    }
-                }
-                for item in items {
-                    group(item, f)?;
-                }
+            for e in s.group_by.iter_mut().flat_map(GroupBy::exprs_mut) {
+                visit_expr_subqueries_mut_cf(e, f)?;
             }
             for w in &mut s.window {
                 visit_window_spec_exprs_mut_cf(&mut w.spec, &mut |e| {

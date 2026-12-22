@@ -907,9 +907,7 @@ impl<'q> St11<'_, 'q> {
                 let Some(range) = range else {
                     return false;
                 };
-                let mut conjuncts = Vec::new();
-                split_and(on, &mut conjuncts);
-                conjuncts
+                on.split_conjuncts()
                     .into_iter()
                     .filter_map(|c| keyed_equality(c, range, &source.rel))
                     .collect()
@@ -942,21 +940,6 @@ impl<'q> St11<'_, 'q> {
             walk_expr(expr, &mut finder);
         }
         !finder.found
-    }
-}
-
-fn split_and<'e>(expr: &'e Expr, out: &mut Vec<&'e Expr>) {
-    match expr {
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::And,
-            right,
-        } => {
-            split_and(left, out);
-            split_and(right, out);
-        }
-        Expr::Nested(inner) => split_and(inner, out),
-        other => out.push(other),
     }
 }
 

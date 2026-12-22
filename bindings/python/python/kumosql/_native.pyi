@@ -686,6 +686,16 @@ def duplicate_drift(
     schema_text: str | None = None,
     compiled: _Path | None = None,
 ) -> tuple[int, str]: ...
+def report_map(
+    project: _Path,
+    report: str,
+    models: _Path | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+    compiled: _Path | None = None,
+    top: int | None = None,
+    config: _Path | None = None,
+) -> tuple[int, str]: ...
 def shared_core(
     project: _Path,
     schema: _Path | None = None,

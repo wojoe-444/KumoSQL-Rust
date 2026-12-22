@@ -5,6 +5,7 @@
 //! from. What does not fit one `SELECT` over joined tables is kept as a blocker: the joins and
 //! expressions found are still compared, and only the rewrite is refused.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
@@ -16,11 +17,16 @@ use kumosql_pipeline::{Pipeline, SchemaFile};
 use kumosql_sql::ast::*;
 use kumosql_sql::expr_to_sql;
 
-use crate::stand_in_discovery::{last_part, tokens};
+use crate::stand_in_discovery::{last_part, tokens, WrapperInfo};
 
 /// Past this an expression, or a relation, is no longer followed.
 const MAX_EXPR_NODES: usize = 1_500;
 const MAX_NODES: usize = 48;
+/// Past these, lineage is cut off: it is evidence, and a repository has thousands of models.
+const MAX_LINEAGE_JOINS: usize = 256;
+const MAX_LINEAGE_COLUMNS: usize = 1_000;
+const MAX_ORIGINS: usize = 8;
+const MAX_ORIGIN_TEXT: usize = 2_000;
 
 const UNRESOLVED: &str = "~?";
 
@@ -47,6 +53,127 @@ pub(super) struct Node {
     pub step: Option<Step>,
     /// The query it stands for, when it is a rollup or a ranking rather than a table.
     pub derived: Option<Rc<Derived>>,
+    /// Set when `read` is an in-repo wrapper read as a table of its own.
+    pub mirror: Option<Rc<Mirror>>,
+    /// What the table was built from, when it stands for a query that was not inlined.
+    pub lineage: Option<Rc<Lineage>>,
+}
+
+/// An in-repo copy of one source table.
+#[derive(Debug, PartialEq)]
+pub(super) struct Mirror {
+    /// The source it copies.
+    pub root: String,
+    /// It keeps every row of it, once.
+    pub unfiltered: bool,
+    /// Listed columns that are the source's column of that name.
+    same: BTreeSet<String>,
+    /// Listed columns that are something else.
+    other: BTreeSet<String>,
+    /// A star carries unlisted source columns, all but these.
+    star: Option<BTreeSet<String>>,
+}
+
+impl Mirror {
+    /// Whether `column` of the copy is the source's column of that name.
+    pub fn carries(&self, column: &str) -> bool {
+        self.same.contains(column)
+            || (!self.other.contains(column)
+                && self.star.as_ref().is_some_and(|x| !x.contains(column)))
+    }
+
+    /// The copy that the wrapper `key`, read as `rel`, makes of its source.
+    fn of(key: &str, info: &WrapperInfo, rel: &Rel) -> Mirror {
+        // a node whose columns are the source's own
+        let source = |n: usize| {
+            rel.nodes.get(n).is_some_and(|node| {
+                node.read != key
+                    && node.derived.is_none()
+                    && node.filters.is_empty()
+                    && node.qualify.is_empty()
+                    && node.step.as_ref().is_none_or(|s| s.extra.is_empty())
+            })
+        };
+        let mut same = BTreeSet::new();
+        let mut other = BTreeSet::new();
+        for (name, e) in &rel.columns {
+            let copied = column_of(e).is_some_and(|(n, path)| {
+                source(n)
+                    && path_text(path) == *name
+                    && rel.nodes[n].mirror.as_ref().is_none_or(|m| m.carries(name))
+            });
+            if copied {
+                same.insert(name.clone());
+            } else {
+                other.insert(name.clone());
+            }
+        }
+        let mut stars = rel
+            .open
+            .iter()
+            .filter(|o| !o.known && source(o.node))
+            .peekable();
+        let star = stars
+            .peek()
+            .is_some()
+            .then(|| stars.flat_map(|o| o.except.iter().cloned()).collect());
+        Mirror {
+            root: info.root.clone(),
+            unfiltered: !info.has_filter && !info.has_dedup,
+            same,
+            other,
+            star,
+        }
+    }
+}
+
+/// A join, as `(tables, equality)` on base columns.
+pub(super) type JoinKey = ([String; 2], String);
+
+/// What a column comes from: an expression on source tables.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Origin {
+    pub text: String,
+    /// The source table, when the expression is one of its columns.
+    pub table: Option<String>,
+}
+
+/// One expression of a grain, on source tables.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Key {
+    pub text: String,
+    /// The `(table, column)`s it reads.
+    pub columns: Vec<(String, String)>,
+}
+
+/// What a table that stands for a query was built from: a set operation, a subquery or a model
+/// that is read as a table. Evidence only: nothing here makes a rewrite valid, and none of it is
+/// a join the reading model writes itself.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Lineage {
+    /// Every join behind it, over all branches and all upstream models.
+    pub joins: BTreeSet<JoinKey>,
+    /// Column to its origins; the branches of a union may differ. Unknown columns are left out.
+    pub columns: BTreeMap<String, BTreeSet<Origin>>,
+    /// The expressions that identify a row; `None` when it is one row per joined row.
+    pub grain: Option<BTreeSet<Key>>,
+    /// The source table whose rows it keeps.
+    pub grain_table: Option<String>,
+    /// Its rows are rows of its sources rather than rollups of them.
+    pub rows: bool,
+}
+
+impl Lineage {
+    /// The one source column behind `path`, when every branch agrees on it.
+    fn source(&self, path: &[Ident]) -> Option<&Origin> {
+        let [only] = path else { return None };
+        let origins = self.columns.get(&only.value.to_lowercase())?;
+        let mut all = origins.iter();
+        match (all.next(), all.next()) {
+            (Some(origin), None) if origin.table.is_some() => Some(origin),
+            _ => None,
+        }
+    }
 }
 
 /// A joined subquery that keeps its own `SELECT`.
@@ -156,6 +283,8 @@ impl Rel {
                         extra: all(&s.extra),
                     }),
                     derived: n.derived.clone(),
+                    mirror: n.mirror.clone(),
+                    lineage: n.lineage.clone(),
                 })
                 .collect(),
             filters: all(&self.filters),
@@ -402,6 +531,14 @@ fn normalize(e: &mut Expr) {
     }
 }
 
+/// `NULL`, with or without a type: a placeholder in one branch of a union.
+fn is_empty_value(e: &Expr) -> bool {
+    match e.unnested() {
+        Expr::Cast { expr, .. } => is_empty_value(expr),
+        e => is_null(e),
+    }
+}
+
 fn is_null(e: &Expr) -> bool {
     matches!(e.unnested(), Expr::Literal(Literal::Null))
 }
@@ -448,6 +585,22 @@ pub(super) fn is_date_bucket(e: &Expr) -> bool {
     }
 }
 
+/// The expression a date truncation cuts to a period; `e` itself when it is none.
+pub(super) fn below_date_bucket(e: &Expr) -> &Expr {
+    if !is_date_bucket(e) {
+        return e;
+    }
+    match e.unnested() {
+        Expr::Function(f) => match f.args.first() {
+            // `DATE(year, month, day)` builds a date rather than cutting one
+            Some(FunctionArg::Expr(x)) if nodes_of(x) == nodes_of(e) => below_date_bucket(x),
+            _ => e,
+        },
+        Expr::Extract { expr, .. } | Expr::Cast { expr, .. } => below_date_bucket(expr),
+        _ => e,
+    }
+}
+
 type Env = BTreeMap<String, Rc<Rel>>;
 
 struct Source {
@@ -470,24 +623,30 @@ impl Source {
 pub(super) struct Tracer<'a> {
     pipeline: &'a Pipeline,
     schema: Option<&'a SchemaFile>,
+    wrappers: &'a BTreeMap<String, WrapperInfo>,
     /// The table each key counts as.
     canonical: &'a dyn Fn(&str) -> String,
     models: HashMap<String, Rc<Rel>>,
     own: Own,
+    /// The lineage of each model read as a table, made when first asked for.
+    lineages: RefCell<HashMap<String, Rc<Lineage>>>,
 }
 
 impl<'a> Tracer<'a> {
     pub fn new(
         pipeline: &'a Pipeline,
         schema: Option<&'a SchemaFile>,
+        wrappers: &'a BTreeMap<String, WrapperInfo>,
         canonical: &'a dyn Fn(&str) -> String,
     ) -> Self {
         Tracer {
             pipeline,
             schema,
+            wrappers,
             canonical,
             models: HashMap::new(),
             own: Own::default(),
+            lineages: RefCell::default(),
         }
     }
 
@@ -495,6 +654,7 @@ impl<'a> Tracer<'a> {
     pub fn model(&mut self, key: &str, query: &Query) -> (Rc<Rel>, Own) {
         self.own = Own::default();
         let rel = Rc::new(self.query(query, &Env::new()));
+        self.lineages.borrow_mut().remove(key);
         self.models.insert(key.to_string(), rel.clone());
         (rel, std::mem::take(&mut self.own))
     }
@@ -520,6 +680,8 @@ impl<'a> Tracer<'a> {
                 qualify: Vec::new(),
                 step: None,
                 derived: None,
+                mirror: None,
+                lineage: self.model_lineage(key),
             }],
             open: vec![Open {
                 node: 0,
@@ -537,6 +699,68 @@ impl<'a> Tracer<'a> {
         }
     }
 
+    /// A wrapper read as a table of its own: its joins are not its readers' logic.
+    fn mirror_leaf(&self, key: &str, info: &WrapperInfo, rel: &Rel) -> Rel {
+        let mirror = Mirror::of(key, info, rel);
+        let names: Vec<String> = rel.columns.iter().map(|(n, _)| n.clone()).collect();
+        let mut leaf = self.leaf(key, names);
+        // a star over a table with unknown columns leaves the wrapper's unknown too
+        leaf.open[0].known &= rel.open.iter().all(|o| o.known);
+        leaf.open[0].except = mirror.star.iter().flatten().cloned().collect();
+        leaf.nodes[0].mirror = Some(Rc::new(mirror));
+        // it counts as the source itself, not as a query over it
+        leaf.nodes[0].lineage = None;
+        leaf
+    }
+
+    fn model_lineage(&self, key: &str) -> Option<Rc<Lineage>> {
+        if let Some(found) = self.lineages.borrow().get(key) {
+            return Some(found.clone());
+        }
+        let lineage = Rc::new(self.lineage_of(self.models.get(key)?));
+        let mut lineages = self.lineages.borrow_mut();
+        lineages.insert(key.to_string(), lineage.clone());
+        Some(lineage)
+    }
+
+    fn declared_unique(&self, table: &str, columns: &BTreeSet<String>) -> bool {
+        let declared = &self.pipeline.source_unique_keys;
+        declared
+            .get(table)
+            .or_else(|| declared.get(&self.wrappers.get(table)?.root))
+            .is_some_and(|keys| {
+                keys.iter()
+                    .any(|k| !k.is_empty() && k.iter().all(|c| columns.contains(&c.to_lowercase())))
+            })
+    }
+
+    /// The lineage of one traced relation, seen as a table of its output columns.
+    fn lineage_of(&self, rel: &Rel) -> Lineage {
+        let unique = |t: &str, c: &BTreeSet<String>| self.declared_unique(t, c);
+        let in_repo = |t: &str| self.pipeline.models.contains_key(t);
+        let facts = super::plan::Facts {
+            declared_unique: &unique,
+            in_repo: &in_repo,
+        };
+        let mut columns = BTreeMap::new();
+        for (i, origins) in column_origins(rel).into_iter().enumerate() {
+            if columns.len() == MAX_LINEAGE_COLUMNS {
+                break;
+            }
+            if let Some(origins) = origins {
+                columns.entry(rel.columns[i].0.clone()).or_insert(origins);
+            }
+        }
+        let node = rel.nodes.get(super::plan::grain_node(&rel.nodes, &facts));
+        Lineage {
+            joins: bounded(joins_behind(&rel.nodes)),
+            columns,
+            grain: grain_of(rel, &facts),
+            grain_table: node.and_then(source_table),
+            rows: rel.group.is_none(),
+        }
+    }
+
     fn table(&self, name: &ObjectName, env: &Env) -> Rel {
         let parts = name.parts();
         if let [only] = parts.as_slice() {
@@ -550,9 +774,18 @@ impl<'a> Tracer<'a> {
             .resolve(&written)
             .unwrap_or_else(|| written.to_lowercase());
         if let Some(rel) = self.models.get(&key) {
+            let wrapper = self.wrappers.get(&key);
+            if let Some(info) = wrapper {
+                if rel.nodes.len() > 1 || rel.nodes.iter().any(|n| n.read == key) {
+                    return self.mirror_leaf(&key, info, rel);
+                }
+            }
             let mut rel = (**rel).clone();
             if rel.nodes.len() <= MAX_NODES / 2 && rel.seal(false) {
                 return rel;
+            }
+            if let Some(info) = wrapper {
+                return self.mirror_leaf(&key, info, &rel);
             }
             let names = rel.columns.into_iter().map(|(n, _)| n).collect();
             return self.leaf(&key, names);
@@ -571,6 +804,9 @@ impl<'a> Tracer<'a> {
         }
         let key = self.pipeline.resolve(&parts.join("."))?;
         let rel = self.models.get(&key)?;
+        if let Some(info) = self.wrappers.get(&key) {
+            return Some(self.mirror_leaf(&key, info, rel));
+        }
         let names = rel.columns.iter().map(|(n, _)| n.clone()).collect();
         Some(self.leaf(&key, names))
     }
@@ -609,6 +845,7 @@ impl<'a> Tracer<'a> {
         let names = rel.columns.iter().map(|(n, _)| n.clone()).collect();
         let mut leaf = self.leaf(&name, names);
         leaf.nodes[0].table = name;
+        leaf.nodes[0].lineage = Some(Rc::new(self.lineage_of(rel)));
         leaf.nodes[0].derived = Some(Rc::new(Derived {
             query,
             unique,
@@ -727,7 +964,10 @@ impl<'a> Tracer<'a> {
             acc.blockers.insert("uses a full or right join".into());
         }
         if acc.nodes.len() + rel.nodes.len() > MAX_NODES {
+            let mut lineage = self.lineage_of(&rel);
+            lineage.columns.clear();
             rel = self.opaque("too many tables");
+            rel.nodes[0].lineage = Some(Rc::new(lineage));
         }
         let offset = acc.nodes.len();
         let rel = rel.renumbered(offset);
@@ -803,7 +1043,7 @@ impl<'a> Tracer<'a> {
     /// Record the equalities of one node's own step.
     fn record_joins(&mut self, acc: &Rel, node: usize) {
         self.own.joins.extend(joins_of(&acc.nodes, node));
-        let near = joins_through(&acc.nodes, node, true);
+        let near = keys(joins_through(&acc.nodes, node, true, true));
         self.own.near_joins.extend(near);
     }
 
@@ -996,23 +1236,92 @@ impl<'a> Tracer<'a> {
 
     fn set_operation(&mut self, body: &SetExpr, env: &Env) -> Rel {
         let mut names: Vec<String> = Vec::new();
-        let mut stack = vec![body];
-        while let Some(at) = stack.pop() {
+        // per branch that gives values: its columns, by name, and their origins (none at all for
+        // a column that is only NULL)
+        let mut branches: Vec<Vec<(String, Option<BTreeSet<Origin>>)>> = Vec::new();
+        let mut joins: BTreeSet<JoinKey> = BTreeSet::new();
+        let mut grains: BTreeSet<Option<BTreeSet<Key>>> = BTreeSet::new();
+        let mut tables: BTreeSet<Option<String>> = BTreeSet::new();
+        let mut by_name = false;
+        let mut incomplete = false;
+        let mut stack = vec![(body, true)];
+        while let Some((at, gives)) = stack.pop() {
             let rel = match at {
-                SetExpr::SetOperation { left, right, .. } => {
-                    stack.push(right);
-                    stack.push(left);
+                SetExpr::SetOperation {
+                    op,
+                    mode,
+                    corresponding,
+                    left,
+                    right,
+                    ..
+                } => {
+                    by_name |= mode.is_some() || corresponding.is_some();
+                    // the right side of EXCEPT only takes rows away
+                    stack.push((right, gives && *op != SetOperator::Except));
+                    stack.push((left, gives));
                     continue;
                 }
                 SetExpr::Select(s) => self.select(s, env),
                 SetExpr::Query(q) => self.query(q, env),
                 SetExpr::From(_) => continue,
             };
+            let lineage = self.lineage_of(&rel);
+            joins.extend(lineage.joins);
+            if gives {
+                grains.insert(lineage.grain.filter(|_| !lineage.rows));
+                tables.insert(lineage.grain_table);
+                incomplete |= rel.open.iter().any(|o| !o.known);
+                let origins = column_origins(&rel);
+                let named = rel.columns.iter().zip(origins).map(|((n, e), origins)| {
+                    let origins = if is_empty_value(e) {
+                        Some(BTreeSet::new())
+                    } else {
+                        origins
+                    };
+                    (n.clone(), origins)
+                });
+                branches.push(named.collect());
+            }
             if names.is_empty() {
                 names = rel.columns.into_iter().map(|(n, _)| n).collect();
             }
         }
+        let width = names.len();
+        incomplete |= !by_name && branches.iter().any(|b| b.len() != width);
+        let mut columns = BTreeMap::new();
+        for (i, name) in names.iter().enumerate().take(MAX_LINEAGE_COLUMNS) {
+            let mut all = BTreeSet::new();
+            let agreed = branches.iter().all(|branch| {
+                let found = if by_name {
+                    branch.iter().find(|(n, _)| n == name)
+                } else {
+                    branch.get(i)
+                };
+                let origins = found.and_then(|(_, o)| o.as_ref());
+                all.extend(origins.into_iter().flatten().cloned());
+                origins.is_some()
+            });
+            if agreed && !incomplete && !all.is_empty() && all.len() <= MAX_ORIGINS {
+                columns.insert(name.clone(), all);
+            }
+        }
+        let only = |mut set: BTreeSet<Option<String>>| {
+            (set.len() == 1)
+                .then(|| set.pop_first())
+                .flatten()
+                .flatten()
+        };
+        // a union of rollups keeps their grain; anything else is taken row by row
+        let grain = (grains.len() == 1).then(|| grains.pop_first()).flatten();
+        let lineage = Lineage {
+            joins: bounded(joins),
+            columns,
+            grain: grain.flatten(),
+            grain_table: only(tables),
+            rows: true,
+        };
         let mut out = self.opaque("a set operation");
+        out.nodes[0].lineage = Some(Rc::new(lineage));
         out.columns = names
             .into_iter()
             .map(|n| {
@@ -1320,13 +1629,117 @@ pub(super) fn equality(e: &Expr) -> Option<(Expr, Expr)> {
     }
 }
 
-/// The joins one node's step makes, as `(tables, equality)`, one per table it is joined to.
-pub(super) fn joins_of(nodes: &[Node], node: usize) -> Vec<([String; 2], String)> {
-    joins_through(nodes, node, false)
+/// The joins one node's step makes, as `(tables, equality)`, one per table it is joined to. A
+/// column of a table that stands for a query is read as the source column behind it.
+pub(super) fn joins_of(nodes: &[Node], node: usize) -> Vec<JoinKey> {
+    keys(joins_through(nodes, node, false, true))
 }
 
-/// [`joins_of`]; `through` keeps only joins to a rollup, written on the table rolled up.
-fn joins_through(nodes: &[Node], node: usize, through: bool) -> Vec<([String; 2], String)> {
+/// [`joins_of`], each with the node it joins to.
+pub(super) fn joins_to(nodes: &[Node], node: usize) -> Vec<(usize, JoinKey)> {
+    joins_through(nodes, node, false, true)
+}
+
+fn keys(joins: Vec<(usize, JoinKey)>) -> Vec<JoinKey> {
+    joins.into_iter().map(|(_, key)| key).collect()
+}
+
+/// [`joins_of`] exactly as written, without looking through lineage.
+pub(super) fn written_joins(nodes: &[Node], node: usize) -> Vec<JoinKey> {
+    keys(joins_through(nodes, node, false, false))
+}
+
+/// Every join of the nodes and of what they were built from.
+pub(super) fn joins_behind(nodes: &[Node]) -> BTreeSet<JoinKey> {
+    let mut out: BTreeSet<JoinKey> = (0..nodes.len())
+        .flat_map(|n| {
+            joins_of(nodes, n)
+                .into_iter()
+                .chain(joins_per_branch(nodes, n))
+        })
+        .collect();
+    for lineage in nodes.iter().filter_map(|n| n.lineage.as_ref()) {
+        out.extend(lineage.joins.iter().cloned());
+    }
+    out
+}
+
+/// The join of a union column whose branches read different source columns, once per branch.
+/// Evidence only: no branch's join is the one the model writes.
+fn joins_per_branch(nodes: &[Node], node: usize) -> Vec<JoinKey> {
+    let Some([(a, b)]) = nodes[node].step.as_ref().map(|s| s.on.as_slice()) else {
+        return Vec::new();
+    };
+    // the source columns `e` may be: `(table, table.column)`
+    let sources = |e: &Expr| -> Vec<(String, String)> {
+        let Some((at, [column])) = column_of(e) else {
+            return Vec::new();
+        };
+        let name = column.value.to_lowercase();
+        let lineage = nodes[at].lineage.as_ref();
+        match lineage.and_then(|l| l.columns.get(&name)) {
+            Some(origins) => origins
+                .iter()
+                .filter_map(|o| Some((o.table.clone()?, o.text.clone())))
+                .collect(),
+            None if nodes[at].table.starts_with('(') => Vec::new(),
+            None => vec![(
+                nodes[at].table.clone(),
+                format!("{}.{name}", nodes[at].table),
+            )],
+        }
+    };
+    let (left, right) = (sources(a), sources(b));
+    if left.len() < 2 && right.len() < 2 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for l in &left {
+        for r in right.iter().filter(|r| r.0 != l.0) {
+            let mut tables = [l.0.clone(), r.0.clone()];
+            tables.sort();
+            let (x, y) = if l.1 <= r.1 { (l, r) } else { (r, l) };
+            out.push((tables, format!("{} = {}", x.1, y.1)));
+        }
+    }
+    out
+}
+
+/// `(table, text)` of `e` on the source columns behind node `at`, when its rows are rows of its
+/// sources and every column `e` reads comes from one column of one table.
+fn on_source(e: &Expr, nodes: &[Node], at: usize) -> Option<(String, String)> {
+    let node = &nodes[at];
+    let lineage = node.lineage.as_ref()?;
+    if !lineage.rows || node.derived.is_some() {
+        return None;
+    }
+    let mut tables: BTreeSet<&str> = BTreeSet::new();
+    let mut unknown = false;
+    let text = canonical_text(e, &mut |n, path| {
+        let found = lineage.source(path).filter(|_| n == at);
+        match found.and_then(|o| Some((o, o.table.as_deref()?))) {
+            Some((origin, table)) => {
+                tables.insert(table);
+                origin.text.clone()
+            }
+            None => {
+                unknown = true;
+                String::new()
+            }
+        }
+    });
+    let table = tables.pop_first()?;
+    (!unknown && tables.is_empty()).then(|| (table.to_string(), text))
+}
+
+/// [`joins_of`]; `through` keeps only joins to a rollup, written on the table rolled up, and
+/// `sources` reads a column through its table's lineage.
+fn joins_through(
+    nodes: &[Node],
+    node: usize,
+    through: bool,
+    sources: bool,
+) -> Vec<(usize, JoinKey)> {
     let Some(step) = &nodes[node].step else {
         return Vec::new();
     };
@@ -1343,16 +1756,31 @@ fn joins_through(nodes: &[Node], node: usize, through: bool) -> Vec<([String; 2]
         let Some(other) = nodes_of(b).into_iter().next() else {
             continue;
         };
-        let (a, b) = (side(a, node), side(b, other));
-        if through && !(a.2 || b.2) {
+        let (mut left, mut right) = (side(a, node), side(b, other));
+        if through && !(left.2 || right.2) {
             continue;
         }
-        let text = if a.1 <= b.1 {
-            format!("{} = {}", a.1, b.1)
+        if sources {
+            let found = (on_source(a, nodes, node), on_source(b, nodes, other));
+            let table = |f: &Option<(String, String)>, s: &(String, String, bool)| {
+                f.as_ref().map_or_else(|| s.0.clone(), |f| f.0.clone())
+            };
+            // a table joined back to what it was built from stays as written
+            if table(&found.0, &left) != table(&found.1, &right) {
+                if let Some((t, text)) = found.0 {
+                    left = (t, text, left.2);
+                }
+                if let Some((t, text)) = found.1 {
+                    right = (t, text, right.2);
+                }
+            }
+        }
+        let text = if left.1 <= right.1 {
+            format!("{} = {}", left.1, right.1)
         } else {
-            format!("{} = {}", b.1, a.1)
+            format!("{} = {}", right.1, left.1)
         };
-        let mut tables = [a.0, b.0];
+        let mut tables = [left.0, right.0];
         tables.sort();
         let entry = by_other
             .entry(other)
@@ -1360,10 +1788,199 @@ fn joins_through(nodes: &[Node], node: usize, through: bool) -> Vec<([String; 2]
         entry.1.insert(text);
     }
     by_other
-        .into_values()
-        .filter(|(tables, _)| !tables.iter().any(|t| t.starts_with('(')))
-        .map(|(tables, parts)| (tables, parts.into_iter().collect::<Vec<_>>().join(" AND ")))
+        .into_iter()
+        .filter(|(_, (tables, _))| !tables.iter().any(|t| t.starts_with('(')))
+        .map(|(other, (tables, parts))| {
+            let text = parts.into_iter().collect::<Vec<_>>().join(" AND ");
+            (other, (tables, text))
+        })
         .collect()
+}
+
+fn bounded(mut joins: BTreeSet<JoinKey>) -> BTreeSet<JoinKey> {
+    while joins.len() > MAX_LINEAGE_JOINS {
+        joins.pop_last();
+    }
+    joins
+}
+
+/// The source table of a node: its own, or what its lineage keeps rows of.
+pub(super) fn source_table(node: &Node) -> Option<String> {
+    if node.table.starts_with('(') || node.table.contains('#') {
+        return node.lineage.as_ref()?.grain_table.clone();
+    }
+    Some(node.table.clone())
+}
+
+/// The `(table, column)` a traced column is: the source column behind it when there is one.
+fn source_column(nodes: &[Node], node: usize, path: &[Ident]) -> (String, String) {
+    let found = nodes.get(node).and_then(|n| {
+        let origin = n.lineage.as_ref()?.source(path)?;
+        let table = origin.table.clone()?;
+        let column = origin.text.strip_prefix(&format!("{table}."))?.to_string();
+        Some((table, column))
+    });
+    found.unwrap_or_else(|| {
+        let table = nodes.get(node).map(|n| n.table.clone()).unwrap_or_default();
+        (table, path_text(path))
+    })
+}
+
+/// Whether every column of `e` is a table's, or comes from one definition behind a pseudo table.
+pub(super) fn traceable(e: &Expr, nodes: &[Node]) -> bool {
+    let mut ok = true;
+    visit_columns(e, &mut |c| {
+        let Some((node, path)) = column_of(c) else {
+            ok = false;
+            return;
+        };
+        ok &= nodes.get(node).is_some_and(|n| {
+            let origins = n.lineage.as_ref().zip(match path {
+                [only] => Some(only.value.to_lowercase()),
+                _ => None,
+            });
+            let one = origins.and_then(|(l, column)| l.columns.get(&column));
+            !n.table.starts_with('(') || one.is_some_and(|o| o.len() == 1)
+        });
+    });
+    ok
+}
+
+/// `e` on source tables: a column of a table that stands for a query is written as what it comes
+/// from, when every branch agrees.
+pub(super) fn origin_text(e: &Expr, nodes: &[Node]) -> String {
+    let bare = column_of(e.unnested()).is_some();
+    canonical_text(e, &mut |node, path| {
+        let origins = nodes
+            .get(node)
+            .and_then(|n| n.lineage.as_ref())
+            .and_then(|l| match path {
+                [only] => l.columns.get(&only.value.to_lowercase()),
+                _ => None,
+            });
+        match origins {
+            Some(o) if o.len() == 1 => {
+                let origin = o.first().expect("one origin");
+                if bare || origin.table.is_some() {
+                    origin.text.clone()
+                } else {
+                    format!("({})", origin.text)
+                }
+            }
+            _ => {
+                let (table, column) = source_column(nodes, node, path);
+                format!("{table}.{column}")
+            }
+        }
+    })
+}
+
+/// Per output column, where it comes from; `None` when that cannot be told.
+pub(super) fn column_origins(rel: &Rel) -> Vec<Option<BTreeSet<Origin>>> {
+    rel.columns
+        .iter()
+        .map(|(_, e)| {
+            // picking one value of a group gives the column itself
+            let e = match e.unnested() {
+                Expr::Function(f)
+                    if rel.group.is_some()
+                        && matches!(
+                            base_function_name(f).as_str(),
+                            "ANY_VALUE" | "MAX" | "MIN"
+                        )
+                        && is_aggregate_call(f) =>
+                {
+                    let picked = below_aggregate(e);
+                    if column_of(picked).is_some() {
+                        picked
+                    } else {
+                        e
+                    }
+                }
+                _ => e,
+            };
+            if unresolved(e) || has_aggregate(e) || has_window(e) || nodes_of(e).is_empty() {
+                return None;
+            }
+            if let Some((node, path)) = column_of(e) {
+                let lineage = rel.nodes.get(node).and_then(|n| n.lineage.as_ref());
+                if let (Some(lineage), [only]) = (lineage, path) {
+                    if let Some(origins) = lineage.columns.get(&only.value.to_lowercase()) {
+                        return Some(origins.clone());
+                    }
+                }
+                let (table, column) = source_column(&rel.nodes, node, path);
+                if table.starts_with('(') {
+                    return None;
+                }
+                return Some(BTreeSet::from([Origin {
+                    text: format!("{table}.{column}"),
+                    table: Some(table),
+                }]));
+            }
+            let text = origin_text(e, &rel.nodes);
+            (traceable(e, &rel.nodes) && text.len() <= MAX_ORIGIN_TEXT)
+                .then(|| BTreeSet::from([Origin { text, table: None }]))
+        })
+        .collect()
+}
+
+/// The `PARTITION BY` of a `QUALIFY` that keeps one row per key: every condition is
+/// `ROW_NUMBER() OVER (...) = 1`.
+pub(super) fn dedup_keys(qualify: &[Expr]) -> Option<&[Expr]> {
+    let mut keys = None;
+    for condition in qualify {
+        let Expr::BinaryOp { left, op, right } = condition.unnested() else {
+            return None;
+        };
+        let first = matches!(op, BinaryOperator::Eq | BinaryOperator::LtEq)
+            && expr_to_sql(right.unnested()) == "1";
+        let Expr::Function(f) = left.unnested() else {
+            return None;
+        };
+        let Some(WindowType::Spec(window)) = &f.over else {
+            return None;
+        };
+        if !first || f.upper_name() != "ROW_NUMBER" {
+            return None;
+        }
+        keys.get_or_insert(window.partition_by.as_slice());
+    }
+    keys
+}
+
+/// Grain expressions on source tables, constants left out.
+pub(super) fn keys_of(exprs: &[Expr], nodes: &[Node]) -> BTreeSet<Key> {
+    exprs
+        .iter()
+        .filter(|e| !nodes_of(e).is_empty())
+        .map(|e| {
+            let mut columns = Vec::new();
+            visit_columns(e, &mut |c| {
+                columns.extend(column_of(c).map(|(n, path)| source_column(nodes, n, path)));
+            });
+            Key {
+                text: origin_text(e, nodes),
+                columns,
+            }
+        })
+        .collect()
+}
+
+/// What identifies a row of a relation: its group keys, the key it keeps one row of, or what the
+/// table it keeps the rows of is grouped by. `None`: a row per row of its tables.
+pub(super) fn grain_of(rel: &Rel, facts: &super::plan::Facts<'_>) -> Option<BTreeSet<Key>> {
+    if let Some(keys) = &rel.group {
+        return Some(keys_of(keys, &rel.nodes));
+    }
+    if let Some(keys) = dedup_keys(&rel.qualify) {
+        return Some(keys_of(keys, &rel.nodes));
+    }
+    let node = rel.nodes.get(super::plan::grain_node(&rel.nodes, facts))?;
+    if let Some(keys) = dedup_keys(&node.qualify) {
+        return Some(keys_of(keys, &rel.nodes));
+    }
+    node.lineage.as_ref()?.grain.clone()
 }
 
 /// The table a CTE only lists columns of.

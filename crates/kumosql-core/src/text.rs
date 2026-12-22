@@ -30,6 +30,54 @@ pub fn truncate_chars(text: &str, limit: usize) -> String {
     out
 }
 
+/// `'text'` as Python's `repr` writes a string, which the reference reports quote names with.
+pub fn py_repr(text: &str) -> String {
+    if text.contains('\'') && !text.contains('"') {
+        format!("\"{text}\"")
+    } else {
+        format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
+    }
+}
+
+/// Python's `difflib.SequenceMatcher.ratio()`: twice the matched characters over the total length.
+pub fn similarity(a: &str, b: &str) -> f64 {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let total = a.len() + b.len();
+    if total == 0 {
+        return 1.0;
+    }
+    2.0 * matching_chars(&a, &b) as f64 / total as f64
+}
+
+fn matching_chars(a: &[char], b: &[char]) -> usize {
+    if a.is_empty() || b.is_empty() {
+        return 0;
+    }
+    // longest common substring, earliest in a, then earliest in b
+    let mut best = (0usize, 0usize, 0usize);
+    let mut previous = vec![0usize; b.len() + 1];
+    for (i, ai) in a.iter().enumerate() {
+        let mut current = vec![0usize; b.len() + 1];
+        for (j, bj) in b.iter().enumerate() {
+            if ai == bj {
+                current[j + 1] = previous[j] + 1;
+                let k = current[j + 1];
+                let (si, sj) = (i + 1 - k, j + 1 - k);
+                if k > best.2 || (k == best.2 && (si, sj) < (best.0, best.1)) {
+                    best = (si, sj, k);
+                }
+            }
+        }
+        previous = current;
+    }
+    let (i, j, k) = best;
+    if k == 0 {
+        return 0;
+    }
+    k + matching_chars(&a[..i], &b[..j]) + matching_chars(&a[i + k..], &b[j + k..])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

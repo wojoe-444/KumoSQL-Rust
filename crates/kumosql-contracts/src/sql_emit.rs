@@ -399,18 +399,6 @@ pub(crate) fn parse_yaml_strict<T: serde::de::DeserializeOwned>(
 
 // ------------------------------------------------------------ column expressions and side CTEs
 
-/// Scalar functions whose value changes between evaluations: refused in mapped expressions, since
-/// a reconciliation over them would not be repeatable.
-const NONDETERMINISTIC_FUNCTIONS: &[&str] = &[
-    "CURRENT_DATE",
-    "CURRENT_DATETIME",
-    "CURRENT_TIME",
-    "CURRENT_TIMESTAMP",
-    "GENERATE_UUID",
-    "RAND",
-    "SESSION_USER",
-];
-
 /// A validated column name or scalar SQL expression over the columns of one table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ColumnExpr {
@@ -489,7 +477,8 @@ fn expression_columns(
                 } else if !allow_aggregates && kumosql_sql::catalog::is_aggregate_name(&name) {
                     problem =
                         Some("must not aggregate (declare `aggregate` on the mapping instead)");
-                } else if NONDETERMINISTIC_FUNCTIONS.contains(&name.as_str()) {
+                } else if kumosql_sql::catalog::is_volatile_function(&name) {
+                    // a reconciliation over it would not be repeatable
                     problem = Some("must not call a nondeterministic function");
                 }
             }

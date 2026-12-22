@@ -22,9 +22,24 @@
     "inlined_sql": { "type": ["string", "null"] },
     "query_sql": { "type": ["string", "null"] },
     "outcome": { "enum": ["unconditional", "scoped", "conditional", "witnessed_difference", "unresolved"] },
-    "admission": { "$ref": "#/$defs/admission" }
+    "admission": { "$ref": "#/$defs/admission" },
+    "unproven": { "$ref": "#/$defs/unproven" }
   },
   "$defs": {
+    "unproven": {
+      "description": "A replacement that is not proven, offered when the model LEFT JOINs relations the query does not read and nothing establishes that they never repeat a row. Run the checks before using it.",
+      "type": "object",
+      "required": ["sql", "inlined_sql", "premise", "assumptions", "checks"],
+      "additionalProperties": false,
+      "properties": {
+        "sql": { "type": "string" },
+        "inlined_sql": { "type": "string" },
+        "premise": { "type": "string" },
+        "assumptions": { "type": "array", "items": { "type": "string" } },
+        "checks": { "description": "Queries whose `violations` is zero when the premise holds on the current data.", "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "not_admitted": { "description": "Why the rest of the replacement is not admitted under the given flags either.", "type": "string" }
+      }
+    },
     "fact_admission": {
       "description": "What the run let proofs rest on. By default the enabled, retained assertions of the project are assumed to pass (assume_assertions): a declared key or NOT NULL column one of them states is admitted, the proof is conditional, and each fact relied on is listed. Nothing admitted this way is reported as verified.",
       "type": "object",

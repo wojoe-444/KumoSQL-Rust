@@ -459,14 +459,29 @@ pub struct ProveModelsOptions {
 }
 
 impl ProveModelsOptions {
+    /// Every field of both structs is listed: a new one does not compile until it is placed.
     fn authority(&self) -> Authority {
+        let ProveModelsOptions {
+            declared: _,
+            schema: _,
+            edited_copy: _,
+            conditional,
+            bounded_check: _,
+            timeout: _,
+            contracts: _,
+            admission,
+            stable_selection,
+            congruence,
+            shared_choice,
+            admit_execution,
+        } = self;
         Authority {
-            policy: self.admission,
-            stable_selection: self.stable_selection,
-            congruence: self.congruence,
-            shared_choice: self.shared_choice,
-            conditional: self.conditional,
-            admit_execution: self.admit_execution,
+            policy: *admission,
+            stable_selection: *stable_selection,
+            congruence: *congruence,
+            shared_choice: *shared_choice,
+            conditional: *conditional,
+            admit_execution: *admit_execution,
         }
     }
 }
@@ -1502,6 +1517,62 @@ fn expand(
         crate::util::push_unique(used, rule);
     }
     Some(query)
+}
+
+/// The query of `key` as a text to run for a check, not to prove with: upstream queries are
+/// pasted in, even run-dependent ones. A model whose stored rows are not its query's (or whose
+/// query cannot be read) stays read by name, and is returned in the second value.
+pub(crate) fn inlined_for_check(
+    pipeline: &Pipeline,
+    key: &str,
+) -> Option<(String, BTreeSet<String>)> {
+    let mut by_name = BTreeSet::new();
+    let query = expand_for_check(pipeline, key, &[], &mut by_name)?;
+    let sql = print(&query);
+    (sql.len() <= MAX_INLINE_CHARS).then_some((sql, by_name))
+}
+
+fn expand_for_check(
+    pipeline: &Pipeline,
+    key: &str,
+    trail: &[String],
+    by_name: &mut BTreeSet<String>,
+) -> Option<Query> {
+    if trail.iter().any(|t| t == key) {
+        return None;
+    }
+    let mut query = single_query(&pipeline.models.get(key)?.sql)?;
+    let ctes = cte_names(&query);
+    let mut deeper = trail.to_vec();
+    deeper.push(key.to_string());
+    let resolve = |name: &str| -> Option<String> {
+        let found = pipeline.resolve(name)?;
+        pipeline.models.contains_key(&found).then_some(found)
+    };
+    let mut failed = false;
+    let mut swap = |_: &ObjectName, alias: Option<&Ident>, found: &str| {
+        let model = &pipeline.models[found];
+        if opaque(model)
+            || !stored_rows_differ(model).is_empty()
+            || single_query(&model.sql).is_none()
+        {
+            by_name.insert(found.to_string());
+            return Ok(None);
+        }
+        match expand_for_check(pipeline, found, &deeper, by_name) {
+            Some(body) if ctes.is_disjoint(&bare_reads(&body)) => Ok(Some(TableFactor::Derived {
+                subquery: Box::new(body),
+                alias: Some(Ident::new(crate::sqltools::alias_of(alias, found))),
+                sample: None,
+            })),
+            _ => {
+                failed = true;
+                Err(ReplaceError::Parse("cannot inline".into()))
+            }
+        }
+    };
+    let replaced = replace_in_query(&mut query, &resolve, &mut swap);
+    (replaced.is_ok() && !failed && print(&query).len() <= MAX_INLINE_CHARS).then_some(query)
 }
 
 /// Prove two pasted queries return the same rows, with the pipeline's declared facts.

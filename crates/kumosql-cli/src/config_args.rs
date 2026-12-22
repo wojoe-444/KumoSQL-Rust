@@ -59,7 +59,7 @@ pub fn load(explicit: Option<&Path>, none: bool) -> Result<Option<LoadedConfig>,
 }
 
 /// Subcommands whose `--schema` the file's `schema` key fills in.
-const SCHEMA_COMMANDS: [&str; 10] = [
+const SCHEMA_COMMANDS: [&str; 11] = [
     "actions",
     "transforms",
     "untangle",
@@ -70,6 +70,7 @@ const SCHEMA_COMMANDS: [&str; 10] = [
     "cube-plan",
     "suggest-tests",
     "shared-core",
+    "report-map",
 ];
 
 /// Subcommands whose `--strict-admission` the file's `refactor_admission: strict` turns on.
@@ -82,7 +83,7 @@ const REFACTOR_COMMANDS: [&str; 5] = [
 ];
 
 /// Subcommands whose `--known-differences` the file's `known_differences` key fills in.
-const KNOWN_DIFFERENCES_COMMANDS: [&str; 2] = ["semantic-parity", "reconcile-sql"];
+const KNOWN_DIFFERENCES_COMMANDS: [&str; 3] = ["semantic-parity", "reconcile-sql", "reconcile"];
 
 /// Subcommands whose `--slot-ms-per-gb`, `--usd-per-tb` and `--usd-per-slot-hour` the file's
 /// `cost_rates` key fills in.
@@ -124,7 +125,8 @@ fn compiled_arg(command: &str) -> Option<&'static str> {
         | "boundary"
         | "shared-logic"
         | "filter-pushdown"
-        | "report-map" => Some("compiled"),
+        | "report-map"
+        | "suggest" => Some("compiled"),
         "verify" => Some("base_compiled"),
         "change-report" => Some("head_compiled"),
         _ => None,
@@ -154,7 +156,9 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
         .map(|p| p.get_id().as_str().to_string());
     // `baseline write` and `baseline update` score as `untangle` does: they read its defaults.
     let baseline_sub = depth == 2 && (name == "write" || name == "update");
-    let top = depth == 1 || baseline_sub;
+    // `equivalence suggest` reads a project, as the commands of one word do.
+    let suggest = depth == 2 && name == "suggest";
+    let top = depth == 1 || baseline_sub || suggest;
     let name = if baseline_sub {
         "untangle".to_string()
     } else {

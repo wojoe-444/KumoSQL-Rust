@@ -642,48 +642,6 @@ fn all_queries(q: &Query) -> Vec<&Query> {
     out
 }
 
-/// The expressions a select holds directly (its clauses and join conditions; not its subqueries'
-/// own clauses).
-fn select_exprs(s: &Select) -> Vec<&Expr> {
-    let mut out = Vec::new();
-    for item in &s.projection {
-        match item {
-            SelectItem::Expr { expr, .. } => out.push(expr),
-            SelectItem::Wildcard(o) | SelectItem::QualifiedWildcard { options: o, .. } => {
-                out.extend(o.replace.iter().map(|r| &r.expr))
-            }
-        }
-    }
-    for twj in &s.from {
-        for j in &twj.joins {
-            if let JoinConstraint::On(e) = &j.constraint {
-                out.push(e);
-            }
-        }
-    }
-    out.extend(s.where_clause.iter());
-    if let Some(GroupBy::Items(items)) = &s.group_by {
-        fn group<'a>(item: &'a GroupByItem, out: &mut Vec<&'a Expr>) {
-            match item {
-                GroupByItem::Expr(e) => out.push(e),
-                GroupByItem::Rollup(es) | GroupByItem::Cube(es) => out.extend(es.iter()),
-                GroupByItem::GroupingSets(items) => {
-                    for i in items {
-                        group(i, out);
-                    }
-                }
-                GroupByItem::Empty => {}
-            }
-        }
-        for item in items {
-            group(item, &mut out);
-        }
-    }
-    out.extend(s.having.iter());
-    out.extend(s.qualify.iter());
-    out
-}
-
 /// The direct sub-expressions of an expression, subqueries and lambda bodies excluded.
 fn expr_children(e: &Expr) -> Vec<&Expr> {
     match e {
@@ -1076,18 +1034,6 @@ fn query_to_sql_one_line(q: &Query) -> String {
         .join(" ")
 }
 
-fn is_comparison(op: BinaryOperator) -> bool {
-    matches!(
-        op,
-        BinaryOperator::Eq
-            | BinaryOperator::NotEq
-            | BinaryOperator::Lt
-            | BinaryOperator::LtEq
-            | BinaryOperator::Gt
-            | BinaryOperator::GtEq
-    )
-}
-
 /// True when every comparison that mixes an inner and an outer column is an inequality and there
 /// is at least one.
 fn only_inequality_correlation(query: &Query, outer: &HashSet<String>) -> bool {
@@ -1095,7 +1041,7 @@ fn only_inequality_correlation(query: &Query, outer: &HashSet<String>) -> bool {
     let mut mixed: Vec<(&Expr, BinaryOperator)> = Vec::new();
     for e in all_exprs(query) {
         if let Expr::BinaryOp { left, op, right } = e {
-            if !is_comparison(*op) {
+            if !op.is_comparison() {
                 continue;
             }
             let tables: Vec<String> = [left, right]
@@ -1953,16 +1899,6 @@ fn point(v: Value) -> Domain {
     }
 }
 
-fn flip(op: BinaryOperator) -> BinaryOperator {
-    match op {
-        BinaryOperator::Lt => BinaryOperator::Gt,
-        BinaryOperator::LtEq => BinaryOperator::GtEq,
-        BinaryOperator::Gt => BinaryOperator::Lt,
-        BinaryOperator::GtEq => BinaryOperator::LtEq,
-        other => other,
-    }
-}
-
 fn compare_constants(op: BinaryOperator, left: &Value, right: &Value) -> Option<bool> {
     let numeric = matches!((left, right), (Value::Num(_), Value::Num(_)));
     if std::mem::discriminant(left) != std::mem::discriminant(right) {
@@ -1994,33 +1930,18 @@ enum Cond {
     },
 }
 
-fn flatten_logic(e: &Expr, wanted: BinaryOperator) -> Vec<&Expr> {
-    let mut out = Vec::new();
-    let mut stack = vec![e];
-    while let Some(item) = stack.pop() {
-        match item.unnested() {
-            Expr::BinaryOp { left, op, right } if *op == wanted => {
-                stack.push(right);
-                stack.push(left);
-            }
-            other => out.push(other),
-        }
-    }
-    out
-}
-
 fn classify(e: &Expr) -> Option<Cond> {
     let node = e.unnested();
     match node {
         Expr::Literal(Literal::Bool(b)) => Some(Cond::Const(Some(*b))),
         Expr::Literal(Literal::Null) => Some(Cond::Const(None)),
-        Expr::BinaryOp { left, op, right } if is_comparison(*op) => {
+        Expr::BinaryOp { left, op, right } if op.is_comparison() => {
             let (lv, rv) = (value(left), value(right));
             if let (Some(l), Some(r)) = (&lv, &rv) {
                 return compare_constants(*op, l, r).map(|b| Cond::Const(Some(b)));
             }
             let (column, constant, op) = if column_key(right).is_some() && lv.is_some() {
-                (&**right, lv, flip(*op))
+                (&**right, lv, op.flipped())
             } else {
                 (&**left, rv, *op)
             };
@@ -2152,10 +2073,8 @@ fn classify(e: &Expr) -> Option<Cond> {
             op: BinaryOperator::Or,
             ..
         } => {
-            let parts: Option<Vec<Cond>> = flatten_logic(node, BinaryOperator::Or)
-                .into_iter()
-                .map(classify)
-                .collect();
+            let parts: Option<Vec<Cond>> =
+                node.split_disjuncts().into_iter().map(classify).collect();
             let parts = parts?;
             if parts
                 .iter()
@@ -2206,7 +2125,7 @@ fn classify(e: &Expr) -> Option<Cond> {
             op: BinaryOperator::And,
             ..
         } => {
-            let pieces = flatten_logic(node, BinaryOperator::And);
+            let pieces = node.split_conjuncts();
             let parts: Vec<Option<Cond>> = pieces.iter().map(|p| classify(p)).collect();
             let known: Vec<&Cond> = parts.iter().flatten().collect();
             if known
@@ -2465,7 +2384,8 @@ fn cte_shadow(q: &Query, state: &mut Ctx<'_, '_>) {
             continue;
         }
         let mut bare: IndexMap<String, String> = IndexMap::new();
-        let mut stack: Vec<&Expr> = select_exprs(s);
+        let mut stack: Vec<&Expr> = s.clause_exprs();
+        stack.extend(s.on_conditions());
         while let Some(e) = stack.pop() {
             if let Expr::Identifier(i) = e {
                 bare.entry(folded(&i.value))

@@ -1,5 +1,6 @@
 //! Walking `kumosql-sql` expressions at one query level: direct children, column paths, aggregate and window calls.
 
+use kumosql_sql::catalog::is_volatile_function;
 use kumosql_sql::{
     visit_expr_mut_top_down, walk_query, Expr, Function, LikePatterns, Query, TableFactor, TopDown,
     Visitor,
@@ -182,19 +183,5 @@ pub(crate) fn references_table(q: &Query, name: &str) -> bool {
 
 /// Volatile calls never match each other in GROUP BY.
 pub(crate) fn is_volatile(e: &Expr) -> bool {
-    match e {
-        Expr::Function(f) => {
-            let (name, _) = function_name(f);
-            matches!(
-                name.as_str(),
-                "RAND"
-                    | "GENERATE_UUID"
-                    | "CURRENT_TIMESTAMP"
-                    | "CURRENT_DATE"
-                    | "CURRENT_DATETIME"
-                    | "CURRENT_TIME"
-            )
-        }
-        _ => false,
-    }
+    matches!(e, Expr::Function(f) if is_volatile_function(&function_name(f).0))
 }

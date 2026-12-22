@@ -504,14 +504,6 @@ impl Interp {
             e.clone()
         };
         let mut out = Vec::new();
-        fn flatten(item: &GroupByItem, out: &mut Vec<Expr>) {
-            match item {
-                GroupByItem::Expr(e) => out.push(e.clone()),
-                GroupByItem::Rollup(es) | GroupByItem::Cube(es) => out.extend(es.iter().cloned()),
-                GroupByItem::GroupingSets(items) => items.iter().for_each(|i| flatten(i, out)),
-                GroupByItem::Empty => {}
-            }
-        }
         match gb {
             GroupBy::All => {
                 for item in &s.projection {
@@ -523,9 +515,11 @@ impl Interp {
                 }
             }
             GroupBy::Items(items) => {
-                let mut raw = Vec::new();
-                items.iter().for_each(|i| flatten(i, &mut raw));
-                out = raw.iter().map(resolve).collect();
+                out = items
+                    .iter()
+                    .flat_map(GroupByItem::exprs)
+                    .map(resolve)
+                    .collect();
                 if items.iter().all(|i| matches!(i, GroupByItem::Empty)) {
                     return None;
                 }
@@ -2445,7 +2439,7 @@ fn reads_name(q: &Query, name: &str) -> bool {
 
 /// Narrow what a row's columns can be from a condition it passed (`a = 1`, `a IS NOT NULL`).
 fn refine(row: &mut ARow, schema: &Schema, cond: &Expr) {
-    for c in crate::query::conjuncts(cond) {
+    for c in cond.split_conjuncts() {
         match c {
             Expr::BinaryOp {
                 left,
@@ -2499,22 +2493,6 @@ fn refine(row: &mut ARow, schema: &Schema, cond: &Expr) {
             }
             _ => {}
         }
-    }
-}
-
-pub(crate) fn conjuncts(e: &Expr) -> Vec<&Expr> {
-    match e {
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::And,
-            right,
-        } => {
-            let mut v = conjuncts(left);
-            v.extend(conjuncts(right));
-            v
-        }
-        Expr::Nested(inner) => conjuncts(inner),
-        other => vec![other],
     }
 }
 

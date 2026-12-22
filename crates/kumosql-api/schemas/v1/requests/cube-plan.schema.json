@@ -115,7 +115,9 @@
         "name": {"type": "string", "minLength": 1},
         "agg": {"enum": ["sum", "count", "min", "max", "avg", "count_distinct", "SUM", "COUNT", "MIN", "MAX", "AVG", "COUNT_DISTINCT"]},
         "column": {"type": "string"},
-        "filters": {"type": "array", "items": {"$ref": "#/$defs/filter"}}
+        "expr": {"description": "Scalar SQL aggregated instead of `column`, over the fact table's columns written f.column. Give one of the two.", "type": "string", "minLength": 1},
+        "filters": {"type": "array", "items": {"$ref": "#/$defs/filter"}},
+        "empty_as_zero": {"description": "A sum or count of no rows is 0 instead of NULL.", "type": "boolean"}
       }
     },
     "cost": {

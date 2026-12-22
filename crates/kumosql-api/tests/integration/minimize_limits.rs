@@ -50,6 +50,7 @@ fn minimize(work_budget: Option<u64>, proof_cache: Option<PathBuf>) -> Value {
             max_sql_bytes: None,
             admit: Default::default(),
             schema: None,
+            congruence: Default::default(),
         },
         false,
     );
@@ -127,6 +128,7 @@ fn a_cache_folder_that_is_a_file_is_refused() {
             max_sql_bytes: None,
             admit: Default::default(),
             schema: None,
+            congruence: Default::default(),
         },
         false,
     );
