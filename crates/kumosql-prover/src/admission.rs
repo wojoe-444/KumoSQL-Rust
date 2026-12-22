@@ -755,11 +755,62 @@ fn without_parentheses(query: &Query) -> Query {
     query
 }
 
+/// Whether this expression node alone (its children are judged separately) cannot raise an SQL
+/// error: the node list of [`query_cannot_fail`].
+pub(crate) fn node_cannot_fail(e: &Expr) -> bool {
+    match e {
+        // the value can be any expression, and a large one is out of range
+        Expr::Literal(Literal::Interval(_)) => false,
+        Expr::Identifier(_)
+        | Expr::CompoundIdentifier(_)
+        | Expr::Literal(_)
+        | Expr::Nested(_)
+        | Expr::IsNull { .. }
+        | Expr::IsBool { .. }
+        | Expr::IsDistinctFrom { .. }
+        | Expr::InList { .. }
+        | Expr::InSubquery { .. }
+        | Expr::InUnnest { .. }
+        | Expr::Between { .. }
+        | Expr::Case { .. }
+        | Expr::Exists(_) => true,
+        Expr::UnaryOp { op, .. } => *op == UnaryOperator::Not,
+        Expr::BinaryOp { op, .. } => matches!(
+            op,
+            BinaryOperator::And
+                | BinaryOperator::Or
+                | BinaryOperator::Eq
+                | BinaryOperator::NotEq
+                | BinaryOperator::Lt
+                | BinaryOperator::LtEq
+                | BinaryOperator::Gt
+                | BinaryOperator::GtEq
+        ),
+        Expr::Function(f) => {
+            f.over.is_none()
+                && f.limit.is_none()
+                && matches!(
+                    f.upper_name().as_str(),
+                    "COUNT"
+                        | "COUNTIF"
+                        | "MIN"
+                        | "MAX"
+                        | "COALESCE"
+                        | "IFNULL"
+                        | "IF"
+                        | "LOGICAL_AND"
+                        | "LOGICAL_OR"
+                )
+        }
+        _ => false,
+    }
+}
+
 /// Whether no operation of `query` can raise an SQL error on any database: only column reads,
 /// literals, comparisons, logical connectives, `IS`, `IN`, `EXISTS`, `CASE`, and `COUNT`,
 /// `COUNTIF`, `MIN`, `MAX`, `COALESCE`, `IFNULL`, `IF`, `LOGICAL_AND`, `LOGICAL_OR` without a
 /// window, over plain tables, derived tables, joins and `UNNEST`, with literal `LIMIT`/`OFFSET`.
-/// Arithmetic, casts, scalar subqueries, `LIKE` and any other function may fail.
+/// Arithmetic, casts, `INTERVAL`, scalar subqueries, `LIKE` and any other function may fail.
 pub fn query_cannot_fail(query: &Query) -> bool {
     struct Check(bool);
     impl Visitor for Check {
@@ -786,51 +837,7 @@ pub fn query_cannot_fail(query: &Query) -> bool {
             }
         }
         fn visit_expr(&mut self, e: &Expr) {
-            let ok = match e {
-                Expr::Identifier(_)
-                | Expr::CompoundIdentifier(_)
-                | Expr::Literal(_)
-                | Expr::Nested(_)
-                | Expr::IsNull { .. }
-                | Expr::IsBool { .. }
-                | Expr::IsDistinctFrom { .. }
-                | Expr::InList { .. }
-                | Expr::InSubquery { .. }
-                | Expr::InUnnest { .. }
-                | Expr::Between { .. }
-                | Expr::Case { .. }
-                | Expr::Exists(_) => true,
-                Expr::UnaryOp { op, .. } => *op == UnaryOperator::Not,
-                Expr::BinaryOp { op, .. } => matches!(
-                    op,
-                    BinaryOperator::And
-                        | BinaryOperator::Or
-                        | BinaryOperator::Eq
-                        | BinaryOperator::NotEq
-                        | BinaryOperator::Lt
-                        | BinaryOperator::LtEq
-                        | BinaryOperator::Gt
-                        | BinaryOperator::GtEq
-                ),
-                Expr::Function(f) => {
-                    f.over.is_none()
-                        && f.limit.is_none()
-                        && matches!(
-                            f.upper_name().as_str(),
-                            "COUNT"
-                                | "COUNTIF"
-                                | "MIN"
-                                | "MAX"
-                                | "COALESCE"
-                                | "IFNULL"
-                                | "IF"
-                                | "LOGICAL_AND"
-                                | "LOGICAL_OR"
-                        )
-                }
-                _ => false,
-            };
-            self.0 &= ok;
+            self.0 &= node_cannot_fail(e);
         }
     }
     let mut check = Check(true);
