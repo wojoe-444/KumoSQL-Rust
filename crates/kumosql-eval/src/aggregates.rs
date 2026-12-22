@@ -553,7 +553,7 @@ fn avg(c: &Compiler, p: &Parts, cx: &Cx) -> R<AggSpec> {
                 return Err(unsup("AVG whose sum leaves the range of NUMERIC"));
             }
             let n = values.len() as i128;
-            v::num_value(v::div_round_half_away(total, n))
+            v::num_value(crate::numeric::div_round_half_away_i128(total, n))
         })),
         EvalType::BigNumeric => Ok(AggSpec::new(
             EvalType::BigNumeric,
