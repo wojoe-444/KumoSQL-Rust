@@ -46,6 +46,8 @@ use crate::pipeline_equivalence::{
     ProofOutcome,
 };
 use kumosql_sql::ast::*;
+use kumosql_sql::js::skip_js_braces;
+use kumosql_sql::token::quoted_end;
 use regex::Regex;
 use serde_json::{json, Value};
 
@@ -108,23 +110,6 @@ fn ref_re() -> &'static Regex {
 
 // ---------------------------------------------------------------------------------- source text
 
-fn skip_quoted(text: &[u8], index: usize) -> usize {
-    let quote = text[index];
-    if quote != b'`' && text[index..].starts_with(&[quote, quote, quote]) {
-        let end = find(text, &[quote, quote, quote], index + 3);
-        return end.map_or(text.len(), |e| e + 3);
-    }
-    let mut i = index + 1;
-    while i < text.len() {
-        match text[i] {
-            b'\\' => i += 2,
-            c if c == quote => return i + 1,
-            _ => i += 1,
-        }
-    }
-    text.len()
-}
-
 fn find(text: &[u8], needle: &[u8], from: usize) -> Option<usize> {
     if needle.len() == 1 {
         let b = needle[0];
@@ -134,30 +119,6 @@ fn find(text: &[u8], needle: &[u8], from: usize) -> Option<usize> {
         .windows(needle.len())
         .position(|w| w == needle)
         .map(|i| from + i)
-}
-
-/// The index of the `}` closing the `{` at `start` (strings and nested braces respected).
-fn interpolation_end(text: &[u8], start: usize) -> usize {
-    let mut depth = 0usize;
-    let mut i = start;
-    while i < text.len() {
-        match text[i] {
-            b'{' => depth += 1,
-            b'}' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return i;
-                }
-            }
-            b'\'' | b'"' | b'`' => {
-                i = skip_quoted(text, i);
-                continue;
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    text.len().saturating_sub(1)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,15 +145,15 @@ fn tokens(text: &str, start: usize, end: usize) -> Vec<(Tok, usize, usize)> {
         } else if c == b'/' && next == b'*' {
             i = find(b, b"*/", i + 2).map_or(end, |n| n + 2);
         } else if c == b'$' && next == b'{' {
-            let close = interpolation_end(b, i + 1);
-            out.push((Tok::Interp, i, close + 1));
-            i = close + 1;
+            let stop = skip_js_braces(text, i + 1).unwrap_or(text.len());
+            out.push((Tok::Interp, i, stop));
+            i = stop;
         } else if c == b'`' {
-            let stop = skip_quoted(b, i);
+            let stop = quoted_end(b, i);
             out.push((Tok::Word, i, stop));
             i = stop;
         } else if c == b'\'' || c == b'"' {
-            let stop = skip_quoted(b, i);
+            let stop = quoted_end(b, i);
             out.push((Tok::Other, i, stop));
             i = stop;
         } else if c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80 {

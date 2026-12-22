@@ -10,6 +10,8 @@ use std::sync::OnceLock;
 
 use regex::Regex;
 
+pub use kumosql_sql::js::strip_comments;
+
 /// What a token is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {
@@ -237,27 +239,6 @@ fn code_end(text: &str, start: usize) -> usize {
         }
     }
     text.len()
-}
-
-/// `text` with each `//` and `/* */` comment outside a string replaced by one space; strings and
-/// template literals are kept whole.
-pub fn strip_comments(text: &str) -> String {
-    let mut out = String::new();
-    let mut cursor = 0;
-    let mut any = false;
-    for (kind, start, end) in spans(text, 0) {
-        if kind == SpanKind::Comment {
-            out.push_str(&text[cursor..start]);
-            out.push(' ');
-            cursor = end;
-            any = true;
-        }
-    }
-    if !any {
-        return text.to_string();
-    }
-    out.push_str(&text[cursor..]);
-    out
 }
 
 #[cfg(test)]

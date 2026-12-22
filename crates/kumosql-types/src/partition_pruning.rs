@@ -903,7 +903,7 @@ fn conditions(select: &Select) -> (Vec<&Expr>, Vec<&Expr>) {
     let mut counted: Vec<&Expr> = Vec::new();
     let mut outer: Vec<&Expr> = Vec::new();
     if let Some(w) = &select.where_clause {
-        counted.extend(flatten(w, BinaryOperator::And));
+        counted.extend(w.split_chain_as_written(BinaryOperator::And));
     }
     for item in &select.from {
         for join in &item.joins {
@@ -911,14 +911,14 @@ fn conditions(select: &Select) -> (Vec<&Expr>, Vec<&Expr>) {
                 continue;
             };
             if matches!(join.kind, JoinKind::Left | JoinKind::Right | JoinKind::Full) {
-                outer.extend(flatten(on, BinaryOperator::And)); // an outer join's ON does not prune
+                outer.extend(on.split_chain_as_written(BinaryOperator::And)); // an outer join's ON does not prune
             } else {
-                counted.extend(flatten(on, BinaryOperator::And));
+                counted.extend(on.split_chain_as_written(BinaryOperator::And));
             }
         }
     }
     if let Some(h) = &select.having {
-        counted.extend(flatten(h, BinaryOperator::And)); // HAVING on the grouped column is pushed down
+        counted.extend(h.split_chain_as_written(BinaryOperator::And)); // HAVING on the grouped column is pushed down
     }
     (counted, outer)
 }
@@ -984,25 +984,6 @@ fn unparen(node: &Expr) -> &Expr {
     node.unnested()
 }
 
-fn flatten(node: &Expr, kind: BinaryOperator) -> Vec<&Expr> {
-    let mut node = node;
-    while let Expr::Nested(inner) = node {
-        if matches!(&**inner, Expr::BinaryOp { op, .. } if *op == kind) {
-            node = inner;
-        } else {
-            break;
-        }
-    }
-    match node {
-        Expr::BinaryOp { left, op, right } if *op == kind => {
-            let mut out = flatten(left, kind);
-            out.extend(flatten(right, kind));
-            out
-        }
-        _ => vec![node],
-    }
-}
-
 /// Whether one predicate lets BigQuery prune the scan (`strict`: and counts as the required
 /// partition filter).
 fn predicate<'q>(node: &'q Expr, scan: &Scan<'_, '_>, strict: bool) -> Verdict<'q> {
@@ -1012,7 +993,8 @@ fn predicate<'q>(node: &'q Expr, scan: &Scan<'_, '_>, strict: bool) -> Verdict<'
             op: BinaryOperator::And,
             ..
         } => {
-            let kids: Vec<Verdict<'q>> = flatten(node, BinaryOperator::And)
+            let kids: Vec<Verdict<'q>> = node
+                .split_chain_as_written(BinaryOperator::And)
                 .into_iter()
                 .map(|k| predicate(k, scan, strict))
                 .collect();
@@ -1035,7 +1017,8 @@ fn predicate<'q>(node: &'q Expr, scan: &Scan<'_, '_>, strict: bool) -> Verdict<'
             op: BinaryOperator::Or,
             ..
         } => {
-            let kids: Vec<Verdict<'q>> = flatten(node, BinaryOperator::Or)
+            let kids: Vec<Verdict<'q>> = node
+                .split_chain_as_written(BinaryOperator::Or)
                 .into_iter()
                 .map(|b| predicate(b, scan, strict))
                 .collect();
@@ -2117,8 +2100,8 @@ fn replace_expr(root: &mut Expr, target: &Expr, replacement: &Expr) {
 /// `(d = A AND x) OR (d = B AND y)` -> `(d = A OR d = B) AND ((d = A AND x) OR (d = B AND y))`.
 fn or_rewrite(node: &Expr, scan: &Scan<'_, '_>) -> Option<String> {
     let mut found = Vec::new();
-    for branch in flatten(node, BinaryOperator::Or) {
-        let conjuncts = flatten(unparen(branch), BinaryOperator::And);
+    for branch in node.split_chain_as_written(BinaryOperator::Or) {
+        let conjuncts = unparen(branch).split_chain_as_written(BinaryOperator::And);
         let own: Vec<String> = conjuncts
             .iter()
             .filter(|c| {

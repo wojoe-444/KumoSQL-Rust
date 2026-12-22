@@ -983,7 +983,8 @@ impl Reader<'_> {
                     ..
                 }
             ) {
-                return disjuncts(single)
+                return single
+                    .split_disjuncts()
                     .into_iter()
                     .map(|d| self.violating(source, d, &cols))
                     .collect();
@@ -1562,26 +1563,10 @@ fn is_not_in_subquery(e: &Expr) -> bool {
     }
 }
 
-/// The operands of an `OR` chain.
-fn disjuncts(e: &Expr) -> Vec<&Expr> {
-    match e.unnested() {
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::Or,
-            right,
-        } => {
-            let mut out = disjuncts(left);
-            out.extend(disjuncts(right));
-            out
-        }
-        other => vec![other],
-    }
-}
-
 /// The columns of `a IS NULL [OR b IS NULL ...]`, or `None` when `e` is anything else.
 fn null_test_columns(e: &Expr, cols: &Columns<'_>) -> Option<Vec<Column>> {
     let mut out = Vec::new();
-    for d in disjuncts(e) {
+    for d in e.split_disjuncts() {
         match d.unnested() {
             Expr::IsNull {
                 expr,
@@ -1774,7 +1759,7 @@ fn parse_agreement_clause(
     let mut saw_any = false;
     let mut saw_other = false;
 
-    for d in disjuncts(e) {
+    for d in e.split_disjuncts() {
         match d.unnested() {
             Expr::IsDistinctFrom {
                 left,
