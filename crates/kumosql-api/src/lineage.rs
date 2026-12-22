@@ -9,8 +9,8 @@ use kumosql_pipeline::targeted::{
 };
 use kumosql_pipeline::writers::UntracedWriter;
 use kumosql_pipeline::{
-    decode_text, job_sql, load_compiled_graph_value, InputResolution, Pipeline, RootSet,
-    SchemaFile, TraceOptions,
+    decode_text, job_sql, load_compiled_graph_value, InputResolution, ObservedRead, Pipeline,
+    RootSet, SchemaFile, TraceOptions,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -249,8 +249,24 @@ pub(crate) fn attach_jobs(pipeline: &Pipeline, path: &Path) -> Result<Pipeline, 
     Ok(job_sql::with_jobs(pipeline, &[read_jobs(path, "--jobs")?]))
 }
 
+/// [`attach_jobs`], and the reads that the rows of a history export record. Rows that only name the
+/// tables they read are enough here, with or without query text.
+pub(crate) fn attach_recorded_jobs(
+    pipeline: &Pipeline,
+    path: &Path,
+) -> Result<(Pipeline, Vec<ObservedRead>), CliError> {
+    let reads = crate::job_history::recorded_reads(path);
+    let jobs = load_jobs(path, "--jobs", reads.is_empty())?;
+    Ok((job_sql::with_jobs(pipeline, &[jobs]), reads))
+}
+
 /// The scripts of a job history export, manifest or job folder given with `flag`.
 pub(crate) fn read_jobs(path: &Path, flag: &str) -> Result<job_sql::JobSet, CliError> {
+    load_jobs(path, flag, true)
+}
+
+/// `needs_text`: a history none of whose rows has query text is an error.
+fn load_jobs(path: &Path, flag: &str, needs_text: bool) -> Result<job_sql::JobSet, CliError> {
     if !path.is_dir() {
         require_file(path, &format!("{flag} input"))?;
     }
@@ -267,7 +283,8 @@ pub(crate) fn read_jobs(path: &Path, flag: &str) -> Result<job_sql::JobSet, CliE
     let jobs = job_sql::load_job_sql(path).map_err(|_| invalid())?;
     // History rows are permissive. An unrelated JSON object also parses as a row,
     // but cannot supply a writer. Empty exports and failed or dry runs are valid.
-    if jobs.scripts.is_empty() && jobs.summary.get("no_query_text").is_some_and(|n| *n > 0) {
+    let without_text = jobs.summary.get("no_query_text").is_some_and(|n| *n > 0);
+    if needs_text && jobs.scripts.is_empty() && without_text {
         return Err(invalid());
     }
     Ok(jobs)

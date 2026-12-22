@@ -178,6 +178,10 @@ pub enum ParityCore {
         /// The Dataform project folder.
         #[arg(value_name = "PROJECT_DIR")]
         project_dir: PathBuf,
+        /// Job history export (JSON, JSONL or CSV) whose recorded reads are edges too, marked
+        /// observed; repeatable.
+        #[arg(long, value_name = "FILE")]
+        jobs: Vec<PathBuf>,
         #[command(flatten)]
         compiled: CompiledArg,
         #[command(flatten)]
@@ -204,9 +208,24 @@ pub enum ParityCore {
         #[arg(long, value_name = "TABLE.COLUMN", conflicts_with = "column")]
         target: Option<String>,
         /// Job history (an export, a manifest or a job folder) whose SQL joins the project's column
-        /// lineage; its edges are labeled jobs.
+        /// lineage; its edges are labeled jobs. The tables an export records as read are listed in
+        /// observed and queried, also for jobs without query text.
         #[arg(long, value_name = "PATH")]
         jobs: Option<PathBuf>,
+        /// Report dependency file (version 1 JSON, as `report-dependencies` writes): dashboards and
+        /// other reports that read a table; repeatable.
+        #[arg(long, value_name = "FILE")]
+        reports: Vec<PathBuf>,
+        /// List only models whose key or name matches this glob (repeatable; `*` and `?`). The
+        /// other readers are counted in out_of_scope.
+        #[arg(long = "select", value_name = "GLOB")]
+        select: Vec<String>,
+        /// List only models with this tag (repeatable).
+        #[arg(long = "tag", value_name = "TAG")]
+        tags: Vec<String>,
+        /// List only models whose file is in this project folder (repeatable).
+        #[arg(long = "folder", value_name = "DIR")]
+        folders: Vec<String>,
         /// Hops of column lineage to follow (default: all).
         #[arg(long, value_name = "N")]
         depth: Option<usize>,
@@ -362,7 +381,7 @@ pub enum ParityCore {
     },
 }
 
-fn is_stdin(path: &Option<PathBuf>) -> bool {
+pub(crate) fn is_stdin(path: &Option<PathBuf>) -> bool {
     path.as_deref() == Some(Path::new("-"))
 }
 
@@ -375,7 +394,7 @@ pub(crate) fn read_sql(value: String) -> Result<String, CliError> {
         .map_err(|_| CliError::new(ErrorKind::NotReadable, "cannot read stdin as UTF-8"))
 }
 
-fn check_single_stdin(count: usize) -> Result<(), CliError> {
+pub(crate) fn check_single_stdin(count: usize) -> Result<(), CliError> {
     if count > 1 {
         return Err(CliError::new(
             ErrorKind::BadArguments,
@@ -385,7 +404,7 @@ fn check_single_stdin(count: usize) -> Result<(), CliError> {
     Ok(())
 }
 
-fn resolve_json_input(
+pub(crate) fn resolve_json_input(
     file: Option<PathBuf>,
     inline: Option<String>,
     role: &str,
@@ -591,12 +610,14 @@ impl ParityCore {
             }
             ParityCore::PipelineGraph {
                 project_dir,
+                jobs,
                 compiled,
                 common,
             } => (
                 ParityCoreRequest::PipelineGraph {
                     project_dir,
                     compiled: compiled.compiled,
+                    jobs,
                     schema: common.schema,
                 },
                 common.pretty,
@@ -607,6 +628,10 @@ impl ParityCore {
                 column,
                 target,
                 jobs,
+                reports,
+                select,
+                tags,
+                folders,
                 depth,
                 summary,
                 format,
@@ -646,6 +671,10 @@ impl ParityCore {
                         usage,
                         view: ImpactView {
                             jobs,
+                            reports,
+                            select,
+                            tags,
+                            folders,
                             depth,
                             summary,
                             format: format.unwrap_or_default(),

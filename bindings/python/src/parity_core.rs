@@ -252,6 +252,7 @@ fn pipeline_graph(
         Request::ParityCore(ParityCoreRequest::PipelineGraph {
             project_dir,
             compiled: None,
+            jobs: Vec::new(),
             schema,
         }),
         schema_text,

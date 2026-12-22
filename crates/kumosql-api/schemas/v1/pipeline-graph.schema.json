@@ -191,6 +191,31 @@
       "type": "object",
       "additionalProperties": {"type": "array", "items": {"type": "string"}}
     },
+    "observations": {
+      "description": "What the job history (--jobs) added to the graph; absent without it. The edges it saw have observed true, with first_seen, last_seen and observed_count (distinct jobs).",
+      "type": "object",
+      "required": ["reads", "unattributed", "unresolved", "unresolved_samples", "invalid_timestamps"],
+      "additionalProperties": false,
+      "properties": {
+        "reads": {"description": "Reads in the history, with a script's jobs reduced to the tables they read and wrote.", "type": "integer", "minimum": 0},
+        "unattributed": {"description": "Reads that add no edge: the job wrote no table, or its row names no table it read.", "type": "integer", "minimum": 0},
+        "unresolved": {"description": "References and destinations that are not in the project.", "type": "integer", "minimum": 0},
+        "unresolved_samples": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["role", "identity"],
+            "additionalProperties": false,
+            "properties": {
+              "role": {"enum": ["reference", "destination"]},
+              "identity": {"type": "string"},
+              "downstream_id": {"type": "string"}
+            }
+          }
+        },
+        "invalid_timestamps": {"description": "Rows whose creation time could not be read.", "type": "integer", "minimum": 0}
+      }
+    },
     "unread": {
       "type": "array",
       "items": {

@@ -73,6 +73,7 @@ mod parity_analysis;
 mod project_lineage;
 mod proof_tiers;
 mod query_tools;
+mod recorded_reads;
 mod script_lineage;
 mod semantic_contracts;
 mod shared_core;

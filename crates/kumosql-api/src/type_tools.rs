@@ -8,7 +8,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use kumosql_analysis::baseline::GateResult;
 use kumosql_pipeline::schema_types::schema_partitioning;
-use kumosql_prover::{check_query_ties, TieReport};
+use kumosql_prover::tie_determinism::check_query_ties_with;
+use kumosql_prover::TieReport;
 use kumosql_sql::ast::{Query, TableName};
 use kumosql_sql::parse_query;
 use kumosql_types::partition_pruning::{declared_variables, Partitioning};
@@ -20,6 +21,7 @@ use kumosql_types::{
 use serde::Serialize;
 
 use crate::gates::gated;
+use crate::parity_core::{tie_facts, JsonInput};
 use crate::sql::{invalid_query, query_body};
 use crate::{display_name, CheckOutput, CliError, Command, Envelope, ErrorKind, Output};
 
@@ -322,6 +324,9 @@ pub fn query_types(args: &TypesArgs) -> Result<Envelope<TypesReport>, CliError> 
 pub struct CheckArgs {
     pub sql: String,
     pub sources: TypeSources,
+    /// Keys, `NOT NULL` columns and functional dependencies by table (the format of `ties
+    /// --facts`). The tie analysis relies on them; nothing here checks that they hold.
+    pub facts: Option<JsonInput>,
     pub fail_on_findings: bool,
     pub fail_on_ties: bool,
 }
@@ -331,6 +336,8 @@ pub struct CheckArgs {
 pub fn check_query(args: &CheckArgs) -> Result<Envelope<CheckOutput>, CliError> {
     let body = query_body(&args.sql)?;
     let known = args.sources.load()?;
+    let schema = crate::load_schema(args.sources.schema.as_deref())?;
+    let facts = tie_facts(args.facts.as_ref(), schema.as_ref())?;
     let mut context =
         StaticCheckContext::from_catalog(&known.catalog).with_partitioning(|table: &TableName| {
             known
@@ -342,7 +349,7 @@ pub fn check_query(args: &CheckArgs) -> Result<Envelope<CheckOutput>, CliError> 
     let (checks, ties, types) = match parse_query(&body) {
         Ok(query) => (
             run_static_checks_ast(&query, &context),
-            check_query_ties(&query, &Default::default()),
+            check_query_ties_with(&query, &facts),
             (!args.sources.is_empty()).then(|| QueryTypes::of(&query, &known.catalog).0),
         ),
         // A reserved word used as an alias stops the parser. The rule for it reads the text.

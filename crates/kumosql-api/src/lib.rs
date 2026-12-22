@@ -162,6 +162,7 @@ pub use containment_input::{
 };
 mod sql;
 pub use column_impact::{ColumnImpactReport, ColumnImpactSummary, ConsumerCounts, ImpactView};
+pub use job_history::QueriedTable;
 pub use lineage::{
     compiled_lineage, compiled_lineage_view, project_lineage, CompiledLineageOutput, JobWriter,
     LineageSummary, LineageTargetInfo, LineageView, LineageWriters, RecordFormat,
@@ -216,6 +217,7 @@ pub use sqlx_project::SqlxProjectInput;
 mod cache_clear;
 mod infer_schema;
 pub use cache_clear::{cache_clear, CacheClearOutput};
+mod job_history;
 mod project_reports;
 pub use project_reports::*;
 mod repeated_work;

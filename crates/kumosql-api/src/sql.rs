@@ -400,6 +400,7 @@ pub fn check(sql: &str) -> Result<Envelope<CheckOutput>, CliError> {
     crate::check_query(&crate::CheckArgs {
         sql: sql.into(),
         sources: Default::default(),
+        facts: None,
         fail_on_findings: false,
         fail_on_ties: false,
     })

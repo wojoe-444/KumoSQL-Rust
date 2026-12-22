@@ -339,7 +339,7 @@ fn entry(command: Command) -> Option<Entry> {
             "check",
             "check_query",
             "kumosql_types",
-            &["sql", "table-schema"],
+            &["sql", "table-schema", "json-input"],
         ),
         Command::Lineage => e(
             "lineage",
@@ -497,7 +497,12 @@ fn entry(command: Command) -> Option<Entry> {
             "pipeline-graph",
             "pipeline_graph",
             "kumosql_pipeline::graph",
-            &["dataform-project", "compiled-graph-json", "table-schema"],
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "job-history",
+            ],
         ),
         Command::Impact => e(
             "impact",
@@ -509,6 +514,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "table-schema",
                 "usage-export",
                 "job-history",
+                "report-dependencies",
             ],
         ),
         Command::SchemaChange => e(

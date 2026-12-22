@@ -251,18 +251,7 @@ pub struct CandidateScope {
 impl CandidateScope {
     /// The models to compare with (`None`: every model).
     fn models(&self, pipeline: &Pipeline) -> Option<BTreeSet<String>> {
-        let selection = MetricSelection {
-            models: self.select.clone(),
-            tags: self.tags.clone(),
-            folders: self.folders.clone(),
-        };
-        (!selection.is_empty()).then(|| {
-            let models = pipeline.models.iter();
-            models
-                .filter(|(key, model)| selection.selects(key, model))
-                .map(|(key, _)| key.clone())
-                .collect()
-        })
+        selected_models(pipeline, &self.select, &self.tags, &self.folders)
     }
 
     /// The role of every table (`None`: the engine infers the ones it needs).
@@ -273,6 +262,27 @@ impl CandidateScope {
         let options = role_options(&self.roles, self.sizes.as_deref())?;
         Ok(Some(infer_roles(pipeline, &options)))
     }
+}
+
+/// The models that `--select`, `--tag` and `--folder` name (`None`: every model).
+pub(crate) fn selected_models(
+    pipeline: &Pipeline,
+    select: &[String],
+    tags: &[String],
+    folders: &[String],
+) -> Option<BTreeSet<String>> {
+    let selection = MetricSelection {
+        models: select.to_vec(),
+        tags: tags.to_vec(),
+        folders: folders.to_vec(),
+    };
+    (!selection.is_empty()).then(|| {
+        let models = pipeline.models.iter();
+        models
+            .filter(|(key, model)| selection.selects(key, model))
+            .map(|(key, _)| key.clone())
+            .collect()
+    })
 }
 
 fn parse_grain_mappings(specs: &[String]) -> Result<Vec<GrainMapping>, CliError> {
