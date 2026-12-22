@@ -8,7 +8,9 @@
   "properties": {
     "schema": {"const": "kumosql/lineage/v1"},
     "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
-    "config": {"type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": {"path": {"type": "string", "minLength": 1}, "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}}
+    "config": {"type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": {"path": {"type": "string", "minLength": 1}, "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}},
+    "project": {"$ref": "#/$defs/projectLocation"},
+    "projects": {"description": "Several project folders were read: one entry per folder, in load order.", "type": "array", "minItems": 2, "items": {"$ref": "#/$defs/projectLocation"}}
   },
   "oneOf": [
     {
@@ -102,7 +104,13 @@
             "upstream": { "$ref": "#/$defs/edgeCounts" },
             "downstream": { "$ref": "#/$defs/edgeCounts" }
           }
-        }
+        },
+        "table_statuses": {
+          "description": "With --table-statuses: what produces each table the graph references, or why nothing loaded does. With --model, only the tables near it.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/tableStatus" }
+        },
+        "writers": { "$ref": "#/$defs/writers" }
       }
     },
     {
@@ -146,6 +154,121 @@
     }
   ],
   "$defs": {
+    "projectLocation": {
+      "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
+      "type": "object",
+      "required": ["folder", "ignored"],
+      "additionalProperties": false,
+      "properties": {
+        "folder": { "description": "The project folder relative to the given folder, forward slashes; '.' is the given folder itself.", "type": "string", "minLength": 1 },
+        "ignored": {
+          "type": "object",
+          "required": ["count", "folders"],
+          "additionalProperties": false,
+          "properties": {
+            "count": { "type": "integer", "minimum": 0 },
+            "folders": {
+              "description": "Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.",
+              "type": "array",
+              "items": { "type": "object", "required": ["path", "reason"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "reason": { "type": "string", "minLength": 1 } } }
+            }
+          }
+        }
+      }
+    },
+    "tableStatus": {
+      "type": "object",
+      "required": ["table", "status", "writers", "readers"],
+      "additionalProperties": false,
+      "properties": {
+        "table": { "type": "string" },
+        "status": { "enum": ["root", "dropped", "temporary", "produced", "missing", "writers_untraced", "multiple_writers", "opaque_view", "declared", "no_writer_in_window"], "description": "root: named with --root. missing: not in the warehouse snapshot of --schema. no_writer_in_window: read, but nothing loaded writes it." },
+        "writers": {
+          "description": "The models and jobs that write it, traced or not.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["model", "traced"],
+            "additionalProperties": false,
+            "properties": {
+              "model": { "type": "string" },
+              "job_id": { "type": "string" },
+              "step": { "type": "integer", "minimum": 0 },
+              "statement_kind": { "type": "string" },
+              "last_end_time": { "type": "string" },
+              "traced": { "type": "boolean" },
+              "gap": { "type": "string", "description": "Why the writer is not traced." }
+            }
+          }
+        },
+        "readers": { "$ref": "#/$defs/strings", "description": "The models that read it." },
+        "root": { "const": true },
+        "declared": { "const": true },
+        "notes": { "$ref": "#/$defs/strings", "description": "Codes of what decided the status." }
+      }
+    },
+    "writers": {
+      "description": "With --writers: every job statement of --jobs that writes the table.",
+      "type": "object",
+      "required": ["table", "writers_total", "writers_traced", "complete", "columns", "untraced"],
+      "additionalProperties": false,
+      "properties": {
+        "table": { "type": "string" },
+        "writers_total": { "type": "integer", "minimum": 0 },
+        "writers_traced": { "type": "integer", "minimum": 0 },
+        "complete": { "type": "boolean", "description": "Whether every known writer is traced." },
+        "kept_model": { "type": "string", "description": "The project's own model, when it builds the table." },
+        "columns": {
+          "description": "One row per traced writer and column it writes.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["node", "column", "job_id", "step", "statement_kind", "runs", "first_run", "last_run", "last_end_time", "sources", "transform", "status", "writers_total", "writers_traced"],
+            "oneOf": [{ "required": ["filters"] }, { "required": ["filters_unknown"] }],
+            "additionalProperties": false,
+            "properties": {
+              "node": { "type": "string" },
+              "column": { "type": "string" },
+              "job_id": { "type": "string", "description": "The job of the latest run." },
+              "step": { "type": "integer", "minimum": 0, "description": "0 for a writer that only removes rows." },
+              "statement_kind": { "type": "string" },
+              "runs": { "type": "integer", "minimum": 0 },
+              "first_run": { "type": ["string", "null"] },
+              "last_run": { "type": ["string", "null"] },
+              "last_end_time": { "type": ["string", "null"] },
+              "sources": { "$ref": "#/$defs/columns" },
+              "transform": { "$ref": "#/$defs/transform" },
+              "status": { "enum": ["traced", "constant", "unknown"] },
+              "writers_total": { "type": "integer", "minimum": 0 },
+              "writers_traced": { "type": "integer", "minimum": 0 },
+              "reason": { "type": "string" },
+              "expression": { "type": "string" },
+              "filters": { "type": "array", "items": { "$ref": "#/$defs/filter" } },
+              "filters_unknown": { "const": true }
+            }
+          }
+        },
+        "untraced": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["job_id", "step", "statement_kind", "runs", "first_run", "last_run", "last_end_time", "reason", "detail"],
+            "additionalProperties": false,
+            "properties": {
+              "job_id": { "type": "string" },
+              "step": { "type": ["integer", "null"], "minimum": 0 },
+              "statement_kind": { "type": ["string", "null"] },
+              "runs": { "type": "integer", "minimum": 0 },
+              "first_run": { "type": ["string", "null"] },
+              "last_run": { "type": ["string", "null"] },
+              "last_end_time": { "type": ["string", "null"] },
+              "reason": { "enum": ["project_model", "no_query_text", "sql_unread", "call_not_inlined", "dynamic_sql", "not_found_in_sql", "not_traced"] },
+              "detail": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
     "transform": { "enum": ["passthrough", "rename", "computed", "aggregated", "windowed", "literal", "union", "unknown"] },
     "columnNode": {
       "type": "object",

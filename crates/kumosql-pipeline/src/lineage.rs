@@ -295,10 +295,6 @@ const PSEUDO_COLUMNS: &[&str] = &[
     "_CHANGE_TIMESTAMP",
 ];
 
-fn is_aggregate(function: &Function) -> bool {
-    kumosql_sql::catalog::is_aggregate_name(&function.upper_name())
-}
-
 pub(crate) fn is_template_token(name: &str) -> bool {
     name.starts_with("__sqlx_token_") && name.ends_with("__")
 }
@@ -2763,7 +2759,7 @@ impl<'c> Tracer<'c> {
             }
             Some(WindowType::Named(_)) => info.window = true,
             None => {
-                if is_aggregate(function) {
+                if kumosql_sql::catalog::is_aggregate_name(&function.upper_name()) {
                     info.agg = true;
                 }
             }

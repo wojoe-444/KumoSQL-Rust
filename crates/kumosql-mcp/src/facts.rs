@@ -226,38 +226,6 @@ fn function_name(expr: &Expr) -> Option<(String, &kumosql_sql::ast::Function)> {
     }
 }
 
-const AGGREGATES: &[&str] = &[
-    "SUM",
-    "COUNT",
-    "AVG",
-    "MIN",
-    "MAX",
-    "ANY_VALUE",
-    "ARRAY_AGG",
-    "STRING_AGG",
-    "COUNTIF",
-    "LOGICAL_AND",
-    "LOGICAL_OR",
-    "APPROX_COUNT_DISTINCT",
-    "BIT_AND",
-    "BIT_OR",
-    "BIT_XOR",
-    "STDDEV",
-    "STDDEV_POP",
-    "STDDEV_SAMP",
-    "VARIANCE",
-    "VAR_POP",
-    "VAR_SAMP",
-    "CORR",
-    "COVAR_POP",
-    "COVAR_SAMP",
-    "MAX_BY",
-    "MIN_BY",
-    "ARRAY_CONCAT_AGG",
-    "APPROX_QUANTILES",
-    "APPROX_TOP_COUNT",
-];
-
 fn has_aggregate(expr: &Expr) -> bool {
     let mut found = false;
     let mut window = false;
@@ -265,7 +233,7 @@ fn has_aggregate(expr: &Expr) -> bool {
         if let Expr::Function(f) = e {
             if f.over.is_some() {
                 window = true;
-            } else if AGGREGATES.contains(&f.name.base_name().to_uppercase().as_str()) {
+            } else if kumosql_sql::catalog::is_aggregate_name(&f.upper_name()) {
                 found = true;
             }
         }

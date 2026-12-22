@@ -271,7 +271,7 @@ pub fn verify_states(
         options.generated_marker.as_deref(),
         options.generated_header_lines,
     )?;
-    verify_loaded(&project, head, keep, options)
+    verify_against(&project, head, keep, options, Head::Supplied)
 }
 
 /// [`verify_states`] on a loaded base. With stand-in contracts, an output that does not hold
@@ -285,8 +285,28 @@ pub(super) fn verify_loaded(
     keep: &[String],
     options: &ReduceOptions,
 ) -> Result<Verification, ReductionError> {
+    verify_against(project, head, keep, options, Head::OwnPatch)
+}
+
+/// Where the head comes from: a patch this crate wrote to the base's own `.sqlx` files, or a
+/// state the caller supplies.
+#[derive(Clone, Copy, PartialEq)]
+enum Head {
+    OwnPatch,
+    Supplied,
+}
+
+fn verify_against(
+    project: &Project,
+    head: BTreeMap<String, String>,
+    keep: &[String],
+    options: &ReduceOptions,
+    from: Head,
+) -> Result<Verification, ReductionError> {
     let _budget = options.deadline_scope();
-    let mut direct = verify_base(project, head.clone(), keep, options)?;
+    // against the given base, also for the verdicts proved against its stand-in rewrite
+    let identical = file_changes(&project.files, &head).is_empty();
+    let mut direct = verify_base(project, head.clone(), keep, options, from, identical)?;
     if options.stand_ins.is_empty() {
         return Ok(direct);
     }
@@ -298,7 +318,7 @@ pub(super) fn verify_loaded(
     let Ok(rewritten) = stand_in::load_rewritten(&pass, options) else {
         return Ok(direct);
     };
-    let mut alt = verify_base(&rewritten, head, keep, options)?;
+    let mut alt = verify_base(&rewritten, head, keep, options, from, identical)?;
     let by_model = stand_in::assumptions_by_model(project, &pass);
     for verdict in &mut alt.outputs {
         let Some(extra) = by_model.get(&verdict.model) else {
@@ -355,6 +375,8 @@ fn verify_base(
     head: BTreeMap<String, String>,
     keep: &[String],
     options: &ReduceOptions,
+    from: Head,
+    identical: bool,
 ) -> Result<Verification, ReductionError> {
     let files = file_changes(&project.files, &head);
     let unchanged_project = !project.files.is_empty() && files.is_empty();
@@ -452,6 +474,7 @@ fn verify_base(
             .map(|o| (o.model.clone(), o.assumptions.clone()))
             .collect();
         out.fact_dependencies = fact_dependencies(project, &plan, &proof_notes);
+        withdraw_unread(project, reloaded, identical, from, &mut out);
         return Ok(out);
     }
     let skipped: BTreeSet<&String> = out.skipped_cycles.iter().flat_map(|c| &c.models).collect();
@@ -619,6 +642,7 @@ fn verify_base(
     }
     fail_readers_of(&mut out, &stale, project, reloaded);
     fail_new_readers_of_cycles(&mut out, reloaded);
+    withdraw_unread(project, reloaded, identical, from, &mut out);
     let proof_notes: BTreeMap<String, Vec<String>> = out
         .outputs
         .iter()
@@ -792,6 +816,68 @@ fn skipped_cycles(
             }
         })
         .collect()
+}
+
+/// An output that holds something not evaluated, or reads such an action, is `unknown`: what the
+/// verdicts above compared is the text around the expression, not what it stands for. Only two
+/// states whose files are byte for byte the same are known to be unchanged without it.
+fn withdraw_unread(
+    base: &Project,
+    head: &Project,
+    identical_files: bool,
+    from: Head,
+    out: &mut Verification,
+) {
+    if identical_files && !head.pipeline.reads_unlisted_files {
+        return;
+    }
+    let before = base.pipeline.unread_closure(&|_| false);
+    // In a patch of the base's own `.sqlx` files, an action whose file it left alone means what
+    // it did when the graph gave the base: the includes and settings are the base's too.
+    let support_unchanged = from == Head::OwnPatch
+        && file_changes(&base.files, &head.files)
+            .iter()
+            .all(|change| change.path.ends_with(".sqlx"));
+    let after = head.pipeline.unread_closure(&|key| {
+        support_unchanged
+            && base.pipeline.compiled_keys.contains(key)
+            && base
+                .pipeline
+                .models
+                .get(key)
+                .is_some_and(|m| m.unread.is_empty())
+            && head
+                .pipeline
+                .models
+                .get(key)
+                .and_then(|m| m.path.as_ref())
+                .is_some_and(|path| base.files.get(path) == head.files.get(path))
+    });
+    let mut said: BTreeSet<String> = BTreeSet::new();
+    for verdict in &mut out.outputs {
+        if verdict.label == "missing" {
+            continue;
+        }
+        let Some(why) = before
+            .get(&verdict.model)
+            .or_else(|| after.get(&verdict.model))
+        else {
+            continue;
+        };
+        let reason = format!(
+            "{why}, so what it computes and reads is not known; supply a compiled graph \
+             (--compiled) to check it"
+        );
+        said.insert(reason.clone());
+        // what the comparison of the masked text found stays, after the cause
+        let reason = if verdict.label == "unknown" && !verdict.reason.is_empty() {
+            format!("{reason} ({})", verdict.reason)
+        } else {
+            reason
+        };
+        *verdict = OutputVerdict::plain(&verdict.model, verdict.role, "unknown", &reason);
+    }
+    out.diagnostics.extend(said);
 }
 
 /// Fast path when `base` and `head` have byte-for-byte identical files: every kept and checked

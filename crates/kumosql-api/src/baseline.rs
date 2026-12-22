@@ -18,8 +18,8 @@ use serde::Serialize;
 
 use crate::untangle_options::UntangleOptions;
 use crate::{
-    display_name, git_input, load_schema, require_file, usage_input, CliError, Command, Envelope,
-    ErrorKind, SchemaFile,
+    display_name, git_input, load_schema, usage_input, CliError, Command, Envelope, ErrorKind,
+    SchemaFile,
 };
 
 /// The largest baseline file read.
@@ -108,24 +108,13 @@ fn bad_args(message: impl Into<String>) -> CliError {
 
 /// Read a `kumosql/baseline/v1` file. Messages name the file, never its contents.
 pub(crate) fn read_baseline(path: &Path) -> Result<Baseline, CliError> {
-    require_file(path, "baseline file")?;
     let name = display_name(path);
-    let unreadable = || {
-        CliError::new(
-            ErrorKind::NotReadable,
-            format!("the baseline file {name} could not be read"),
-        )
-    };
-    let size = crate::fs_paths::metadata(path)
-        .map_err(|_| unreadable())?
-        .len();
-    if size > MAX_BASELINE_BYTES {
-        return Err(CliError::new(
-            ErrorKind::BadInput,
-            format!("the baseline file {name} exceeds the {MAX_BASELINE_BYTES}-byte limit"),
-        ));
-    }
-    let text = crate::fs_paths::read_to_string(path).map_err(|_| unreadable())?;
+    let text = crate::input::read_text_file(
+        path,
+        "baseline file",
+        MAX_BASELINE_BYTES,
+        ErrorKind::NotReadable,
+    )?;
     Baseline::parse(&text).map_err(|reason| {
         CliError::new(
             ErrorKind::BadInput,

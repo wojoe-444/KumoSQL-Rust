@@ -390,6 +390,8 @@ pub fn load_from_bytes_with_gaps(
 // ------------------------------------------------------------------------ the project
 
 struct Asset {
+    /// What `read_sqlx` could already tell was not evaluated (`js` blocks, the config block).
+    unread: Vec<String>,
     relative: String,
     kind: ModelKind,
     target: Target,
@@ -420,6 +422,10 @@ struct Project {
     source_paths: BTreeMap<String, String>,
     ddl_schema: SourceSchema,
     computed_identities: bool,
+    unread_definitions: Vec<String>,
+    unread_tables: BTreeMap<String, String>,
+    input_digest: String,
+    reads_unlisted_files: bool,
     incomplete_js: bool,
     /// `(reader, table, function)` for each `ref()` or `resolve()` that reads a table's output.
     /// Config dependencies only order execution, so they are not here.
@@ -712,6 +718,20 @@ impl Project {
             );
         }
         if declaration {
+            if !computed.is_empty() {
+                let key = if computed.contains(&"name") {
+                    String::new()
+                } else {
+                    target.key()
+                };
+                self.unread_tables.insert(
+                    key,
+                    format!(
+                        "a declaration in {relative} computes its {}",
+                        computed.join(" and ")
+                    ),
+                );
+            }
             if !computed.contains(&"name") {
                 self.sources.insert(target.key(), target.clone());
                 self.source_paths
@@ -763,6 +783,7 @@ impl Project {
             scope,
             origin,
             config,
+            unread: sections.unread,
             body: sections.body,
             pre: sections.pre,
             post: sections.post,
@@ -863,6 +884,7 @@ fn compute_second_step(
     let mut declared_dependencies: Vec<Target> = Vec::new();
     // ref() and resolve() read a table's output. A config dependency only orders execution.
     let mut output_reads: Vec<(Target, &'static str)> = Vec::new();
+    let mut unread: Vec<String> = asset.unread.clone();
     let mut render_variants = |text: &str, allow_incremental: bool| {
         let full = render_with(text, &resolver, &asset.target, false);
         let incremental = (allow_incremental && full.has_incremental)
@@ -886,6 +908,11 @@ fn compute_second_step(
             for problem in &rendered.problems {
                 if !problems.contains(problem) {
                     problems.push(problem.clone());
+                }
+            }
+            for what in &rendered.unread {
+                if !unread.contains(what) {
+                    unread.push(what.clone());
                 }
             }
         }
@@ -1017,6 +1044,12 @@ fn compute_second_step(
         .map(|i| i.incremental_conditions)
         .unwrap_or_default();
     model.incremental_query = incremental_query;
+    // an expression the mask found that rendering did not report is unread all the same
+    if unread.is_empty() && !masked.is_empty() {
+        unread.push("a `${...}` expression".to_string());
+    }
+    unread.extend(unread_config(config, &resolver));
+    model.unread = unread;
     model.masked_expressions = masked;
     model.masked_tokens = tokens;
     model.partition_by = config.bigquery.partition_by.clone();
@@ -1207,6 +1240,8 @@ pub(crate) struct SectionTexts {
     config_offset: Option<usize>,
     /// The config block could not be read as an object.
     config_unreadable: bool,
+    /// What of the file was not evaluated outside its SQL.
+    unread: Vec<String>,
 }
 
 /// A config read with regular expressions when the config is not a readable object.
@@ -1251,6 +1286,104 @@ fn regex_config(text: &str) -> SqlxConfig {
     config
 }
 
+/// Whether a `js` block names `ref`, `resolve` or `ctx`: it can then add a read that no
+/// expression of the SQL shows.
+fn js_block_reads(text: &str) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"\b(ref|resolve|ctx)\b").expect("valid regex"));
+    re.is_match(&kumosql_sql::js::strip_comments(text))
+}
+
+/// The config keys whose computed values change what an action reads or produces: all but the
+/// documentation ones, and the identity keys the project settings resolve.
+fn unread_config(config: &SqlxConfig, resolver: &RefLookup<'_>) -> Vec<String> {
+    let mut out = Vec::new();
+    for (key, value) in &config.raw {
+        let computed = match (key.as_str(), value) {
+            ("description" | "columns" | "tags" | "labels", _) => false,
+            ("database" | "project" | "schema" | "dataset" | "name", JsValue::Expression(e)) => {
+                let canonical = match key.as_str() {
+                    "project" => "database",
+                    "dataset" => "schema",
+                    other => other,
+                };
+                resolver.project_value(e, canonical).is_none()
+            }
+            ("bigquery" | "assertions", JsValue::Object(map)) => {
+                for (inner, value) in map {
+                    if inner != "labels" && value.is_computed() {
+                        out.push(format!("the computed config value `{key}.{inner}`"));
+                    }
+                }
+                false
+            }
+            _ => value.is_computed(),
+        };
+        if computed {
+            out.push(format!("the computed config value `{key}`"));
+        }
+    }
+    out
+}
+
+/// Whether some file `require`s something that is not one of `files`: a package, a JSON file, or
+/// a path written as an expression.
+fn requires_unlisted(files: &BTreeMap<String, String>) -> bool {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(r#"\brequire\s*\(\s*(?:"([^"]*)"|'([^']*)'|`([^`$]*)`)?"#).expect("valid regex")
+    });
+    files.iter().any(|(path, text)| {
+        if !text.contains("require")
+            || !(ends_with_ascii_ci(path, ".js") || ends_with_ascii_ci(path, ".sqlx"))
+        {
+            return false;
+        }
+        re.captures_iter(&kumosql_sql::js::strip_comments(text))
+            .any(|caps| {
+                let Some(written) = caps.get(1).or(caps.get(2)).or(caps.get(3)) else {
+                    return true;
+                };
+                let written = written.as_str();
+                let mut parts: Vec<&str> = if written.starts_with('.') {
+                    path.split('/')
+                        .rev()
+                        .skip(1)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                for part in written.split('/') {
+                    match part {
+                        "" | "." => {}
+                        ".." => {
+                            parts.pop();
+                        }
+                        part => parts.push(part),
+                    }
+                }
+                let target = parts.join("/");
+                !files.contains_key(&target) && !files.contains_key(&format!("{target}.js"))
+            })
+    })
+}
+
+/// A digest of the paths and contents of `files`.
+fn digest(files: &BTreeMap<String, String>) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for (path, text) in files {
+        hasher.update((path.len() as u64).to_le_bytes());
+        hasher.update(path.as_bytes());
+        hasher.update((text.len() as u64).to_le_bytes());
+        hasher.update(text.as_bytes());
+    }
+    hex::encode(hasher.finalize())
+}
+
 pub(crate) fn read_sqlx(
     text: &str,
 ) -> std::result::Result<(SqlxConfig, SectionTexts, Option<String>), String> {
@@ -1283,8 +1416,18 @@ pub(crate) fn read_sqlx(
             }
             SqlxSectionKind::PreOperations => out.pre.push(section.body().to_string()),
             SqlxSectionKind::PostOperations => out.post.push(section.body().to_string()),
-            SqlxSectionKind::Js | SqlxSectionKind::Input(_) => {}
+            SqlxSectionKind::Js => {
+                if js_block_reads(&section.text) {
+                    out.unread
+                        .push("a js block that calls or passes ref or ctx".to_string());
+                }
+            }
+            SqlxSectionKind::Input(_) => {}
         }
+    }
+    if out.config_unreadable {
+        out.unread
+            .push("a config block that could not be read".to_string());
     }
     Ok((config, out, problem))
 }
@@ -1422,6 +1565,8 @@ fn build(
         })
         .collect();
     let inside_nested = |p: &str| nested.iter().any(|n| p.starts_with(n.as_str()));
+    project.input_digest = digest(&files);
+    project.reads_unlisted_files = requires_unlisted(&files);
     let use_definitions = files.keys().any(|p| p.starts_with("definitions/"));
     project.include_modules = files
         .keys()
@@ -1459,13 +1604,25 @@ fn build(
         if use_definitions && !(path.starts_with("definitions/") || path.starts_with("includes/")) {
             continue;
         }
+        let defines = path.starts_with("definitions/");
         if !["declare", "publish", "assert", "operate"]
             .iter()
             .any(|f| text.contains(f))
         {
+            // code under definitions/ that calls something may define actions in another file
+            if defines && kumosql_sql::js::strip_comments(text).contains('(') {
+                project.unread_definitions.push(path.clone());
+            }
             continue;
         }
         let reading = read_js(text, path, &modules);
+        if defines
+            && reading.actions.is_empty()
+            && kumosql_sql::js::strip_comments(text).contains('(')
+            || !reading.complete
+        {
+            project.unread_definitions.push(path.clone());
+        }
         if !reading.complete {
             project.incomplete_js = true;
             project.diag(
@@ -1601,6 +1758,9 @@ fn build(
                 let mut model = Model::new(Target::new("", "", stem.clone()), ModelKind::Sql, sql)
                     .with_path(path.to_string());
                 model.raw_text = text.to_string();
+                if !masked.is_empty() {
+                    model.unread.push("a `${...}` expression".to_string());
+                }
                 model.masked_expressions = masked;
                 model.masked_tokens = tokens;
                 project.add_known(&stem, model.target.clone());
@@ -1650,6 +1810,7 @@ fn build(
             // the config is rebuilt from values, so nothing in it has a place in the file
             config_offset: None,
             config_unreadable: false,
+            unread: Vec::new(),
         };
         let label = format!("columns config in {path}");
         if let Some(asset) = project.first_step(
@@ -1835,6 +1996,10 @@ fn finish(mut project: Project, options: &LoadOptions) -> Pipeline {
         column_doc_unread: project.book.unread,
         source_unique_keys: project.source_keys,
         source_paths: project.source_paths,
+        unread_definitions: project.unread_definitions,
+        unread_tables: project.unread_tables,
+        input_digest: project.input_digest,
+        reads_unlisted_files: project.reads_unlisted_files,
         limits: options.limits.unwrap_or_else(LineageLimits::from_env),
         warehouse_schema: options.warehouse_schema.clone(),
         cache: options.cache.clone(),

@@ -44,7 +44,7 @@ impl Visitor for Writes {
 
 /// Whether every branch of the query is a query: a `SELECT`, a set operation of queries, a
 /// parenthesized query or a pipe query.
-fn is_query_shaped(query: &Query) -> bool {
+pub fn is_query_shaped(query: &Query) -> bool {
     fn body(set: &SetExpr) -> bool {
         match set {
             SetExpr::Select(_) | SetExpr::From(_) => true,

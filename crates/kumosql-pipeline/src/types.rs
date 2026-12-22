@@ -262,6 +262,11 @@ pub struct Model {
     pub masked_expressions: Vec<String>,
     /// The sentinel standing for each masked expression (`__sqlx_token_000__`), same order.
     pub masked_tokens: Vec<String>,
+    /// What of this action was not evaluated (a `${...}` expression, a computed config value),
+    /// named without its source text. When not empty, neither the action's SQL nor the tables it
+    /// reads are known. A compiled graph that lists the action supplies both.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread: Vec<String>,
     pub partition_by: Option<String>,
     pub cluster_by: Vec<String>,
     /// `assertions: {nonNull}`.
@@ -658,6 +663,7 @@ impl Model {
             incremental_query: None,
             incremental_execution: None,
             masked_expressions: Vec::new(),
+            unread: Vec::new(),
             masked_tokens: Vec::new(),
             partition_by: None,
             cluster_by: Vec::new(),

@@ -1030,7 +1030,8 @@ impl<'a, 'q> Reader<'a, 'q> {
             {
                 if child.inline {
                     let replacement = child.part.node.clone().expect("inlined parts have a node");
-                    *e = if compound(&replacement) {
+                    // an operator needs parentheses where a column stood (`a + b` in `x * 2`)
+                    *e = if replacement.precedence() < u8::MAX {
                         Expr::Nested(Box::new(replacement))
                     } else {
                         replacement
@@ -1443,9 +1444,8 @@ fn collect_refs<'q>(e: &'q Expr, out: &mut Vec<&'q Expr>) {
 }
 
 fn is_aggregate_function(f: &kumosql_sql::ast::Function) -> bool {
-    let name = f.upper_name();
-    let name = name.strip_prefix("SAFE.").unwrap_or(&name);
-    crate::lineage::AGGREGATES.contains(&name)
+    let name = crate::sqlutil::base_function_name(f);
+    kumosql_sql::catalog::is_aggregate_name(&name)
         || ((name.starts_with("HLL_COUNT.") || name.starts_with("KLL_QUANTILES."))
             && (name.contains(".INIT") || name.contains(".MERGE")))
 }
@@ -1497,24 +1497,6 @@ fn has_window(node: &Expr) -> bool {
         !found
     });
     found
-}
-
-/// An expression that needs parentheses where a column stood (`a + b` in `x * 2`).
-fn compound(node: &Expr) -> bool {
-    matches!(
-        node,
-        Expr::BinaryOp { .. }
-            | Expr::UnaryOp { .. }
-            | Expr::IsNull { .. }
-            | Expr::IsBool { .. }
-            | Expr::IsDistinctFrom { .. }
-            | Expr::InList { .. }
-            | Expr::InSubquery { .. }
-            | Expr::InUnnest { .. }
-            | Expr::Between { .. }
-            | Expr::Like { .. }
-            | Expr::LikeQuantified { .. }
-    )
 }
 
 /// Put Dataform's masked `${...}` expressions back into a text.

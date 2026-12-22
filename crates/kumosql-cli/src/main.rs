@@ -4,6 +4,7 @@
 mod asset_index_args;
 mod config_args;
 mod cost_args;
+mod dataform_args;
 mod equivalence_args;
 mod existing_args;
 mod format_args;
@@ -26,6 +27,7 @@ use kumosql_cli::{
     SqlInput, UntangleOptions,
 };
 use malloy_args::{bad_args, TextArgs};
+use parity_core_args::read_sql;
 use shared_args::{
     AdmissionArgs, CompiledArg, ConfigSchemaArg, CongruenceArgs, RewriteAdmitArgs, SchemaArg,
     TieArgs,
@@ -37,6 +39,7 @@ mod metrics_args;
 mod parity_analysis_args;
 mod parity_core_args;
 mod project_report_args;
+mod script_lineage_args;
 
 const ABOUT: &str =
     "Offline, deterministic JSON reports on SQL, SQLX, Dataform projects, Malloy models, \
@@ -361,11 +364,21 @@ enum Cmd {
     },
     /// Run static BigQuery checks and identify tie-dependent results.
     Check(Query),
-    /// Trace output columns in a query or a compiled Dataform graph.
+    /// Trace output columns in a query, a Dataform project or a compiled Dataform graph.
+    #[command(group(
+        clap::ArgGroup::new("graph")
+            .args(["project", "compiled_graph"])
+            .multiple(true)
+    ))]
     Lineage {
-        /// SQL or SQLX text. Omit or pass - for stdin unless using --compiled-graph.
-        #[arg(conflicts_with = "compiled_graph")]
+        /// SQL or SQLX text. Omit or pass - for stdin unless using --project or
+        /// --compiled-graph.
+        #[arg(conflicts_with = "graph")]
         sql: Option<String>,
+        /// The Dataform project folder. With --compiled, the compiled SQL is read in place of the raw
+        /// SQLX files.
+        #[arg(long, value_name = "DIR")]
+        project: Option<PathBuf>,
         /// Local JSON output of dataform compile --json (also --compiled-graph).
         #[arg(
             long = "compiled",
@@ -374,14 +387,14 @@ enum Cmd {
         )]
         compiled_graph: Option<PathBuf>,
         /// Local job history export, job manifest, or folder containing a manifest.
-        #[arg(long, requires = "compiled_graph", value_name = "PATH")]
+        #[arg(long, requires = "graph", value_name = "PATH")]
         jobs: Option<PathBuf>,
-        /// Source table schema for expanding stars in the compiled graph.
-        #[arg(long, requires = "compiled_graph", value_name = "FILE")]
+        /// Source table schema for expanding stars.
+        #[arg(long, requires = "graph", value_name = "FILE")]
         schema: Option<PathBuf>,
         /// Report only this model (or declared source) and the columns above and below it; models
         /// that are neither its ancestors nor its descendants are not column-traced.
-        #[arg(long, requires = "compiled_graph", value_name = "MODEL")]
+        #[arg(long, requires = "graph", value_name = "MODEL")]
         model: Option<String>,
         /// Limit --model to one output column (a.b is field b of struct column a).
         #[arg(long, requires = "model", value_name = "COLUMN")]
@@ -390,11 +403,22 @@ enum Cmd {
         #[arg(long, requires = "model", value_name = "N")]
         depth: Option<usize>,
         /// Counts of edges only, no rows or edges.
-        #[arg(long, requires = "compiled_graph", conflicts_with = "format")]
+        #[arg(long, requires = "graph", conflicts_with = "format")]
         summary: bool,
         /// json (one document) or ndjson (one record per edge, one JSON object per line).
-        #[arg(long, value_enum, requires = "compiled_graph", value_name = "FORMAT")]
+        #[arg(long, value_enum, requires = "graph", value_name = "FORMAT")]
         format: Option<RecordFormat>,
+        /// A table that a trace is meant to end at, or a pattern such as 'proj.raw.*'; repeatable. A
+        /// row is then complete only when every trace ends at a root, a declared source or a
+        /// constant.
+        #[arg(long = "root", requires = "graph", value_name = "TABLE")]
+        roots: Vec<String>,
+        /// Also list what produces each table, or why nothing loaded does.
+        #[arg(long, requires = "graph")]
+        table_statuses: bool,
+        /// Also list every job statement that writes this table, each with its own lineage.
+        #[arg(long, requires = "jobs", value_name = "TABLE")]
+        writers: Option<String>,
         #[command(flatten)]
         output: SqlOutput,
     },
@@ -616,6 +640,14 @@ enum Cmd {
     Equivalence(equivalence_args::Equivalence),
     #[command(flatten)]
     LocalData(local_data_args::LocalData),
+    /// Read or change the config blocks of a Dataform project's .sqlx files.
+    #[command(subcommand)]
+    SqlxConfig(dataform_args::SqlxConfigCmd),
+    /// Which models each production schedule of a Dataform project runs, and which none runs.
+    Schedules(dataform_args::Schedules),
+    /// Where every column that BigQuery scripts write comes from, through loops, branches, CALL and
+    /// EXECUTE IMMEDIATE.
+    ScriptLineage(script_lineage_args::ScriptLineage),
     /// Read one Tableau workbook, or change its field names, tables, colors or formats.
     #[command(subcommand)]
     Workbook(workbook_args::WorkbookCmd),
@@ -908,14 +940,6 @@ struct SqlOutput {
     pretty: bool,
 }
 
-fn input(value: String) -> Result<String, CliError> {
-    if value != "-" {
-        return Ok(value);
-    }
-    std::io::read_to_string(std::io::stdin().lock())
-        .map_err(|_| CliError::new(ErrorKind::NotReadable, "cannot read stdin as UTF-8"))
-}
-
 fn inputs(left: String, right: String) -> Result<(String, String), CliError> {
     if left == "-" && right == "-" {
         return Err(CliError::new(
@@ -923,12 +947,12 @@ fn inputs(left: String, right: String) -> Result<(String, String), CliError> {
             "only one query can use stdin",
         ));
     }
-    Ok((input(left)?, input(right)?))
+    Ok((read_sql(left)?, read_sql(right)?))
 }
 
 fn sql_or_file(value: String, role: &str) -> Result<String, CliError> {
     if value == "-" {
-        return input(value);
+        return read_sql(value);
     }
     if !value.contains('\n') && !value.contains('\0') {
         let path = std::path::Path::new(&value);
@@ -1038,6 +1062,9 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
             (&mut common.schema, common.pretty, in_use)
         }
         Cmd::LocalData(_)
+        | Cmd::SqlxConfig(_)
+        | Cmd::Schedules(_)
+        | Cmd::ScriptLineage(_)
         | Cmd::Workbook(_)
         | Cmd::Notebook(_)
         | Cmd::AssetIndex(_)
@@ -1410,7 +1437,7 @@ fn request(
                     unique_keys,
                 },
                 None => Request::Fix {
-                    sql: input(query.sql)?,
+                    sql: read_sql(query.sql)?,
                     rules: rule,
                     schema,
                     unique_keys,
@@ -1422,7 +1449,7 @@ fn request(
             let request = match files.resolve(&query.sql)? {
                 Some(files) => Request::FormatFiles { files },
                 None => Request::Format {
-                    sql: input(query.sql)?,
+                    sql: read_sql(query.sql)?,
                 },
             };
             (request, query.output.pretty)
@@ -1436,7 +1463,7 @@ fn request(
             admit,
         } => (
             Request::Rewrite {
-                sql: input(query.sql)?,
+                sql: read_sql(query.sql)?,
                 rules: rule,
                 schema: schema.schema,
                 facts: facts.map(kumosql_api::JsonInput::File),
@@ -1483,9 +1510,15 @@ fn request(
             },
             common.pretty,
         ),
-        Cmd::Check(q) => (Request::Check { sql: input(q.sql)? }, q.output.pretty),
+        Cmd::Check(q) => (
+            Request::Check {
+                sql: read_sql(q.sql)?,
+            },
+            q.output.pretty,
+        ),
         Cmd::Lineage {
             sql,
+            project,
             compiled_graph,
             jobs,
             schema,
@@ -1494,29 +1527,49 @@ fn request(
             depth,
             summary,
             format,
+            roots,
+            table_statuses,
+            writers,
             output,
         } => {
-            let request = match compiled_graph {
-                Some(compiled_graph) => Request::CompiledLineage {
+            let graph_only = model.is_some()
+                || summary
+                || format.is_some()
+                || !roots.is_empty()
+                || table_statuses
+                || writers.is_some();
+            let view = LineageView {
+                model,
+                column,
+                depth,
+                summary,
+                format: format.unwrap_or_default(),
+                roots,
+                table_statuses,
+                writers,
+            };
+            let request = match (project, compiled_graph) {
+                (Some(project_dir), compiled_graph) => Request::ProjectLineage {
+                    project_dir,
                     compiled_graph,
                     jobs,
                     schema,
-                    view: LineageView {
-                        model,
-                        column,
-                        depth,
-                        summary,
-                        format: format.unwrap_or_default(),
-                    },
+                    view,
                 },
-                None if model.is_some() || summary || format.is_some() => {
+                (None, Some(compiled_graph)) => Request::CompiledLineage {
+                    compiled_graph,
+                    jobs,
+                    schema,
+                    view,
+                },
+                (None, None) if graph_only => {
                     return Err(CliError::new(
                         ErrorKind::BadArguments,
-                        "--model, --summary and --format need --compiled-graph",
+                        "options about a graph, such as --model and --summary, need --project or --compiled-graph",
                     ));
                 }
-                None => Request::Lineage {
-                    sql: input(sql.unwrap_or_else(|| "-".into()))?,
+                (None, None) => Request::Lineage {
+                    sql: read_sql(sql.unwrap_or_else(|| "-".into()))?,
                 },
             };
             (request, output.pretty)
@@ -1786,6 +1839,9 @@ fn request(
         Cmd::ProjectReports(inner) => inner.request()?,
         Cmd::Equivalence(inner) => inner.request()?,
         Cmd::LocalData(inner) => inner.request()?,
+        Cmd::SqlxConfig(inner) => inner.request(),
+        Cmd::Schedules(inner) => inner.request(),
+        Cmd::ScriptLineage(inner) => inner.request()?,
         Cmd::Workbook(inner) => inner.request(),
         Cmd::Notebook(inner) => inner.request(),
         Cmd::AssetIndex(inner) => inner.request(),

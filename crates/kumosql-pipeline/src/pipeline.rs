@@ -95,6 +95,21 @@ pub struct Pipeline {
     /// graph rather than raw SQLX or JavaScript (see [`Pipeline::input_resolution`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub compiled_keys: BTreeSet<String>,
+    /// JavaScript files that define actions which could not be read without running them: what
+    /// those actions read is not known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread_definitions: Vec<String>,
+    /// Declared sources whose database, schema or name is computed, by source key (`""` when the
+    /// name itself is), with why: which table a reader of one reads is not known.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub unread_tables: BTreeMap<String, String>,
+    /// A digest of every file a folder load read (paths and contents), else empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub input_digest: String,
+    /// Some file `require`s something that is not among the files read (a package, a JSON
+    /// file), so equal files do not show that a helper means the same.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reads_unlisted_files: bool,
     /// The files the generated-file marker matched, ordered by file (see
     /// [`crate::generated_files`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -147,6 +162,10 @@ impl Clone for Pipeline {
             warehouse_schema: self.warehouse_schema.clone(),
             script_columns: self.script_columns.clone(),
             compiled_keys: self.compiled_keys.clone(),
+            unread_definitions: self.unread_definitions.clone(),
+            unread_tables: self.unread_tables.clone(),
+            input_digest: self.input_digest.clone(),
+            reads_unlisted_files: self.reads_unlisted_files,
             generated_files: self.generated_files.clone(),
             replaced_definitions: self.replaced_definitions.clone(),
             trace_scope: self.trace_scope.clone(),

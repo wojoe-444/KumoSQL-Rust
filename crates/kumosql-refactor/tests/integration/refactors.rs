@@ -1039,7 +1039,8 @@ fn project_reduction_with_a_compiled_graph_edits_the_original_sqlx_bytes() {
     write(dir.path(), "definitions/report.sqlx", REPORT);
     let options = reduce_options();
     let raw = reduce_project(dir.path(), &["report".into()], &options).unwrap();
-    assert!(raw.verified, "{}", raw.to_json());
+    // the files alone do not say what `${floor}` stands for, so it may read any table
+    assert!(raw.files.is_empty(), "{}", raw.to_json());
 
     let graph = json!({
         "tables": [
@@ -1074,24 +1075,15 @@ fn project_reduction_with_a_compiled_graph_edits_the_original_sqlx_bytes() {
     assert_eq!(compiled.resolution.from_compiled_graph, 4);
     assert_eq!(compiled.resolution.from_sqlx, 0);
     assert_eq!(raw.resolution.from_compiled_graph, 0);
-    // the same patch, byte for byte, as without the graph
-    let texts = |r: &kumosql_refactor::project_reduction::ProjectReduction| -> Vec<(String, String, String)> {
-        r.files
-            .iter()
-            .map(|f| (f.path.clone(), f.action.clone(), f.after.clone()))
-            .collect()
-    };
-    assert_eq!(texts(&compiled), texts(&raw));
+    // the graph says what every action reads, so the unused one goes
+    let patched: Vec<(&str, &str)> = compiled
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.action.as_str()))
+        .collect();
+    assert_eq!(patched, [("definitions/unused.sqlx", "delete")]);
     // the report uses expressions that depend on its file: it is kept, never rewritten from
     // the compiled text, so its original bytes stay on disk
-    assert!(
-        compiled
-            .files
-            .iter()
-            .all(|f| f.path != "definitions/report.sqlx"),
-        "{}",
-        compiled.to_json()
-    );
     assert!(compiled
         .to_json()
         .to_string()
