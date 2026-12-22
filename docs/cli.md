@@ -882,13 +882,30 @@ kumosql reconcile --duckdb warehouse.duckdb --left main.orders_v1 --right main.o
 - **A side** of `key-check`, `reconcile` and `rules-check` is a data file, a table, a `.sql` file or a `SELECT` over the tables of `--table`.
 - **`--duckdb FILE`** reads tables of a local DuckDB database instead. It runs the `duckdb` program you installed (`--duckdb-cli`, `KUMOSQL_DUCKDB_CLI`, else `duckdb` on `PATH`) with the database opened read-only and external access off.
 
+**Rows a warehouse returned.** `profile-sql`, `key-check-sql` and `reconcile-sql` write queries for you to run. `--results FILE` reads what came back and prints the document of `data-profile`, `key-check`, `reconcile` or `rules-check`, so the later steps (`containment`, `--fail-on`, `kumosql mcp serve --reconcile-results`) work on warehouse tables too. Nothing is run.
+
+```sh
+kumosql key-check-sql shop.orders --key order_id --schema columns.csv > check.json
+# run its `sql` in the warehouse and save the rows, for example with
+#   bq query --use_legacy_sql=false --format=json --max_rows=10000 "$(jq -r .sql check.json)" > rows.json
+kumosql key-check shop.orders --key order_id --schema columns.csv --results rows.json
+
+kumosql profile-sql shop.orders --schema columns.csv > queries.json
+kumosql data-profile shop.orders --schema columns.csv --results answers/
+```
+
+- Give the same `--schema` and the same options as you gave the command that wrote the query: they say what the numbers mean, and a different `--where` or `--key` cannot always be seen in the rows. For `rules-check`, write the query with `reconcile-sql --rules RULES --standalone`. For `profile-sql --approximate`, add `--approximate`.
+- `--results` takes one file per query, repeated in any order, or a folder of them. A file is CSV, TSV, JSON (an array, or the answer of BigQuery's API) or JSON lines. Prefer JSON: a CSV cannot tell an empty text from NULL.
+- A file that does not have the columns of a query, a file that no query needs, and a list of common values that was cut off are errors. `bq query` prints 100 rows unless `--max_rows` says otherwise.
+- `data-profile --results` takes one table at a time.
+
 **What is printed.** A profile holds values of your data. `--no-values` leaves out the minimum and maximum of text columns and the most common values. The other checks print counts and column names; `--include-samples` adds key values, and `key-check --split` lists the values of the column you name. An error message never quotes a value.
 
 **Which rows find no partner.** `key-check --join` counts the rows without a match on each side. `--split left:COLUMN` groups the unmatched rows of the first table by one of its columns, and `right:COLUMN` those of the joined table. `join.split.unmatched` lists the values with the most unmatched rows, `--top` of them (5 by default), each with the number of its rows and how many of those have no match.
 
 **Profiles.** The document can be given to `kumosql containment` as it is: `kumosql data-profile orders.csv customers.csv > profiles.json`, then `kumosql containment profiles.json orders.customer_id customers.id`. `--save` writes each profile as `TABLE.json` in `data-profiles` of the KumoSQL data folder, or in `--profiles DIR`, where [`kumosql mcp serve`](mcp-server.md) finds it.
 
-**Profiles of a warehouse table.** `kumosql profile-sql PROJECT.DATASET.TABLE --schema columns.csv` writes the queries of `data-profile` for you to run. Nothing is run. The schema file lists the columns, for example an `INFORMATION_SCHEMA.COLUMNS` export. The options that choose columns, rows and values are those of `data-profile`, and `--approximate` counts distinct values with `APPROX_COUNT_DISTINCT`. Write the table name as BigQuery spells it, because its table names are case-sensitive.
+**Profiles of a warehouse table.** `kumosql profile-sql PROJECT.DATASET.TABLE --schema columns.csv` writes the queries of `data-profile` for you to run. Nothing is run; `data-profile --results` then builds the profile from the rows. The schema file lists the columns, for example an `INFORMATION_SCHEMA.COLUMNS` export. The options that choose columns, rows and values are those of `data-profile`, and `--approximate` counts distinct values with `APPROX_COUNT_DISTINCT`. Write the table name as BigQuery spells it, because its table names are case-sensitive.
 
 - A `statistics` query returns one row: `rows_total` and the figures of each column, such as `c0_n` (values that are not NULL), `c0_d` (distinct values), `c0_min` and `c0_max`. The number is the `index` of the column in `columns`.
 - A `common_values` query returns the most common values: `kumo_col` (the `index`), `kumo_v` (the value) and `kumo_n` (its rows).

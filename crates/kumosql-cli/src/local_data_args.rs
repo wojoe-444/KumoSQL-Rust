@@ -62,9 +62,39 @@ pub struct DuckDb {
     duckdb_timeout: Option<f64>,
 }
 
+/// Rows a warehouse already returned.
+#[derive(Debug, Args)]
+pub struct Saved {
+    /// Run nothing: read what a warehouse returned for the query that `profile-sql`,
+    /// `key-check-sql` or `reconcile-sql` wrote with the same options. A .csv, .tsv, .json or
+    /// .jsonl file per query, or a folder of them; repeatable. Name the tables as in --schema.
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "schema",
+        conflicts_with = "duckdb"
+    )]
+    results: Vec<PathBuf>,
+    /// With --results: the columns and types of the tables. Same formats as `prove --schema`.
+    #[arg(long, value_name = "FILE", requires = "results")]
+    schema: Option<PathBuf>,
+}
+
+impl Saved {
+    fn beside(self, from: LocalTables) -> LocalTables {
+        LocalTables {
+            results: self.results,
+            schema: self.schema,
+            ..from
+        }
+    }
+}
+
 impl DuckDb {
     fn tables(self, tables: Vec<String>) -> Result<LocalTables, CliError> {
         Ok(LocalTables {
+            results: Vec::new(),
+            schema: None,
             tables,
             duckdb: self.duckdb,
             duckdb_cli: self.duckdb_cli,
@@ -92,8 +122,8 @@ impl Rows {
 /// The two sides of a reconciliation.
 #[derive(Debug, Args)]
 pub struct Sides {
-    /// A data file (.csv, .tsv, .json, .jsonl), a table (of --table or --duckdb), a .sql file or
-    /// a SELECT query.
+    /// A data file (.csv, .tsv, .json, .jsonl), a table (of --table, --duckdb or --schema), a .sql
+    /// file or a SELECT query.
     #[arg(long, value_name = "LEFT")]
     left: String,
     /// The other side, given the same way.
@@ -104,6 +134,8 @@ pub struct Sides {
     keys: Vec<String>,
     #[command(flatten)]
     rows: Rows,
+    #[command(flatten)]
+    saved: Saved,
     /// Columns that are not compared (repeatable or comma-separated).
     #[arg(long = "ignore")]
     ignore: Vec<String>,
@@ -131,7 +163,7 @@ impl Sides {
             left: self.left,
             right: self.right,
             keys: self.keys,
-            from: self.rows.tables()?,
+            from: self.saved.beside(self.rows.tables()?),
             ignore: self.ignore,
             map: self.map,
             data_dir: self.data_dir,
@@ -187,11 +219,16 @@ pub enum LocalData {
     /// leaves out those of text columns and the most common ones.
     DataProfile {
         /// Data files (.csv, .tsv, .json, .jsonl), each FILE or NAME=FILE to name its table, or
-        /// with --duckdb, tables of the database.
+        /// with --duckdb, tables of the database; with --results, one table of --schema.
         #[arg(value_name = "FILE", required = true)]
         tables: Vec<String>,
         #[command(flatten)]
         duckdb: DuckDb,
+        #[command(flatten)]
+        saved: Saved,
+        /// The queries of --results were written by `profile-sql --approximate`.
+        #[arg(long, requires = "results")]
+        approximate: bool,
         #[command(flatten)]
         scope: ProfileScope,
         /// Save each profile as TABLE.json in the profile folder, which `kumosql mcp serve` reads.
@@ -209,7 +246,8 @@ pub enum LocalData {
     /// Write the queries of `data-profile` for a warehouse table, for you to run. Nothing is run.
     ///
     /// The schema file lists the columns. `columns` in the output says which column the figures
-    /// of a result describe: c0_n, c0_d and kumo_col 0 are those of index 0.
+    /// of a result describe: c0_n, c0_d and kumo_col 0 are those of index 0. `data-profile
+    /// --results` builds the profile from what the warehouse returned.
     ProfileSql {
         /// Tables of the schema file. Write project, dataset and table as BigQuery spells them.
         #[arg(value_name = "TABLE", required = true)]
@@ -228,10 +266,11 @@ pub enum LocalData {
     /// Check on real rows that a key is unique and never NULL and, with --join, how far a join
     /// fans out.
     ///
-    /// `key-check-sql` writes the query for a warehouse; this runs it on local data.
+    /// `key-check-sql` writes the query for a warehouse; this runs it on local data, or reads what
+    /// the warehouse returned with --results.
     KeyCheck {
-        /// A data file (.csv, .tsv, .json, .jsonl), a table (of --table or --duckdb), a .sql file
-        /// or a SELECT query.
+        /// A data file (.csv, .tsv, .json, .jsonl), a table (of --table, --duckdb or --schema), a
+        /// .sql file or a SELECT query.
         #[arg(value_name = "TABLE")]
         table: String,
         /// Key column names (repeatable or comma-separated).
@@ -249,6 +288,8 @@ pub enum LocalData {
         split: Option<String>,
         #[command(flatten)]
         rows: Rows,
+        #[command(flatten)]
+        saved: Saved,
         /// Show the key values of the largest repeating groups.
         #[arg(long)]
         include_samples: bool,
@@ -385,6 +426,8 @@ impl LocalData {
             Self::DataProfile {
                 tables,
                 duckdb,
+                saved,
+                approximate,
                 scope,
                 save,
                 profiles,
@@ -393,7 +436,8 @@ impl LocalData {
             } => (
                 LocalDataRequest::Profile(Box::new(DataProfileArgs {
                     tables,
-                    from: duckdb.tables(Vec::new())?,
+                    from: saved.beside(duckdb.tables(Vec::new())?),
+                    approximate,
                     columns: scope.columns,
                     exclude: scope.exclude,
                     sample_percent: scope.sample_percent.map(FloatArg::from_f64).transpose()?,
@@ -434,6 +478,7 @@ impl LocalData {
                 on,
                 split,
                 rows,
+                saved,
                 include_samples,
                 top,
                 fail_on,
@@ -447,7 +492,7 @@ impl LocalData {
                     split,
                     include_samples,
                     top,
-                    from: rows.tables()?,
+                    from: saved.beside(rows.tables()?),
                     fail_on_problems: fail_on.is_some(),
                 })),
                 output,

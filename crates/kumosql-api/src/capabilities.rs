@@ -1170,7 +1170,12 @@ fn entry(command: Command) -> Option<Entry> {
             "data-profile",
             "data_profile",
             "kumosql_analysis::data_profile",
-            &["data-file", "duckdb-database", "profiles-json"],
+            &[
+                "data-file",
+                "duckdb-database",
+                "profiles-json",
+                "table-schema",
+            ],
         ),
         Command::ProfileSql => e(
             "profile-sql",
@@ -1182,7 +1187,7 @@ fn entry(command: Command) -> Option<Entry> {
             "key-check",
             "key_check",
             "kumosql_analysis::key_check",
-            &["data-file", "duckdb-database", "sql"],
+            &["data-file", "duckdb-database", "sql", "table-schema"],
         ),
         Command::Reconcile => e(
             "reconcile",
@@ -1192,6 +1197,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "data-file",
                 "duckdb-database",
                 "sql",
+                "table-schema",
                 "reconcile-rules",
                 "known-differences",
                 "crosswalk",
@@ -1206,6 +1212,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "data-file",
                 "duckdb-database",
                 "sql",
+                "table-schema",
                 "crosswalk",
             ],
         ),

@@ -51,7 +51,7 @@ impl<'a> SchemaExecutor<'a> {
         Ok(fields.iter().map(schema_field_to_column).collect())
     }
 
-    fn query_columns(&self, sql: &str) -> Result<Vec<Column>, ProfileError> {
+    pub(crate) fn query_columns(&self, sql: &str) -> Result<Vec<Column>, ProfileError> {
         let pipeline = Pipeline::from_sql_with_schema(sql, Some(self.schema));
         let key = if pipeline.models.contains_key("query") {
             "query".to_string()

@@ -583,11 +583,11 @@ const OTHERS: &[(&str, &[&str])] = &[
     ("equivalence add", &[]),
     ("equivalence remove", &[]),
     ("equivalence suggest", &["--schema", "--compiled"]),
-    ("data-profile", &[]),
+    ("data-profile", &["--schema"]),
     ("profile-sql", &["--schema"]),
-    ("key-check", &[]),
-    ("reconcile", &[]),
-    ("rules-check", &[]),
+    ("key-check", &["--schema"]),
+    ("reconcile", &["--schema"]),
+    ("rules-check", &["--schema"]),
     ("compare-outputs", &[]),
     ("audit-columns", &[]),
     ("workbook view", &[]),
@@ -1054,8 +1054,9 @@ const DECLARED_ELSEWHERE: &[(&str, &str, usize, &str)] = &[
     (
         "local_data_args.rs",
         "schema",
-        1,
-        "the tables that `profile-sql` writes queries for",
+        2,
+        "the tables that `profile-sql` writes queries for, and beside --results the tables whose \
+         rows a warehouse returned",
     ),
     (
         "type_tool_args.rs",

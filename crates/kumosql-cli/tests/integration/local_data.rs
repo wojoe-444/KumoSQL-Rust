@@ -1,6 +1,6 @@
 //! The checks that read rows (`data-profile`, `key-check`, `reconcile`, `rules-check`,
 //! `compare-outputs`, `audit-columns`) through the real binary, over data files of their own, and
-//! `profile-sql`.
+//! `profile-sql`, whose results `data-profile` reads back.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -177,6 +177,161 @@ fn profile_sql_writes_the_queries_of_a_profile() {
     let keys = ["key-check-sql", "acme.Shop.Orders", "--key", "id"];
     let keys = folder.ok(Command::KeyCheckSql, &[&keys[..], &from].concat());
     assert_eq!(keys["table"]["source"], "`acme.Shop.Orders`");
+}
+
+/// The rows of a printed query, from the built-in evaluator, as `bq query --format=json` writes
+/// them: every value is text.
+fn returned(folder: &Folder, sql: &str, file: &str) {
+    let tables = [
+        "--table",
+        "shop.old=old.csv",
+        "--table",
+        "shop.new=new.json",
+    ];
+    let result = folder.ok(Command::Eval, &[&["eval", sql][..], &tables].concat());
+    let names: Vec<&str> = result["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    let text = |value: &Value| match value {
+        Value::Null | Value::String(_) => value.clone(),
+        other => json!(other.to_string()),
+    };
+    let rows: Vec<Value> = result["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            let cells = row.as_array().unwrap().iter().map(text);
+            names
+                .iter()
+                .map(|n| n.to_string())
+                .zip(cells)
+                .collect::<serde_json::Map<_, _>>()
+                .into()
+        })
+        .collect();
+    folder.write(file, &Value::from(rows).to_string());
+}
+
+const SHOP: &str =
+    "CREATE TABLE shop.old (id INT64, region STRING, amount FLOAT64, loaded_at STRING);
+    CREATE TABLE shop.new (order_id INT64, region STRING, amount FLOAT64, loaded_at STRING);";
+
+#[test]
+fn a_check_reads_what_the_warehouse_returned_for_its_query() {
+    let folder = Folder::new("results");
+    folder.write("shop.sql", SHOP);
+    let schema = ["--schema", "shop.sql"];
+    let local = [
+        "--table",
+        "shop.old=old.csv",
+        "--table",
+        "shop.new=new.json",
+    ];
+    let same = |command: Command, args: &[&str], results: &[&str]| {
+        let here = folder.ok(command, &[args, &local].concat());
+        let mut there = folder.ok(command, &[args, &schema, results].concat());
+        assert_eq!(there["dialect"], "bigquery");
+        assert_eq!(there["files"], json!([]));
+        for key in ["dialect", "files"] {
+            there[key] = here[key].clone();
+        }
+        assert_eq!(there, here);
+    };
+
+    let keys = ["--key", "region", "--join", "shop.new", "--include-samples"];
+    let split = ["--split", "left:id"];
+    let args = [&["key-check-sql", "shop.old"][..], &keys, &split, &schema].concat();
+    let sql = folder.ok(Command::KeyCheckSql, &args);
+    returned(&folder, sql["sql"].as_str().unwrap(), "keys.json");
+    returned(&folder, sql["join_sql"].as_str().unwrap(), "split.json");
+    let check = [&["key-check", "shop.old"][..], &keys, &split].concat();
+    // the files are told apart by their columns, not by their order
+    let results = ["--results", "split.json", "--results", "keys.json"];
+    same(Command::KeyCheck, &check, &results);
+
+    let sides = [
+        "--left",
+        "shop.old",
+        "--right",
+        "shop.new",
+        "--key",
+        "id=order_id",
+    ];
+    let rules = ["--rules", "rules.yml", "--standalone", "--include-samples"];
+    let args = [&["reconcile-sql"][..], &sides, &rules, &schema].concat();
+    let sql = folder.ok(Command::ReconcileSql, &args);
+    returned(&folder, sql["sql"].as_str().unwrap(), "compared.json");
+    let results = ["--results", "compared.json"];
+    let check = [&["reconcile"][..], &sides, &["--rules", "rules.yml"]].concat();
+    same(Command::Reconcile, &check, &results);
+    let check = [&["rules-check", "rules.yml"][..], &sides].concat();
+    same(Command::RulesCheck, &check, &results);
+    // a gate reads the saved rows too
+    let gate = ["--fail-on", "unexplained"];
+    let args = [&["reconcile"][..], &sides, &schema, &results, &gate].concat();
+    let text = folder.refused(&args);
+    assert!(text.starts_with("--results: no file holds"), "{text}");
+    let args = [&args[..], &["--rules", "rules.yml"]].concat();
+    folder.document(Command::Reconcile, &args, 3);
+
+    // rows asked for with other options, or not of the query at all
+    let key = ["key-check", "shop.old", "--key", "id"];
+    folder.write("none.json", "[]");
+    folder.write("secret.json", r#"[{"secret": 1}]"#);
+    for file in ["split.json", "compared.json", "none.json", "secret.json"] {
+        let args = [&key[..], &schema, &["--results", file]].concat();
+        let text = folder.refused(&args);
+        assert!(text.contains("no file holds the rows of query 1"), "{text}");
+        assert!(!text.contains("secret"), "{text}");
+    }
+    let args = [&key[..], &["--results", "keys.json"]].concat();
+    assert!(folder.refused(&args).contains("--schema"));
+}
+
+#[test]
+fn a_profile_is_built_from_what_the_warehouse_returned() {
+    let folder = Folder::new("profile-results");
+    folder.write("shop.sql", SHOP);
+    let from = ["shop.old", "--column", "id,region", "--schema", "shop.sql"];
+    let sql = folder.ok(Command::ProfileSql, &[&["profile-sql"], &from[..]].concat());
+    assert_eq!(sql["tables"][0]["queries"].as_array().unwrap().len(), 2);
+    let figures = "rows_total,c0_n,c0_d,c0_min,c0_max,c0_mean,c0_sd,c0_p25,c0_med,c0_p75,\
+        c1_n,c1_d,c1_min,c1_max,c1_minlen,c1_maxlen,c1_meanlen\n\
+        4,4,4,1,4,2.5,1.29,1,2,3,3,2,007,US,2,3,2.3\n";
+    let common = "kumo_col,kumo_v,kumo_n\n1,007,1\n1,US,2\n0,1,1\n0,2,1\n0,3,1\n0,4,1\n";
+    let results = folder.0.join("results");
+    fs::create_dir_all(&results).unwrap();
+    folder.write("results/a.csv", figures);
+    folder.write("results/b.csv", common);
+    let read = [&["data-profile"], &from[..], &["--results", "results"]].concat();
+    let document = folder.ok(Command::DataProfile, &read);
+    let profile = &document["profiles"][0];
+    assert_eq!(profile["table"], "shop.old");
+    assert_eq!(profile["dialect"], "bigquery");
+    assert_eq!(profile["row_count"], 4);
+    let region = &profile["columns"][1];
+    assert_eq!(region["null_count"], 1);
+    // a text stays a text, and the most common value comes first in any order of the rows
+    assert_eq!(region["min"], "007");
+    assert_eq!(region["values"], json!(["007", "US"]));
+    assert_eq!(region["top_values"][0]["value"], "US");
+    assert_eq!(document["key_candidates"][0]["columns"], json!(["id"]));
+    let approximate = [&read[..], &["--approximate"]].concat();
+    let counted = folder.ok(Command::DataProfile, &approximate);
+    assert_eq!(counted["profiles"][0]["approximate_distinct"], true);
+
+    // `bq query` stops at 100 rows, and a list that was cut off is not every value
+    folder.write("results/b.csv", "kumo_col,kumo_v,kumo_n\n0,1,1\n0,2,1\n");
+    assert!(folder.refused(&read).contains("--max_rows"));
+    folder.write("results/b.csv", common);
+    folder.write("results/c.csv", "x\n1\n");
+    assert!(folder.refused(&read).contains("c.csv"));
+    let two = [&read[..], &["shop.new"]].concat();
+    assert!(folder.refused(&two).contains("one table at a time"));
 }
 
 #[test]
