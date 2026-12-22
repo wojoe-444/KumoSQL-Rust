@@ -367,13 +367,28 @@
           }
         },
         "cost": {
-          "type": "object",
-          "required": ["basis", "missing_input"],
-          "additionalProperties": false,
-          "properties": {
-            "basis": { "const": "unavailable" },
-            "missing_input": { "type": "string", "minLength": 1 }
-          }
+          "description": "The figures of --costs for this model, or what is missing.",
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["basis", "missing_input"],
+              "additionalProperties": false,
+              "properties": {
+                "basis": { "const": "unavailable" },
+                "missing_input": { "type": "string", "minLength": 1 }
+              }
+            },
+            {
+              "type": "object",
+              "required": ["basis"],
+              "additionalProperties": false,
+              "properties": {
+                "basis": { "enum": ["measured", "estimate", "upper_bound"] },
+                "before": { "type": "number" },
+                "after": { "type": "number" }
+              }
+            }
+          ]
         },
         "contract": {
           "type": "object",
@@ -391,7 +406,7 @@
         "class": { "$ref": "#/$defs/changeClass" },
         "class_evidence": { "$ref": "#/$defs/classEvidence" },
         "overlaps": {
-          "description": "With --overlaps, for an added or modified model: the other tables of the head that already compute what it computes. At most 25 models are compared.",
+          "description": "With --overlaps, for an added or modified model: the other tables of the head that already compute what it computes, and the tables this change removes that did. At most 25 models are compared.",
           "type": "object",
           "required": ["status", "summary", "matches", "unknown"],
           "additionalProperties": false,
@@ -408,7 +423,9 @@
                 "properties": {
                   "table": { "type": "string", "minLength": 1 },
                   "kind": { "type": "string", "minLength": 1 },
-                  "in_this_change": { "type": "boolean" }
+                  "in_this_change": { "description": "Whether the change adds or modifies that table too.", "type": "boolean" },
+                  "retiring": { "description": "Whether the change removes that table: the model may be its replacement or a rename.", "type": "boolean" },
+                  "role": { "description": "What the table is for (a fact, a dimension, ...), with its evidence; null when unknown.", "type": ["object", "null"] }
                 }
               }
             },
@@ -424,7 +441,12 @@
                 }
               }
             },
-            "compared": { "type": "integer", "minimum": 0 }
+            "compared": { "type": "integer", "minimum": 0 },
+            "candidates_in_scope": { "type": "integer", "minimum": 0 },
+            "unknown_total": { "description": "How many tables could not be compared; `unknown` lists at most 50.", "type": "integer", "minimum": 0 },
+            "skipped": { "description": "Tables not compared, by reason.", "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+            "rollups": { "description": "Tables at another grain that share an attribute with the model, as rollups of kumosql/rollups/v1, with their role.", "type": "array", "items": { "type": "object" } },
+            "rollups_summary": { "type": "string" }
           }
         },
         "external_consumers": {

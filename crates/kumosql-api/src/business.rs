@@ -5,9 +5,9 @@
 //! `disjoint_keys` ([`kumosql_checks::relational`]), `period_overlap`
 //! ([`kumosql_checks::periods`]) and `invoice_reconciliation`
 //! ([`kumosql_checks::reconciliation`]), plus `period_calendar` and `calendar_integrity`
-//! ([`kumosql_checks::calendar`]), which also come with a Dataform assertion. The answer is one zero-row BigQuery query per check, in
-//! request order. Nothing is run: the document says `"executed": false`, and generating a query
-//! is not evidence that it ran or that the rule holds.
+//! ([`kumosql_checks::calendar`]). The answer is one zero-row BigQuery query per check, in request
+//! order, each also as a Dataform assertion. Nothing is run: the document says `"executed":
+//! false`, and generating a query is not evidence that it ran or that the rule holds.
 //!
 //! Parsing is stricter than serde's defaults. Duplicate keys, unknown fields (also inside filter
 //! predicates) and arrays given in place of objects are rejected. Error messages name the check
@@ -21,13 +21,13 @@ use std::path::Path;
 
 use kumosql_checks::calendar::{CalendarIntegrity, PeriodCalendar};
 use kumosql_checks::periods::PeriodOverlap;
-use kumosql_checks::reconciliation::InvoiceReconciliation;
+use kumosql_checks::reconciliation::{AmountType, InvoiceReconciliation, TotalsReading};
 use kumosql_checks::relational::{DisjointKeysCheck, JoinMatchCheck, RelationalError};
 use kumosql_checks::{BusinessCheckSql, CheckOptions, TypedCheckError};
 use kumosql_facts::FactError;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 use crate::{display_name, require_file, CliError, Command, Envelope, ErrorKind};
 
@@ -90,11 +90,16 @@ impl BusinessCheck {
         }
     }
 
-    /// The generated query, through the check's own library function.
-    fn generate(&self) -> Result<Generated, Refusal> {
-        let options = CheckOptions::new();
+    /// The generated query, through the check's own library function. `identity` names the
+    /// columns that identify a child row of a join check.
+    fn generate(&self, identity: &[String]) -> Result<Generated, Refusal> {
+        let mut options = CheckOptions::new();
         Ok(match self {
             BusinessCheck::JoinMatch(c) => {
+                if !identity.is_empty() {
+                    let columns = identity.iter().map(String::as_str);
+                    options = options.identity(c.child.relation.clone(), columns);
+                }
                 let sql = c.violation_sql(&options).map_err(Refusal::Relational)?;
                 let script = sql.standalone();
                 Generated::new(sql.kind, sql.description, sql.sql, sql.columns, script)
@@ -121,14 +126,6 @@ impl BusinessCheck {
                 Generated::from_typed(c.violation_sql().map_err(Refusal::Typed)?)
             }
         })
-    }
-
-    /// Whether the answer also carries a Dataform assertion for this check.
-    fn has_assertion(&self) -> bool {
-        matches!(
-            self,
-            BusinessCheck::PeriodCalendar(_) | BusinessCheck::CalendarIntegrity(_)
-        )
     }
 }
 
@@ -174,6 +171,21 @@ pub struct NamedCheck {
     /// Unique within a request; echoed in the answer, never in an error message.
     pub id: String,
     pub check: BusinessCheck,
+    /// For a `join_match`: the columns that identify a child row. The query then returns one row
+    /// per child row that breaks the rule, with these columns, and not one per key.
+    pub identity: Vec<String>,
+    /// For an `invoice_reconciliation`: the SQL types of the two amount columns. The answer then
+    /// says whether zero rows would mean that the totals are exactly equal.
+    pub amount_types: Option<AmountTypes>,
+}
+
+/// The declared SQL types of the amounts of an `invoice_reconciliation`. KumoSQL does not check
+/// them against the tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AmountTypes {
+    pub headers: AmountType,
+    pub lines: AmountType,
 }
 
 impl NamedCheck {
@@ -181,7 +193,34 @@ impl NamedCheck {
         NamedCheck {
             id: id.into(),
             check: check.into(),
+            identity: Vec::new(),
+            amount_types: None,
         }
+    }
+
+    /// Return one row per bad child row of a `join_match`, with these columns.
+    pub fn with_identity(mut self, columns: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.identity = columns.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Declare the amount types of an `invoice_reconciliation`.
+    pub fn with_amount_types(mut self, headers: AmountType, lines: AmountType) -> Self {
+        self.amount_types = Some(AmountTypes { headers, lines });
+        self
+    }
+
+    /// `identity` and `amount_types` each belong to one kind of check.
+    fn options_fit(&self) -> Result<(), &'static str> {
+        if !self.identity.is_empty() && !matches!(self.check, BusinessCheck::JoinMatch(_)) {
+            return Err("only a join_match check takes \"identity\"");
+        }
+        if self.amount_types.is_some()
+            && !matches!(self.check, BusinessCheck::InvoiceReconciliation(_))
+        {
+            return Err("only an invoice_reconciliation check takes \"amount_types\"");
+        }
+        Ok(())
     }
 }
 
@@ -203,6 +242,12 @@ impl BusinessChecksRequest {
                 entry.insert("id".into(), Value::String(named.id.clone()));
                 if let Ok(Value::Object(fields)) = serde_json::to_value(&named.check) {
                     entry.extend(fields);
+                }
+                if !named.identity.is_empty() {
+                    entry.insert("identity".into(), json!(named.identity));
+                }
+                if let Some(types) = &named.amount_types {
+                    entry.insert("amount_types".into(), json!(types));
                 }
                 Value::Object(entry)
             })
@@ -229,13 +274,17 @@ pub struct GeneratedCheck {
     pub columns: Vec<String>,
     /// The query as a commented script ending in a semicolon.
     pub script: String,
-    /// The check as a Dataform SQLX assertion, for the calendar kinds. Text only: nothing is
-    /// written. Absent when the text cannot be written as SQLX safely (see `assertion_error`).
+    /// The check as a Dataform SQLX assertion. Text only: nothing is written. Absent when the
+    /// text cannot be written as SQLX safely (see `assertion_error`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assertion: Option<GeneratedAssertion>,
-    /// Why `assertion` is absent for a calendar check. Names the rule broken, never a value.
+    /// Why `assertion` is absent. Names the rule broken, never a value.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assertion_error: Option<String>,
+    /// For an `invoice_reconciliation` with `amount_types`: whether zero rows would mean that the
+    /// totals are exactly equal, with what that rests on, or why not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exact_totals: Option<TotalsReading>,
 }
 
 /// A Dataform assertion file for one generated check.
@@ -534,6 +583,28 @@ fn parse_entry(
     if !ids.insert(id.clone()) {
         return Err(at(index, "\"id\" repeats an earlier check's id"));
     }
+    let identity = match fields.remove("identity") {
+        None => Vec::new(),
+        Some(value) => serde_json::from_value::<Vec<String>>(value)
+            .ok()
+            .filter(|columns| !columns.is_empty() && columns.iter().all(|c| !c.trim().is_empty()))
+            .ok_or_else(|| at(index, "\"identity\" must be an array of column names"))?,
+    };
+    let amount_types = fields
+        .remove("amount_types")
+        .map(|value| {
+            value
+                .is_object()
+                .then(|| serde_json::from_value::<AmountTypes>(value).ok())
+                .flatten()
+                .ok_or_else(|| {
+                    at(
+                        index,
+                        "\"amount_types\" must give \"headers\" and \"lines\", each int64, numeric, bignumeric or float64",
+                    )
+                })
+        })
+        .transpose()?;
     let kinds = BUSINESS_CHECK_KINDS.join(", ");
     let Some(kind) = fields
         .get("check")
@@ -572,7 +643,14 @@ fn parse_entry(
             ),
         )
     })?;
-    Ok(NamedCheck { id, check })
+    let named = NamedCheck {
+        id,
+        check,
+        identity,
+        amount_types,
+    };
+    named.options_fit().map_err(|message| at(index, message))?;
+    Ok(named)
 }
 
 // ================================================================================ generating
@@ -604,36 +682,46 @@ pub fn generate_business_checks(
         if !ids.insert(named.id.as_str()) {
             return Err(at(index, "\"id\" repeats an earlier check's id"));
         }
-        let generated = named
-            .check
-            .generate()
-            .map_err(|refusal| at(index, refusal.message()))?;
-        let (mut assertion, mut assertion_error) = (None, None);
-        if named.check.has_assertion() {
-            let name = assertion_name(&named.id);
-            if !names.insert(name.clone()) {
-                return Err(at(
-                    index,
-                    "\"id\" gives the same Dataform assertion name as an earlier check's id",
-                ));
-            }
-            let typed = BusinessCheckSql {
-                kind: generated.kind.clone(),
-                description: generated.description.clone(),
-                sql: generated.sql.clone(),
-                columns: generated.columns.clone(),
-            };
-            match typed.dataform_assertion(&name) {
-                Ok(file) => {
-                    assertion = Some(GeneratedAssertion {
-                        name: file.name,
-                        file_name: file.file_name,
-                        source: file.source,
-                    })
-                }
-                Err(e) => assertion_error = Some(e.to_string()),
-            }
+        named.options_fit().map_err(|message| at(index, message))?;
+        let refused = |refusal: Refusal| at(index, refusal.message());
+        let generated = named.check.generate(&named.identity).map_err(refused)?;
+        let exact_totals = match (&named.check, named.amount_types) {
+            (BusinessCheck::InvoiceReconciliation(c), Some(types)) => Some(
+                c.exact_totals(types.headers, types.lines)
+                    .map_err(|e| refused(Refusal::Typed(e)))?,
+            ),
+            _ => None,
+        };
+        let name = assertion_name(&named.id);
+        const CLASH: &str =
+            "\"id\" gives the same Dataform assertion name as an earlier check's id";
+        let clash = !names.insert(name.clone());
+        let calendar = matches!(
+            named.check,
+            BusinessCheck::PeriodCalendar(_) | BusinessCheck::CalendarIntegrity(_)
+        );
+        if clash && calendar {
+            return Err(at(index, CLASH));
         }
+        let typed = BusinessCheckSql {
+            kind: generated.kind.clone(),
+            description: generated.description.clone(),
+            sql: generated.sql.clone(),
+            columns: generated.columns.clone(),
+        };
+        let (assertion, assertion_error) = match typed.dataform_assertion(&name) {
+            // the plain query is still good, so only the assertion is left out
+            _ if clash => (None, Some(CLASH.to_string())),
+            Ok(file) => {
+                let file = GeneratedAssertion {
+                    name: file.name,
+                    file_name: file.file_name,
+                    source: file.source,
+                };
+                (Some(file), None)
+            }
+            Err(e) => (None, Some(e.to_string())),
+        };
         checks.push(GeneratedCheck {
             id: named.id.clone(),
             kind: generated.kind,
@@ -643,6 +731,7 @@ pub fn generate_business_checks(
             script: generated.script,
             assertion,
             assertion_error,
+            exact_totals,
         });
     }
     Ok(Envelope::new(

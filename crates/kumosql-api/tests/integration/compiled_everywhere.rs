@@ -348,6 +348,7 @@ fn view_candidates_of_a_workload_has_no_resolution() {
 
 fn repeated_work(f: &Fixture, with: bool) -> Value {
     ok(&Request::RepeatedWork {
+        jobs: None,
         project_dir: f.project.clone(),
         compiled: compiled_or_not(f, with),
         min_nodes: 6,

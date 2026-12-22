@@ -1,10 +1,10 @@
-//! The cost flags shared by `change-report`, `untangle` and `cube-plan`, and the prices shared by
-//! `advisor` and `model-costs`.
+//! The cost flags shared by `change-report`, `ci-check`, `untangle` and `cube-plan`, and the prices
+//! shared by `advisor`, `model-costs` and `repeated-work`.
 
 use std::path::PathBuf;
 
 use clap::{Args, ValueEnum};
-use kumosql_cli::{CostOptions, FloatArg, PricingArgs};
+use kumosql_cli::{CostOptions, FloatArg, ModelCostsArgs, PricingArgs};
 
 /// Inputs for estimating bytes, slot time and money. Everything is read from local files; no
 /// command here runs a query or contacts BigQuery.
@@ -69,6 +69,55 @@ impl PricingFlags {
             usd_per_gb_month: price(usd_per_gb_month),
         }
     }
+}
+
+/// A job history that adds measured costs to a report which does not need one.
+#[derive(Args, Debug, Clone)]
+pub struct OptionalJobCosts {
+    /// A job history (JSON, JSON lines or CSV) with bytes and slot time: each finding gets the
+    /// measured cost of building the models that repeat the work, the most expensive first.
+    #[arg(long, value_name = "FILE")]
+    pub jobs: Option<PathBuf>,
+    /// A job label whose value names the table a job is for; repeatable, the first one a job has
+    /// wins (default: target, then action_target).
+    #[arg(long = "label", value_name = "KEY", requires = "jobs")]
+    pub labels: Vec<String>,
+    /// What a job of --jobs is charged by: the bytes it billed (on-demand) or its slot time
+    /// (editions).
+    #[arg(long, value_enum, default_value = "on-demand", requires = "jobs")]
+    pub compute: Compute,
+    /// Money per TB (2^40 bytes) billed, with --compute on-demand (default:
+    /// `cost_rates.usd_per_tb` of kumosql.yaml).
+    #[arg(long = "usd-per-tb", value_name = "N", value_parser = parse_price, requires = "jobs")]
+    pub usd_per_tb: Option<f64>,
+    /// Money per slot hour, with --compute editions (default: `cost_rates.usd_per_slot_hour`).
+    #[arg(long = "usd-per-slot-hour", value_name = "N", value_parser = parse_price, requires = "jobs")]
+    pub usd_per_slot_hour: Option<f64>,
+}
+
+impl OptionalJobCosts {
+    pub fn args(self) -> Option<ModelCostsArgs> {
+        let pricing = PricingFlags {
+            compute: self.compute,
+            usd_per_tb: self.usd_per_tb,
+            usd_per_slot_hour: self.usd_per_slot_hour,
+        };
+        Some(ModelCostsArgs {
+            jobs: self.jobs?,
+            pricing: pricing.args(None),
+            labels: self.labels,
+        })
+    }
+}
+
+/// Cost figures the caller already has.
+#[derive(Args, Debug, Clone, Default)]
+pub struct SuppliedCosts {
+    /// Cost figures you have for the changed models, as JSON: {"schema.name": {"basis":
+    /// "measured", "before": 5, "after": 2}}. The basis is measured, estimate or upper_bound.
+    /// They become the `cost` of each change.
+    #[arg(long, value_name = "FILE")]
+    pub costs: Option<PathBuf>,
 }
 
 pub fn parse_price(text: &str) -> Result<f64, String> {

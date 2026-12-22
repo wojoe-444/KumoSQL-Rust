@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::atomic::AtomicUsize;
 
-use kumosql_analysis::overlap::{find_overlaps, OverlapOptions, OverlapTarget};
+use kumosql_analysis::overlap::{mark_retiring, unavailable_section, OverlapChecker};
 use kumosql_pipeline::{
     build_query_graph, AssertionClaimKind, Confidence, ExecutionPathKind, GraphOptions, Model,
     ModelKind, Pipeline,
@@ -957,7 +957,7 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
         changes.push(change);
     }
     if !options.skip_overlaps {
-        attach_overlaps(&mut changes, &compare, head, options.scope.as_ref());
+        attach_overlaps(&mut changes, &compare, base, head, options.scope.as_ref());
     }
     for (side, pipeline) in [("base", base), ("head", head)] {
         for d in pipeline.all_diagnostics() {
@@ -1098,17 +1098,34 @@ fn external_consumers(
     out
 }
 
-fn unavailable_section(reason: &str) -> Value {
-    json!({"status": "unavailable", "reason": reason, "summary": "", "matches": [], "unknown": []})
-}
-
+/// The "already done elsewhere" section of each added or modified model: the tables of the head
+/// that already compute it, coarser or finer ones it could be rolled up from, and the tables this
+/// change removes that computed it before.
 fn attach_overlaps(
     changes: &mut [Value],
     compare: &[(usize, String)],
+    base: &Pipeline,
     head: &Pipeline,
     scope: Option<&BTreeSet<String>>,
 ) {
-    let changed: BTreeSet<String> = compare.iter().map(|(_, k)| k.to_lowercase()).collect();
+    if compare.is_empty() {
+        return;
+    }
+    let changed: BTreeMap<String, String> = compare
+        .iter()
+        .map(|(index, key)| {
+            let kind = changes[*index]["kind"].as_str().unwrap_or_default();
+            (key.clone(), kind.to_string())
+        })
+        .collect();
+    let removed: BTreeSet<String> = base
+        .models
+        .keys()
+        .filter(|key| !head.models.contains_key(*key))
+        .cloned()
+        .collect();
+    let in_head = OverlapChecker::new(head, scope);
+    let in_base = (!removed.is_empty()).then(|| OverlapChecker::new(base, None));
     for (position, (index, key)) in compare.iter().enumerate() {
         if position >= MAX_COMPARED_MODELS {
             changes[*index]["overlaps"] = unavailable_section(&format!(
@@ -1116,33 +1133,18 @@ fn attach_overlaps(
             ));
             continue;
         }
-        let options = OverlapOptions {
-            scope,
-            ..OverlapOptions::default()
-        };
-        let section = match find_overlaps(head, OverlapTarget::Model(key), &options) {
-            Err(error) => unavailable_section(&format!("compare_error: {error}")),
-            Ok(result) => {
-                let matches: Vec<Value> = result
-                    .matches
-                    .iter()
-                    .filter(|m| m.kind != "unknown")
-                    .map(|m| {
-                        let mut v = m.to_json();
-                        v["in_this_change"] = json!(changed.contains(&m.table.to_lowercase()));
-                        v
-                    })
-                    .collect();
-                let unknown: Vec<Value> = result
-                    .matches
-                    .iter()
-                    .filter(|m| m.kind == "unknown")
-                    .map(|m| json!({"table": m.table, "reason": m.reason}))
-                    .collect();
-                json!({"status": "ok", "summary": result.summary(), "matches": matches, "unknown": unknown,
-                       "compared": result.compared})
-            }
-        };
+        let mut section = in_head.section(key, &changed);
+        if let (Some(in_base), Some(model)) = (&in_base, head.models.get(key)) {
+            let retired = in_base.retired_matches(&model.sql, &removed);
+            section = mark_retiring(section, retired, "among the tables this change removes");
+        }
+        let unknown: Vec<Value> = section["unknown"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|m| json!({"table": m["table"], "reason": m["reason"]}))
+            .collect();
+        section["unknown"] = Value::Array(unknown);
         changes[*index]["overlaps"] = section;
     }
 }

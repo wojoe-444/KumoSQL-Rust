@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/repeated-work.schema.json",
   "title": "kumosql repeated-work",
-  "description": "Work that repeats inside one query and across the models of a Dataform project: identical logic, similar logic and tables scanned by many models. Detection only; it never states how often something runs or what it costs.",
+  "description": "Work that repeats inside one query and across the models of a Dataform project: identical logic, similar logic and tables scanned by many models. Detection only: it never estimates a saving. With a job history it says what building the models that repeat the work cost.",
   "type": "object",
   "required": ["schema", "kumosql_version", "opportunities", "unread", "resolution"],
   "additionalProperties": false,
@@ -23,7 +23,32 @@
     "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
     "project": { "$ref": "#/$defs/projectLocation" },
     "projects": { "description": "Several project folders were read (a comparison): one entry per folder, in load order.", "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/projectLocation" } },
-    "opportunities": { "type": "array", "items": { "$ref": "#/$defs/opportunity" } },
+    "opportunities": { "description": "With --jobs the most expensive comes first.", "type": "array", "items": { "$ref": "#/$defs/opportunity" } },
+    "measured": {
+      "description": "With --jobs: the unit, prices and period of the measured costs.",
+      "type": "object",
+      "required": ["unit", "pricing", "window"],
+      "additionalProperties": false,
+      "properties": {
+        "unit": { "description": "What `cost` counts: bytes billed or slot milliseconds, or US dollars with a rate.", "enum": ["bytes_billed", "slot_ms", "usd"] },
+        "pricing": {
+          "description": "The rates used, as in kumosql/model-costs/v1.",
+          "type": "object",
+          "required": ["compute", "unit"],
+          "properties": {
+            "compute": { "enum": ["on_demand", "editions"] },
+            "unit": { "enum": ["bytes_billed", "slot_ms", "usd"] }
+          }
+        },
+        "window": {
+          "description": "The times of the first and the last job.",
+          "type": "object",
+          "required": ["start", "end"],
+          "additionalProperties": false,
+          "properties": { "start": { "type": ["string", "null"] }, "end": { "type": ["string", "null"] } }
+        }
+      }
+    },
     "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } }
   },
   "$defs": {
@@ -90,6 +115,21 @@
         "repeats": { "type": "array", "items": { "$ref": "#/$defs/repeat" } },
         "join_keys": { "description": "repeated_join only: the normalized join predicates (table.column = table.column, sorted); with the sorted table set they form the cluster key.", "type": "array", "items": { "type": "string" } },
         "sql": { "type": "string" },
+        "measured": {
+          "description": "With --jobs: what the jobs that built these models cost in the history. It is the whole cost of the models, not of the repeated part and not a saving.",
+          "type": "object",
+          "required": ["cost", "jobs", "bytes_billed", "bytes_processed", "slot_ms", "models_without_jobs", "downstream_tables"],
+          "additionalProperties": false,
+          "properties": {
+            "cost": { "description": "In the `unit` of the report.", "type": "number", "minimum": 0 },
+            "jobs": { "type": "integer", "minimum": 0 },
+            "bytes_billed": { "type": "integer", "minimum": 0 },
+            "bytes_processed": { "type": "integer", "minimum": 0 },
+            "slot_ms": { "type": "integer", "minimum": 0 },
+            "models_without_jobs": { "description": "How many of `models` the history shows no build of; their cost is not in `cost`.", "type": "integer", "minimum": 0 },
+            "downstream_tables": { "description": "How many other tables of the project read these models, directly or through others.", "type": "integer", "minimum": 0 }
+          }
+        },
         "unresolved_expressions": { "description": "Dataform expressions this entry names that could not be evaluated, as written.", "type": "array", "items": { "type": "string" } }
       }
     }

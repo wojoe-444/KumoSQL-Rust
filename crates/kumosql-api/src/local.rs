@@ -302,6 +302,7 @@ pub fn change_report(
         load_schema(schema)?.as_ref(),
         &[],
         &crate::CostOptions::default(),
+        None,
         &ChangeGates::default(),
         false,
     )
@@ -317,6 +318,7 @@ pub(crate) fn change_report_with_schema(
     schema: Option<&SchemaFile>,
     usage: &[PathBuf],
     cost: &crate::CostOptions,
+    costs: Option<&Path>,
     gates: &ChangeGates,
     overlaps: bool,
 ) -> Result<Envelope<ChangeReport>, CliError> {
@@ -346,6 +348,10 @@ pub(crate) fn change_report_with_schema(
         generated_at: Some(String::new()),
         skip_overlaps: !overlaps,
         usage: usage.as_ref(),
+        costs: crate::cost_options::supplied_costs(
+            costs,
+            [&head_side.pipeline, &base_side.pipeline],
+        )?,
         cost_inputs: cost_context.as_ref(),
         ..Default::default()
     };
@@ -401,7 +407,7 @@ pub(crate) fn change_report_with_schema(
 }
 
 /// The model name a change is listed under: `schema.name`, else the model key.
-fn change_name(model: &kumosql_pipeline::Model) -> String {
+pub(crate) fn change_name(model: &kumosql_pipeline::Model) -> String {
     let target = &model.target;
     let short = [&target.schema, &target.name]
         .iter()

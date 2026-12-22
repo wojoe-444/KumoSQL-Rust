@@ -74,6 +74,7 @@ fn the_project_output_validates_and_equals_the_library() {
 
     let api = kumosql_cli::run(
         &Request::MetricDefinition {
+            branches: false,
             compiled: None,
             project_dir: project.clone(),
             model: None,

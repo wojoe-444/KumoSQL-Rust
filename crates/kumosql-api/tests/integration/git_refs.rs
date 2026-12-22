@@ -101,6 +101,7 @@ fn two_versions(prefix: &str) -> (Repo, String, String) {
 fn change_report(base: &Path, head: &Path, repo: Option<&Path>) -> (i32, Value) {
     let output = run(
         &Request::ChangeReport {
+            costs: None,
             base: base.to_path_buf(),
             head: head.to_path_buf(),
             repo: repo.map(Path::to_path_buf),

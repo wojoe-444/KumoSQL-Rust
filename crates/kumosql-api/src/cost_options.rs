@@ -3,10 +3,14 @@
 //! the caller names; nothing is fetched. [`PricingArgs`] prices the jobs `advisor` and
 //! `model-costs` measured.
 
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use kumosql_analysis::cost::{CostContext, CostRates, CostStats, DryRuns};
+use kumosql_pipeline::Pipeline;
+use kumosql_refactor::change_report::normalize_cost;
 use kumosql_refactor::cost_model::Pricing;
+use serde_json::Value;
 
 use crate::parity_analysis::FloatArg;
 use crate::{display_name, require_file, CliError, ErrorKind};
@@ -108,4 +112,57 @@ impl CostOptions {
         };
         Ok(Some(CostContext::new(stats, dry_runs, rates)))
     }
+}
+
+/// The figures of a `--costs` file by model: `{"schema.name": {"basis": "measured", "before": 5,
+/// "after": 2}}`. A model may also be named by its full key.
+pub(crate) fn supplied_costs(
+    path: Option<&Path>,
+    snapshots: [&Pipeline; 2],
+) -> Result<BTreeMap<String, Value>, CliError> {
+    let Some(path) = path else {
+        return Ok(BTreeMap::new());
+    };
+    require_file(path, "--costs file")?;
+    let bad = |message: String| CliError::new(ErrorKind::BadInput, message);
+    let invalid = || {
+        bad(format!(
+            "--costs {} is not a JSON object of model name to {{basis, before, after}}: the basis is measured, estimate or upper_bound, and at least one figure is a number",
+            display_name(path)
+        ))
+    };
+    let bytes = kumosql_pipeline::fs_paths::read(path).map_err(|_| {
+        CliError::new(
+            ErrorKind::NotReadable,
+            format!("--costs {} could not be read", display_name(path)),
+        )
+    })?;
+    let entries: BTreeMap<String, Value> =
+        serde_json::from_str(&kumosql_pipeline::decode_text(&bytes)).map_err(|_| invalid())?;
+    let given = !entries.is_empty();
+    let mut costs = BTreeMap::new();
+    for (name, entry) in entries {
+        let known = |field: &String| matches!(field.as_str(), "basis" | "before" | "after");
+        if !entry.as_object().is_some_and(|e| e.keys().all(known)) {
+            return Err(invalid());
+        }
+        let cost = normalize_cost(Some(&entry)).map_err(|_| invalid())?;
+        if cost["basis"] == "unavailable" {
+            return Err(invalid());
+        }
+        let model = snapshots.iter().find_map(|pipeline| {
+            let key = pipeline.resolve(&name)?;
+            pipeline.models.get(&key).map(crate::local::change_name)
+        });
+        if let Some(model) = model {
+            costs.insert(model, cost);
+        }
+    }
+    if given && costs.is_empty() {
+        return Err(bad(format!(
+            "--costs {} names no model of either snapshot",
+            display_name(path)
+        )));
+    }
+    Ok(costs)
 }

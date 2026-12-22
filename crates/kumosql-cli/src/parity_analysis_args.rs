@@ -602,6 +602,15 @@ pub enum ParityAnalysis {
         #[arg(long, value_name = "DIR")]
         repo: Option<PathBuf>,
         #[command(flatten)]
+        cost: crate::cost_args::CostArgs,
+        #[command(flatten)]
+        costs: crate::cost_args::SuppliedCosts,
+        /// Also compare each added or modified model with the other tables of HEAD, and with the
+        /// tables HEAD removes, that may already compute the same thing. The comment lists them.
+        /// At most 25 models.
+        #[arg(long)]
+        overlaps: bool,
+        #[command(flatten)]
         graphs: SnapshotGraphArgs,
         #[command(flatten)]
         common: Common,
@@ -1036,6 +1045,9 @@ pub enum ParityAnalysis {
         /// Output column of --model (all its columns when omitted).
         #[arg(long, requires = "model")]
         column: Option<String>,
+        /// Also describe the column in each branch of the UNION it comes from (`branches`).
+        #[arg(long, requires = "column")]
+        branches: bool,
         /// Assumed table grain as TABLE=col1,col2 (repeatable).
         #[arg(long = "assume-grain", value_name = "SPEC")]
         assume_grain: Vec<String>,
@@ -1961,6 +1973,9 @@ impl ParityAnalysis {
                 head,
                 fail_on_unproven,
                 repo,
+                cost,
+                costs,
+                overlaps,
                 graphs:
                     SnapshotGraphArgs {
                         base_compiled,
@@ -1975,6 +1990,11 @@ impl ParityAnalysis {
                     head_compiled,
                     repo,
                     fail_on_unproven,
+                    details: kumosql_cli::CiCheckDetails {
+                        cost: cost.options(),
+                        costs: costs.costs,
+                        overlaps,
+                    },
                     schema: common.schema,
                 },
                 common.pretty,
@@ -2274,6 +2294,7 @@ impl ParityAnalysis {
                 project_dir,
                 model,
                 column,
+                branches,
                 assume_grain,
                 compiled,
                 common,
@@ -2283,6 +2304,7 @@ impl ParityAnalysis {
                     compiled: compiled.compiled,
                     model,
                     column,
+                    branches,
                     assume_grain,
                     schema: common.schema,
                 },

@@ -28,9 +28,9 @@ pub use kumosql_pipeline::analysis_cache::{self, AnalysisCache, AnalysisCacheSta
 pub use kumosql_pipeline::fs_paths;
 pub use kumosql_prover::{AssumptionPolicy, CategorySet};
 pub use proofs::{
-    checks, facts, prove_assuming_assertions, prove_recording, prove_with_contracts,
-    prove_with_policy, replay, Check, ChecksOutput, FactsOutput, Generated, ProofDetails,
-    ProveTerms, ReplayOutput, ReplayReason, ReplayVerdict,
+    checks, checks_with, facts, prove_assuming_assertions, prove_recording, prove_with_contracts,
+    prove_with_policy, replay, Check, CheckNaming, ChecksOutput, FactsOutput, Generated,
+    ProofDetails, ProveTerms, ReplayOutput, ReplayReason, ReplayVerdict,
 };
 
 /// An admission policy from the text of a flag: `admit` is a comma-separated list of assumption
@@ -93,7 +93,7 @@ pub mod malloy_input;
 pub use kumosql_core::panic_report;
 
 use kumosql_analysis::malloy_serving::{
-    check_serving_path_with_root, ServingOptions, ServingReport,
+    check_serving_path_with_grain, ServingOptions, ServingReport,
 };
 use kumosql_analysis::untangle::{
     diff_untangle, score_pipeline, UntangleDiff, UntangleReport, UsageTable,
@@ -111,8 +111,8 @@ use serde::Serialize;
 mod business;
 pub use business::{
     business_checks, business_checks_json, generate_business_checks, parse_business_checks_request,
-    read_business_checks_json, BusinessCheck, BusinessChecksOutput, BusinessChecksRequest,
-    GeneratedAssertion, GeneratedCheck, NamedCheck, BUSINESS_CHECKS_REQUEST,
+    read_business_checks_json, AmountTypes, BusinessCheck, BusinessChecksOutput,
+    BusinessChecksRequest, GeneratedAssertion, GeneratedCheck, NamedCheck, BUSINESS_CHECKS_REQUEST,
     BUSINESS_CHECKS_REQUEST_SCHEMA, BUSINESS_CHECK_KINDS, MAX_BUSINESS_CHECKS,
     MAX_BUSINESS_CHECKS_BYTES, MAX_CHECK_ID_CHARS,
 };
@@ -225,7 +225,7 @@ pub use project_reports::*;
 mod repeated_work;
 mod usage_input;
 pub use infer_schema::{infer_schema, InferSchemaOutput};
-pub use repeated_work::{repeated_work, RepeatedWorkOutput};
+pub use repeated_work::{repeated_work, MeasuredBasis, RepeatedWorkOutput};
 pub use usage_input::{
     load_usage, load_usage_file, load_usage_opt, usage, usage_table, UsageOutput,
 };
@@ -1314,6 +1314,7 @@ pub fn serve(
         load_schema(schema)?.as_ref(),
         None,
         None,
+        &[],
     )
 }
 
@@ -1339,6 +1340,7 @@ pub fn serve_with_models_root(
         load_schema(schema)?.as_ref(),
         None,
         models_root,
+        &[],
     )
 }
 
@@ -1353,6 +1355,7 @@ fn serve_with_schema(
     schema: Option<&SchemaFile>,
     target_sql: Option<&str>,
     models_root: Option<&Path>,
+    target_grain: &[String],
 ) -> Result<Envelope<ServeOutput>, CliError> {
     require_file(run_file, "run file")?;
     if !run_file
@@ -1368,6 +1371,7 @@ fn serve_with_schema(
         ));
     }
     let target = malloy_input::resolve_target(target, target_sql)?;
+    let grain = malloy_input::grain_columns(target_grain)?;
     let effective_root = resolve_import_root(run_file, models_root, project)?;
     let pipeline = match project {
         Some(dir) => Some(load_project_with(dir, schema, compiled)?),
@@ -1380,7 +1384,7 @@ fn serve_with_schema(
         seeds: defaults.seeds,
         timeout: defaults.timeout,
     };
-    let report = check_serving_path_with_root(
+    let report = check_serving_path_with_grain(
         run_file,
         &target,
         pipeline.as_ref(),
@@ -1388,6 +1392,7 @@ fn serve_with_schema(
         options,
         target_sql,
         effective_root.as_deref(),
+        (!grain.is_empty()).then_some(grain.as_slice()),
     )
     .map_err(|e| CliError::new(ErrorKind::BadInput, e.to_string()))?;
     Ok(Envelope::new(
@@ -1530,6 +1535,8 @@ pub enum Request {
         run_file: PathBuf,
         target: String,
         target_sql: String,
+        /// The key columns of the target, for when its SQL does not show them.
+        target_grain: Vec<String>,
         models_root: Option<PathBuf>,
         equivalence: bool,
         synthetic: bool,
@@ -1588,6 +1595,8 @@ pub enum Request {
     Serve {
         run_file: PathBuf,
         target: String,
+        /// The key columns of the target, for when its SQL does not show them.
+        target_grain: Vec<String>,
         project: Option<PathBuf>,
         /// Compiled Dataform graph (`dataform compile --json`) of the project.
         compiled: Option<PathBuf>,
@@ -1716,6 +1725,8 @@ pub enum Request {
         usage: Vec<PathBuf>,
         /// Statistics, dry-run bytes and rates: each change gets a `cost_estimate`.
         cost: CostOptions,
+        /// Figures the caller has: a JSON object of model name to `{basis, before, after}`.
+        costs: Option<PathBuf>,
         /// `--fail-on behavior_change` and the protected outputs it checks.
         gates: ChangeGates,
         /// Compare each added or modified model with the tables of the head that may already
@@ -1759,6 +1770,8 @@ pub enum Request {
         min_nodes: usize,
         similarity: FloatArg,
         min_readers: usize,
+        /// A job history: each finding gets the measured cost of the models that repeat the work.
+        jobs: Option<ModelCostsArgs>,
         schema: Option<PathBuf>,
     },
     McpCall {
@@ -1804,6 +1817,8 @@ pub enum Request {
     },
     Checks {
         contracts: PathBuf,
+        /// The columns that identify a row, and the paths of the tables.
+        naming: CheckNaming,
         schema: Option<PathBuf>,
     },
     /// Generate the typed business checks of a v1 request file.
@@ -2068,6 +2083,8 @@ pub enum Request {
         /// A folder inside the git repository a revision is read from.
         repo: Option<PathBuf>,
         fail_on_unproven: bool,
+        /// Costs and overlaps for the comment.
+        details: CiCheckDetails,
         schema: Option<PathBuf>,
     },
     Consolidate {
@@ -2217,6 +2234,8 @@ pub enum Request {
         compiled: Option<PathBuf>,
         model: Option<String>,
         column: Option<String>,
+        /// Also describe the column in each branch of the `UNION` it comes from.
+        branches: bool,
         assume_grain: Vec<String>,
         schema: Option<PathBuf>,
     },
@@ -2693,6 +2712,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             run_file,
             target,
             target_sql,
+            target_grain,
             models_root,
             equivalence,
             synthetic,
@@ -2708,6 +2728,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 schema,
                 Some(target_sql),
                 models_root.as_deref(),
+                target_grain,
             ),
             pretty,
         ),
@@ -2786,6 +2807,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         Request::Serve {
             run_file,
             target,
+            target_grain,
             project,
             compiled,
             models_root,
@@ -2803,6 +2825,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 schema,
                 None,
                 models_root.as_deref(),
+                target_grain,
             ),
             pretty,
         ),
@@ -2920,6 +2943,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             repo,
             usage,
             cost,
+            costs,
             gates,
             overlaps,
             ..
@@ -2932,6 +2956,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             schema,
             usage,
             cost,
+            costs.as_deref(),
             gates,
             *overlaps,
         ) {
@@ -3016,7 +3041,9 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             pretty,
         ),
         // The schema was loaded and checked above; the checks do not depend on it.
-        Request::Checks { contracts, .. } => Output::document(checks(contracts, None), pretty),
+        Request::Checks {
+            contracts, naming, ..
+        } => Output::document(checks_with(contracts, naming, None), pretty),
         Request::BusinessChecks { request } => Output::document(business_checks(request), pretty),
         Request::BusinessChecksJson { json } => {
             Output::document(business_checks_json(json), pretty)
@@ -3185,6 +3212,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             min_nodes,
             similarity,
             min_readers,
+            jobs,
             ..
         } => Output::document(
             repeated_work::repeated_work_with_schema(
@@ -3193,6 +3221,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *min_nodes,
                 *similarity,
                 *min_readers,
+                jobs.as_ref(),
                 schema,
             ),
             pretty,
@@ -3434,6 +3463,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             head_compiled,
             repo,
             fail_on_unproven,
+            details,
             ..
         } => Output::document(
             parity_analysis::ci_check_with_schema(
@@ -3443,6 +3473,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 head_compiled.as_deref(),
                 repo.as_deref(),
                 *fail_on_unproven,
+                details,
                 schema,
             ),
             pretty,
@@ -3640,6 +3671,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             compiled,
             model,
             column,
+            branches,
             assume_grain,
             ..
         } => Output::document(
@@ -3648,6 +3680,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 compiled.as_deref(),
                 model.as_deref(),
                 column.as_deref(),
+                *branches,
                 assume_grain,
                 schema,
             ),

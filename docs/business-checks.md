@@ -203,6 +203,13 @@ Otherwise it returns `withheld` with every reason, in order:
 - `inexact_amount` for each `float64` side. `1e16 + 1` rounds to `1e16` in `FLOAT64`, so the check passes a header of `1e16` against lines `1e16` and `1`.
 
 **Rounding counterexample.** Lines `0.333`, `0.333` and `0.334` reconcile exactly with a header of `1.00`. If a load rounds each line to cents first, they become `0.33` three times and sum to `0.99`, although the rounded total is still `1.00`. A `0.01` tolerance hides the lost cent. With tolerance `0` the check reports it as `total_mismatch` with `difference = 0.01`. The exact reading concerns the stored amounts. It cannot detect rounding that happened before the data was stored.
+
+In a [request](#one-request-from-the-cli-python-or-a-rust-host), declare the two types on the check, and its answer has the reading as `exact_totals`:
+
+```json
+{"id": "invoices_match_their_lines", "check": "invoice_reconciliation", "headers": {...}, "lines": {...}, "tolerance": "0", "amount_types": {"headers": "numeric", "lines": "numeric"}}
+```
+
 ## Period columns against a calendar (`calendar`)
 
 Reporting tables keyed by week or fiscal period break quietly when a period is missing, repeated or out of sequence, and a retail calendar with 53-week years makes a hand-written check wrong once every five or six years. `calendar::PeriodCalendar` generates one zero-row query per rule over a table and period column. The calendar says what a period is and which period follows which. Nothing in the SQL adds seven days and assumes 52 weeks a year.
@@ -251,7 +258,7 @@ A store with rows in weeks `2024-W52` and `2025-W01` but none in the 53rd week `
 
 **A calendar table has to be sound.** A duplicated, overlapping or holed calendar table would make every result wrong, so `calendar_integrity` checks it: `null_value`, `reversed_period`, `duplicate_key`, `overlapping_period` and `gap_before_period` (a period that does not start the day after the previous one ends). Only a calendar table can be checked: ISO and `fiscal_year_starts` calendars are consecutive by construction.
 
-**Dataform assertions.** In a `business-checks` answer the two calendar kinds carry an `assertion` with `name`, `file_name` and `source`. The source is a SQLX assertion in the usual form: a `config` block with `type: "assertion"`, `name` (`kumosql_` and the check id, with other characters written as `_`) and `description`, then a comment header and the query without a semicolon. A Dataform assertion passes when its query returns no rows. Put the file at `definitions/assertions/<file_name>`. The text is returned and never written: KumoSQL writes no file, and placing it is yours to do after review. Tables are literal quoted paths, as in the request, so the file declares no `ref()` dependency. When a table or column name holds text SQLX would reinterpret (`${`, a backslash), `assertion` is absent and `assertion_error` says why; the plain query is still produced. Two ids that give the same assertion name are refused. The other typed checks do not carry assertion text yet.
+**Dataform assertions.** In a `business-checks` answer every check carries an `assertion` with `name`, `file_name` and `source`. The source is a SQLX assertion in the usual form: a `config` block with `type: "assertion"`, `name` (`kumosql_` and the check id, with other characters written as `_`) and `description`, then a comment header and the query without a semicolon. A Dataform assertion passes when its query returns no rows. Put the file at `definitions/assertions/<file_name>`. The text is returned and never written: KumoSQL writes no file, and placing it is yours to do after review. Tables are literal quoted paths, as in the request, so the file declares no `ref()` dependency. When a table or column name holds text SQLX would reinterpret (`${`, a backslash), `assertion` is absent and `assertion_error` says why; the plain query is still produced. When two ids give the same assertion name, a calendar check is refused, and any other check has `assertion_error` in place of the second assertion.
 
 **How it is verified.** `crates/kumosql-api/tests/calendar_checks.rs` runs the generated SQL on the in-repo evaluator (with its clock pinned for freshness) over invented tables: an ISO year with week 53, a fiscal calendar with a 53-week year given by start dates and by a calendar table (matched by date and by key), missing, duplicated, `NULL` and out-of-calendar periods, staleness counted in periods, and the assertion text. Every statement passes `validate_readonly_query`. Results on BigQuery itself are not tested here. [docs/examples/calendar-checks-request.json](examples/calendar-checks-request.json) is a request with one of each rule.
 
@@ -271,7 +278,7 @@ A store with rows in weeks `2024-W52` and `2025-W01` but none in the 53rd week `
 }
 ```
 
-Each entry is the check's own JSON input (as above and in [relational checks](relational-checks.md#json-input)) plus a `check` kind and a unique `id`. The same request gives the same document from every host:
+Each entry is the check's own JSON input (as above and in [relational checks](relational-checks.md#json-input)) plus a `check` kind and a unique `id`. A `join_match` check can also have `identity`, the child columns that name a row (`"identity": ["order_id"]`), which come first in its output. An `invoice_reconciliation` check can have `amount_types` (see [`exact_totals`](#what-a-zero-row-result-establishes-exact_totals)). The same request gives the same document from every host:
 
 ```sh
 kumosql business-checks docs/examples/business-checks-request.json --offline --pretty
@@ -292,7 +299,7 @@ let doc = kumosql_api::business_checks_json(&std::fs::read_to_string("request.js
 print!("{}", kumosql_api::render(&doc, false));
 ```
 
-The answer is a `kumosql/business-checks/v1` document (`kumosql schema business-checks`). Each entry of `checks` has the request's `id`, the `kind`, a `description`, the bare `sql`, its output `columns`, and a `script` with a comment header. The `sql`, `columns` and `script` are exactly what the library function of that check returns. `executed` is always `false`: **nothing is run**. KumoSQL opens no connection, and the document is not evidence that any rule holds. Run the queries on your own warehouse when you choose; zero rows means the rule holds on the data the query read.
+The answer is a `kumosql/business-checks/v1` document (`kumosql schema business-checks`). Each entry of `checks` has the request's `id`, the `kind`, a `description`, the bare `sql`, its output `columns`, a `script` with a comment header, and an `assertion` (or an `assertion_error` that says why there is none). The `sql`, `columns` and `script` are exactly what the library function of that check returns. `executed` is always `false`: **nothing is run**. KumoSQL opens no connection, and the document is not evidence that any rule holds. Run the queries on your own warehouse when you choose; zero rows means the rule holds on the data the query read.
 
 **Strict requests.** The request schema ships in `crates/kumosql-api/schemas/v1/requests/business-checks.schema.json` (`kumosql_api::BUSINESS_CHECKS_REQUEST_SCHEMA`). `request` must be exactly `kumosql/business-checks-request/v1`: a future incompatible format will have a new version, and this one is never guessed. The parser rejects unknown fields at any depth (including inside filter predicates), duplicate keys, arrays in place of objects, a JSON number for `tolerance`, unknown kinds, missing required fields (`matching`, `null_start`, `null_end`, ...), repeated or empty ids, and more than 256 checks or 1 MiB. The whole request is refused when any check is invalid, so a document always answers every check.
 

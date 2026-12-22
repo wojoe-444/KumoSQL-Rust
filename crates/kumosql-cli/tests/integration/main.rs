@@ -31,6 +31,7 @@ mod prune_cte_columns;
 mod reduce_unproven;
 mod refactor_admission;
 mod repo_root;
+mod report_inputs;
 mod report_map;
 mod reuse_side_lookups;
 mod rewrite_admit;

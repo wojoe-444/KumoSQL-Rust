@@ -796,6 +796,7 @@ pub struct OverlapChecker<'a> {
     scope: Option<&'a BTreeSet<String>>,
     name_of: Box<dyn Fn(&str) -> String + 'a>,
     roles: BTreeMap<String, TableRole>,
+    profiles: BTreeMap<String, TableProfile>,
 }
 
 impl<'a> OverlapChecker<'a> {
@@ -805,6 +806,7 @@ impl<'a> OverlapChecker<'a> {
             scope,
             name_of: Box::new(|k| k.to_string()),
             roles: infer_roles(pipeline, &RoleOptions::default()),
+            profiles: profile_pipeline(pipeline, &DeclaredGrains::new()),
         }
     }
 
@@ -817,8 +819,6 @@ impl<'a> OverlapChecker<'a> {
     /// The section for `model`; `changed` maps keys to `added` / `modified` for the change being
     /// reported (a match in that set is flagged `in_this_change`).
     pub fn section(&self, model: &str, changed: &BTreeMap<String, String>) -> Value {
-        let empty = DeclaredGrains::new();
-        let profiles = profile_pipeline(self.pipeline, &empty);
         let options = OverlapOptions {
             scope: self.scope,
             roles: Some(&self.roles),
@@ -826,7 +826,7 @@ impl<'a> OverlapChecker<'a> {
         };
         let found = match find_overlaps_with_profiles(
             self.pipeline,
-            &profiles,
+            &self.profiles,
             OverlapTarget::Model(model),
             &options,
         ) {
@@ -866,7 +866,7 @@ impl<'a> OverlapChecker<'a> {
         };
         if let Ok(rolled) = find_rollups_with_profiles(
             self.pipeline,
-            &profiles,
+            &self.profiles,
             RollupTarget::Model(model),
             &rollup_options,
         ) {
@@ -896,7 +896,12 @@ impl<'a> OverlapChecker<'a> {
             roles: Some(&self.roles),
             ..OverlapOptions::default()
         };
-        let Ok(found) = find_overlaps(self.pipeline, OverlapTarget::Sql(sql), &options) else {
+        let Ok(found) = find_overlaps_with_profiles(
+            self.pipeline,
+            &self.profiles,
+            OverlapTarget::Sql(sql),
+            &options,
+        ) else {
             return Vec::new();
         };
         found

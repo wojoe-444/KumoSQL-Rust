@@ -60,6 +60,7 @@ fn project(s: &Scratch, name: &str, sales: &str) -> PathBuf {
 
 fn change_report(base: &Path, head: &Path) -> Request {
     Request::ChangeReport {
+        costs: None,
         base: base.to_path_buf(),
         head: head.to_path_buf(),
         repo: None,

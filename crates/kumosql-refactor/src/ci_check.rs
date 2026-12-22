@@ -152,6 +152,57 @@ fn money(cost: Option<&Value>) -> String {
     }
 }
 
+/// The figures of a change's `cost_estimate`: money when both sides have it, else the bytes read.
+/// An added or removed model has one side only.
+fn estimate(change: &Value) -> Option<String> {
+    let sides = change.get("cost_estimate")?;
+    let figure = |side: &str, field: &str| sides.get(side)?.get(field)?.get("value")?.as_f64();
+    let kind = change.get("kind").and_then(Value::as_str);
+    let text = |field: &str, show: &dyn Fn(f64) -> String| match kind {
+        Some("added") => Some(format!("new: {}", show(figure("after", field)?))),
+        Some("removed") => Some(format!("removed: {}", show(figure("before", field)?))),
+        _ => Some(format!(
+            "{} to {}",
+            show(figure("before", field)?),
+            show(figure("after", field)?)
+        )),
+    };
+    let money = |value: f64| format!("${}", crate::util::fmt_g(crate::util::round_to(value, 6)));
+    text("money", &money)
+        .or_else(|| text("bytes", &size))
+        .map(|figures| format!("{figures} (estimate)"))
+}
+
+/// A byte count in the largest binary unit it fills.
+fn size(bytes: f64) -> String {
+    let mut value = bytes;
+    let mut unit = "B";
+    for next in ["KiB", "MiB", "GiB", "TiB", "PiB"] {
+        if value < 1024.0 {
+            break;
+        }
+        value /= 1024.0;
+        unit = next;
+    }
+    format!(
+        "{} {unit}",
+        crate::util::fmt_g(crate::util::round_to(value, 2))
+    )
+}
+
+/// The cost cell: the figures the caller supplied, else the estimate.
+fn cost_text(change: &Value) -> String {
+    let supplied = change.get("cost");
+    let given = supplied
+        .and_then(|cost| cost.get("basis"))
+        .and_then(Value::as_str)
+        .is_some_and(|basis| basis_text(basis).is_some());
+    if given {
+        return money(supplied);
+    }
+    estimate(change).unwrap_or_else(|| money(supplied))
+}
+
 fn names(cons: &serde_json::Map<String, Value>, key: &str) -> Vec<String> {
     cons.get(key)
         .and_then(Value::as_array)
@@ -400,7 +451,7 @@ pub fn render_comment(report: Option<&Value>, fail_on_unproven: bool) -> String 
                     .unwrap_or_else(|| "?".into()),
                 label_text(label(c)),
                 reason,
-                cell(&money(c.get("cost"))),
+                cell(&cost_text(c)),
                 cell(&consumers_text(c))
             ));
         }

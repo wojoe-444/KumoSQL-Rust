@@ -76,6 +76,7 @@ fn serve_text(
         Operation::Serve {
             target,
             target_sql,
+            target_grain: Vec::new(),
             equivalence,
             synthetic,
         },

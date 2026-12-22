@@ -352,7 +352,7 @@ means adding a command or writing down why not.
 | `kumosql_refactor::data_sources` | | Application state: saved data sources. |
 | `kumosql_refactor::duplicate_drift` | `duplicate-drift` | |
 | `kumosql_refactor::incremental_fit` | `advisor` | |
-| `kumosql_refactor::live_insights` | | Application view over a loaded project and its job history; the analyses under it have commands (`change-report`, `repeated-work`, `advisor`). |
+| `kumosql_refactor::live_insights` | | Application view over a loaded project and its job history; the analyses under it have commands (`change-report`, `advisor`, and `repeated-work --jobs` for the measured cost and reach of repeated work). |
 | `kumosql_refactor::materialization` | `advisor` | |
 | `kumosql_refactor::metric_proof` | `metric-proof` | |
 | `kumosql_refactor::minimizer_identity` | `minimize` | |

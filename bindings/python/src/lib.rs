@@ -340,6 +340,7 @@ fn serve(
                 run_file,
                 target,
                 target_sql,
+                target_grain: Vec::new(),
                 equivalence,
                 synthetic,
                 schema,
@@ -353,6 +354,7 @@ fn serve(
         Request::Serve {
             run_file,
             target,
+            target_grain: Vec::new(),
             project,
             compiled: None,
             equivalence,
@@ -539,7 +541,16 @@ fn checks(
     schema: Option<PathBuf>,
     schema_text: Option<String>,
 ) -> (i32, String) {
-    run(py, Request::Checks { contracts, schema }, schema_text)
+    let naming = kumosql_api::CheckNaming::default();
+    run(
+        py,
+        Request::Checks {
+            contracts,
+            naming,
+            schema,
+        },
+        schema_text,
+    )
 }
 
 /// `kumosql replay <record>`: `(exit_status, json_text)`.

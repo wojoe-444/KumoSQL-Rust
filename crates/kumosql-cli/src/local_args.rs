@@ -56,8 +56,11 @@ pub enum Local {
         usage: Vec<PathBuf>,
         #[command(flatten)]
         cost: crate::cost_args::CostArgs,
-        /// Also compare each added or modified model with the other tables of HEAD that may
-        /// already compute the same thing (`overlaps` of each change). At most 25 models.
+        #[command(flatten)]
+        costs: crate::cost_args::SuppliedCosts,
+        /// Also compare each added or modified model with the other tables of HEAD, and with the
+        /// tables HEAD removes, that may already compute the same thing (`overlaps` of each
+        /// change). At most 25 models.
         #[arg(long)]
         overlaps: bool,
         #[command(flatten)]
@@ -191,6 +194,7 @@ impl Local {
                 head_compiled,
                 usage,
                 cost,
+                costs,
                 overlaps,
                 gates,
                 render,
@@ -205,6 +209,7 @@ impl Local {
                     schema: common.schema,
                     usage,
                     cost: cost.options(),
+                    costs: costs.costs,
                     gates: gates.gates(),
                     overlaps,
                 }),

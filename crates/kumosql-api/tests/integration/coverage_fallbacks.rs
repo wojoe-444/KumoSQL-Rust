@@ -309,6 +309,7 @@ fn repeated_work_clusters_a_join_of_several_tables() {
     }
     let output = run(
         &Request::RepeatedWork {
+            jobs: None,
             project_dir: dir.0.clone(),
             compiled: None,
             min_nodes: 1_000,

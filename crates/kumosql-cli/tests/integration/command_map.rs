@@ -495,6 +495,7 @@ fn repeated_work_runs_and_matches_its_schema() {
 
     let direct = run(
         &Request::RepeatedWork {
+            jobs: None,
             project_dir: PathBuf::from(&project),
             compiled: None,
             min_nodes: 1,

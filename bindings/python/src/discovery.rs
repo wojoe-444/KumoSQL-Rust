@@ -50,6 +50,7 @@ fn repeated_work(
             min_nodes,
             similarity,
             min_readers,
+            jobs: None,
             schema,
         },
         schema_text,
