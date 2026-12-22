@@ -2343,6 +2343,7 @@ def verify(
     keep_assertions: bool | str = False,
     repo: StrPath | None = None,
     compiled: StrPath | None = None,
+    head_compiled: StrPath | None = None,
     timeout_seconds: float | None = None,
     schema: Schema | None = None,
     schema_text: str | None = None,
@@ -2366,6 +2367,10 @@ def verify(
     folders of logical table names (semantic source documents with ``source`` and ``table``, or
     mappings of name to table): a contract's ``stand_in`` or ``canonical`` written as such a name
     resolves to that table.
+
+    ``compiled`` is the ``dataform compile --json`` file of ``base`` and ``head_compiled`` that of
+    ``head``. With ``head_compiled``, each side that has a graph is compared as its graph compiles
+    it; a side without one keeps what its files leave unevaluated unknown.
     """
     if isinstance(keep, str):
         raise TypeError("keep must be a sequence of strings")
@@ -2393,6 +2398,7 @@ def verify(
             logical_tables=None if logical_tables is None else list(logical_tables),
             protect_schemas=None if protect_schemas is None else list(protect_schemas),
             protect_names=None if protect_names is None else list(protect_names),
+            head_compiled=head_compiled,
         )
     )
 

@@ -739,6 +739,7 @@ def verify(
     logical_tables: list[_Path] | None = None,
     protect_schemas: list[str] | None = None,
     protect_names: list[str] | None = None,
+    head_compiled: _Path | None = None,
 ) -> tuple[int, str]: ...
 def apply_plan(
     project: _Path,

@@ -1966,6 +1966,10 @@ pub struct ReduceOptions {
     /// declarations complete what the raw files name; the patch still edits the original `.sqlx`
     /// text, and `ProjectReduction::resolution` counts the actions it covered.
     pub compiled_graph: Option<Value>,
+    /// The same output for the head of [`verify::verify_states`], which alone reads it
+    /// ([`Self::compiled_graph`] is then the base's). With it, both sides are compared as their
+    /// graphs compile them.
+    pub head_compiled_graph: Option<Value>,
     /// Allow edits to generated files (see [`kumosql_pipeline::generated_files`]). By default a
     /// file whose header marks it as generated from a spec stays as written: it is never
     /// rewritten, deleted or folded away, and every table it reads is kept. Findings about it
@@ -2058,6 +2062,7 @@ impl Default for ReduceOptions {
             withheld_facts: Vec::new(),
             fact_check_sql: false,
             compiled_graph: None,
+            head_compiled_graph: None,
             include_generated: false,
             generated_marker: None,
             generated_header_lines: None,
@@ -2380,6 +2385,7 @@ fn reduce_state(
             withheld_facts: _,
             fact_check_sql: _,
             compiled_graph: _,
+            head_compiled_graph: _, // only `verify` reads it
             include_generated: _,
             generated_marker: _,
             generated_header_lines: _,
