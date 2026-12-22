@@ -20,7 +20,8 @@ use kumosql_analysis::assertion_facts::{
 use kumosql_pipeline::SchemaFile;
 use serde::Serialize;
 
-use crate::proofs::{load_contracts, read_text};
+use crate::input::read_text_file;
+use crate::proofs::load_contracts;
 use crate::{display_name, load_project, load_schema, CliError, Command, Envelope, ErrorKind};
 
 /// The most documents read in one run.
@@ -334,7 +335,12 @@ pub(crate) fn read_documents_with(
     let mut described = Vec::new();
     for (label, path) in collect_docs(paths)? {
         docs.files += 1;
-        let text = match read_text(&path, "documented keys file", MAX_DOC_BYTES) {
+        let text = match read_text_file(
+            &path,
+            "documented keys file",
+            MAX_DOC_BYTES,
+            ErrorKind::NotReadable,
+        ) {
             Ok(text) => text,
             Err(e) => {
                 docs.problems.push(DocProblem {

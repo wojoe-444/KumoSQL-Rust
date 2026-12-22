@@ -1,8 +1,8 @@
 //! `clean_query` and `rewrite_query`: verified edits. `format_query`: checked layout changes.
 //!
 //! The cleanup rules (`remove_trivial_predicates`, `remove_redundant_parentheses`,
-//! `deduplicate_ctes`, `remove_unused_ctes`, `remove_redundant_distinct`, and on request
-//! `inline_single_use_ctes`) behind one call. Every change is checked by the equivalence prover and
+//! `deduplicate_ctes`, `remove_unused_ctes`, `prune_unused_cte_columns`,
+//! `remove_redundant_distinct`, and on request `inline_single_use_ctes`) behind one call. Every change is checked by the equivalence prover and
 //! an independent checker. The answer is a small unified diff (one line of context), not the whole
 //! query; for a short draft the cleaned text itself is included.
 //!
@@ -30,6 +30,7 @@ pub const SAFE_RULES: &[&str] = &[
     "remove_redundant_parentheses",
     "deduplicate_ctes",
     "remove_unused_ctes",
+    "prune_unused_cte_columns",
     "remove_redundant_distinct",
 ];
 
@@ -37,7 +38,7 @@ pub fn tool() -> Tool {
     Tool {
         name: "clean_query",
         title: "Clean up a query",
-        description: "Tidy a query with KumoSQL's verified rewrites (always-true filters, redundant parentheses, duplicate or unused CTEs, \
+        description: "Tidy a query with KumoSQL's verified rewrites (always-true filters, redundant parentheses, duplicate or unused CTEs, unused CTE columns, \
 redundant DISTINCT; single-use CTE inlining only on request) and get back a small diff of what changed, each change proven to keep the \
 query's meaning. Pass sql (a draft) or table (a model of the project, read from its file; the file is never written). A change that \
 cannot be proven is reported, never offered.",
@@ -61,7 +62,7 @@ pub fn rewrite_tool() -> Tool {
         description: "Apply verified rewrite rules in order to inline SQL or SQLX. Defaults to clean_query's safe rules. Returns only verified changes. No project required.",
         properties: vec![
             ("sql", string("The SQL or Dataform SQLX text.")),
-            ("rules", strings("Optional list of distinct rules in order: remove_trivial_predicates, remove_redundant_parentheses, deduplicate_ctes, remove_unused_ctes, remove_redundant_distinct, inline_single_use_ctes, lift_subqueries. For layout use format_query.")),
+            ("rules", strings("Optional list of distinct rules in order: remove_trivial_predicates, remove_redundant_parentheses, deduplicate_ctes, remove_unused_ctes, prune_unused_cte_columns, remove_redundant_distinct, inline_single_use_ctes, lift_subqueries. For layout use format_query.")),
             ("facts", string("Optional JSON object mapping table names to {unique_keys, not_null, functional_dependencies} (the format of the CLI rewrite --facts). Declaring facts authorizes the proofs that rest on them; the project's own column names and types are always used.")),
             ("time_limit", integer(&format!("Seconds for verification (default {DEFAULT_SECONDS}, from 1 to {MAX_SECONDS})."))),
         ],

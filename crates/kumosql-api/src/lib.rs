@@ -769,26 +769,29 @@ fn column_map_detail(err: &kumosql_pipeline::PipelineError) -> String {
 /// Same limit as a schema read from disk, in UTF-8 bytes.
 pub use kumosql_pipeline::schema_file::MAX_BYTES as MAX_SCHEMA_BYTES;
 
+fn schema_too_large() -> String {
+    format!("schema exceeds the {MAX_SCHEMA_BYTES}-byte limit")
+}
+
 fn check_schema_size(bytes: u64) -> Result<(), CliError> {
-    if bytes > MAX_SCHEMA_BYTES {
-        return Err(CliError::new(
-            ErrorKind::BadSchemaFile,
-            format!("schema exceeds the {MAX_SCHEMA_BYTES}-byte limit"),
-        ));
-    }
-    Ok(())
+    input::check_byte_limit(
+        bytes,
+        MAX_SCHEMA_BYTES,
+        ErrorKind::BadSchemaFile,
+        schema_too_large,
+    )
 }
 
 /// Read schema text from a bounded stream without echoing input on failure.
 pub fn read_schema_text(reader: impl std::io::Read) -> Result<String, CliError> {
-    use std::io::Read;
-    let mut text = String::new();
-    reader
-        .take(MAX_SCHEMA_BYTES + 1)
-        .read_to_string(&mut text)
-        .map_err(|_| CliError::new(ErrorKind::BadSchemaFile, "expected UTF-8 schema text"))?;
-    check_schema_size(text.len() as u64)?;
-    Ok(text)
+    input::read_bounded_utf8_with_kinds(
+        reader,
+        MAX_SCHEMA_BYTES,
+        ErrorKind::BadSchemaFile,
+        || "expected UTF-8 schema text".to_string(),
+        ErrorKind::BadSchemaFile,
+        schema_too_large,
+    )
 }
 
 /// Load one optional schema from a path or inline DDL, JSON, YAML or column snapshot text.

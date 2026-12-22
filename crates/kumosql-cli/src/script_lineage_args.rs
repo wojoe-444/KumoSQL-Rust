@@ -66,7 +66,7 @@ impl ScriptLineage {
         let mut scripts = Vec::new();
         for script in self.scripts {
             scripts.push(if script.as_os_str() == "-" {
-                ScriptSource::Text(crate::input("-".into())?)
+                ScriptSource::Text(crate::parity_core_args::read_sql("-".into())?)
             } else {
                 ScriptSource::Path(script)
             });

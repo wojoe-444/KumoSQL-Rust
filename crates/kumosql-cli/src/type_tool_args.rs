@@ -117,7 +117,7 @@ impl TypeTools {
                 printing,
             } => (
                 TypeTool::Types(TypesArgs {
-                    sql: crate::input(sql)?,
+                    sql: crate::read_sql(sql)?,
                     sources: sources.into_sources(),
                     qualify,
                     fail_on_findings: fail_on.contains(&TypesFailOn::Findings),
@@ -131,7 +131,7 @@ impl TypeTools {
                 printing,
             } => (
                 TypeTool::Check(CheckArgs {
-                    sql: crate::input(sql)?,
+                    sql: crate::read_sql(sql)?,
                     sources: sources.into_sources(),
                     fail_on_findings: fail_on.contains(&CheckFailOn::Findings),
                     fail_on_ties: fail_on.contains(&CheckFailOn::Ties),

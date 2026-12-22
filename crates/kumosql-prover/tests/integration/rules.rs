@@ -685,6 +685,59 @@ fn a_union_column_that_decides_the_rows_of_its_branch_is_kept() {
     ));
 }
 
+const UNREAD: &str = "unread outputs of a grouped derived table dropped";
+
+#[test]
+fn unread_outputs_of_a_grouped_derived_table_are_dropped() {
+    // an aggregate next to a key, and one of two grand totals
+    assert!(proves(
+        "SELECT d.k FROM (SELECT k, SUM(y) AS s FROM w GROUP BY k) AS d",
+        "SELECT d.k FROM (SELECT k FROM w GROUP BY k) AS d",
+    ));
+    assert!(proves(
+        "SELECT d.m FROM (SELECT SUM(y) AS s, MAX(k) AS m FROM w) AS d",
+        "SELECT d.m FROM (SELECT MAX(k) AS m FROM w) AS d",
+    ));
+    // ordinals of GROUP BY and of an ORDER BY without a limit
+    assert!(proves(
+        "SELECT d.k, d.n FROM (SELECT k, COUNT(k) AS unused, y, COUNT(*) AS n FROM w GROUP BY 1, 3 ORDER BY 4) AS d",
+        "SELECT d.k, d.n FROM (SELECT k, y, COUNT(*) AS n FROM w GROUP BY 1, 2 ORDER BY 3) AS d",
+    ));
+    // the other side of a join
+    assert!(proves(
+        "SELECT u.k, d.k FROM u LEFT JOIN (SELECT k, SUM(y) AS s FROM w GROUP BY k) AS d ON u.k = d.k",
+        "SELECT u.k, d.k FROM u LEFT JOIN (SELECT k FROM w GROUP BY k) AS d ON u.k = d.k",
+    ));
+}
+
+#[test]
+fn an_output_that_decides_the_rows_of_a_grouped_derived_table_is_kept() {
+    // the only aggregate makes it one row: without it the table has one row per row of w
+    let total = "SELECT COUNT(*) FROM (SELECT SUM(y) AS s FROM w) AS d";
+    assert!(!fired(total, UNREAD));
+    assert!(!proves(
+        total,
+        "SELECT COUNT(*) FROM (SELECT y FROM w) AS d"
+    ));
+    // the groups stay
+    assert!(!proves(
+        "SELECT COUNT(*) FROM (SELECT k, SUM(y) AS s FROM w GROUP BY k) AS d",
+        "SELECT COUNT(*) FROM (SELECT k FROM w) AS d",
+    ));
+    // HAVING keeps filtering on the aggregate of a dropped alias
+    assert!(!proves(
+        "SELECT d.k FROM (SELECT k, SUM(y) AS s FROM w GROUP BY k HAVING s > 1) AS d",
+        "SELECT d.k FROM (SELECT k FROM w GROUP BY k) AS d",
+    ));
+    // the reader reads every column, or a LIMIT sorts by the output
+    for kept in [
+        "SELECT * FROM (SELECT k, SUM(y) AS s FROM w GROUP BY k) AS d",
+        "SELECT d.k FROM (SELECT k, SUM(y) AS s FROM w GROUP BY k ORDER BY 2 LIMIT 3) AS d",
+    ] {
+        assert!(!fired(kept, UNREAD), "{kept}");
+    }
+}
+
 #[test]
 fn near_misses_of_the_union_pull_up_stay_as_written() {
     let outer = |inner: &str| format!("SELECT d.k, SUM(d.c) FROM ({inner}) AS d GROUP BY d.k");

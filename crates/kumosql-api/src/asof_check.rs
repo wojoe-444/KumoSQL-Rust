@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use crate::gates::gated;
 use crate::parity_analysis::{bad_args, bad_input};
-use crate::{display_name, require_file, CliError, Command, Envelope, ErrorKind, Output};
+use crate::{display_name, CliError, Command, Envelope, ErrorKind, Output};
 
 /// The arguments of [`asof_check`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,16 +74,14 @@ fn seconds(text: &str) -> Option<Timestamp> {
         .map(|time| Timestamp(time.timestamp()))
 }
 
+/// The most bytes of a `--runs` file.
+const MAX_RUNS_BYTES: u64 = 20_000_000;
+
 /// The runs of a file: one record or a list. `observed_at` may be an RFC 3339 time.
 fn read_runs(path: &Path) -> Result<Vec<OverlapRun>, CliError> {
-    require_file(path, "--runs file")?;
     let name = display_name(path);
-    let text = kumosql_pipeline::fs_paths::read_to_string(path).map_err(|_| {
-        CliError::new(
-            ErrorKind::NotReadable,
-            format!("--runs {name} could not be read"),
-        )
-    })?;
+    let text =
+        crate::input::read_text_file(path, "--runs file", MAX_RUNS_BYTES, ErrorKind::BadInput)?;
     let parsed: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
         .map_err(|_| bad_input(format!("--runs {name} is not JSON")))?;
     let records = match parsed {

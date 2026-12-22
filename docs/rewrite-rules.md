@@ -74,6 +74,14 @@ Statement edits preserve the order and number of comments, including comments in
 
 In SQLX, removing an unused CTE also removes its literal table references. Identical references can be merged or repeated. Dynamic expressions and placeholders for whole clauses still require exactly one occurrence, and ordinary `restore_sqlx` remains strict.
 
+## Unused CTE columns
+
+`prune_unused_cte_columns` (in the canonical order of `rewrite`, and among the simpler forms `minimize` tries) drops the columns a CTE computes that no reader names. `WITH r AS (SELECT a, b, c FROM t) SELECT a, b FROM r` loses `c`, and a chain `r1` -> `r2` -> final query loses it in every layer. The result is proved like any other rewrite.
+
+A CTE is left as written when it is recursive, is not a plain `SELECT` (a set operation reads by position), has `DISTINCT`, `SELECT AS`, `GROUP BY ALL`, `*` or duplicate names, or when a reader takes columns without naming them (`*`, `r.*`, `* EXCEPT`, `NATURAL JOIN`, a whole-row value such as `COUNT(r)`). A column stays when the CTE's own `GROUP BY`, `HAVING`, `QUALIFY`, window or `ORDER BY` names it, when an `UNNEST` in it multiplies rows, or when it is the aggregate that makes a query without `GROUP BY` return one row. Ordinals are renumbered.
+
+Dropping an expression that can fail (`b / 0`, `SUM(b)`) is proved only for inputs on which the original succeeds, so it needs `--admit universal`.
+
 ## Rewrite with declared inputs and per-rule verification
 
 `kumosql rewrite` (`kumosql_api::rewrite_with`, `kumosql.rewrite` in Python, the `rewrite_query` MCP tool) verifies each rule on its own instead of the whole sequence at once. The library entry point is `kumosql::rewrite::apply_rules_incremental`.

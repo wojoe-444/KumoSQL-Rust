@@ -74,13 +74,8 @@ impl TypeSources {
 }
 
 fn read(path: &Path, role: &str) -> Result<String, CliError> {
-    crate::require_file(path, role)?;
-    kumosql_core::fs_paths::read_to_string(path).map_err(|_| {
-        CliError::new(
-            ErrorKind::BadInput,
-            format!("the {role} {} is not UTF-8 text", display_name(path)),
-        )
-    })
+    let limit = kumosql_pipeline::schema_file::MAX_BYTES;
+    crate::input::read_text_file(path, role, limit, ErrorKind::BadInput)
 }
 
 fn add_functions(path: &Path, catalog: &mut TypeCatalog) -> Result<(), CliError> {

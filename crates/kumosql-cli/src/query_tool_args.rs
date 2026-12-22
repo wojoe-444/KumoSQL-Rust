@@ -244,7 +244,7 @@ impl QueryTools {
             } => (
                 QueryTool::Optimize(OptimizeArgs {
                     admit: kumosql_api::project_edit_admission(admit.as_deref())?,
-                    sql: crate::input(sql)?,
+                    sql: crate::read_sql(sql)?,
                     tables: tables.into_declarations(),
                     no_deletions,
                     candidates,
@@ -261,7 +261,7 @@ impl QueryTools {
                 printing,
             } => (
                 QueryTool::Canonicalize(CanonicalizeArgs {
-                    sql: crate::input(sql)?,
+                    sql: crate::read_sql(sql)?,
                     tables: tables.into_declarations(),
                     keep_row_order,
                     ignore_names,
@@ -320,7 +320,7 @@ impl QueryTools {
                 printing,
             } => (
                 QueryTool::SampleData(SampleDataArgs {
-                    sql: sql.map(crate::input).transpose()?,
+                    sql: sql.map(crate::read_sql).transpose()?,
                     tables: tables.into_declarations(),
                     seed,
                     rows,

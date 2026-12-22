@@ -108,24 +108,6 @@ enum Parent {
     Other,
 }
 
-fn is_operator(e: &Expr) -> bool {
-    matches!(
-        e,
-        Expr::BinaryOp { .. }
-            | Expr::UnaryOp { .. }
-            | Expr::IsNull { .. }
-            | Expr::IsBool { .. }
-            | Expr::IsDistinctFrom { .. }
-            | Expr::InList { .. }
-            | Expr::InSubquery { .. }
-            | Expr::InUnnest { .. }
-            | Expr::Between { .. }
-            | Expr::Like { .. }
-            | Expr::LikeQuantified { .. }
-            | Expr::Case { .. }
-    )
-}
-
 fn parent_kind(e: &Expr) -> Parent {
     match e {
         Expr::BinaryOp { .. }
@@ -150,7 +132,7 @@ fn parent_kind(e: &Expr) -> Parent {
 /// `ELSE NULL` goes.
 fn tidy(e: &mut Expr, parent: Parent) {
     while let Expr::Nested(inner) = e {
-        let atomic = !is_operator(inner);
+        let atomic = inner.precedence() == u8::MAX && !matches!(**inner, Expr::Case { .. });
         let container = matches!(parent, Parent::Container | Parent::Root);
         if (atomic || container) && !matches!(parent, Parent::Binary | Parent::Unary) {
             let inner = (**inner).clone();

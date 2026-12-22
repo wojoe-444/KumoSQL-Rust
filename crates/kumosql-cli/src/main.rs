@@ -28,6 +28,7 @@ use kumosql_cli::{
     SqlInput, UntangleOptions,
 };
 use malloy_args::{bad_args, TextArgs};
+use parity_core_args::read_sql;
 use shared_args::{
     AdmissionArgs, CompiledArg, ConfigSchemaArg, CongruenceArgs, RewriteAdmitArgs, SchemaArg,
     TieArgs,
@@ -947,14 +948,6 @@ struct SqlOutput {
     pretty: bool,
 }
 
-fn input(value: String) -> Result<String, CliError> {
-    if value != "-" {
-        return Ok(value);
-    }
-    std::io::read_to_string(std::io::stdin().lock())
-        .map_err(|_| CliError::new(ErrorKind::NotReadable, "cannot read stdin as UTF-8"))
-}
-
 fn inputs(left: String, right: String) -> Result<(String, String), CliError> {
     if left == "-" && right == "-" {
         return Err(CliError::new(
@@ -962,12 +955,12 @@ fn inputs(left: String, right: String) -> Result<(String, String), CliError> {
             "only one query can use stdin",
         ));
     }
-    Ok((input(left)?, input(right)?))
+    Ok((read_sql(left)?, read_sql(right)?))
 }
 
 fn sql_or_file(value: String, role: &str) -> Result<String, CliError> {
     if value == "-" {
-        return input(value);
+        return read_sql(value);
     }
     if !value.contains('\n') && !value.contains('\0') {
         let path = std::path::Path::new(&value);
@@ -1454,7 +1447,7 @@ fn request(
                     unique_keys,
                 },
                 None => Request::Fix {
-                    sql: input(query.sql)?,
+                    sql: read_sql(query.sql)?,
                     rules: rule,
                     schema,
                     unique_keys,
@@ -1466,7 +1459,7 @@ fn request(
             let request = match files.resolve(&query.sql)? {
                 Some(files) => Request::FormatFiles { files },
                 None => Request::Format {
-                    sql: input(query.sql)?,
+                    sql: read_sql(query.sql)?,
                 },
             };
             (request, query.output.pretty)
@@ -1480,7 +1473,7 @@ fn request(
             admit,
         } => (
             Request::Rewrite {
-                sql: input(query.sql)?,
+                sql: read_sql(query.sql)?,
                 rules: rule,
                 schema: schema.schema,
                 facts: facts.map(kumosql_api::JsonInput::File),
@@ -1580,7 +1573,7 @@ fn request(
                     ));
                 }
                 (None, None) => Request::Lineage {
-                    sql: input(sql.unwrap_or_else(|| "-".into()))?,
+                    sql: read_sql(sql.unwrap_or_else(|| "-".into()))?,
                 },
             };
             (request, output.pretty)
