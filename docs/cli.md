@@ -38,9 +38,9 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql rewrite [SQL] [--rule NAME]... [--schema FILE] [--facts FILE] [--contracts FILE] [--admit CATEGORIES]` | Verified `sql`, `changed`, verification `status`, the ordered `rules`, the `applied_rules` that were kept and the `skipped_rules` that were not, each with its typed reason ([rewrite with declared inputs](rewrite-rules.md#rewrite-with-declared-inputs-and-per-rule-verification)) |
 | `kumosql prove LEFT RIGHT [--statements] [--facts FILE] [--contracts FILE] [--schema FILE] [--record FILE] [--as-of TIMESTAMP]` | Query equivalence as `proven`, `not_equivalent`, or `unknown`, with a `record` of what produced it; an `unknown` carries an `unknown_reason` (typed code, location, resolution), see [Why a pair is unknown](equivalence-contract.md#why-a-pair-is-unknown), and identical text is always `proven`. `--statements` compares [scripts and DML](#comparing-scripts-and-dml) |
 | `kumosql replay RECORD [--contracts FILE] [--schema FILE]` | Whether a [proof record](proof-records.md) still holds: `still_holds` or `invalidated` |
-| `kumosql check [SQL] [--schema FILE] [--facts FILE] [--fail-on GATE]...` | Static BigQuery `findings`, check `gaps`, and tie-dependent sites in `ties`; see [checking a query against a schema](#checking-a-query-against-a-schema) |
-| `kumosql types [SQL] [--schema FILE] [--functions FILE]... [--qualify]` | The output columns of a query with their types, and its type errors |
-| `kumosql snapshot-check FILE [--max-age-days N]` | What an `INFORMATION_SCHEMA.COLUMNS` export holds, and how old it is |
+| `kumosql check [SQL] [--schema FILE] [--project DIR] [--facts FILE] [--fail-on GATE]...` | Static BigQuery `findings`, joins that repeat rows, `cautions`, check `gaps`, and tie-dependent sites in `ties`; see [checking a query against a schema](#checking-a-query-against-a-schema) |
+| `kumosql types [SQL] [--schema FILE] [--project DIR] [--functions FILE]... [--qualify]` | The output columns of a query with their types, and its type errors |
+| `kumosql snapshot-check FILE [--max-age-days N] [--project DIR]` | What an `INFORMATION_SCHEMA.COLUMNS` export holds, and how old it is; with `--project`, how each deployed table differs from its model |
 | `kumosql lineage [SQL]` | Input `tables`, output `columns` and their sources, and columns used in row `conditions` |
 | `kumosql query-containment NARROW BROAD [--set] [--schema FILE] [--columns-by-position]` | Whether every row in the first result appears at least as often in the second. `--set` ignores duplicates. |
 | `kumosql lineage --project DIR` or `--compiled-graph FILE [--jobs PATH [--procedures PATH]...] [--model X [--column C] [--depth N]] [--summary] [--format ndjson]` | Trace output columns through a Dataform project, or its compiled actions, and optional scheduled jobs; one node's neighborhood, counts or one record per edge: [targeted lineage](targeted-lineage.md) |
@@ -130,7 +130,7 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql pipeline-graph <project-dir> [--jobs FILE]...` | The project DAG: nodes, edges, topological layers, roots, leaves and cycles. `--jobs` adds the edges that a [job history](#readers-from-job-history-and-reports) records, and `--jobs-where FIELD=VALUE` picks the jobs |
 | `kumosql impact <project-dir> --table TABLE [--column C] [--usage FILE] [--jobs PATH [--procedures PATH]...] [--reports FILE] [--select GLOB] [--tag TAG] [--folder DIR]` (or `--target TABLE.COLUMN`) | The downstream blast radius of a table or column change, with the [readers outside the project](external-consumers.md) a usage export names. For a column, every [downstream column and reader](targeted-lineage.md) with the transform of each hop |
 | `kumosql schema-change <project-dir> --before FILE --after FILE` | Before and after schema snapshots compared against a project |
-| `kumosql project-checks <project-dir>` | Static repository checks for a Dataform project, including `join_key_type_mismatch`; with `--schema`, reads of a partitioned source table without a partition filter count too; `--format markdown\|sarif` for pull requests |
+| `kumosql project-checks <project-dir> [--check NAME] [--fail-on findings]` | Static repository checks for a Dataform project, including `join_key_type_mismatch`, `ratio_reaggregated`, `definition_conflicts` and `loader_diagnostics`; with `--schema`, reads of a partitioned source table without a partition filter count too; `--format markdown\|sarif` for pull requests; see [checking a project](#checking-a-project) |
 | `kumosql column-docs <project-dir> [--docs DIR]... [--column-attributes FILE]` | Column documentation and its coverage |
 | `kumosql coverage <project-dir> [--jobs FILE]... [--sample N] [--verdicts FILE]` | Pipeline coverage metrics, optional release-gate thresholds, reads seen in job history, a sample of impact reports to review, and the accuracy of a reviewed sample |
 | `kumosql warehouse-lineage` | A [warehouse column lineage](warehouse-lineage.md) table from local job-history exports and an optional schema or project; `--chains`, `--compact`, `--detail-job-ids` and `--format jsonl` [size the output](warehouse-lineage.md#6-large-histories-and-small-outputs) |
@@ -1164,7 +1164,9 @@ A BigQuery script records one job per statement, and the statements pass data th
 ```sh
 kumosql types - --schema schema.sql --functions udfs.sql < query.sql
 kumosql check - --schema columns.csv --fail-on findings --fail-on ties < query.sql
+kumosql check - --project . --fail-on findings --fail-on cautions < draft.sqlx
 kumosql snapshot-check columns.csv --max-age-days 7
+kumosql snapshot-check columns.csv --project . --fail-on drift
 ```
 
 `types` lists each output column with its GoogleSQL type and `required` (true when it can never be NULL). `findings` are errors that BigQuery would raise, such as an unknown column or operands without a common type. What the schema does not settle is listed under `unknown` and never guessed. `--qualify` also prints the query with a table alias on every column.
@@ -1179,9 +1181,41 @@ A table that the schema lacks is a gap. With `--complete-schema` it is an `unkno
 
 `--facts FILE` or `--facts-json JSON` declares keys, `NOT NULL` columns and functional dependencies, in the [format of `prove --facts`](#comparing-scripts-and-dml). A window or `LIMIT` that orders by a declared key does not depend on ties. KumoSQL trusts these facts and does not check them. A `PRIMARY KEY` in the DDL of `--schema` is not used, because BigQuery does not enforce it.
 
-`check` and `types` exit with status 0 when they find something. `--fail-on findings` makes that status 3, and `check --fail-on ties` does the same for results that depend on ties.
+With `--facts` or `--project`, `check` also looks at every join. A join whose other side can have several rows per key repeats rows, and a `SUM` or `COUNT` after it counts them twice. That is a finding. When no key of a table is known, the join is listed under `gaps`.
+
+`cautions` are not errors, but the number may be wrong: a ratio that is averaged or summed again, or a date taken in the default time zone, UTC. `assumptions` lists what the answer rests on, such as a declared key that nothing has checked.
+
+`--project DIR` reads the tables of a Dataform project, or of a folder of `.sql` files:
+
+- `ref("name")` in the query names a table of the project, and `--self-table` says what `${self()}` stands for. Any other template expression is refused.
+- The models give the columns, types, keys and partitioning. `--compiled` uses the compiled graph. `--schema-snapshot` adds the deployed columns, and `check` then reports a column that the deployed table lacks.
+- `check` also takes `--assume-grain TABLE=COL[,COL]`, `--column-attributes FILE` (time zones, units and scales), `--docs DIR`, `--malloy DIR` and `--profiles DIR` (which say what is known about keys and columns).
+
+`check` and `types` exit with status 0 when they find something. `--fail-on findings` makes that status 3, and `check --fail-on ties` and `check --fail-on cautions` do the same for results that depend on ties and for cautions.
+
+A query that cannot be parsed is an input error. The message gives the line and the column, in the SQLX file when the input is SQLX, and never the text of the query.
 
 `snapshot-check` counts the tables and columns of a column export, the rows it skips and the types it cannot read. The age comes from an `exported_at` column, or else from the file's modification time. `--max-age-days` fails the `stale` gate when the export is older or its age is not known.
+
+`snapshot-check --project DIR` compares each table that the project builds with the export: missing and additional columns, types, partitioning and clustering. `deployed.tables` lists only the tables that differ, that the export lacks (`not_in_snapshot`) or that could not be compared, with the reason. A missing and an additional column of the same type are a `possible_renames` entry when their names are close. `--fail-on drift` and `--fail-on missing` make that exit status 3.
+
+### Checking a project
+
+```sh
+kumosql project-checks . --schema columns.csv --fail-on findings
+kumosql project-checks . --check loader_diagnostics
+kumosql project-checks . --check zones --column-attributes attributes.yaml
+```
+
+`project-checks` runs every check, and `--check NAME` only one. An unknown name is an input error that lists them all. `--fail-on findings` exits with status 3 when a finding is listed.
+
+- `loader_diagnostics` lists the files, references and queries that KumoSQL could not read in full. Every other report leaves those out.
+- `definition_conflicts` lists column names that are computed differently in several tables. `kumosql definition-conflicts` shows each definition.
+- `ratio_reaggregated` lists models that average or sum a ratio from another model, and names the numerator and the denominator.
+- `zones` and `scale` compare the time zones and scales that the project declares for its columns, or that `--column-attributes` or `--docs` declares.
+- `time_zone_default` lists dates taken in the default time zone, UTC. Many projects do this on purpose, so it runs only with `--check time_zone_default`.
+
+`--assume-grain`, `--malloy` and `--profiles` say more about keys, as in `check`. `not_checked` says what a check could not decide.
 
 ### Comparing and simplifying queries
 

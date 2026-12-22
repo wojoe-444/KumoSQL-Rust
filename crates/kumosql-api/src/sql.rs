@@ -9,18 +9,57 @@ use kumosql_prover::{
     ContainmentSemantics, ContainmentStatus, EquivalenceStatus, TieReport,
 };
 use kumosql_rewrite::{apply_rules_incremental, canonical_rule_order, VerificationStatus};
-use kumosql_sql::{mask_sqlx, parse_query, split_sqlx_sections, sqlx, tokenize};
+use kumosql_sql::{mask_sqlx, parse_query, split_sqlx_sections, sqlx, tokenize, SqlError};
 use kumosql_types::StaticCheckResult;
 use serde::Serialize;
 
 use crate::{CliError, Command, Envelope, ErrorKind};
 
 // Parser errors can include excerpts. Never forward one to the error document or stderr.
-pub(crate) fn invalid_query() -> CliError {
-    CliError::new(
-        ErrorKind::BadInput,
-        "expected one parseable SQL or SQLX query",
-    )
+pub(crate) const NOT_A_QUERY: &str = "expected one parseable SQL or SQLX query";
+
+fn invalid_query() -> CliError {
+    CliError::new(ErrorKind::BadInput, NOT_A_QUERY)
+}
+
+/// The error for `source`, the text the caller gave, which is not one query: with the line and
+/// column where the parser stopped, when it did.
+pub(crate) fn unparsed(source: &str) -> CliError {
+    match syntax_error(source) {
+        Some(place) => CliError::new(ErrorKind::BadInput, format!("{NOT_A_QUERY}: {place}")),
+        None => invalid_query(),
+    }
+}
+
+/// What the parser expected in `source` and where, or `None` when `source` is one query.
+pub(crate) fn syntax_error(source: &str) -> Option<String> {
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+    parse_query(source).err().as_ref().and_then(error_place)
+}
+
+/// What the parser expected and where. The word it found instead is part of the SQL, so it is
+/// left out.
+pub(crate) fn error_place(error: &SqlError) -> Option<String> {
+    match error {
+        SqlError::Lex {
+            message,
+            line,
+            column,
+            ..
+        }
+        | SqlError::Parse {
+            message,
+            line,
+            column,
+            ..
+        } => {
+            let expected = message
+                .split_once(", found ")
+                .map_or(message.as_str(), |(e, _)| e);
+            Some(format!("{expected} at line {line}, column {column}"))
+        }
+        _ => None,
+    }
 }
 
 /// The query body only. A standalone draft has no project prefixes or self target.
@@ -30,16 +69,16 @@ pub(crate) fn query_body(sql: &str) -> Result<Cow<'_, str>, CliError> {
         return Ok(Cow::Borrowed(sql));
     }
     let body = split_sqlx_sections(sql)
-        .map_err(|_| invalid_query())?
+        .map_err(|_| unparsed(sql))?
         .into_iter()
         .filter(|part| !part.is_block())
         .map(|part| part.text)
         .collect::<Vec<_>>()
         .join("\n");
-    let masked = mask_sqlx(&body).map_err(|_| invalid_query())?;
+    let masked = mask_sqlx(&body).map_err(|_| unparsed(sql))?;
     // A reference inside a string or a larger identifier is not a standalone relation.
     let words: BTreeSet<_> = tokenize(&masked.masked)
-        .map_err(|_| invalid_query())?
+        .map_err(|_| unparsed(sql))?
         .into_iter()
         .filter(|t| t.is_word())
         .map(|t| t.text)
@@ -65,11 +104,11 @@ pub(crate) fn query_body(sql: &str) -> Result<Cow<'_, str>, CliError> {
     if !rendered.problems.is_empty()
         || rendered.has_incremental
         || !mask_sqlx(&rendered.sql)
-            .map_err(|_| invalid_query())?
+            .map_err(|_| unparsed(sql))?
             .restorations
             .is_empty()
     {
-        return Err(invalid_query());
+        return Err(unparsed(sql));
     }
     Ok(Cow::Owned(rendered.sql))
 }
@@ -147,7 +186,7 @@ pub fn fix_sql(
             kumosql_rewrite::FixError::UnknownRule => {
                 CliError::new(ErrorKind::BadArguments, "unknown SQLFluff rule")
             }
-            kumosql_rewrite::FixError::InvalidQuery => invalid_query(),
+            kumosql_rewrite::FixError::InvalidQuery => unparsed(sql),
         })?;
     Ok(Envelope::new(Command::Fix, result))
 }
@@ -174,7 +213,7 @@ pub fn format_sql(sql: &str) -> Result<Envelope<FormatOutput>, CliError> {
         .iter()
         .any(|d| d.code != "statements_not_formatted")
     {
-        return Err(invalid_query());
+        return Err(unparsed(sql));
     }
     if !crate::format_files::template_spans_match(&lf, &outcome.sql, false) {
         return Err(invalid_query());
@@ -283,7 +322,7 @@ pub(crate) fn rewrite_with_inputs(
     contracts: Option<&std::path::Path>,
     authority: RewriteAuthority,
 ) -> Result<Envelope<RewriteOutput>, CliError> {
-    parse_query(&query_body(sql)?).map_err(|_| invalid_query())?;
+    parse_query(&query_body(sql)?).map_err(|_| unparsed(sql))?;
     let table_facts = crate::parity_core::parse_table_facts(facts)?;
     let contract_set = contracts.map(crate::proofs::load_contracts).transpose()?;
     let mut prover_schema = crate::parity_core::build_prover_schema(schema, &table_facts);
@@ -386,6 +425,15 @@ fn tie_checks(sql: &str) -> Vec<String> {
 pub struct CheckOutput {
     #[serde(flatten)]
     pub checks: StaticCheckResult,
+    /// What is right only when it is meant: a ratio averaged or summed again, and a date taken in
+    /// the default time zone.
+    pub cautions: Vec<kumosql_types::StaticFinding>,
+    /// Ratios averaged or summed at the grain they were computed at.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+    /// The unique keys that the check of joins relied on, with who states each.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub assumptions: Vec<String>,
     pub ties: TieReport,
     /// Present when the caller declared tables or functions.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -403,6 +451,7 @@ pub fn check(sql: &str) -> Result<Envelope<CheckOutput>, CliError> {
         facts: None,
         fail_on_findings: false,
         fail_on_ties: false,
+        fail_on_cautions: false,
     })
 }
 
@@ -437,7 +486,7 @@ pub fn lineage_with_schema(
     let no_models: [(String, String); 0] = [];
     let trace = Pipeline::from_queries(no_models, schema.map(SchemaFile::to_source_schema))
         .trace_sql(&query_body(sql)?)
-        .map_err(|_| invalid_query())?
+        .map_err(|_| unparsed(sql))?
         .traced;
     Ok(Envelope::new(
         Command::Lineage,
@@ -556,8 +605,26 @@ pub(crate) fn assumptions(
 
 pub(crate) fn comparison_input(sql: &str) -> Result<Cow<'_, str>, CliError> {
     let body = query_body(sql)?;
-    parse_query(&body).map_err(|_| invalid_query())?;
+    parse_query(&body).map_err(|_| unparsed(sql))?;
     Ok(body)
+}
+
+/// [`comparison_input`] of the two sides of a comparison, as the command names them. An error
+/// says which side it is about.
+pub(crate) fn comparison_pair<'a>(
+    names: [&str; 2],
+    left: &'a str,
+    right: &'a str,
+) -> Result<(Cow<'a, str>, Cow<'a, str>), CliError> {
+    Ok((
+        comparison_input(left).map_err(|e| on_side(names[0], e))?,
+        comparison_input(right).map_err(|e| on_side(names[1], e))?,
+    ))
+}
+
+/// The error of one side of a comparison, naming the side.
+pub(crate) fn on_side(name: &str, error: CliError) -> CliError {
+    CliError::new(error.kind, format!("{name}: {}", error.message))
 }
 
 /// Compare the results of two standalone queries as bags.
@@ -611,8 +678,7 @@ pub(crate) fn query_containment_with_schema(
     } else {
         ContainmentSemantics::Bag
     };
-    let n = comparison_input(narrow)?;
-    let b = comparison_input(broad)?;
+    let (n, b) = comparison_pair(["LEFT", "RIGHT"], narrow, broad)?;
     let search = terms.search.config()?;
     let mut tables = prover_schema_from_schema(schema);
     if let Some(path) = &terms.contracts {

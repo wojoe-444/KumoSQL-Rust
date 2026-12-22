@@ -59,6 +59,63 @@ compiled_args!(
     ColumnGraphArg
 );
 
+/// What `check` and `project-checks` read beside the project.
+#[derive(Args, Debug, Clone, Default)]
+pub(crate) struct ProjectKnowledgeArgs {
+    /// Assume that these columns identify a row of TABLE; repeatable.
+    #[arg(long, value_name = "TABLE=COL[,COL]")]
+    assume_grain: Vec<String>,
+    /// Time zones, units and scales of columns kept outside the project: a JSON or YAML object
+    /// such as {"orders.created_at": {"timezone": "UTC"}}.
+    #[arg(long, value_name = "FILE")]
+    column_attributes: Option<PathBuf>,
+    /// A folder of Markdown docs that describe tables, their keys and columns; repeatable.
+    #[arg(long, value_name = "DIR")]
+    docs: Vec<PathBuf>,
+    /// A folder of .malloy files, whose primary keys and fields are read; repeatable.
+    #[arg(long, value_name = "DIR")]
+    malloy: Vec<PathBuf>,
+    /// A folder of saved data profiles (`data-profile --save`): they say which keys repeat.
+    #[arg(long, value_name = "DIR")]
+    profiles: Option<PathBuf>,
+}
+
+impl ProjectKnowledgeArgs {
+    /// Whether an option was given.
+    pub(crate) fn any(&self) -> bool {
+        let Self {
+            assume_grain,
+            column_attributes,
+            docs,
+            malloy,
+            profiles,
+        } = self;
+        !assume_grain.is_empty()
+            || column_attributes.is_some()
+            || !docs.is_empty()
+            || !malloy.is_empty()
+            || profiles.is_some()
+    }
+
+    pub(crate) fn inputs(self) -> kumosql_api::McpCallInputs {
+        let Self {
+            assume_grain,
+            column_attributes,
+            docs,
+            malloy,
+            profiles,
+        } = self;
+        kumosql_api::McpCallInputs {
+            assume_grain,
+            column_attributes,
+            docs,
+            malloy,
+            profiles_dir: profiles,
+            ..Default::default()
+        }
+    }
+}
+
 /// `--base-compiled` and `--head-compiled` (also `--compiled`) of `ci-check`.
 #[derive(Args, Debug, Clone, Default)]
 pub(crate) struct SnapshotGraphArgs {

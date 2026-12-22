@@ -34,6 +34,7 @@ use kumosql_sql::ast::{
 };
 use kumosql_types::{
     check_operands, infer_ast, run_static_checks, FindingCode, StaticCheckContext,
+    StaticCheckResult, StaticFinding, TypeCatalog,
 };
 
 use crate::answer::{clip, Answer, Listing, ToolError};
@@ -97,6 +98,128 @@ pub struct Draft {
     pub tables: Vec<(String, Option<String>)>,
     pub assumptions: Vec<String>,
     pub pointers: Vec<String>,
+    /// Unique keys the caller states, by table name. The fan-out check trusts them.
+    pub stated_keys: Vec<(String, Vec<Vec<String>>)>,
+}
+
+/// What [`Draft::checks`] found, as rows for a caller's own report.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DraftChecks {
+    /// Problems: `parse`, `fan_out`, `zones`, `scale` and `deployed`.
+    pub findings: Vec<StaticFinding>,
+    /// What is right only when it is meant: `ratio` and `time_zone_default`.
+    pub cautions: Vec<StaticFinding>,
+    /// Ratios that are averaged or summed at the grain they were computed at.
+    pub notes: Vec<String>,
+    /// The keys the fan-out check relied on, with who states each.
+    pub assumptions: Vec<String>,
+    /// What could not be checked, with the reason.
+    pub gaps: Vec<(String, String)>,
+}
+
+/// The query body of a draft, each reference to a table read as that table of the project (see
+/// [`crate::sqltext`]). Any other template expression is refused.
+pub fn draft_body(p: &Project, text: &str, self_table: Option<&str>) -> Result<String, ToolError> {
+    let (sql, _) = crate::sqltext::draft_sql(p, text, self_table, &mut Answer::new(""))?;
+    if sql.contains("${") {
+        return Err(ToolError::new(TEMPLATE_LEFT));
+    }
+    Ok(sql)
+}
+
+/// The refusal of [`draft_body`] for a template expression that names no table.
+pub const TEMPLATE_LEFT: &str = "the draft contains template expressions, which are not SQL";
+
+impl Draft {
+    /// Parse one `SELECT` and look its tables up in the project.
+    pub fn parse(p: &Project, sql: &str) -> Result<Self, String> {
+        parse_draft(p, sql)
+    }
+
+    /// The static checks, with the columns, NULL modes and partitioning of the project.
+    pub fn static_report(&self, p: &Project) -> StaticCheckResult {
+        static_report(p, self)
+    }
+
+    /// The columns and types of the project tables the draft reads, by the names it gives them.
+    pub fn type_catalog(&self, p: &Project) -> TypeCatalog {
+        let pairs = self
+            .tables
+            .iter()
+            .filter_map(|(s, k)| k.as_deref().map(|k| (s.as_str(), k)));
+        p.column_types().catalog_of(pairs)
+    }
+
+    /// One unique key of each project table whose grain is known, by the names the draft and the
+    /// project give the table.
+    pub fn grain_keys(&self, p: &Project) -> HashMap<String, Vec<Vec<String>>> {
+        let mut keys = HashMap::new();
+        for (spelled, key) in &self.tables {
+            let Some(key) = key else { continue };
+            if let Some(grain) = p.grain_keys(key).filter(|g| !g.is_empty()) {
+                keys.insert(spelled.clone(), vec![grain.clone()]);
+                keys.insert(key.clone(), vec![grain]);
+            }
+        }
+        keys
+    }
+
+    /// Every check of `check_query` but the static ones, types and ties: whether the draft reads
+    /// one way, joins that repeat rows, re-aggregated ratios, declared time zones and scales, and
+    /// with a schema snapshot the deployed tables.
+    pub fn checks(&mut self, p: &Project) -> DraftChecks {
+        let mut out = DraftChecks::default();
+        let (rows, gap) = parse_rows(self);
+        out.findings.extend(rows.iter().map(row));
+        out.gaps.extend(gap);
+        let (rows, gaps) = fan_out(p, self);
+        out.findings.extend(rows.iter().map(row));
+        out.gaps.extend(gaps);
+        let (rows, gaps) = column_meaning(p, self);
+        for found in rows.iter().map(row) {
+            if found.check == "time_zone_default" {
+                out.cautions.push(found);
+            } else {
+                out.findings.push(found);
+            }
+        }
+        let (rows, notes, ratio_gaps) = ratio_findings(p, self);
+        out.cautions.extend(rows.iter().map(row));
+        out.notes = notes;
+        if !p.draft_only {
+            // without a project every column lacks a declared zone, scale and meaning
+            out.gaps.extend(gaps);
+            out.gaps.extend(ratio_gaps);
+            out.gaps.extend(table_gaps(p, self));
+        }
+        if p.settings.schema_snapshot.is_some() {
+            let deployed = crate::tools::deployed::check_draft(p, self);
+            out.findings.extend(deployed.findings.iter().map(row));
+            out.gaps.extend(deployed.gaps);
+        }
+        for assumed in &self.assumptions {
+            if !out.assumptions.contains(assumed) {
+                out.assumptions.push(assumed.clone());
+            }
+        }
+        out
+    }
+}
+
+/// A finding of the answer as a typed row.
+fn row(finding: &J) -> StaticFinding {
+    let text = |name: &str| {
+        finding
+            .get(name)
+            .and_then(J::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    StaticFinding {
+        check: text("check"),
+        what: text("what"),
+        fix: text("fix"),
+    }
 }
 
 impl Draft {
@@ -154,7 +277,95 @@ fn parse_draft(p: &Project, sql: &str) -> Result<Draft, String> {
         tables,
         assumptions: Vec::new(),
         pointers: Vec::new(),
+        stated_keys: Vec::new(),
     })
+}
+
+/// Misreads of the draft, and why the check could not run.
+fn parse_rows(draft: &Draft) -> (Vec<J>, Option<(String, String)>) {
+    let parse = crate::parsecheck::check(&draft.query);
+    let findings = parse
+        .misreads
+        .iter()
+        .map(|m| {
+            finding(
+                "parse",
+                format!("{m}; the other checks read KumoSQL's version"),
+                "Add parentheses so there is only one way to read it.",
+            )
+        })
+        .collect();
+    let gap = parse
+        .unchecked
+        .map(|why| ("parse check (KumoSQL against BigQuery)".to_string(), why));
+    (findings, gap)
+}
+
+/// Findings, and what could not be checked with the reason.
+type Checked = (Vec<J>, Vec<(String, String)>);
+
+/// The lint of declared time zones and scales.
+fn column_meaning(p: &Project, draft: &Draft) -> Checked {
+    let lint = kumosql_pipeline::lint_query(&p.pipeline, &draft.sql);
+    let findings = lint
+        .findings
+        .iter()
+        .map(|f| {
+            let fix = match f.rule.as_str() {
+                "zones" => "Convert one side to the other's zone, or correct the declaration.",
+                "time_zone_default" => "Pass the zone explicitly.",
+                "scale" => "Remove the factor, or fix the declaration.",
+                _ => "Check the declared column facts.",
+            };
+            finding(&f.rule, format!("{} ({})", f.message, clip(&f.at, 60)), fix)
+        })
+        .collect();
+    (findings, lint.not_checked)
+}
+
+/// What the project cannot say about the tables the draft reads.
+fn table_gaps(p: &Project, draft: &Draft) -> Vec<(String, String)> {
+    let mut gaps = Vec::new();
+    let outside: Vec<&String> = draft
+        .tables
+        .iter()
+        .filter(|(_, k)| k.is_none())
+        .map(|(s, _)| s)
+        .collect();
+    if !outside.is_empty() {
+        let mut names: Vec<String> = outside.iter().take(3).map(|s| s.to_string()).collect();
+        if outside.len() > 3 {
+            names.push("...".into());
+        }
+        gaps.push((
+            format!(
+                "{} table{} not in the project: {}",
+                outside.len(),
+                crate::answer::plural(outside.len()),
+                names.join(", ")
+            ),
+            "their columns, types and grain are unknown, so checks that need them were skipped"
+                .into(),
+        ));
+    }
+    for key in draft.keys() {
+        for note in kumosql_pipeline::project_checks::table_notes(&p.pipeline, &key) {
+            gaps.push((
+                format!("{}: {}", bare(&key), clip(&note, 120)),
+                "the repository cannot vouch for this table's rows".into(),
+            ));
+        }
+        if !p.is_model(&key) {
+            gaps.push((
+                format!(
+                    "{}: a declared source the project does not build",
+                    bare(&key)
+                ),
+                "whether it exists in the warehouse is not checked".into(),
+            ));
+        }
+    }
+    gaps
 }
 
 fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
@@ -257,16 +468,10 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     let mut checked: Vec<&str> = Vec::new();
 
     // parse check first: a misread puts every other finding in doubt
-    let parse = crate::parsecheck::check(&draft.query);
-    for m in &parse.misreads {
-        findings.push(finding(
-            "parse",
-            format!("{m}; the other checks read KumoSQL's version"),
-            "Add parentheses so there is only one way to read it.",
-        ));
-    }
-    match &parse.unchecked {
-        Some(why) => gaps.push(("parse check (KumoSQL against BigQuery)".into(), why.clone())),
+    let (misreads, unread) = parse_rows(&draft);
+    findings.extend(misreads);
+    match unread {
+        Some(gap) => gaps.push(gap),
         None => checked.push("parse"),
     }
 
@@ -297,21 +502,9 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     checked.push("fan_out");
 
     // declared column meaning
-    let lint = kumosql_pipeline::lint_query(&p.pipeline, &draft.sql);
-    for f in &lint.findings {
-        let fix = match f.rule.as_str() {
-            "zones" => "Convert one side to the other's zone, or correct the declaration.",
-            "time_zone_default" => "Pass the zone explicitly.",
-            "scale" => "Remove the factor, or fix the declaration.",
-            _ => "Check the declared column facts.",
-        };
-        findings.push(finding(
-            &f.rule,
-            format!("{} ({})", f.message, clip(&f.at, 60)),
-            fix,
-        ));
-    }
-    gaps.extend(lint.not_checked.iter().cloned());
+    let (lint_findings, lint_gaps) = column_meaning(p, &draft);
+    findings.extend(lint_findings);
+    gaps.extend(lint_gaps);
     checked.push("column_meaning");
 
     // re-aggregated ratios: a caution naming SUM(numerator) / SUM(denominator); same grain is a note
@@ -375,45 +568,7 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
         ));
     }
 
-    let outside: Vec<&String> = draft
-        .tables
-        .iter()
-        .filter(|(_, k)| k.is_none())
-        .map(|(s, _)| s)
-        .collect();
-    if !outside.is_empty() {
-        let mut names: Vec<String> = outside.iter().take(3).map(|s| s.to_string()).collect();
-        if outside.len() > 3 {
-            names.push("...".into());
-        }
-        gaps.push((
-            format!(
-                "{} table{} not in the project: {}",
-                outside.len(),
-                crate::answer::plural(outside.len()),
-                names.join(", ")
-            ),
-            "their columns, types and grain are unknown, so checks that need them were skipped"
-                .into(),
-        ));
-    }
-    for key in draft.keys() {
-        for note in kumosql_pipeline::project_checks::table_notes(&p.pipeline, &key) {
-            gaps.push((
-                format!("{}: {}", bare(&key), clip(&note, 120)),
-                "the repository cannot vouch for this table's rows".into(),
-            ));
-        }
-        if !p.is_model(&key) {
-            gaps.push((
-                format!(
-                    "{}: a declared source the project does not build",
-                    bare(&key)
-                ),
-                "whether it exists in the warehouse is not checked".into(),
-            ));
-        }
-    }
+    gaps.extend(table_gaps(p, &draft));
     let deployed = crate::tools::deployed::check_draft(p, &draft);
     findings.extend(deployed.findings);
     let mut ordered_gaps: Vec<(String, String)> = deployed.gaps.iter().take(1).cloned().collect();
@@ -540,7 +695,17 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
 
 // ------------------------------------------------------------------ static checks
 
-fn static_checks(p: &Project, draft: &Draft) -> (Vec<J>, Vec<(String, String)>) {
+fn static_checks(p: &Project, draft: &Draft) -> Checked {
+    let result = static_report(p, draft);
+    let findings = result
+        .findings
+        .iter()
+        .map(|f| finding(&f.check, &f.what, &f.fix))
+        .collect();
+    (findings, result.gaps)
+}
+
+fn static_report(p: &Project, draft: &Draft) -> StaticCheckResult {
     let mut ctx = StaticCheckContext::new();
     let mut owners: HashMap<String, String> = HashMap::new();
     for (spelled, key) in &draft.tables {
@@ -576,13 +741,7 @@ fn static_checks(p: &Project, draft: &Draft) -> (Vec<J>, Vec<(String, String)>) 
             }
         });
     ctx.variables = kumosql_types::partition_pruning::declared_variables([draft.sql.as_str()]);
-    let result = run_static_checks(&draft.sql, &ctx);
-    let findings = result
-        .findings
-        .iter()
-        .map(|f| finding(&f.check, &f.what, &f.fix))
-        .collect();
-    (findings, result.gaps)
+    run_static_checks(&draft.sql, &ctx)
 }
 
 // ------------------------------------------------------------------ types
@@ -592,12 +751,7 @@ type TypeOutcome = (Vec<J>, Vec<String>, Vec<(String, String)>, bool);
 
 fn type_findings(p: &Project, draft: &Draft) -> TypeOutcome {
     let types = p.column_types();
-    let pairs: Vec<(&str, &str)> = draft
-        .tables
-        .iter()
-        .filter_map(|(s, k)| k.as_deref().map(|k| (s.as_str(), k)))
-        .collect();
-    let catalog = types.catalog_of(pairs);
+    let catalog = draft.type_catalog(p);
     let typed = infer_ast(&draft.query, &catalog);
     let mut findings: Vec<J> = typed
         .findings
@@ -706,13 +860,11 @@ fn type_findings(p: &Project, draft: &Draft) -> TypeOutcome {
 // ------------------------------------------------------------------ ties
 
 fn tie_findings(p: &Project, draft: &Draft) -> (Vec<J>, Vec<(String, String)>, Vec<String>) {
-    let mut keys: HashMap<String, Vec<Vec<String>>> = HashMap::new();
+    let keys = draft.grain_keys(p);
     let mut facts = Vec::new();
-    for (spelled, key) in &draft.tables {
+    for (_, key) in &draft.tables {
         let Some(key) = key else { continue };
-        if let Some(grain) = p.grain_keys(key).filter(|g| !g.is_empty()) {
-            keys.insert(spelled.clone(), vec![grain.clone()]);
-            keys.insert(key.clone(), vec![grain.clone()]);
+        if let Some(grain) = keys.get(key).and_then(|k| k.first()) {
             facts.push(format!(
                 "{} has one row per ({})",
                 bare(key),
@@ -934,15 +1086,31 @@ fn target_grain(
                 return Grain::Known(claim.keys);
             }
             let Some(key) = key else {
-                return Grain::Unknown(
-                    "the table is not defined in the project, so its grain is unknown".into(),
-                );
+                return Grain::Unknown(if p.draft_only {
+                    "no unique key of the table is given, so whether the join repeats rows is unknown"
+                        .into()
+                } else {
+                    "the table is not defined in the project, so its grain is unknown".into()
+                });
             };
             if !p.is_model(&key) {
                 return Grain::Unknown(explain("source_without_grain"));
             }
             match p.profiles().get(&key) {
-                Some(profile) if profile.grain.known() => Grain::Known(profile.grain.keys.clone()),
+                Some(profile) if profile.grain.known() => {
+                    let keys = profile.grain.keys.clone();
+                    let origin = p.grain_origin(&key, &profile.grain);
+                    if origin.as_deref() == Some("--assume-grain") {
+                        draft.assumptions.push(clip(
+                            &format!(
+                                "{label}: one row per ({}), stated by --assume-grain, not checked against data",
+                                keys.join(", ")
+                            ),
+                            200,
+                        ));
+                    }
+                    Grain::Known(keys)
+                }
                 other => {
                     if let Some(proven) = crate::facts::model_facts(p, &key).proven_key() {
                         return Grain::Known(proven);
@@ -962,7 +1130,31 @@ fn target_grain(
     }
 }
 
-fn fan_out(p: &Project, draft: &mut Draft) -> (Vec<J>, Vec<(String, String)>) {
+/// The unique key the caller states for the joined table: one the join pins when there is one.
+fn stated_key(
+    draft: &Draft,
+    target: &TableFactor,
+    ctes: &BTreeSet<String>,
+    joined: &BTreeSet<String>,
+) -> Option<Vec<String>> {
+    let TableFactor::Table { name, .. } = target else {
+        return None;
+    };
+    let spelled = name.dotted().to_lowercase();
+    if name.0.len() == 1 && ctes.contains(&spelled) {
+        return None;
+    }
+    let (_, keys) = draft
+        .stated_keys
+        .iter()
+        .find(|(table, _)| kumosql_analysis::data_profile::same_table(table, &spelled))?;
+    keys.iter()
+        .find(|key| key.iter().all(|c| joined.contains(&c.to_lowercase())))
+        .or(keys.first())
+        .cloned()
+}
+
+fn fan_out(p: &Project, draft: &mut Draft) -> Checked {
     let mut findings = Vec::new();
     let mut gaps = Vec::new();
     let ctes: BTreeSet<String> = {
@@ -1013,7 +1205,17 @@ fn fan_out(p: &Project, draft: &mut Draft) -> (Vec<J>, Vec<(String, String)>) {
                 } else {
                     BTreeSet::new()
                 };
-                let grain = match target_grain(p, draft, target, &ctes) {
+                let grain = match stated_key(draft, target, &ctes, &joined) {
+                    Some(key) => {
+                        draft.assumptions.push(format!(
+                            "{label}: one row per ({}), stated by the given facts, not checked against data",
+                            key.join(", ")
+                        ));
+                        Grain::Known(key)
+                    }
+                    None => target_grain(p, draft, target, &ctes),
+                };
+                let grain = match grain {
                     Grain::Known(keys) => keys,
                     Grain::Unknown(reason) => {
                         judge_measured(

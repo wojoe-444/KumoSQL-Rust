@@ -325,9 +325,9 @@ fn project_checks(
         py,
         Request::ParityCore(ParityCoreRequest::ProjectChecks {
             project_dir,
-            compiled: None,
             check,
             schema,
+            options: Default::default(),
         }),
         schema_text,
     )

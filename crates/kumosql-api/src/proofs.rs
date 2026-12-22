@@ -629,8 +629,11 @@ fn prove_core(
     let (l, r) = if terms.statements {
         (script_input(left)?, script_input(right)?)
     } else {
-        let query = |sql| crate::sql::comparison_input(sql).map_err(|e| suggest_statements(e, sql));
-        (query(left)?, query(right)?)
+        let query = |name, sql| {
+            crate::sql::comparison_input(sql)
+                .map_err(|e| suggest_statements(crate::sql::on_side(name, e), sql))
+        };
+        (query("LEFT", left)?, query("RIGHT", right)?)
     };
     let mut tables = if terms.facts.is_empty() {
         crate::sql::prover_schema_from_schema(schema)

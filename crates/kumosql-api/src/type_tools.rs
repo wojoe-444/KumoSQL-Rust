@@ -1,12 +1,15 @@
-//! Queries read against a schema file: `types`, `check --schema` and `snapshot-check`.
+//! Queries read against a schema file or a project: `types`, `check` and `snapshot-check`.
 //!
 //! Nothing here reads a warehouse or writes a file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kumosql_analysis::baseline::GateResult;
+use kumosql_mcp::tools::check_query::{draft_body, Draft, DraftChecks, TEMPLATE_LEFT};
+use kumosql_mcp::tools::deployed::Deployed;
+use kumosql_mcp::Project;
 use kumosql_pipeline::schema_types::schema_partitioning;
 use kumosql_prover::tie_determinism::check_query_ties_with;
 use kumosql_prover::TieReport;
@@ -20,9 +23,9 @@ use kumosql_types::{
 };
 use serde::Serialize;
 
-use crate::gates::gated;
+use crate::gates::{count_gate, gated};
 use crate::parity_core::{tie_facts, JsonInput};
-use crate::sql::{invalid_query, query_body};
+use crate::sql::{query_body, unparsed};
 use crate::{display_name, CheckOutput, CliError, Command, Envelope, ErrorKind, Output};
 
 /// What the caller says about the tables and functions a query reads.
@@ -35,6 +38,20 @@ pub struct TypeSources {
     pub functions: Vec<PathBuf>,
     /// The schema lists every table there is, so a name it lacks is an error and not a gap.
     pub complete: bool,
+    /// The project whose tables the query reads.
+    pub project: Option<QueryProject>,
+}
+
+/// The project that a query reads tables of: its models with the columns, types, keys and
+/// partitioning they have, and its declared sources.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QueryProject {
+    pub dir: PathBuf,
+    /// The table `${self()}` stands for.
+    pub self_table: Option<String>,
+    /// What is read beside the project. A query uses the compiled graph, the schema snapshot,
+    /// assumed grains, column attributes, docs, Malloy folders, job SQL and saved profiles.
+    pub inputs: crate::McpCallInputs,
 }
 
 struct Known {
@@ -42,9 +59,75 @@ struct Known {
     partitioning: BTreeMap<String, Partitioning>,
 }
 
+/// A query, and what is known of the tables it reads.
+struct Reading {
+    /// The query body, each reference read as its table.
+    body: String,
+    known: Known,
+    project: Option<Project>,
+}
+
+impl Reading {
+    /// The query with the project tables it reads. `None` without a project, and when the query
+    /// does not parse.
+    fn draft(&self) -> Option<Draft> {
+        Draft::parse(self.project.as_ref()?, &self.body).ok()
+    }
+}
+
+/// Why a query could not be read against the project. The messages of the engine can name a table.
+fn unread_draft(sql: &str, error: &kumosql_mcp::ToolError) -> CliError {
+    if error.message == TEMPLATE_LEFT {
+        return CliError::new(
+            ErrorKind::BadInput,
+            "the query has a template expression other than ref() and resolve() of a literal \
+             table name, or self() with --self-table",
+        );
+    }
+    if error.message.starts_with("no single table") || error.message.starts_with("no table named") {
+        return CliError::new(
+            ErrorKind::BadInput,
+            "the query refers to a table that the project does not define, or that several of \
+             its tables match: use ref(\"dataset\", \"table\")",
+        );
+    }
+    unparsed(sql)
+}
+
 impl TypeSources {
     fn is_empty(&self) -> bool {
-        self.schema.is_none() && self.functions.is_empty()
+        self.schema.is_none() && self.functions.is_empty() && self.project.is_none()
+    }
+
+    /// Read `sql` against what is declared here.
+    fn read(&self, sql: &str) -> Result<Reading, CliError> {
+        let mut known = self.load()?;
+        let Some(from) = &self.project else {
+            return Ok(Reading {
+                body: query_body(sql)?.into_owned(),
+                known,
+                project: None,
+            });
+        };
+        let schema = crate::load_schema(self.schema.as_deref())?;
+        let project = crate::local::call_project(
+            &from.dir,
+            schema.as_ref(),
+            &crate::SemanticPaths::default(),
+            &from.inputs,
+        )?;
+        let body = draft_body(&project, sql, from.self_table.as_deref())
+            .map_err(|e| unread_draft(sql, &e))?;
+        if let Ok(draft) = Draft::parse(&project, &body) {
+            for (name, columns) in draft.type_catalog(&project).tables() {
+                known.catalog.add_table_columns(name, columns.clone());
+            }
+        }
+        Ok(Reading {
+            body,
+            known,
+            project: Some(project),
+        })
     }
 
     fn load(&self) -> Result<Known, CliError> {
@@ -271,8 +354,9 @@ fn findings_gate(wanted: bool, count: usize) -> Option<GateResult> {
 /// `kumosql types`: the output columns of one query with their types, and the errors it certainly
 /// has. A type is reported only when the declarations settle it.
 pub fn query_types(args: &TypesArgs) -> Result<Envelope<TypesReport>, CliError> {
-    let query = parse_query(&query_body(&args.sql)?).map_err(|_| invalid_query())?;
-    let known = args.sources.load()?;
+    let reading = args.sources.read(&args.sql)?;
+    let query = parse_query(&reading.body).map_err(|_| unparsed(&args.sql))?;
+    let known = &reading.known;
     let (typed, complete) = QueryTypes::of(&query, &known.catalog);
     let mut tables: Vec<TypedTable> = Vec::new();
     for table in query.referenced_tables() {
@@ -287,7 +371,13 @@ pub fn query_types(args: &TypesArgs) -> Result<Envelope<TypesReport>, CliError> 
     let qualified = args
         .qualify
         .then(|| {
-            let outcome = qualify_source(&args.sql, &known.catalog).map_err(|_| invalid_query())?;
+            // with a project the references are read as its tables, so the body is qualified
+            let source = match reading.project {
+                Some(_) => reading.body.as_str(),
+                None => args.sql.as_str(),
+            };
+            let outcome =
+                qualify_source(source, &known.catalog).map_err(|_| unparsed(&args.sql))?;
             Ok::<_, CliError>(QualifiedQuery {
                 sql: outcome.sql,
                 qualified: outcome.report.qualified.len(),
@@ -331,15 +421,27 @@ pub struct CheckArgs {
     pub facts: Option<JsonInput>,
     pub fail_on_findings: bool,
     pub fail_on_ties: bool,
+    /// Fail when there is a caution.
+    pub fail_on_cautions: bool,
 }
 
-/// `kumosql check`: static checks and tie analysis of one query. With a schema the checks know
-/// the columns, what may be NULL and the partitioning, and the query is typed as well.
+/// `kumosql check`: static checks, joins that repeat rows, re-aggregated ratios and tie analysis
+/// of one query. With a schema or a project the checks know the columns, what may be NULL, the
+/// partitioning and the keys, and the query is typed as well.
 pub fn check_query(args: &CheckArgs) -> Result<Envelope<CheckOutput>, CliError> {
-    let body = query_body(&args.sql)?;
-    let known = args.sources.load()?;
+    let reading = args.sources.read(&args.sql)?;
+    let known = &reading.known;
     let schema = crate::load_schema(args.sources.schema.as_deref())?;
-    let facts = tie_facts(args.facts.as_ref(), schema.as_ref())?;
+    let mut facts = tie_facts(args.facts.as_ref(), schema.as_ref())?;
+    let stated: Vec<(String, Vec<Vec<String>>)> = facts
+        .unique_keys
+        .iter()
+        .map(|(table, keys)| (table.clone(), keys.clone()))
+        .collect();
+    let project_draft = reading.draft();
+    if let (Some(project), Some(draft)) = (&reading.project, &project_draft) {
+        add_project_facts(&mut facts, project, draft, &known.catalog);
+    }
     let mut context =
         StaticCheckContext::from_catalog(&known.catalog).with_partitioning(|table: &TableName| {
             known
@@ -347,20 +449,49 @@ pub fn check_query(args: &CheckArgs) -> Result<Envelope<CheckOutput>, CliError> 
                 .get(known.catalog.resolve(&table.dotted())?)
                 .cloned()
         });
-    context.variables = declared_variables([body.as_ref()]);
-    let (checks, ties, types) = match parse_query(&body) {
+    context.variables = declared_variables([reading.body.as_str()]);
+    let parsed = parse_query(&reading.body);
+    let (mut checks, ties, types) = match &parsed {
         Ok(query) => (
-            run_static_checks_ast(&query, &context),
-            check_query_ties_with(&query, &facts),
-            (!args.sources.is_empty()).then(|| QueryTypes::of(&query, &known.catalog).0),
+            match (&reading.project, &project_draft) {
+                (Some(project), Some(draft)) => draft.static_report(project),
+                _ => run_static_checks_ast(query, &context),
+            },
+            check_query_ties_with(query, &facts),
+            (!args.sources.is_empty()).then(|| QueryTypes::of(query, &known.catalog).0),
         ),
         // A reserved word used as an alias stops the parser. The rule for it reads the text.
-        Err(_) => (reserved_words(&body, &context)?, unread(), None),
+        Err(_) => (
+            reserved_words(&reading.body, &context).ok_or_else(|| unparsed(&args.sql))?,
+            unread(),
+            None,
+        ),
     };
+    let more = match (reading.project, project_draft) {
+        _ if parsed.is_err() => DraftChecks::default(),
+        (Some(project), Some(mut draft)) => {
+            draft.stated_keys = stated;
+            draft.checks(&project)
+        }
+        _ => checks_without_project(&reading.body, schema.as_ref(), stated),
+    };
+    // a misread puts every other finding in doubt, so those come first
+    let (first, rest): (Vec<_>, Vec<_>) =
+        more.findings.into_iter().partition(|f| f.check == "parse");
+    checks.findings.splice(0..0, first);
+    checks.findings.extend(rest);
+    checks.gaps.extend(more.gaps);
     let count = checks.findings.len() + types.as_ref().map_or(0, |t| t.findings.len());
     let mut gates: Vec<GateResult> = findings_gate(args.fail_on_findings, count)
         .into_iter()
         .collect();
+    if args.fail_on_cautions {
+        gates.push(count_gate(
+            "cautions",
+            more.cautions.len(),
+            "caution(s) in the query",
+        ));
+    }
     if args.fail_on_ties {
         let decided = ties.unsupported.is_none();
         gates.push(GateResult {
@@ -380,6 +511,9 @@ pub fn check_query(args: &CheckArgs) -> Result<Envelope<CheckOutput>, CliError> 
         Command::Check,
         CheckOutput {
             checks,
+            cautions: more.cautions,
+            notes: more.notes,
+            assumptions: more.assumptions,
             ties,
             types,
             gates,
@@ -387,15 +521,73 @@ pub fn check_query(args: &CheckArgs) -> Result<Envelope<CheckOutput>, CliError> 
     ))
 }
 
-fn reserved_words(
-    body: &str,
-    context: &StaticCheckContext<'_>,
-) -> Result<StaticCheckResult, CliError> {
-    let checks = run_static_checks(body, context);
-    if checks.of("reserved_alias").is_empty() {
-        return Err(invalid_query());
+/// Add the keys, `NOT NULL` columns and types the project gives the tables of a draft. What the
+/// caller states about a table wins.
+fn add_project_facts(
+    facts: &mut kumosql_prover::tie_determinism::TieFacts,
+    project: &Project,
+    draft: &Draft,
+    catalog: &TypeCatalog,
+) {
+    for (table, keys) in draft.grain_keys(project) {
+        facts.unique_keys.entry(table).or_insert(keys);
     }
-    Ok(checks)
+    for (spelled, key) in &draft.tables {
+        if key.is_none() {
+            continue;
+        }
+        let columns = catalog.lookup(spelled).unwrap_or_default();
+        let required = columns.iter().filter(|c| c.nullable == Some(false));
+        facts
+            .not_null
+            .entry(spelled.clone())
+            .or_insert_with(|| required.map(|c| c.name.clone()).collect());
+        let typed = columns
+            .iter()
+            .filter_map(|c| Some((c.name.clone(), c.ty.as_ref()?.to_string())));
+        facts
+            .types
+            .entry(spelled.clone())
+            .or_insert_with(|| typed.collect::<HashMap<_, _>>());
+    }
+}
+
+/// The checks that follow a query through its CTEs, for a query of no project. The schema's tables
+/// are its sources, and the caller's unique keys their grains.
+fn checks_without_project(
+    body: &str,
+    schema: Option<&crate::SchemaFile>,
+    stated: Vec<(String, Vec<Vec<String>>)>,
+) -> DraftChecks {
+    let mut columns = schema
+        .map(crate::SchemaFile::to_source_schema)
+        .unwrap_or_default();
+    for (table, _) in &stated {
+        let known = columns.keys().any(|t| t.eq_ignore_ascii_case(table));
+        if !known {
+            columns.entry(table.clone()).or_default();
+        }
+    }
+    let no_models: [(String, String); 0] = [];
+    let pipeline = kumosql_pipeline::Pipeline::from_queries(no_models, Some(columns));
+    let grains = stated
+        .iter()
+        .filter_map(|(table, keys)| Some((table.clone(), keys.first()?.clone())))
+        .collect();
+    let project = Project::for_query(pipeline, grains);
+    match Draft::parse(&project, body) {
+        Ok(mut draft) => {
+            draft.stated_keys = stated;
+            draft.checks(&project)
+        }
+        Err(_) => DraftChecks::default(),
+    }
+}
+
+/// The report on a query that only a reserved word used as an alias keeps from parsing.
+fn reserved_words(body: &str, context: &StaticCheckContext<'_>) -> Option<StaticCheckResult> {
+    let checks = run_static_checks(body, context);
+    (!checks.of("reserved_alias").is_empty()).then_some(checks)
 }
 
 fn unread() -> TieReport {
@@ -414,6 +606,176 @@ pub struct SnapshotCheckArgs {
     pub path: PathBuf,
     /// Fail the `stale` gate when the export is older, or its age is not known.
     pub max_age_days: Option<u32>,
+    /// Compare the tables of this project with the export.
+    pub project: Option<SnapshotProject>,
+}
+
+/// The project that [`snapshot_check`] compares with the export.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SnapshotProject {
+    pub dir: PathBuf,
+    /// Its compiled graph.
+    pub compiled: Option<PathBuf>,
+    /// Fail when a deployed table differs from its model.
+    pub fail_on_drift: bool,
+    /// Fail when a table that the project builds is not in the export.
+    pub fail_on_missing: bool,
+}
+
+/// A column of one side only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DeployedColumn {
+    pub column: String,
+    /// `None` when the type is not known.
+    #[serde(rename = "type")]
+    pub ty: Option<String>,
+}
+
+/// A deployed column that may have another name in the project now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PossibleRename {
+    pub deployed: String,
+    pub project: String,
+}
+
+/// A column whose type differs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DeployedType {
+    pub column: String,
+    pub project: String,
+    pub deployed: String,
+}
+
+/// How a table of the project relates to the export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeployedState {
+    Differs,
+    /// Not built, built after the export, or in a dataset that the export leaves out.
+    NotInSnapshot,
+    /// In the export, and its columns could not be compared.
+    NotCompared,
+}
+
+/// A table of the project that does not match the export, or was not compared.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DeployedTable {
+    pub table: String,
+    /// Its file in the project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// False for a declared source, which the project does not build.
+    pub built_by_project: bool,
+    pub state: DeployedState,
+    /// Why it was not compared.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub only_in_project: Vec<DeployedColumn>,
+    pub only_deployed: Vec<DeployedColumn>,
+    pub possible_renames: Vec<PossibleRename>,
+    pub type_differences: Vec<DeployedType>,
+    /// Partitioning and clustering of both sides, when they differ.
+    pub layout: Vec<String>,
+}
+
+/// The tables of a project next to the export.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct DeployedReport {
+    /// Tables whose columns were compared.
+    pub compared: usize,
+    pub differing: usize,
+    /// Tables that the project builds and the export lacks.
+    pub missing: usize,
+    /// The tables that differ, are missing or were not compared.
+    pub tables: Vec<DeployedTable>,
+}
+
+fn deployed_columns(columns: Vec<(String, Option<String>)>) -> Vec<DeployedColumn> {
+    columns
+        .into_iter()
+        .map(|(column, ty)| DeployedColumn { column, ty })
+        .collect()
+}
+
+/// Compare every table of the project with the export: the columns and types that the model's
+/// query gives, its partitioning and its clustering.
+fn compare_deployed(snapshot: &Path, from: &SnapshotProject) -> Result<DeployedReport, CliError> {
+    let inputs = crate::McpCallInputs {
+        compiled: from.compiled.clone(),
+        schema_snapshot: Some(snapshot.to_path_buf()),
+        ..Default::default()
+    };
+    let semantic = crate::SemanticPaths::default();
+    let project = crate::local::call_project(&from.dir, None, &semantic, &inputs)?;
+    let mut report = DeployedReport::default();
+    for key in project.tables() {
+        let model = project.pipeline.models.get(key);
+        if model.is_some_and(|m| m.disabled || !m.builds_a_table()) {
+            continue;
+        }
+        let mut row = DeployedTable {
+            table: key.clone(),
+            file: model.and_then(|m| m.path.clone()),
+            built_by_project: model.is_some(),
+            state: DeployedState::NotCompared,
+            reason: None,
+            only_in_project: Vec::new(),
+            only_deployed: Vec::new(),
+            possible_renames: Vec::new(),
+            type_differences: Vec::new(),
+            layout: Vec::new(),
+        };
+        match kumosql_mcp::tools::deployed::compare(&project, key) {
+            Deployed::Compared(found) => {
+                report.compared += 1;
+                if !found.differs() {
+                    continue;
+                }
+                report.differing += 1;
+                row.state = DeployedState::Differs;
+                if !found.layout_differences.is_empty() {
+                    row.layout = found.layout;
+                }
+                row.only_in_project = deployed_columns(found.only_in_repository);
+                row.only_deployed = deployed_columns(found.only_in_warehouse);
+                row.possible_renames = found
+                    .possible_renames
+                    .into_iter()
+                    .map(|(project, deployed)| PossibleRename { deployed, project })
+                    .collect();
+                row.type_differences = found
+                    .type_differences
+                    .into_iter()
+                    .map(|(column, project, deployed)| DeployedType {
+                        column,
+                        project,
+                        deployed,
+                    })
+                    .collect();
+            }
+            // most projects declare a source by its name only, and then nothing can differ
+            Deployed::NotCompared(_) if model.is_none() => continue,
+            Deployed::NotCompared(why) => row.reason = Some(why),
+            Deployed::NotInSnapshot => {
+                report.missing += usize::from(model.is_some());
+                row.state = DeployedState::NotInSnapshot;
+            }
+            Deployed::Ambiguous(tables) => {
+                row.reason = Some(format!(
+                    "{} tables of the export share its name",
+                    tables.len()
+                ));
+            }
+            Deployed::Unavailable(_) => {
+                return Err(CliError::new(
+                    ErrorKind::BadSchemaFile,
+                    "the snapshot file could not be read",
+                ))
+            }
+        }
+        report.tables.push(row);
+    }
+    Ok(report)
 }
 
 /// How old a snapshot is.
@@ -451,6 +813,9 @@ pub struct SnapshotCheckReport {
     pub unread_types: Vec<UnreadType>,
     /// `None` when neither the file nor its modification time says.
     pub age: Option<SnapshotAgeReport>,
+    /// Present when a project is given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deployed: Option<DeployedReport>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub gates: Vec<GateResult>,
 }
@@ -484,7 +849,11 @@ pub fn snapshot_check(args: &SnapshotCheckArgs) -> Result<Envelope<SnapshotCheck
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0.0, |d| d.as_secs_f64());
-    let gates = args
+    let deployed = match &args.project {
+        Some(from) => Some(compare_deployed(&args.path, from)?),
+        None => None,
+    };
+    let mut gates: Vec<GateResult> = args
         .max_age_days
         .map(|days| {
             let warning = snapshot.freshness_warning(now, f64::from(days) * SECONDS_PER_DAY);
@@ -502,6 +871,16 @@ pub fn snapshot_check(args: &SnapshotCheckArgs) -> Result<Envelope<SnapshotCheck
         })
         .into_iter()
         .collect();
+    if let (Some(from), Some(found)) = (&args.project, &deployed) {
+        if from.fail_on_drift {
+            let what = "deployed table(s) differ from the project";
+            gates.push(count_gate("drift", found.differing, what));
+        }
+        if from.fail_on_missing {
+            let what = "table(s) of the project are not in the export";
+            gates.push(count_gate("missing", found.missing, what));
+        }
+    }
     Ok(Envelope::new(
         Command::SnapshotCheck,
         SnapshotCheckReport {
@@ -518,6 +897,7 @@ pub fn snapshot_check(args: &SnapshotCheckArgs) -> Result<Envelope<SnapshotCheck
             nullable_known: columns().filter(|c| c.is_nullable.is_some()).count(),
             unread_types,
             age: snapshot.age(now).map(age_report),
+            deployed,
             file,
             gates,
         },

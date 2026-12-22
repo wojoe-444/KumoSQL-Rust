@@ -278,6 +278,247 @@ fn snapshot_check_describes_an_export_and_its_age() {
     assert_eq!(document["gates"][0]["passed"], true);
 }
 
+/// `items` has one row per order line, `daily` computes a ratio and `monthly` averages it.
+fn project(name: &str) -> Folder {
+    let folder = Folder::new(name);
+    let table = |config: &str, sql: &str| format!("config {{ type: \"table\"{config} }}\n{sql}\n");
+    for (file, text) in [
+        (
+            "workflow_settings.yaml",
+            "defaultProject: acme\ndefaultDataset: shop\n".to_string(),
+        ),
+        (
+            "definitions/raw_items.sqlx",
+            "config { type: \"declaration\", schema: \"raw\", name: \"raw_items\" }\n".to_string(),
+        ),
+        (
+            "definitions/items.sqlx",
+            table(
+                ", assertions: { uniqueKey: [\"order_id\", \"line\"] }",
+                "select order_id, line, qty, paid, date(sold_at, 'UTC') as sold_on from ${ref(\"raw_items\")}",
+            ),
+        ),
+        (
+            "definitions/daily.sqlx",
+            table(
+                "",
+                "select sold_on, safe_divide(sum(paid), sum(qty)) as price from ${ref(\"items\")} group by sold_on",
+            ),
+        ),
+        (
+            "definitions/monthly.sqlx",
+            table(
+                "",
+                "select date_trunc(sold_on, month) as month, avg(price) as price, current_date() as built_on from ${ref(\"daily\")} group by month",
+            ),
+        ),
+        ("definitions/broken.sqlx", table("", "select secret, from where")),
+        (
+            "columns.csv",
+            "table_catalog,table_schema,table_name,column_name,data_type,is_nullable\n\
+             acme,raw,raw_items,order_id,INT64,YES\n\
+             acme,raw,raw_items,line,INT64,YES\n\
+             acme,raw,raw_items,qty,INT64,YES\n\
+             acme,raw,raw_items,paid,NUMERIC,YES\n\
+             acme,raw,raw_items,sold_at,TIMESTAMP,YES\n\
+             acme,shop,items,order_id,INT64,YES\n\
+             acme,shop,items,line,INT64,YES\n\
+             acme,shop,items,qty,INT64,YES\n\
+             acme,shop,items,paid,FLOAT64,YES\n\
+             acme,shop,items,sold,DATE,YES\n"
+                .to_string(),
+        ),
+    ] {
+        let path = folder.0.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    folder
+}
+
+const DOUBLED: &str = "SELECT a.order_id, SUM(a.qty) AS qty FROM ${ref(\"items\")} AS a JOIN ${ref(\"items\")} AS b ON a.order_id = b.order_id GROUP BY 1";
+
+#[test]
+fn check_finds_joins_that_repeat_rows() {
+    let folder = Folder::new("fan-out");
+    let query = "SELECT o.id, SUM(o.amount) AS total FROM shop.o AS o JOIN shop.l AS l ON o.id = l.order_id GROUP BY 1";
+    let plain = folder.report(Command::Check, 0, &[query]);
+    assert_eq!(plain["findings"], json!([]));
+    let facts = r#"{"shop.o": {"unique_keys": [["id"]]}, "shop.l": {"unique_keys": [["order_id", "line"]]}}"#;
+    let document = folder.report(
+        Command::Check,
+        3,
+        &[query, "--facts-json", facts, "--fail-on", "findings"],
+    );
+    let found = codes(&document["findings"], "check");
+    assert!(found.contains(&"fan_out".into()), "{document:#}");
+    // one row of `l` per order: nothing repeats
+    let facts =
+        r#"{"shop.o": {"unique_keys": [["id"]]}, "shop.l": {"unique_keys": [["order_id"]]}}"#;
+    let document = folder.report(
+        Command::Check,
+        0,
+        &[query, "--facts-json", facts, "--fail-on", "findings"],
+    );
+    assert_eq!(document["findings"], json!([]));
+
+    let today = "SELECT id FROM shop.o WHERE day = CURRENT_DATE()";
+    let document = folder.report(Command::Check, 3, &[today, "--fail-on", "cautions"]);
+    assert_eq!(document["gates"][0]["gate"], "cautions");
+    assert_eq!(document["cautions"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn check_and_types_read_the_tables_of_a_project() {
+    let folder = project("project");
+    let from = ["--project", "."];
+    let document = folder.report(Command::Check, 0, &[&[DOUBLED], &from[..]].concat());
+    let found = codes(&document["findings"], "check");
+    assert!(found.contains(&"fan_out".into()), "{document:#}");
+    assert_eq!(document["project"]["folder"], ".");
+    let one_row = folder.report(
+        Command::Check,
+        0,
+        &[&[DOUBLED, "--assume-grain", "items=order_id"], &from[..]].concat(),
+    );
+    assert_eq!(one_row["findings"], json!([]), "{one_row:#}");
+    assert!(!one_row["assumptions"].as_array().unwrap().is_empty());
+
+    let average = "SELECT AVG(price) AS price FROM ${ref(\"daily\")}";
+    let document = folder.report(Command::Check, 0, &[&[average], &from[..]].concat());
+    assert!(
+        document["cautions"][0].to_string().contains("sum(paid)"),
+        "{document:#}"
+    );
+
+    let mine = "SELECT order_id, qty, paid FROM ${self()}";
+    let document = folder.report(
+        Command::Types,
+        0,
+        &[
+            &[
+                mine,
+                "--self-table",
+                "items",
+                "--schema-snapshot",
+                "columns.csv",
+            ],
+            &from[..],
+        ]
+        .concat(),
+    );
+    assert_eq!(document["columns"][1]["type"], "INT64", "{document:#}");
+    assert_eq!(document["findings"], json!([]));
+
+    folder.refused(&[
+        "check",
+        "SELECT 1 FROM ${ref(\"secret\")}",
+        "--project",
+        ".",
+    ]);
+    folder.refused(&["types", "SELECT ${secret.x} FROM t", "--project", "."]);
+    for grain in ["secret=order_id", "items=secret"] {
+        let args = ["check", DOUBLED, "--project", ".", "--assume-grain", grain];
+        assert!(folder.refused(&args).contains("--assume-grain"));
+    }
+    for option in [
+        "--assume-grain=items=order_id",
+        "--docs=.",
+        "--self-table=items",
+    ] {
+        let text = folder.refused(&["check", "SELECT 1", option]);
+        assert!(text.contains("--project"), "{text}");
+    }
+}
+
+#[test]
+fn snapshot_check_compares_the_deployed_tables_with_the_project() {
+    let folder = project("drift");
+    let document = folder.report(
+        Command::SnapshotCheck,
+        3,
+        &[
+            "columns.csv",
+            "--project",
+            ".",
+            "--fail-on",
+            "drift",
+            "--fail-on",
+            "missing",
+        ],
+    );
+    let deployed = &document["deployed"];
+    assert_eq!(deployed["differing"], 1, "{document:#}");
+    let tables = deployed["tables"].as_array().unwrap();
+    let of = |name: &str| tables.iter().find(|t| t["table"] == name).unwrap();
+    let items = of("acme.shop.items");
+    assert_eq!(items["state"], "differs");
+    assert_eq!(
+        items["possible_renames"],
+        json!([{"deployed": "sold", "project": "sold_on"}])
+    );
+    assert_eq!(items["type_differences"][0]["deployed"], "FLOAT64");
+    assert_eq!(of("acme.shop.daily")["state"], "not_in_snapshot");
+    let gates = codes(&document["gates"], "gate");
+    assert_eq!(gates, ["drift", "missing"]);
+    let text = folder.refused(&["snapshot-check", "columns.csv", "--fail-on", "drift"]);
+    assert!(text.contains("--project"), "{text}");
+}
+
+#[test]
+fn project_checks_take_one_check_and_can_fail_on_findings() {
+    let folder = project("project-checks");
+    let all = folder.report(Command::ProjectChecks, 0, &["."]);
+    let found = codes(&all["findings"], "check");
+    for check in ["ratio_reaggregated", "loader_diagnostics"] {
+        assert!(found.contains(&check.into()), "{check}: {all:#}");
+    }
+    assert!(!found.contains(&"time_zone_default".into()));
+    assert!(all.get("gates").is_none());
+
+    let one = |check: &str, code: i32| {
+        let args = [".", "--check", check, "--fail-on", "findings"];
+        folder.report(Command::ProjectChecks, code, &args)
+    };
+    let zones = one("time_zone_default", 3);
+    assert_eq!(zones["findings"][0]["table"], "acme.shop.monthly");
+    assert_eq!(zones["gates"][0]["passed"], false);
+    let broken = one("loader_diagnostics", 3);
+    assert_eq!(broken["findings"][0]["file"], "definitions/broken.sqlx");
+    assert!(!broken.to_string().contains("secret"), "{broken:#}");
+    assert_eq!(one("defined_twice", 0)["gates"][0]["passed"], true);
+    let text = folder.refused(&["project-checks", ".", "--check", "secret"]);
+    assert!(text.contains("loader_diagnostics"), "{text}");
+}
+
+#[test]
+fn a_query_that_cannot_be_parsed_is_placed_but_not_quoted() {
+    let folder = Folder::new("place");
+    let bad = "SELECT id,\n  secret +\nFROM t";
+    let good = "SELECT 1";
+    for args in [
+        &["check", bad][..],
+        &["types", bad],
+        &["sql-complexity", bad],
+        &["simplify-fd", bad],
+        &["prove", bad, good],
+        &["prove", good, bad],
+        &["difference", good, bad],
+        &["query-containment", good, bad],
+    ] {
+        let text = folder.refused(args);
+        assert!(text.contains("line 3"), "{args:?}: {text}");
+    }
+    let text = folder.refused(&["prove", good, bad]);
+    assert!(text.contains("RIGHT"), "{text}");
+    // these two answer that the query cannot be judged
+    for command in [Command::Ties, Command::SqlValidate] {
+        let text = folder.report(command, 0, &[bad]).to_string();
+        assert!(text.contains("line 3"), "{text}");
+        assert!(!text.contains("secret"), "{text}");
+    }
+}
+
 #[test]
 fn bad_files_are_named_without_their_text() {
     let folder = Folder::new("bad");

@@ -5,10 +5,12 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
 use kumosql_cli::{
-    CheckArgs, CliError, Request, SnapshotCheckArgs, TypeSources, TypeTool, TypesArgs,
+    CheckArgs, CliError, ErrorKind, McpCallInputs, QueryProject, Request, SnapshotCheckArgs,
+    SnapshotProject, TypeSources, TypeTool, TypesArgs,
 };
 
 use crate::parity_core_args::{check_single_stdin, is_stdin, resolve_json_input};
+use crate::shared_args::{OptionalProjectGraphArg, ProjectKnowledgeArgs};
 
 /// What the caller says about the tables and functions.
 #[derive(Debug, Args)]
@@ -24,15 +26,53 @@ pub struct Sources {
     /// The schema lists every table: report a table it lacks as an error. Needs --schema.
     #[arg(long)]
     complete_schema: bool,
+    /// A Dataform project (or a folder of .sql files) whose tables the query reads: their
+    /// columns, types, keys and partitioning are used, and ref() names its tables.
+    #[arg(long, value_name = "DIR")]
+    project: Option<PathBuf>,
+    #[command(flatten)]
+    compiled: OptionalProjectGraphArg,
+    /// With --project: the deployed columns (an INFORMATION_SCHEMA.COLUMNS export). They give
+    /// types and partitioning, and `check` reports a column the deployed table lacks.
+    #[arg(long, value_name = "FILE")]
+    schema_snapshot: Option<PathBuf>,
+    /// With --project: the table that ${self()} stands for.
+    #[arg(long, value_name = "TABLE")]
+    self_table: Option<String>,
 }
 
 impl Sources {
-    fn into_sources(self) -> TypeSources {
-        TypeSources {
-            schema: self.schema,
-            functions: self.functions,
-            complete: self.complete_schema,
+    /// `inputs` holds what else is read beside the project.
+    fn into_sources(self, inputs: McpCallInputs) -> Result<TypeSources, CliError> {
+        let Self {
+            schema,
+            functions,
+            complete_schema,
+            project,
+            compiled,
+            schema_snapshot,
+            self_table,
+        } = self;
+        if project.is_none() && (schema_snapshot.is_some() || self_table.is_some()) {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "--schema-snapshot and --self-table need --project",
+            ));
         }
+        Ok(TypeSources {
+            schema,
+            functions,
+            complete: complete_schema,
+            project: project.map(|dir| QueryProject {
+                dir,
+                self_table,
+                inputs: McpCallInputs {
+                    compiled: compiled.compiled,
+                    schema_snapshot,
+                    ..inputs
+                },
+            }),
+        })
     }
 }
 
@@ -60,6 +100,18 @@ pub enum CheckFailOn {
     Findings,
     /// A result depends on ties, or that could not be told.
     Ties,
+    /// There is a caution: a ratio averaged or summed again, or a date taken in the default time
+    /// zone.
+    Cautions,
+}
+
+/// The gates of `snapshot-check --fail-on`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SnapshotFailOn {
+    /// A deployed table differs from its model.
+    Drift,
+    /// A table that the project builds is not in the export.
+    Missing,
 }
 
 /// `types`, `check` and `snapshot-check`.
@@ -81,8 +133,9 @@ pub enum TypeTools {
         #[command(flatten)]
         printing: Printing,
     },
-    /// Run static BigQuery checks and identify tie-dependent results. With --schema, also check
-    /// types, NULL handling and partition filters.
+    /// Check a query before it runs: BigQuery pitfalls, joins that repeat rows, averaged ratios
+    /// and results that depend on ties. With --schema or --project, also types, NULL handling and
+    /// partition filters.
     Check {
         /// SQL or SQLX text. Omit or pass - to read UTF-8 from stdin.
         #[arg(default_value = "-")]
@@ -90,7 +143,8 @@ pub enum TypeTools {
         #[command(flatten)]
         sources: Sources,
         /// JSON file (or - for stdin) mapping table names to {unique_keys, not_null, not_nan,
-        /// functional_dependencies}, the format of `ties --facts`. The tie analysis trusts them.
+        /// functional_dependencies}, the format of `ties --facts`. The checks of ties and joins
+        /// trust them.
         #[arg(long, value_name = "FILE", conflicts_with = "facts_json")]
         facts: Option<PathBuf>,
         /// The same as inline JSON.
@@ -100,10 +154,13 @@ pub enum TypeTools {
         #[arg(long = "fail-on", value_enum, value_name = "GATE")]
         fail_on: Vec<CheckFailOn>,
         #[command(flatten)]
+        knowledge: ProjectKnowledgeArgs,
+        #[command(flatten)]
         printing: Printing,
     },
     /// Check an INFORMATION_SCHEMA.COLUMNS export before it is used as --schema: what it holds,
-    /// what it skips and how old it is.
+    /// what it skips and how old it is. With --project, compare the deployed tables with the
+    /// project.
     SnapshotCheck {
         /// The export: CSV, JSON lines or a JSON array.
         #[arg(value_name = "FILE")]
@@ -111,6 +168,20 @@ pub enum TypeTools {
         /// Exit with status 3 when the export is older than this, or its age is not known.
         #[arg(long, value_name = "DAYS")]
         max_age_days: Option<u32>,
+        /// Compare every table of this Dataform project with the export: columns, types,
+        /// partitioning and clustering.
+        #[arg(long, value_name = "DIR")]
+        project: Option<PathBuf>,
+        #[command(flatten)]
+        compiled: OptionalProjectGraphArg,
+        /// Exit with status 3 on this; repeatable. Needs --project.
+        #[arg(
+            long = "fail-on",
+            value_enum,
+            value_name = "GATE",
+            requires = "project"
+        )]
+        fail_on: Vec<SnapshotFailOn>,
         #[command(flatten)]
         printing: Printing,
     },
@@ -128,7 +199,7 @@ impl TypeTools {
             } => (
                 TypeTool::Types(TypesArgs {
                     sql: crate::read_sql(sql)?,
-                    sources: sources.into_sources(),
+                    sources: sources.into_sources(McpCallInputs::default())?,
                     qualify,
                     fail_on_findings: fail_on.contains(&TypesFailOn::Findings),
                 }),
@@ -140,16 +211,25 @@ impl TypeTools {
                 facts,
                 facts_json,
                 fail_on,
+                knowledge,
                 printing,
             } => {
                 check_single_stdin(usize::from(sql == "-") + usize::from(is_stdin(&facts)))?;
+                if sources.project.is_none() && knowledge.any() {
+                    return Err(CliError::new(
+                        ErrorKind::BadArguments,
+                        "--assume-grain, --column-attributes, --docs, --malloy and --profiles \
+                         need --project (--facts states the keys of a table without one)",
+                    ));
+                }
                 (
                     TypeTool::Check(CheckArgs {
                         sql: crate::read_sql(sql)?,
-                        sources: sources.into_sources(),
+                        sources: sources.into_sources(knowledge.inputs())?,
                         facts: resolve_json_input(facts, facts_json, "table facts JSON")?,
                         fail_on_findings: fail_on.contains(&CheckFailOn::Findings),
                         fail_on_ties: fail_on.contains(&CheckFailOn::Ties),
+                        fail_on_cautions: fail_on.contains(&CheckFailOn::Cautions),
                     }),
                     printing,
                 )
@@ -157,11 +237,20 @@ impl TypeTools {
             TypeTools::SnapshotCheck {
                 file,
                 max_age_days,
+                project,
+                compiled,
+                fail_on,
                 printing,
             } => (
                 TypeTool::SnapshotCheck(SnapshotCheckArgs {
                     path: file,
                     max_age_days,
+                    project: project.map(|dir| SnapshotProject {
+                        dir,
+                        compiled: compiled.compiled,
+                        fail_on_drift: fail_on.contains(&SnapshotFailOn::Drift),
+                        fail_on_missing: fail_on.contains(&SnapshotFailOn::Missing),
+                    }),
                 }),
                 printing,
             ),

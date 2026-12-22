@@ -323,7 +323,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::project_checks` | `project-checks` | |
 | `kumosql_pipeline::project_discovery` | | Support module: finds the Dataform project under a repository root and the folders skipped. |
 | `kumosql_pipeline::schema_types` | | Support module: column types and partitioning of a schema file, for `check` and `types`. |
-| `kumosql_pipeline::ratios` | | Support module: context for the ratio check in `kumosql_types`. |
+| `kumosql_pipeline::ratios` | `check`, `project-checks` | |
 | `kumosql_pipeline::schema_change` | `schema-change` | |
 | `kumosql_pipeline::schema_file` | | Support module: the parser behind `--schema`. |
 | `kumosql_pipeline::schema_infer` | `infer-schema` | |
@@ -410,7 +410,7 @@ here, or that have no analysis to expose.
 | `kumosql-facts` | no | Fact graph behind `facts`, `facts-propagate` and `contracts-admit`. |
 | `kumosql-googlesql-fixtures` | no | Test fixtures. |
 | `kumosql-lineage` | no | Script interpreter behind `script-lineage`. `lineage` reports the lineage of a project from `kumosql_pipeline`. |
-| `kumosql-mcp` | no | The server and tools behind `mcp serve`, `mcp tools` and `mcp call`. |
+| `kumosql-mcp` | no | The server and tools behind `mcp serve`, `mcp tools` and `mcp call`, and the project checks of `check`, `project-checks` and `snapshot-check`. |
 | `kumosql-pipeline` | yes | |
 | `kumosql-protocol` | no | Wire types for the inline protocol. |
 | `kumosql-prover` | no | Equivalence prover behind `prove`, `query-containment`, `simplify-fd`, `ties`, `canonicalize`, `difference`, `sample-check`, `sample-data` and `prove-backend`. |
@@ -418,4 +418,4 @@ here, or that have no analysis to expose.
 | `kumosql-regression-bench` | no | Benchmark harness. |
 | `kumosql-rewrite` | no | Verified rewrites behind `rewrite`, `optimize`, `rewrite-rules` and `fix`. |
 | `kumosql-sql` | no | Parser and formatter behind `format`, `sql-complexity`, `sql-validate` and `sql-script`. |
-| `kumosql-types` | no | Type checker behind `check`, `types` and `snapshot-check`. |
+| `kumosql-types` | no | Type checker behind `check`, `types`, `snapshot-check` and the lint of `project-checks`. |

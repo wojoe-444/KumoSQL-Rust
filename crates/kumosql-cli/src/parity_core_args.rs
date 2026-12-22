@@ -10,7 +10,9 @@ use kumosql_cli::{
     WarehouseRowView,
 };
 
-use super::shared_args::{CompiledArg, ContractEvidenceArgs, OptionalProjectGraphArg};
+use super::shared_args::{
+    CompiledArg, ContractEvidenceArgs, OptionalProjectGraphArg, ProjectKnowledgeArgs,
+};
 use super::Common;
 
 #[derive(Debug, Args)]
@@ -31,6 +33,13 @@ pub struct SqlArgs {
 pub enum AdmitGate {
     /// Contracts contradict each other.
     Conflicts,
+}
+
+/// The gates of `project-checks --fail-on`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum ProjectChecksFailOn {
+    /// There is a finding (with --check, of that check).
+    Findings,
 }
 
 #[derive(Debug, Subcommand)]
@@ -292,9 +301,15 @@ pub enum ParityCore {
         /// The Dataform project folder.
         #[arg(value_name = "PROJECT_DIR")]
         project_dir: PathBuf,
-        /// Limit findings and summary to one check code.
+        /// Only this check, such as defined_twice or loader_diagnostics. An unknown name lists
+        /// them all.
         #[arg(long, value_name = "CHECK")]
         check: Option<String>,
+        /// Exit with status 3 on this.
+        #[arg(long = "fail-on", value_enum, value_name = "GATE")]
+        fail_on: Vec<ProjectChecksFailOn>,
+        #[command(flatten)]
+        knowledge: ProjectKnowledgeArgs,
         #[command(flatten)]
         render: crate::format_args::FormatArgs,
         #[command(flatten)]
@@ -739,6 +754,8 @@ impl ParityCore {
             ParityCore::ProjectChecks {
                 project_dir,
                 check,
+                fail_on,
+                knowledge,
                 render: format,
                 compiled,
                 common,
@@ -747,9 +764,15 @@ impl ParityCore {
                 (
                     ParityCoreRequest::ProjectChecks {
                         project_dir,
-                        compiled: compiled.compiled,
                         check,
                         schema: common.schema,
+                        options: Box::new(kumosql_cli::ProjectCheckOptions {
+                            inputs: kumosql_cli::McpCallInputs {
+                                compiled: compiled.compiled,
+                                ..knowledge.inputs()
+                            },
+                            fail_on_findings: fail_on.contains(&ProjectChecksFailOn::Findings),
+                        }),
                     },
                     common.pretty,
                 )

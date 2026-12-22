@@ -18,6 +18,7 @@ use kumosql_pipeline::ProcedureSet;
 use kumosql_pipeline::{SchemaField, SchemaFile};
 use kumosql_sql::ast::Statement;
 use kumosql_sql::printer::to_sql;
+use kumosql_sql::SqlError;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -224,8 +225,8 @@ fn tables(schema: &SchemaFile) -> BTreeMap<String, Vec<ColumnSchema>> {
 
 /// Add the `CREATE VIEW`, `FUNCTION`, `TABLE FUNCTION` and `PROCEDURE` statements of `sql` to
 /// the catalog. Returns how many it found and how many of them it had to leave out.
-fn add_statements(catalog: &mut Catalog, sql: &str) -> Result<(usize, usize), ()> {
-    let script = kumosql_sql::parse_script(sql).map_err(|_| ())?;
+fn add_statements(catalog: &mut Catalog, sql: &str) -> Result<(usize, usize), SqlError> {
+    let script = kumosql_sql::parse_script(sql)?;
     let (mut found, mut skipped) = (0, 0);
     for (statement, span) in script.statements.iter().zip(&script.spans) {
         let name = match statement {
@@ -248,7 +249,9 @@ fn add_statements(catalog: &mut Catalog, sql: &str) -> Result<(usize, usize), ()
         };
         found += 1;
         let key = catalog.key_of(name);
-        let ddl = sql.get(span.start..span.end).ok_or(())?;
+        let ddl = sql
+            .get(span.start..span.end)
+            .ok_or_else(|| SqlError::Validation("a statement has no text".into()))?;
         catalog.routines.insert(key, ddl.to_string());
     }
     Ok((found, skipped))
@@ -316,7 +319,7 @@ fn add_rows(catalog: &mut Catalog, rows: Vec<serde_json::Map<String, Value>>) ->
                         found += f;
                         skipped += s;
                     }
-                    Err(()) => {
+                    Err(_) => {
                         found += 1;
                         skipped += 1;
                     }
@@ -329,6 +332,14 @@ fn add_rows(catalog: &mut Catalog, rows: Vec<serde_json::Map<String, Value>>) ->
         }
     }
     (found, skipped)
+}
+
+/// The error for a file that is not BigQuery SQL: where the parser stopped, and no SQL.
+fn unparsed_file(argument: &str, name: &str, error: &SqlError) -> CliError {
+    let place = crate::sql::error_place(error).map_or(String::new(), |p| format!(": {p}"));
+    bad_input(format!(
+        "{argument} {name} does not parse as BigQuery SQL{place}"
+    ))
 }
 
 /// Read one `--definitions` path into the catalog. Returns how many definitions were left out.
@@ -344,12 +355,8 @@ fn add_definitions(catalog: &mut Catalog, path: &Path) -> Result<usize, CliError
     let (mut found, mut skipped) = (0, 0);
     for file in &files {
         let (f, s) = if has_extension(file, "sql") {
-            add_statements(catalog, &read_text(file, ARGUMENT)?).map_err(|()| {
-                bad_input(format!(
-                    "{ARGUMENT} {} does not parse as BigQuery SQL",
-                    display_name(file)
-                ))
-            })?
+            add_statements(catalog, &read_text(file, ARGUMENT)?)
+                .map_err(|e| unparsed_file(ARGUMENT, &display_name(file), &e))?
         } else {
             let rows = read_export(file, "an INFORMATION_SCHEMA export").map_err(|_| {
                 bad_input(format!(
@@ -420,12 +427,8 @@ pub(crate) fn load_views(paths: &[PathBuf]) -> Result<SavedViews, CliError> {
         let mut here = SavedViews::new();
         for file in &files {
             if has_extension(file, "sql") {
-                here.add_sql(&read_text(file, ARGUMENT)?).map_err(|_| {
-                    bad_input(format!(
-                        "{ARGUMENT} {} does not parse as BigQuery SQL",
-                        display_name(file)
-                    ))
-                })?;
+                here.add_sql(&read_text(file, ARGUMENT)?)
+                    .map_err(|e| unparsed_file(ARGUMENT, &display_name(file), &e))?;
                 continue;
             }
             let rows = read_export(file, "an INFORMATION_SCHEMA.VIEWS export").map_err(|_| {
@@ -726,12 +729,8 @@ pub fn script_lineage(args: &ScriptLineageArgs) -> Result<Envelope<ScriptLineage
 
     let mut read = Vec::new();
     for script in &scripts {
-        let parsed = kumosql_sql::parse_script(&script.sql).map_err(|_| {
-            bad_input(format!(
-                "SCRIPT {} does not parse as BigQuery SQL; `kumosql sql-validate` says where",
-                script.name
-            ))
-        })?;
+        let parsed = kumosql_sql::parse_script(&script.sql)
+            .map_err(|e| unparsed_file("SCRIPT", &script.name, &e))?;
         read.push(ScriptRead {
             name: script.name.clone(),
             statements: parsed.statements.len(),

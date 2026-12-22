@@ -204,6 +204,115 @@ fn partition_columns(expression: &str) -> Option<BTreeSet<String>> {
     (!opaque && !found.is_empty()).then_some(found)
 }
 
+/// A column and its type, when that is known.
+pub type TypedColumn = (String, Option<String>);
+
+/// One table of the project next to the deployed one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Comparison {
+    pub repository: Vec<TypedColumn>,
+    pub warehouse: Vec<TypedColumn>,
+    /// Columns on both sides.
+    pub both: usize,
+    pub only_in_repository: Vec<TypedColumn>,
+    pub only_in_warehouse: Vec<TypedColumn>,
+    /// `(repository name, warehouse name)` pairs that may be one renamed column.
+    pub possible_renames: Vec<(String, String)>,
+    /// `(column, repository type, warehouse type)`.
+    pub type_differences: Vec<(String, String, String)>,
+    /// Columns on both sides whose type is unknown on one of them.
+    pub untyped: usize,
+    /// Partitioning and clustering, one line each.
+    pub layout: Vec<String>,
+    /// What of the layout could not be compared, with the reason.
+    pub layout_unknown: Vec<(String, String)>,
+    /// `partitioning`, `requirePartitionFilter` and `clustering`, when they differ.
+    pub layout_differences: Vec<&'static str>,
+}
+
+impl Comparison {
+    /// Whether anything that was compared differs.
+    pub fn differs(&self) -> bool {
+        !self.only_in_repository.is_empty()
+            || !self.only_in_warehouse.is_empty()
+            || !self.type_differences.is_empty()
+            || !self.layout_differences.is_empty()
+    }
+}
+
+/// What the schema snapshot says about one table of the project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Deployed {
+    Compared(Box<Comparison>),
+    /// In the snapshot, and why its columns were not compared.
+    NotCompared(String),
+    NotInSnapshot,
+    /// The snapshot tables that share its name.
+    Ambiguous(Vec<String>),
+    /// No snapshot could be read.
+    Unavailable(String),
+}
+
+/// Compare one table of the project (its key) with the schema snapshot.
+pub fn compare(p: &Project, key: &str) -> Deployed {
+    match snapshot_state(p, key) {
+        State::Rows(rows) => match comparison(p, key, rows) {
+            Ok(found) => Deployed::Compared(Box::new(found)),
+            Err(why) => Deployed::NotCompared(why),
+        },
+        State::Absent => Deployed::NotInSnapshot,
+        State::Ambiguous(tables) => Deployed::Ambiguous(tables),
+        State::Unavailable(why) => Deployed::Unavailable(why),
+    }
+}
+
+fn find_column(list: &[TypedColumn], name: &str) -> Option<TypedColumn> {
+    list.iter()
+        .find(|(c, _)| c.eq_ignore_ascii_case(name))
+        .cloned()
+}
+
+fn comparison(p: &Project, key: &str, rows: &[SnapshotColumn]) -> Result<Comparison, String> {
+    let warehouse: Vec<TypedColumn> = rows
+        .iter()
+        .map(|r| (r.column.clone(), norm(&r.data_type)))
+        .collect();
+    let repository = repository_columns(p, key)?;
+    let missing_in = |from: &[TypedColumn], other: &[TypedColumn]| -> Vec<TypedColumn> {
+        from.iter()
+            .filter(|(c, _)| find_column(other, c).is_none())
+            .cloned()
+            .collect()
+    };
+    let mut out = Comparison {
+        only_in_repository: missing_in(&repository, &warehouse),
+        only_in_warehouse: missing_in(&warehouse, &repository),
+        ..Comparison::default()
+    };
+    for (c, repo_type) in &repository {
+        let Some((_, wh_type)) = find_column(&warehouse, c) else {
+            continue;
+        };
+        out.both += 1;
+        match (repo_type, &wh_type) {
+            (Some(a), Some(b)) if a != b => {
+                out.type_differences.push((c.clone(), a.clone(), b.clone()));
+            }
+            (Some(_), Some(_)) => {}
+            _ => out.untyped += 1,
+        }
+    }
+    out.possible_renames = possible_renames(&out.only_in_repository, &out.only_in_warehouse);
+    if let Some(ModelKind::Table | ModelKind::Incremental | ModelKind::Unknown) =
+        p.pipeline.models.get(key).map(|m| m.kind)
+    {
+        (out.layout, out.layout_unknown, out.layout_differences) = layout(p, key, rows);
+    }
+    out.repository = repository;
+    out.warehouse = warehouse;
+    Ok(out)
+}
+
 fn layout(
     p: &Project,
     key: &str,
@@ -428,61 +537,34 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
         }
     };
     answer.field("deployed", "in_snapshot");
-    let warehouse: Vec<(String, Option<String>)> = rows
-        .iter()
-        .map(|r| (r.column.clone(), norm(&r.data_type)))
-        .collect();
-    let repository = match repository_columns(p, &key) {
-        Ok(columns) => columns,
+    let compared = match comparison(p, &key, rows) {
+        Ok(found) => found,
         Err(why) => {
-            answer.summary = format!("{name} is in the schema snapshot ({} columns); its columns were not compared with the repository.", warehouse.len());
-            answer.count("warehouse_columns", warehouse.len());
+            answer.summary = format!("{name} is in the schema snapshot ({} columns); its columns were not compared with the repository.", rows.len());
+            answer.count("warehouse_columns", rows.len());
             answer.unknown("columns against the repository", why);
             answer.next("Check the model's output columns with describe_table, then ask again.");
             return Ok(answer);
         }
     };
-    let find = |list: &[(String, Option<String>)], name: &str| {
-        list.iter()
-            .find(|(c, _)| c.eq_ignore_ascii_case(name))
-            .cloned()
-    };
-    let only_repo: Vec<(String, Option<String>)> = repository
+    let differs = compared.differs();
+    let Comparison {
+        repository,
+        warehouse,
+        both,
+        only_in_repository: only_repo,
+        only_in_warehouse: only_wh,
+        possible_renames: renames,
+        type_differences,
+        untyped,
+        layout: lines,
+        layout_unknown,
+        layout_differences: layout_diffs,
+    } = compared;
+    let diffs: Vec<J> = type_differences
         .iter()
-        .filter(|(c, _)| find(&warehouse, c).is_none())
-        .cloned()
+        .map(|(c, a, b)| crate::obj! {"column" => c.as_str(), "repository" => a.as_str(), "snapshot" => b.as_str()})
         .collect();
-    let only_wh: Vec<(String, Option<String>)> = warehouse
-        .iter()
-        .filter(|(c, _)| find(&repository, c).is_none())
-        .cloned()
-        .collect();
-    let mut diffs: Vec<J> = Vec::new();
-    let mut untyped = 0;
-    let mut both = 0;
-    for (c, repo_type) in &repository {
-        let Some((_, wh_type)) = find(&warehouse, c) else {
-            continue;
-        };
-        both += 1;
-        match (repo_type, &wh_type) {
-            (Some(a), Some(b)) if a != b => diffs.push(crate::obj! {"column" => c.as_str(), "repository" => a.as_str(), "snapshot" => b.as_str()}),
-            (Some(_), Some(_)) => {}
-            _ => untyped += 1,
-        }
-    }
-    let renames = possible_renames(&only_repo, &only_wh);
-    let (lines, layout_unknown, layout_diffs) = match model {
-        Some(m)
-            if matches!(
-                m.kind,
-                ModelKind::Table | ModelKind::Incremental | ModelKind::Unknown
-            ) =>
-        {
-            layout(p, &key, rows)
-        }
-        _ => (Vec::new(), Vec::new(), Vec::new()),
-    };
     answer.count("repository_columns", repository.len());
     answer.count("warehouse_columns", warehouse.len());
     answer.count("in_both", both);
@@ -507,7 +589,7 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     let rename_lines: Vec<String> = renames
         .iter()
         .map(|(new, old)| {
-            let ty = find(&only_repo, new).and_then(|(_, t)| t).unwrap_or_else(|| "?".into());
+            let ty = find_column(&only_repo, new).and_then(|(_, t)| t).unwrap_or_else(|| "?".into());
             clip(&format!("{old} (warehouse) may now be {new} (repository), both {ty}; possible rename, not certain"), 150)
         })
         .collect();
@@ -535,10 +617,6 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
             "this is a declared source; its config is not in the project",
         );
     }
-    let differs = !only_repo.is_empty()
-        || !only_wh.is_empty()
-        || !diffs.is_empty()
-        || !layout_diffs.is_empty();
     let mut parts: Vec<String> = Vec::new();
     if !only_repo.is_empty() {
         parts.push(format!("{} only in the repository", only_repo.len()));
