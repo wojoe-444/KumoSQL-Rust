@@ -103,7 +103,7 @@ class Controls(unittest.TestCase):
         for key, item, reason in [
                 ("requires", "proof.float", "disconnected float traversal proof"),
                 ("requires", "proof.registry", "disconnected float traversal proof"),
-                ("translated", "sql/ast:walk_table_factor", "incomplete translation links"),
+                ("translated", "sql/ast:walk_part", "incomplete translation links"),
                 ("translated", "sql/ast:MatchRecognize::exprs", "incomplete translation links"),
                 ("model", "FloatWalkProof.query_callbacks", "incomplete translation links"),
                 ("model", "FloatWalkProof.clear_iff", "incomplete translation links"),
@@ -532,7 +532,7 @@ class Controls(unittest.TestCase):
         claim = self.by_id["sqlx.read_tree"]
         for key, item, reason in [
                 ("requires", "sqlx.reads", "disconnected SQLX traversal proof"),
-                ("translated", "sql/ast:visit_query_tables_mut", "incomplete translation links"),
+                ("translated", "sql/ast:tables_mut_in", "incomplete translation links"),
                 ("translated", "prover/sqlx:concrete", "incomplete translation links"),
                 ("model", "ReadTreeProof.direct_eq", "incomplete translation links"),
                 ("model", "ReadTreeProof.checked_pair", "incomplete translation links"),

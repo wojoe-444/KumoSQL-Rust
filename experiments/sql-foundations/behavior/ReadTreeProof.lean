@@ -80,11 +80,11 @@ def children : Fields → List Tree
   | .star qualifier replace => qualifier ++ replace
   | .grouping nested => nested
   | .window parts order starts ends => parts ++ order ++ starts ++ ends
-  | .pivot aggregates key values => aggregates ++ key ++ values
+  | .pivot aggregates key values => aggregates ++ values ++ key
   | .unpivot keys => keys
   | .select items sources filters groups windows => items ++ sources ++ filters ++ groups ++ windows
   | .table times sample callback => times ++ sample ++ callback
-  | .call having args order limit over => having ++ args ++ order ++ limit ++ over
+  | .call having args order limit over => args ++ having ++ order ++ limit ++ over
   | .extract part value zone => part ++ value ++ zone
 
 theorem lower_eq (fields : Fields) : lower fields = children fields := by

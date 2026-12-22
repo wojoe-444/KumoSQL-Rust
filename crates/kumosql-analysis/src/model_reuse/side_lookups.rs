@@ -8,28 +8,8 @@
 
 use std::collections::BTreeSet;
 
-use kumosql_sql::printer::query_to_sql_compact;
-use serde::{Deserialize, Serialize};
-
 use super::*;
-
-/// A replacement that is **not** proven. Never apply it before its checks pass.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UnprovenReuse {
-    /// The replacement query, reading the model by its name.
-    pub sql: String,
-    /// The replacement with the model's definition substituted for its name.
-    pub inlined_sql: String,
-    /// What the replacement still rests on and was not established.
-    pub premise: String,
-    /// What the rest of the replacement rests on.
-    pub assumptions: Vec<String>,
-    /// Queries whose count is zero when the premise holds on the current data.
-    pub checks: Vec<String>,
-    /// Why the rest of the replacement is not admitted under the given flags either.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub not_admitted: Option<String>,
-}
+use kumosql_sql::printer::query_to_sql_compact;
 
 /// A model with and without the lookups a query does not read.
 struct Reduced {
@@ -127,6 +107,7 @@ pub(super) fn answer(
                 "the model's LEFT JOIN of {} matches at most one row for each row before it",
                 model.lookups.join(", ")
             ),
+            missing: strict.missing.clone(),
             assumptions: partial.assumptions,
             checks: vec![check],
             not_admitted: (!strict.rewritten()).then_some(strict.reason),

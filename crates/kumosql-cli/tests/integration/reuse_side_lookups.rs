@@ -155,3 +155,52 @@ fn a_join_the_rows_depend_on_is_not_removed() {
     assert!(doc["sql"].is_null(), "{doc:#}");
     assert!(doc.get("unproven").is_none(), "{doc:#}");
 }
+
+/// A proof that was found and not admitted is not a dead end: the SQL, what is missing and a
+/// check come with it, while `sql` stays null.
+#[test]
+fn a_proof_that_is_not_admitted_comes_with_its_sql_and_check() {
+    let model = model(PER_KEY, "LEFT JOIN", "s.customer_id = c.id");
+    let doc = reuse(QUERY, &model, &[]);
+    assert_eq!(doc["status"], "proven_not_admitted", "{doc:#}");
+    assert!(doc["sql"].is_null(), "{doc:#}");
+    let offer = &doc["unproven"];
+    assert_eq!(offer["sql"], "SELECT mv0.id, mv0.name FROM mv0", "{doc:#}");
+    assert!(
+        offer["inlined_sql"].as_str().unwrap().contains("LEFT JOIN"),
+        "{doc:#}"
+    );
+    let missing = offer["missing"].as_array().unwrap();
+    assert_eq!(missing.len(), 1, "{doc:#}");
+    assert_eq!(missing[0]["admit"], "universal", "{doc:#}");
+    let check = offer["checks"][0].as_str().unwrap();
+    assert!(
+        check.starts_with("WITH kumosql_current AS (") && check.contains("AS violations"),
+        "{check}"
+    );
+    // the category named is the one that admits it
+    let doc = reuse(QUERY, &model, &["--admit", "universal"]);
+    assert_eq!(doc["status"], "rewritten", "{doc:#}");
+    assert!(doc.get("unproven").is_none(), "{doc:#}");
+
+    // no category proves the order of the rows, also over a CTE read as a shared relation
+    let grouped = "SELECT customer_id, COUNT(*) AS n FROM orders GROUP BY customer_id";
+    for (query, model) in [
+        (format!("{QUERY} ORDER BY id"), model),
+        (
+            format!("WITH t AS ({grouped}) SELECT customer_id FROM t ORDER BY customer_id"),
+            format!("WITH s AS ({grouped}) SELECT customer_id, n FROM s"),
+        ),
+    ] {
+        let doc = reuse(&query, &model, &["--admit", "universal,data"]);
+        assert_eq!(doc["status"], "proven_not_admitted", "{query}: {doc:#}");
+        assert!(doc["sql"].is_null(), "{query}: {doc:#}");
+        let offer = &doc["unproven"];
+        for missing in offer["missing"].as_array().unwrap() {
+            assert!(missing["admit"].is_null(), "{query}: {doc:#}");
+        }
+        assert!(offer["checks"][0].is_string(), "{query}: {doc:#}");
+        // the offered SQL names real relations only
+        assert!(!offer.to_string().contains("__kumo"), "{query}: {doc:#}");
+    }
+}

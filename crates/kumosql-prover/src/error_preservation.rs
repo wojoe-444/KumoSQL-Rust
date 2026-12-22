@@ -32,57 +32,7 @@
 use kumosql_sql::ast::*;
 use serde::{Deserialize, Serialize};
 
-use crate::admission::query_cannot_fail;
-
-/// Whether this expression node alone (its children are judged separately) cannot raise an SQL
-/// error. This is the node list of [`query_cannot_fail`], kept here so the verified admission
-/// code stays untouched; a node missing here is only ever treated as failing, which is safe.
-fn expr_cannot_fail(e: &Expr) -> bool {
-    match e {
-        Expr::Identifier(_)
-        | Expr::CompoundIdentifier(_)
-        | Expr::Literal(_)
-        | Expr::Nested(_)
-        | Expr::IsNull { .. }
-        | Expr::IsBool { .. }
-        | Expr::IsDistinctFrom { .. }
-        | Expr::InList { .. }
-        | Expr::InSubquery { .. }
-        | Expr::InUnnest { .. }
-        | Expr::Between { .. }
-        | Expr::Case { .. }
-        | Expr::Exists(_) => true,
-        Expr::UnaryOp { op, .. } => *op == UnaryOperator::Not,
-        Expr::BinaryOp { op, .. } => matches!(
-            op,
-            BinaryOperator::And
-                | BinaryOperator::Or
-                | BinaryOperator::Eq
-                | BinaryOperator::NotEq
-                | BinaryOperator::Lt
-                | BinaryOperator::LtEq
-                | BinaryOperator::Gt
-                | BinaryOperator::GtEq
-        ),
-        Expr::Function(f) => {
-            f.over.is_none()
-                && f.limit.is_none()
-                && matches!(
-                    f.upper_name().as_str(),
-                    "COUNT"
-                        | "COUNTIF"
-                        | "MIN"
-                        | "MAX"
-                        | "COALESCE"
-                        | "IFNULL"
-                        | "IF"
-                        | "LOGICAL_AND"
-                        | "LOGICAL_OR"
-                )
-        }
-        _ => false,
-    }
-}
+use crate::admission::{node_cannot_fail, query_cannot_fail};
 
 /// Why both queries do (or may not) fail on the same inputs.
 pub const PRESERVED_REASON: &str =
@@ -756,7 +706,7 @@ impl Visitor for Collect {
         {
             self.ok &= query_cannot_fail(q);
         }
-        if !expr_cannot_fail(e) {
+        if !node_cannot_fail(e) {
             self.found.push((format!("{e:?}"), kind_of(e)));
         }
     }
