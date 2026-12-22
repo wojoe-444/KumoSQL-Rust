@@ -9,7 +9,7 @@ use kumosql_sql::printer::query_to_sql;
 
 use super::trace::{
     below_aggregate, case_branches, column_of, nodes_of, path_text, plain_text, renumber,
-    unresolved, Naming, Node, Open, Rel, Step,
+    unresolved, Key, Naming, Node, Open, Origin, Rel, Step,
 };
 use crate::stand_in_discovery::{last_part, singular};
 
@@ -31,6 +31,21 @@ pub(super) struct Base {
     pub own_nodes: usize,
     /// Why it cannot be followed whole.
     pub blockers: BTreeSet<String>,
+    /// Its `GROUP BY`, when it has one.
+    pub group: Option<Vec<Expr>>,
+    /// Its `QUALIFY ROW_NUMBER() = 1`, when it keeps one row per key.
+    pub qualify: Vec<Expr>,
+    /// The expressions that identify its rows; `None` when it is one row per joined row.
+    pub grain: Option<BTreeSet<Key>>,
+    /// For an existing model, where each of its `existing` columns comes from on source tables.
+    pub origins: Vec<Option<BTreeSet<Origin>>>,
+}
+
+impl Base {
+    /// It is not one row per row of its joined tables, so no model can be rewritten over it here.
+    pub fn reshapes_rows(&self) -> bool {
+        self.group.is_some() || !self.qualify.is_empty()
+    }
 }
 
 /// An equality join between two nodes.
@@ -153,6 +168,14 @@ pub(super) fn may_repeat(nodes: &[Node], node: usize, facts: &Facts<'_>) -> bool
     })
 }
 
+/// The node whose rows a relation keeps: the last one a join can repeat rows by, else the first.
+pub(super) fn grain_node(nodes: &[Node], facts: &Facts<'_>) -> usize {
+    (1..nodes.len())
+        .rev()
+        .find(|&n| may_repeat(nodes, n, facts))
+        .unwrap_or(0)
+}
+
 fn short(table: &str) -> &str {
     last_part(table)
 }
@@ -212,6 +235,9 @@ pub(super) fn fit(rel: &Rel, base: &Base, facts: &Facts<'_>) -> Result<Fit, BTre
     let mut notes: BTreeSet<String> = BTreeSet::new();
     if rel.limited {
         refused.insert("limits its rows".into());
+    }
+    if base.reshapes_rows() {
+        refused.insert("the base groups or deduplicates its rows".into());
     }
     if rel.open.iter().any(|o| !o.known) {
         refused.insert("selects every column of a table whose columns are unknown".into());
@@ -882,6 +908,8 @@ impl Base {
             columns: self.columns.clone(),
             open: self.open.clone(),
             blockers: self.blockers.clone(),
+            group: self.group.clone(),
+            qualify: self.qualify.clone(),
             ..Rel::default()
         })
     }

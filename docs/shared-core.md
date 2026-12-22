@@ -8,6 +8,14 @@ kumosql shared-core PROJECT_DIR --schema schema.json
 
 The command returns a `kumosql/shared-core/v1` document (`kumosql schema shared-core`). It traces every model through CTEs, subqueries, in-repo models and stand-in hints down to base columns, groups the models that repeat join edges and derived expressions, and proposes per group an existing model as the base, or a new unfiltered core when none fits.
 
+## Which table is the base
+
+An existing **canonical** table is preferred over a new table and over an ad-hoc report, even when no consumer can be rewritten over it automatically. It must hold at least half of the cluster's joins, be unfiltered, and be read by other models or named as shared (`core`, `base`, `dim`, `fact`, `int`, `enriched` and the like in its dataset or table name). A model nothing reads, or one named as a report, is not canonical unless its name says it is shared.
+
+- **Lineage.** Joins count through every upstream model and every branch of a `UNION`, including models too large to inline. A join on a union column is read as a join on the source column when all branches agree on it. Lineage only finds bases; it never justifies a rewrite.
+- **Grouped and deduplicated tables.** A `GROUP BY` or `QUALIFY ROW_NUMBER() = 1` table is a base only when it is canonical and as fine as its consumers: one row per route cannot serve a model that reads a row per stop. A consumer it is too coarse for says so in `notes`.
+- **What it lacks.** When no rewrite can be written over the base (it groups, deduplicates or unions), `base.columns_to_add` still lists the source columns and expressions its consumers need and it has no equal column for, `base.joins_to_add` the core joins it lacks, and `base.sql` is `null` if there is anything to add.
+
 ## What a cluster says
 
 - **Residuals never block.** Filters, date ranges, grain and extra columns do not keep models apart. They are what each consumer keeps on top of the base (`consumers[].residual`).
