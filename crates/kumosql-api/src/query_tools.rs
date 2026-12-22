@@ -78,6 +78,52 @@ impl TableDeclarations {
     }
 }
 
+/// The most databases a counterexample search may try.
+pub const MAX_SEARCH_TRIALS: usize = 100_000;
+
+/// The most rows a counterexample search may put in one table.
+pub const MAX_SEARCH_ROWS: usize = 50;
+
+/// How hard a command looks for a database on which two queries differ. `None` keeps the prover's
+/// own bound. A larger bound can only turn `unknown` into a counterexample: a search that finds
+/// nothing is never read as a proof.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SearchBounds {
+    /// How many generated databases are tried.
+    pub trials: Option<usize>,
+    /// The most rows of one generated table.
+    pub rows: Option<usize>,
+    /// The seed of the generator: the same seed tries the same databases.
+    pub seed: Option<u64>,
+}
+
+impl SearchBounds {
+    /// Whether every bound is the prover's own.
+    pub(crate) fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub(crate) fn config(&self) -> Result<SearchConfig, CliError> {
+        let SearchConfig {
+            trials,
+            max_rows,
+            seed,
+            null_rate,
+        } = SearchConfig::default();
+        let within = |given: Option<usize>, default, most, flag: &str| match given {
+            None => Ok(default),
+            Some(n) if (1..=most).contains(&n) => Ok(n),
+            Some(_) => Err(bad_args(format!("{flag} takes 1 to {most}"))),
+        };
+        Ok(SearchConfig {
+            trials: within(self.trials, trials, MAX_SEARCH_TRIALS, "--search-trials")?,
+            max_rows: within(self.rows, max_rows, MAX_SEARCH_ROWS, "--search-rows")?,
+            seed: self.seed.unwrap_or(seed),
+            null_rate,
+        })
+    }
+}
+
 fn declared(schema: ProverSchema) -> Option<ProverSchema> {
     (!schema.is_empty()).then_some(schema)
 }
@@ -90,6 +136,7 @@ struct ProofChoices {
     extended_syntax: bool,
     same_tie_breaking: bool,
     timeout: Option<Duration>,
+    search: SearchConfig,
 }
 
 /// Every field is named, so a new prover option is a decision here.
@@ -100,7 +147,7 @@ fn prove_options(schema: Option<ProverSchema>, choices: ProofChoices) -> ProveOp
         schema,
         counterexamples: true,
         conditional: true,
-        search: SearchConfig::default(),
+        search: choices.search,
         // `sample-check` runs the queries on generated rows.
         oracle: None,
         oracle_seeds: Vec::new(),
@@ -742,6 +789,8 @@ pub struct ProveBackendArgs {
     pub ignore_names: bool,
     /// `algebraic`: read the Spark and Calcite constructs that BigQuery lacks.
     pub extended_syntax: bool,
+    /// How hard the built-in provers look for a counterexample.
+    pub search: SearchBounds,
 }
 
 /// The report of [`prove_backend`].
@@ -876,6 +925,11 @@ pub fn prove_backend(args: &ProveBackendArgs) -> Result<Envelope<ProveBackendRep
             "--same-tie-breaking, --ordered and --ignore-names need --backend algebraic, congruence or shared-templates",
         ));
     }
+    if external.is_some() && !args.search.is_default() {
+        return Err(bad_args(
+            "--search-trials, --search-rows and --search-seed need --backend algebraic, congruence or shared-templates",
+        ));
+    }
     let timeout = Duration::from_secs(args.timeout_seconds);
     let choices = ProofChoices {
         ordered: args.ordered,
@@ -883,6 +937,7 @@ pub fn prove_backend(args: &ProveBackendArgs) -> Result<Envelope<ProveBackendRep
         extended_syntax: args.extended_syntax,
         same_tie_breaking: args.same_tie_breaking,
         timeout: Some(timeout),
+        search: args.search.config()?,
     };
     if backend == ProofBackend::SharedTemplates {
         // The expressions are what this prover is for, so the text is not reduced to a body.
@@ -945,7 +1000,7 @@ pub fn prove_backend(args: &ProveBackendArgs) -> Result<Envelope<ProveBackendRep
             compare_names: !choices.ignore_names,
             counterexamples: true,
             conditional: true,
-            search: SearchConfig::default(),
+            search: choices.search,
             exact_arithmetic: args.exact_arithmetic,
             timeout: choices.timeout,
             same_tie_breaking: choices.same_tie_breaking,

@@ -59,7 +59,7 @@ pub fn load(explicit: Option<&Path>, none: bool) -> Result<Option<LoadedConfig>,
 }
 
 /// Subcommands whose `--schema` the file's `schema` key fills in.
-const SCHEMA_COMMANDS: [&str; 14] = [
+const SCHEMA_COMMANDS: [&str; 15] = [
     "actions",
     "transforms",
     "untangle",
@@ -74,6 +74,7 @@ const SCHEMA_COMMANDS: [&str; 14] = [
     "suggest-tests",
     "shared-core",
     "report-map",
+    "mcp call",
 ];
 
 /// Subcommands whose `--strict-admission` the file's `refactor_admission: strict` turns on.
@@ -135,7 +136,8 @@ fn compiled_arg(command: &str) -> Option<&'static str> {
         | "fd-contracts"
         | "stand-ins"
         | "semantic-coverage"
-        | "suggest" => Some("compiled"),
+        | "suggest"
+        | "mcp call" => Some("compiled"),
         "verify" => Some("base_compiled"),
         "change-report" => Some("head_compiled"),
         _ => None,
@@ -167,9 +169,12 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
     let baseline_sub = depth == 2 && (name == "write" || name == "update");
     // `equivalence suggest` reads a project, as the commands of one word do.
     let suggest = depth == 2 && name == "suggest";
-    let top = depth == 1 || baseline_sub || suggest;
+    let mcp_call = depth == 2 && name == "call";
+    let top = depth == 1 || baseline_sub || suggest || mcp_call;
     let name = if baseline_sub {
         "untangle".to_string()
+    } else if mcp_call {
+        "mcp call".to_string()
     } else {
         name
     };

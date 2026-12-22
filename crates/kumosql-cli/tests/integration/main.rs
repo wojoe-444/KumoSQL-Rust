@@ -50,6 +50,7 @@ mod asof_check;
 mod asset_index;
 mod baseline_gates;
 mod baseline_gates_schema;
+mod call_and_proof_options;
 mod commands;
 mod dataform_files;
 mod duplicate_drift;

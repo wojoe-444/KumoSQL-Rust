@@ -374,6 +374,26 @@ pub fn run_bounded(
     }
 }
 
+/// [`run_bounded`] for an asset-index question answered from an index file alone. `None` when the
+/// tool needs a loaded project.
+pub fn run_assets_bounded(
+    tool: &Tool,
+    index: &kumosql_assets::asset_index::AssetIndex,
+    principals: &str,
+    args: &Args,
+) -> Option<Result<J, Result<ToolError, String>>> {
+    let run = tool.assets?;
+    let max_bytes = args.max_bytes();
+    let answered = crate::failure::guarded(|| {
+        run(index, principals, args).map(|answer| render_for(&answer, max_bytes, tool.name))
+    });
+    Some(match answered {
+        Ok(Ok(body)) => Ok(hard_cap(body, max_bytes)),
+        Ok(Err(error)) => Err(Ok(error)),
+        Err(place) => Err(Err(place)),
+    })
+}
+
 /// The tables the question named are always cited: their action key and project-relative file.
 fn cite_targets(project: &Project, args: &Args, answer: &mut Answer) {
     for name in ["table", "left_table", "right_table"] {

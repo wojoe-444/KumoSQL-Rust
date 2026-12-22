@@ -364,6 +364,7 @@ fn coverage(
             project_dir,
             thresholds,
             schema,
+            evidence: Default::default(),
         }),
         schema_text,
     )

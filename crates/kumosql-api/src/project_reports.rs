@@ -83,7 +83,7 @@ pub(crate) fn known_table(pipeline: &Pipeline, name: &str) -> Result<String, Cli
 }
 
 /// The table reads of job history exports: they count as readers outside the project's own SQL.
-fn job_reads(paths: &[PathBuf]) -> Result<Vec<ObservedRead>, CliError> {
+pub(crate) fn job_reads(paths: &[PathBuf]) -> Result<Vec<ObservedRead>, CliError> {
     let mut reads = Vec::new();
     for path in paths {
         require_file(path, "jobs file")?;

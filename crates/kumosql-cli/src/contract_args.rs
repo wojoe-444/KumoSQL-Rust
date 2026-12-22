@@ -45,6 +45,8 @@ pub struct ContractsWithdraw {
     /// The time limit of each proof, in seconds.
     #[arg(long, value_name = "SECONDS")]
     timeout: Option<f64>,
+    #[command(flatten)]
+    search: crate::shared_args::SearchArgs,
     /// Exit with status 3 on this.
     #[arg(long = "fail-on", value_enum, value_name = "GATE")]
     fail_on: Vec<FailOn>,
@@ -69,6 +71,7 @@ impl ContractsWithdraw {
             now,
             max_age_seconds,
             timeout,
+            search,
             fail_on,
             offline: _,
             pretty,
@@ -95,6 +98,7 @@ impl ContractsWithdraw {
                 now,
                 max_age_seconds,
                 timeout: timeout.map(FloatArg::from_f64).transpose()?,
+                search: search.bounds(),
                 fail_on_changed: fail_on.contains(&FailOn::Changed),
             }),
             pretty,

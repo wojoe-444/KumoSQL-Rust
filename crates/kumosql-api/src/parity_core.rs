@@ -2529,12 +2529,28 @@ pub fn coverage(
     thresholds: Option<&JsonInput>,
     schema: Option<&Path>,
 ) -> Result<Envelope<CoverageOutput>, CliError> {
-    coverage_with_schema(project_dir, thresholds, load_schema(schema)?.as_ref())
+    coverage_with_schema(
+        project_dir,
+        thresholds,
+        &CoverageEvidence::default(),
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+/// What is known of a project beside its SQL, for [`coverage`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CoverageEvidence {
+    /// Job history exports: their reads are counted beside the edges read from the SQL.
+    pub jobs: Vec<PathBuf>,
+    /// A reviewer's counts per sampled impact report,
+    /// `{id: {correct, false_positive, missed}}`, scored as precision, recall and accuracy.
+    pub verdicts: Option<JsonInput>,
 }
 
 pub(crate) fn coverage_with_schema(
     project_dir: &Path,
     thresholds: Option<&JsonInput>,
+    evidence: &CoverageEvidence,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<CoverageOutput>, CliError> {
     let parsed_thresholds = match thresholds {
@@ -2555,10 +2571,37 @@ pub(crate) fn coverage_with_schema(
             })?)
         }
     };
+    let invalid = || {
+        CliError::new(
+            ErrorKind::BadInput,
+            "expected a verdicts JSON object: {id: {correct, false_positive, missed}} with counts of 0 or more",
+        )
+    };
+    let verdicts = match &evidence.verdicts {
+        None => BTreeMap::new(),
+        Some(input) => {
+            let text = load_json_input(input, "verdicts JSON")?;
+            let value: JsonValue = serde_json::from_str(&text).map_err(|_| invalid())?;
+            // the reader takes a missing count as 0, so a file of another kind would score nothing
+            let counts = |v: &JsonValue| {
+                v.as_object().is_some_and(|v| {
+                    !v.is_empty()
+                        && v.keys()
+                            .all(|k| matches!(k.as_str(), "correct" | "false_positive" | "missed"))
+                })
+            };
+            if !value.as_object().is_some_and(|v| v.values().all(counts)) {
+                return Err(invalid());
+            }
+            kumosql_pipeline::coverage::verdicts_from_json(&value).map_err(|_| invalid())?
+        }
+    };
+    let observed_reads = crate::project_reports::job_reads(&evidence.jobs)?;
     let pipeline = load_project(project_dir, schema)?;
     let report = pipeline.report(&ReportOptions {
+        observed_reads,
+        verdicts,
         thresholds: parsed_thresholds,
-        ..ReportOptions::default()
     });
     let coverage: Coverage = serde_json::from_value(report["coverage"].clone())
         .map_err(|_| CliError::internal("could not build coverage report"))?;
@@ -2896,6 +2939,7 @@ pub enum ParityCoreRequest {
     Coverage {
         project_dir: PathBuf,
         thresholds: Option<JsonInput>,
+        evidence: CoverageEvidence,
         schema: Option<PathBuf>,
     },
     WarehouseLineage {
@@ -3082,9 +3126,10 @@ impl ParityCoreRequest {
             ParityCoreRequest::Coverage {
                 project_dir,
                 thresholds,
+                evidence,
                 ..
             } => Output::document(
-                coverage_with_schema(project_dir, thresholds.as_ref(), schema),
+                coverage_with_schema(project_dir, thresholds.as_ref(), evidence, schema),
                 pretty,
             ),
             ParityCoreRequest::WarehouseLineage {

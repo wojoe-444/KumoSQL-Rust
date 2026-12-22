@@ -158,6 +158,7 @@ fn the_output_equals_the_library_and_is_deterministic() {
             snapshot: None,
             timeout_seconds: None,
             schema: Some(fixture().join("schema.json")),
+            search: Default::default(),
         },
         false,
     );

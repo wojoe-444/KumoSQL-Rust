@@ -780,6 +780,7 @@ fn prove(
             admission,
             as_of,
             assume_assertions,
+            search: Default::default(),
         },
         schema_text,
     )
@@ -889,6 +890,7 @@ fn query_containment(
             set,
             same_tie_breaking,
             schema: None,
+            terms: Default::default(),
         },
         None,
     )

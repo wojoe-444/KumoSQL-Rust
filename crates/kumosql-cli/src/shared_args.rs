@@ -83,6 +83,37 @@ pub(crate) struct EditTieArgs {
     pub(crate) same_tie_breaking: bool,
 }
 
+/// `--search-trials`, `--search-rows` and `--search-seed`, for the commands that look for a
+/// database on which two queries differ.
+#[derive(Args, Debug, Clone, Copy, Default)]
+pub(crate) struct SearchArgs {
+    /// How many generated databases the counterexample search tries (1 to 100000; default 300).
+    /// Raising a bound can turn unknown into a counterexample, never into a proof.
+    #[arg(long, value_name = "N")]
+    search_trials: Option<usize>,
+    /// The most rows the search puts in one table (1 to 50; default 3).
+    #[arg(long, value_name = "N")]
+    search_rows: Option<usize>,
+    /// The seed of the search: the same seed tries the same databases.
+    #[arg(long, value_name = "N")]
+    search_seed: Option<u64>,
+}
+
+impl SearchArgs {
+    pub(crate) fn bounds(self) -> kumosql_api::SearchBounds {
+        let Self {
+            search_trials,
+            search_rows,
+            search_seed,
+        } = self;
+        kumosql_api::SearchBounds {
+            trials: search_trials,
+            rows: search_rows,
+            seed: search_seed,
+        }
+    }
+}
+
 /// `--congruence` of `rewrite`.
 #[derive(Args, Debug, Clone, Copy, Default)]
 pub(crate) struct RewriteCongruenceArg {
@@ -160,6 +191,42 @@ impl RewriteAdmitArgs {
     pub(crate) fn categories(&self) -> Result<kumosql_api::CategorySet, CliError> {
         let Self { admit } = self;
         kumosql_api::project_edit_admission(admit.as_deref())
+    }
+}
+
+/// What `query-containment` may admit.
+#[derive(Args, Debug, Clone, Default)]
+pub(crate) struct ContainmentArgs {
+    /// Rely on the containment by column position. It compares neither output names nor types,
+    /// so no containment is admitted (`admission.permitted`) without this.
+    #[arg(long)]
+    columns_by_position: bool,
+    /// Contract manifest (JSON or YAML) or saved facts report (the format of `prove
+    /// --contracts`). Its facts authorize the proofs that rest on them.
+    #[arg(long, value_name = "FILE")]
+    contracts: Option<PathBuf>,
+    /// Assumption categories a containment may rest on, comma-separated: universal (runtime
+    /// errors are not modeled) and data (declared keys and NOT NULL columns). Default: none.
+    #[arg(long, value_name = "CATEGORIES")]
+    admit: Option<String>,
+    #[command(flatten)]
+    search: SearchArgs,
+}
+
+impl ContainmentArgs {
+    pub(crate) fn terms(self) -> Result<kumosql_api::ContainmentTerms, CliError> {
+        let Self {
+            columns_by_position,
+            contracts,
+            admit,
+            search,
+        } = self;
+        Ok(kumosql_api::ContainmentTerms {
+            columns_by_position,
+            contracts,
+            admit: kumosql_api::project_edit_admission(admit.as_deref())?,
+            search: search.bounds(),
+        })
     }
 }
 

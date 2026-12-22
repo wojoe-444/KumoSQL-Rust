@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 use kumosql_cli::{
-    read_bounded_json, AdmitPolicy, CliError, ErrorKind, ImpactKind, ImpactView, JsonInput,
-    ParityCoreRequest, RecordFormat, RepresentativeKind, Request, WarehouseChains, WarehouseFormat,
-    WarehouseOutputOptions, WarehouseRowView,
+    read_bounded_json, AdmitPolicy, CliError, CoverageEvidence, ErrorKind, ImpactKind, ImpactView,
+    JsonInput, ParityCoreRequest, RecordFormat, RepresentativeKind, Request, WarehouseChains,
+    WarehouseFormat, WarehouseOutputOptions, WarehouseRowView,
 };
 
 use super::Common;
@@ -279,6 +279,14 @@ pub enum ParityCore {
         /// Inline thresholds JSON object.
         #[arg(long, value_name = "JSON", allow_hyphen_values = true)]
         thresholds_json: Option<String>,
+        /// Job history export (JSON, JSONL or CSV): its reads are counted beside the edges read
+        /// from the SQL (repeatable).
+        #[arg(long, value_name = "FILE")]
+        jobs: Vec<PathBuf>,
+        /// A reviewer's counts per sampled impact report, a JSON object of
+        /// {id: {correct, false_positive, missed}}: scored as precision, recall and accuracy.
+        #[arg(long, value_name = "FILE")]
+        verdicts: Option<PathBuf>,
         #[command(flatten)]
         common: Common,
     },
@@ -386,8 +394,15 @@ impl ParityCore {
                 Some((&mut common.schema, common.pretty, false))
             }
             ParityCore::Coverage {
-                common, thresholds, ..
-            } => Some((&mut common.schema, common.pretty, is_stdin(thresholds))),
+                common,
+                thresholds,
+                verdicts,
+                ..
+            } => Some((
+                &mut common.schema,
+                common.pretty,
+                is_stdin(thresholds) || is_stdin(verdicts),
+            )),
             ParityCore::SimplifyFd {
                 sql, fds, schema, ..
             } => Some((schema, sql.pretty, sql.sql == "-" || is_stdin(fds))),
@@ -655,14 +670,24 @@ impl ParityCore {
                 project_dir,
                 thresholds,
                 thresholds_json,
+                jobs,
+                verdicts,
                 common,
             } => {
+                check_single_stdin(
+                    usize::from(is_stdin(&thresholds)) + usize::from(is_stdin(&verdicts)),
+                )?;
+                let evidence = CoverageEvidence {
+                    jobs,
+                    verdicts: resolve_json_input(verdicts, None, "verdicts JSON")?,
+                };
                 let thresholds =
                     resolve_json_input(thresholds, thresholds_json, "thresholds JSON")?;
                 (
                     ParityCoreRequest::Coverage {
                         project_dir,
                         thresholds,
+                        evidence,
                         schema: common.schema,
                     },
                     common.pretty,

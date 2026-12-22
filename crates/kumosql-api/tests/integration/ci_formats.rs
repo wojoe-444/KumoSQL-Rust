@@ -69,6 +69,7 @@ fn change_report(base: &Path, head: &Path) -> Request {
         usage: Vec::new(),
         cost: Default::default(),
         gates: Default::default(),
+        overlaps: false,
     }
 }
 

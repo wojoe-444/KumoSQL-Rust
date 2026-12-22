@@ -56,6 +56,10 @@ pub enum Local {
         usage: Vec<PathBuf>,
         #[command(flatten)]
         cost: crate::cost_args::CostArgs,
+        /// Also compare each added or modified model with the other tables of HEAD that may
+        /// already compute the same thing (`overlaps` of each change). At most 25 models.
+        #[arg(long)]
+        overlaps: bool,
         #[command(flatten)]
         gates: crate::baseline_args::ChangeGateArgs,
         #[command(flatten)]
@@ -151,6 +155,8 @@ pub enum Mcp {
         #[arg(long, value_name = "FILE")]
         arguments: Option<PathBuf>,
         #[command(flatten)]
+        inputs: crate::mcp_serve_args::ProjectInputs,
+        #[command(flatten)]
         common: Common,
     },
 }
@@ -185,6 +191,7 @@ impl Local {
                 head_compiled,
                 usage,
                 cost,
+                overlaps,
                 gates,
                 render,
                 common,
@@ -199,6 +206,7 @@ impl Local {
                     usage,
                     cost: cost.options(),
                     gates: gates.gates(),
+                    overlaps,
                 }),
                 common.pretty,
             ),
@@ -225,6 +233,7 @@ impl Local {
                 project_dir,
                 tool,
                 arguments,
+                inputs,
                 common,
             }) => (
                 Request::McpCall {
@@ -232,6 +241,7 @@ impl Local {
                     tool,
                     arguments: arguments.map(ToolArguments::File).unwrap_or_default(),
                     schema: common.schema,
+                    inputs: inputs.for_call(),
                 },
                 common.pretty,
             ),

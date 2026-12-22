@@ -4393,6 +4393,7 @@ pub fn metric_proof(
         tolerance,
         snapshot,
         None,
+        crate::SearchBounds::default(),
         load_schema(schema)?.as_ref(),
     )
 }
@@ -4407,14 +4408,17 @@ pub(crate) fn metric_proof_with_schema(
     tolerance: Option<&str>,
     snapshot: Option<&str>,
     timeout_seconds: Option<FloatArg>,
+    search: crate::SearchBounds,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<MetricProofOutput>, CliError> {
     use kumosql_refactor::metric_proof::{
         prove_metric_pair, MetricProofOptions, DEFAULT_TOP, MAX_TOP,
     };
     let mut options = MetricProofOptions {
+        definition: MetricDefinitionOptions::default(),
+        gap: Default::default(),
         timeout: parse_timeout(timeout_seconds, "--timeout-seconds")?,
-        ..MetricProofOptions::default()
+        search: search.config()?,
     };
     if let Some(text) = tolerance {
         options.gap.tolerance = Some(

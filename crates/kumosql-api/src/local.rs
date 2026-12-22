@@ -12,7 +12,10 @@ use serde_json::Value;
 
 use super::git_input;
 use super::SnapshotSource;
-use super::{load_project, load_schema, require_file, CliError, Command, Envelope, ErrorKind};
+use super::{
+    display_name, load_project_with, load_schema, require_file, CliError, Command, Envelope,
+    ErrorKind, McpCallInputs,
+};
 use kumosql_analysis::baseline::{GateResult, Offender};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -256,6 +259,10 @@ pub struct ModelChange {
     /// affected columns and rows with the predicate diff, or the typed `unknown_reason`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class_evidence: Option<Value>,
+    /// With `--overlaps`: the tables of the head that already compute what this added or modified
+    /// model computes, as `kumosql overlap` reports them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlaps: Option<Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -296,6 +303,7 @@ pub fn change_report(
         &[],
         &crate::CostOptions::default(),
         &ChangeGates::default(),
+        false,
     )
 }
 
@@ -310,6 +318,7 @@ pub(crate) fn change_report_with_schema(
     usage: &[PathBuf],
     cost: &crate::CostOptions,
     gates: &ChangeGates,
+    overlaps: bool,
 ) -> Result<Envelope<ChangeReport>, CliError> {
     if gates.fail_on_behavior_change
         && gates.protect_schemas.is_empty()
@@ -335,7 +344,7 @@ pub(crate) fn change_report_with_schema(
         base_texts: base_side.texts.as_ref(),
         head_texts: head_side.texts.as_ref(),
         generated_at: Some(String::new()),
-        skip_overlaps: true,
+        skip_overlaps: !overlaps,
         usage: usage.as_ref(),
         cost_inputs: cost_context.as_ref(),
         ..Default::default()
@@ -505,13 +514,13 @@ impl ToolArguments {
     }
 }
 
-// A closed list shared by discovery and calls. Every tool here runs on the loaded project and the
-// request arguments without starting a subprocess or consulting a local store: a call has no
-// warehouse, so the tools that can ask BigQuery (`check_query`, `profile_table`, `join_profile`)
-// only answer offline, and no project folder, so they read inline rows and no file or DuckDB
-// database. Left out are the tools that need `mcp serve` inputs (`crosswalk_lookup`,
-// `rules_list`) or search the project's files (`references`), and those that are commands of their own (`suggest_tests`, `shared_core`,
-// `report_map`). Only the semantic tools (`check_fd_contracts`, `check_stand_ins`, `semantic_coverage`,
+// A closed list shared by discovery and calls. Every tool here runs on the loaded project, the
+// request arguments and the inputs the caller names ([`McpCallInputs`]) without starting a
+// subprocess: a call has no warehouse, so the tools that can ask BigQuery (`check_query`,
+// `profile_table`, `join_profile`) only answer offline, and no project folder, so they read inline
+// rows and no file or DuckDB database. `references` answers from a saved asset index and
+// `crosswalk_lookup` from a data folder, so each needs that input. Left out are the tools that are
+// commands of their own (`suggest_tests`, `shared_core`, `report_map`). Only the semantic tools (`check_fd_contracts`, `check_stand_ins`, `semantic_coverage`,
 // `cube_plan`) read files: the ones their path arguments name inside the project folder, and the
 // configured `semantic:` paths of `kumosql.yaml` (bounded in size; nothing is written).
 fn local_tools() -> impl Iterator<Item = Tool> {
@@ -548,9 +557,12 @@ fn local_tools() -> impl Iterator<Item = Tool> {
                     | "freshness"
                     | "owner"
                     | "where_defined"
+                    | "references"
+                    | "crosswalk_lookup"
                     | "check_malloy"
                     | "metric_consistency"
                     | "reconcile_summary"
+                    | "rules_list"
                     | "check_fd_contracts"
                     | "check_stand_ins"
                     | "semantic_coverage"
@@ -764,6 +776,10 @@ fn sanitize_run_error(err: &kumosql_mcp::ToolError) -> String {
             | "missing column"
             | "result cannot be combined with file or table"
             | "result is not a reconciliation or rules-check result"
+            | "that rules file is outside the project folder"
+            | "no such rules file"
+            | "that result file is outside the project folder"
+            | "no such result file"
     ) {
         return msg.to_string();
     }
@@ -815,7 +831,27 @@ pub fn mcp_call_with_semantic(
     schema: Option<&Path>,
     semantic: &crate::SemanticPaths,
 ) -> Result<Envelope<McpCall>, CliError> {
-    mcp_call_inner(project_dir, name, arguments, semantic, || {
+    mcp_call_with_inputs(
+        project_dir,
+        name,
+        arguments,
+        schema,
+        semantic,
+        &McpCallInputs::default(),
+    )
+}
+
+/// [`mcp_call_with_semantic`] with the files and folders `mcp serve` reads beside the project
+/// ([`McpCallInputs`]). Everything is read locally and nothing is written.
+pub fn mcp_call_with_inputs(
+    project_dir: &Path,
+    name: &str,
+    arguments: &ToolArguments,
+    schema: Option<&Path>,
+    semantic: &crate::SemanticPaths,
+    inputs: &McpCallInputs,
+) -> Result<Envelope<McpCall>, CliError> {
+    mcp_call_inner(project_dir, name, arguments, semantic, inputs, || {
         Ok(load_schema(schema)?.map(Cow::Owned))
     })
 }
@@ -825,9 +861,10 @@ pub(crate) fn mcp_call_with_schema(
     name: &str,
     arguments: &ToolArguments,
     schema: Option<&SchemaFile>,
+    inputs: &McpCallInputs,
 ) -> Result<Envelope<McpCall>, CliError> {
     let semantic = crate::project_scan::configured_semantic();
-    mcp_call_inner(project_dir, name, arguments, &semantic, || {
+    mcp_call_inner(project_dir, name, arguments, &semantic, inputs, || {
         Ok(schema.map(Cow::Borrowed))
     })
 }
@@ -893,12 +930,69 @@ pub fn mcp_cube_planner(call: &kumosql_mcp::CubePlanCall) -> Result<Value, Strin
     serde_json::to_value(&envelope.report).map_err(|_| format!("{CUBE_PLAN_ERROR}internal error"))
 }
 
+/// The project of one call, joined with the inputs beside it. The loaders' own errors can quote
+/// what a file holds, so an unreadable input is named by its flag only.
+fn call_project(
+    project_dir: &Path,
+    schema: Option<&SchemaFile>,
+    semantic: &crate::SemanticPaths,
+    inputs: &McpCallInputs,
+) -> Result<Project, CliError> {
+    let (mut settings, _, mcp_inputs) =
+        crate::mcp_serve::session_parts(&inputs.serve_options(project_dir, semantic))?;
+    // a call names no file or DuckDB database of the project folder: `mcp serve` reads those
+    settings.root = None;
+    let mut pipeline = load_project_with(project_dir, schema, inputs.compiled.as_deref())?;
+    if !inputs.job_sql.is_empty() {
+        let jobs = inputs
+            .job_sql
+            .iter()
+            .map(|path| crate::lineage::read_jobs(path, "--job-sql"))
+            .collect::<Result<Vec<_>, _>>()?;
+        pipeline = kumosql_pipeline::job_sql::with_jobs(&pipeline, &jobs);
+    }
+    if let Some(path) = &inputs.boundary {
+        // a tool would answer with the problem only when it needs the file
+        kumosql_pipeline::boundary::read_boundary_file(path)
+            .and_then(|spec| kumosql_pipeline::boundary::build_boundary(spec, &pipeline))
+            .map_err(|e| CliError::new(ErrorKind::BadInput, e.to_string()))?;
+    }
+    if inputs.reads_data_folder() {
+        // a view the saved catalog lists stops a trace as a view, not as a plain table
+        kumosql_pipeline::view_definitions::remember_catalog_types(
+            &mut pipeline,
+            &kumosql_mcp::context::saved_catalog(&mcp_inputs),
+        );
+    }
+    if let Some(path) = &inputs.column_attributes {
+        let declared = kumosql_pipeline::column_docs::read_attributes_file(path).map_err(|_| {
+            CliError::new(
+                ErrorKind::BadInput,
+                format!(
+                    "--column-attributes {} must be a JSON or YAML object of table.column names, each with text for some of: {}",
+                    display_name(path),
+                    kumosql_pipeline::column_docs::ATTRIBUTES.join(", ")
+                ),
+            )
+        })?;
+        kumosql_pipeline::apply_attributes(&mut pipeline, &declared);
+    }
+    kumosql_mcp::index::apply_docs(&mut pipeline, &inputs.docs);
+    Ok(Project::for_one_call(
+        pipeline,
+        settings,
+        mcp_inputs,
+        inputs.reads_data_folder(),
+    ))
+}
+
 /// Check the tool and its arguments before reading the project or a schema path.
 fn mcp_call_inner<'a>(
     project_dir: &Path,
     name: &str,
     arguments: &ToolArguments,
     semantic: &crate::SemanticPaths,
+    inputs: &McpCallInputs,
     schema: impl FnOnce() -> Result<Option<Cow<'a, SchemaFile>>, CliError>,
 ) -> Result<Envelope<McpCall>, CliError> {
     let tool = local_tools().find(|t| t.name == name).ok_or_else(|| {
@@ -910,12 +1004,37 @@ fn mcp_call_inner<'a>(
     let args = tool
         .check(Some(&arguments.parse()?))
         .map_err(|err| CliError::new(ErrorKind::BadArguments, sanitize_check_error(&tool, &err)))?;
+    let missing = match tool.name {
+        // the project loaded for a call holds models, not the text of the files that name them
+        "references" if inputs.asset_index.is_none() => {
+            Some("references needs --asset-index FILE (kumosql asset-index add makes one)")
+        }
+        "crosswalk_lookup" if !inputs.reads_data_folder() => {
+            Some("crosswalk_lookup needs --data-dir DIR (kumosql equivalence add saves entries)")
+        }
+        _ => None,
+    };
+    if let Some(missing) = missing {
+        return Err(CliError::new(ErrorKind::BadArguments, missing));
+    }
     let schema = schema()?;
-    let pipeline = load_project(project_dir, schema.as_deref())?;
-    let project = Project::without_saved_profiles_and_equivalences(pipeline).with_inputs(
-        std::sync::Arc::new(mcp_semantic_inputs(project_dir, semantic)),
-    );
-    let result = match kumosql_mcp::registry::run_bounded(&tool, &project, &args) {
+    let answered = match (&inputs.asset_index, &tool.assets) {
+        // the index alone answers the asset questions, as it does in the server
+        (Some(index), Some(_)) => {
+            let index = crate::saved_assets::read_index(Some(index))?;
+            let principals = inputs.principals.as_str();
+            kumosql_mcp::registry::run_assets_bounded(&tool, &index, principals, &args)
+        }
+        _ => None,
+    };
+    let answered = match answered {
+        Some(answered) => answered,
+        None => {
+            let project = call_project(project_dir, schema.as_deref(), semantic, inputs)?;
+            kumosql_mcp::registry::run_bounded(&tool, &project, &args)
+        }
+    };
+    let result = match answered {
         Ok(body) => body,
         Err(Ok(err)) => {
             return Err(CliError::new(

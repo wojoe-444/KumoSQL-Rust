@@ -222,6 +222,8 @@ pub enum QueryTools {
         #[arg(long)]
         ignore_names: bool,
         #[command(flatten)]
+        search: crate::shared_args::SearchArgs,
+        #[command(flatten)]
         printing: Printing,
     },
     /// List the rules that `rewrite`, `optimize` and `fix` know.
@@ -341,6 +343,7 @@ impl QueryTools {
                 ties,
                 ordered,
                 ignore_names,
+                search,
                 printing,
             } => {
                 let (left, right) = crate::inputs(left, right)?;
@@ -357,6 +360,7 @@ impl QueryTools {
                         ordered,
                         ignore_names,
                         extended_syntax,
+                        search: search.bounds(),
                     }),
                     printing,
                 )

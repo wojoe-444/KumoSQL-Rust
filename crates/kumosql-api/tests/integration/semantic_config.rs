@@ -410,6 +410,7 @@ fn a_run_with_config_options_gives_mcp_call_the_semantic_paths() {
             tool: "check_fd_contracts".into(),
             arguments: ToolArguments::Json("{}".into()),
             schema: None,
+            inputs: Default::default(),
         },
         false,
         None,

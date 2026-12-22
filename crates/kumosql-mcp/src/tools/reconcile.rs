@@ -517,6 +517,9 @@ fn about(rule: &KnownDiffRule, column: &str) -> bool {
 /// The saved crosswalk entries whose explanation names a rule, by the rule's lower-case name.
 fn explained_by(p: &Project) -> BTreeMap<String, Vec<String>> {
     let mut found: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if !p.load_saved_profiles_and_equivalences {
+        return found;
+    }
     for item in equivalences::load_all(&p.inputs.data_dir()) {
         if let Some(e) = item.explanation.as_deref().filter(|e| !e.is_empty()) {
             found

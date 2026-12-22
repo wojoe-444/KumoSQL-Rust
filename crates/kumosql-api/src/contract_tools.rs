@@ -11,7 +11,7 @@ use kumosql_contracts::{
     WithdrawalError, WithdrawalQuestion,
 };
 use kumosql_facts::FactId;
-use kumosql_prover::{EquivalenceStatus, ProveOptions, SearchConfig};
+use kumosql_prover::{EquivalenceStatus, ProveOptions};
 use serde::{Deserialize, Serialize};
 
 use crate::gates::count_gate;
@@ -50,6 +50,8 @@ pub struct ContractsWithdrawArgs {
     pub max_age_seconds: Option<i64>,
     /// The time limit of each proof, in seconds.
     pub timeout: Option<FloatArg>,
+    /// How hard each proof looks for a counterexample.
+    pub search: crate::SearchBounds,
     pub fail_on_changed: bool,
 }
 
@@ -193,7 +195,7 @@ pub fn contracts_withdraw(
         schema: (!tables.is_empty()).then_some(tables),
         counterexamples: true,
         conditional: true,
-        search: SearchConfig::default(),
+        search: args.search.config()?,
         oracle: None,
         oracle_seeds: Vec::new(),
         extended_syntax: false,
