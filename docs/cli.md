@@ -180,7 +180,7 @@ Every assumption of a `prove`, `query-containment` or `semantic-parity` response
 | `broken` | A difference is demonstrated: `counterexample` holds a database on which the two sides return different rows, or a `breaks` entry names a structural difference in queries the comparison reads completely (a column or grouping key the replacement does not output and cannot rebuild). A filter, grain or formula that is only written differently needs a counterexample. |
 | `known_difference` | The pair differs only inside a [known-differences file](known-differences.md). |
 | `unproven` | A difference is suspected and listed in `breaks`, but neither the prover nor the structural comparison demonstrates it. Run `reconciliation_sql` to settle it. |
-| `unknown` | The pair could not be compared; `unknown_reason` says why. `reconciliation_sql` is still written when both sides are single queries and the request is valid (not for a star specification). |
+| `unknown` | The pair could not be compared; `unknown_reason` says why. `reconciliation_sql` is still written when the request is valid and every query parses; for a star specification it joins the star on its declared keys and compares the columns both sides output. |
 
 The comparison reads through CTEs and subqueries in `FROM`: when either query has one and both then read a single table, filters, grain and formulas inside them are compared as if written in one `SELECT`. Before `broken` is reported, the legacy query is also proved directly against the replacement's columns; a proven pair is never `broken`. Nested queries over several tables are not flattened, so there a suspected difference is `unproven` unless the prover finds a counterexample or a legacy column is plainly absent.
 

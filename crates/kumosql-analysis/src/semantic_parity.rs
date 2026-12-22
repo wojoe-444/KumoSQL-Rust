@@ -728,20 +728,103 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
         .as_ref()
         .is_some_and(|r| r.code == UnknownReasonCode::InvalidRequest);
     if report.status == ParityStatus::Unknown && !invalid && report.reconciliation_sql.is_none() {
-        if let ParityTarget::Single { sql, .. } = &request.target {
-            if parse_single_query(&request.legacy_sql).is_ok() && parse_single_query(sql).is_ok() {
-                report.reconciliation_sql = build_reconciliation_sql(
-                    trim_sql(&request.legacy_sql),
-                    trim_sql(sql),
-                    &[],
-                    &[],
-                    request.reconcile.as_ref(),
-                    &mut report.unknown,
-                );
-            }
+        let sides = match &request.target {
+            ParityTarget::Single { sql, .. } => (parse_single_query(&request.legacy_sql).is_ok()
+                && parse_single_query(sql).is_ok())
+            .then(|| {
+                (
+                    trim_sql(&request.legacy_sql).to_string(),
+                    trim_sql(sql).to_string(),
+                )
+            }),
+            ParityTarget::Star {
+                fact_sql,
+                dimensions,
+                ..
+            } => star_sides(request, fact_sql, dimensions, &mut report.unknown),
+        };
+        if let Some((legacy, replacement)) = sides {
+            report.reconciliation_sql = build_reconciliation_sql(
+                &legacy,
+                &replacement,
+                &[],
+                &[],
+                request.reconcile.as_ref(),
+                &mut report.unknown,
+            );
         }
     }
     report
+}
+
+/// The legacy query and the star joined on its declared keys, each on the legacy output columns the
+/// star has, for a star the comparison could not read. `None` when a query does not parse, its
+/// output columns are not named, or none is shared.
+fn star_sides(
+    request: &ParityRequest,
+    fact_sql: &str,
+    dimensions: &[StarDimension],
+    unknown: &mut Vec<String>,
+) -> Option<(String, String)> {
+    let read = |sql: &str| {
+        let (query, text) = parse_and_expand(sql, request.schema.as_ref()).ok()?;
+        Some((query.output_names()?, text))
+    };
+    let (wanted, legacy) = read(&request.legacy_sql)?;
+    let (fact_names, fact) = read(fact_sql)?;
+    let mut from = format!("({fact}) AS {FACT_ALIAS}");
+    let mut tables = vec![(FACT_ALIAS.to_string(), fact_names)];
+    for (i, dim) in dimensions.iter().enumerate() {
+        let (names, sql) = read(&dim.sql)?;
+        let alias = format!("__kumo_dim_{i}");
+        let on: Vec<String> = dim
+            .join_keys
+            .iter()
+            .map(|(f, d)| {
+                format!(
+                    "{FACT_ALIAS}.{} = {alias}.{}",
+                    quote_ident(f),
+                    quote_ident(d)
+                )
+            })
+            .collect();
+        if on.is_empty() {
+            return None;
+        }
+        from.push_str(&format!(
+            " LEFT JOIN ({sql}) AS {alias} ON {}",
+            on.join(" AND ")
+        ));
+        tables.push((alias, names));
+    }
+    let (mut left, mut right, mut absent) = (Vec::new(), Vec::new(), Vec::new());
+    for name in &wanted {
+        let owner = tables
+            .iter()
+            .find(|(_, names)| names.iter().any(|n| n.eq_ignore_ascii_case(name)));
+        match owner {
+            Some((alias, _)) => {
+                left.push(quote_ident(name));
+                right.push(format!("{alias}.{0} AS {0}", quote_ident(name)));
+            }
+            None => absent.push(name.as_str()),
+        }
+    }
+    if left.is_empty() {
+        return None;
+    }
+    let mut note = "reconciliation SQL compares the legacy rows with the star's rows as they are; where the legacy query is coarser, aggregate the star side first".to_string();
+    if !absent.is_empty() {
+        note.push_str(&format!("; not compared: {}", absent.join(", ")));
+    }
+    unknown.push(note);
+    Some((
+        format!(
+            "SELECT {} FROM ({legacy}) AS {LEGACY_ALIAS}",
+            left.join(", ")
+        ),
+        format!("SELECT {} FROM {from}", right.join(", ")),
+    ))
 }
 
 fn compare_parity(request: &ParityRequest) -> ParityReport {
@@ -4855,6 +4938,40 @@ mod tests {
             let r = parity(legacy, replacement);
             assert_ne!(r.status, ParityStatus::Broken, "{legacy}: {r:#?}");
             assert!(r.reconciliation_sql.is_some(), "{legacy}: {r:#?}");
+        }
+    }
+
+    #[test]
+    fn an_undecided_star_still_gets_its_check() {
+        let star = |fact: &str| ParityTarget::Star {
+            fact_name: "fact_orders".into(),
+            fact_sql: fact.into(),
+            dimensions: vec![StarDimension {
+                name: "dim_customers".into(),
+                sql: "SELECT customer_id, segment FROM customers".into(),
+                join_keys: vec![("customer_id".into(), "customer_id".into())],
+                join_one: true,
+            }],
+        };
+        let plain = "SELECT order_id, customer_id, amount FROM orders";
+        let union = "SELECT order_id, customer_id, amount FROM orders UNION ALL SELECT order_id, customer_id, amount FROM old_orders";
+        let joined = "SELECT o.order_id, c.segment, o.note FROM orders AS o JOIN customers AS c ON o.customer_id = c.customer_id";
+        for (legacy, fact) in [
+            (format!("{joined} ORDER BY o.order_id LIMIT 5"), plain),
+            (joined.to_string(), union),
+        ] {
+            let r = check_semantic_parity(&req(&legacy, star(fact)));
+            assert_all_generated_sql_readonly(&r);
+            assert_eq!(r.status, ParityStatus::Unknown, "{r:#?}");
+            let sql = r.reconciliation_sql.as_deref().expect("a check");
+            assert!(
+                sql.contains("LEFT JOIN") && sql.contains("segment"),
+                "{sql}"
+            );
+            assert!(
+                r.unknown.iter().any(|u| u.contains("not compared: note")),
+                "{r:#?}"
+            );
         }
     }
 
