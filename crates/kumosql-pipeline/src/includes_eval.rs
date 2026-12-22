@@ -34,6 +34,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use indexmap::IndexMap;
@@ -997,6 +998,10 @@ impl Parser {
                     if self.eat_punct(":") {
                         props.push((key, self.expr()?));
                     } else if self.is_punct("(") {
+                        // `if (a) {` in a module is read as a statement, not as a function
+                        if matches!(key.as_str(), "if" | "for" | "while" | "switch" | "catch") {
+                            return Err(Fail::syntax("a method named like a statement"));
+                        }
                         props.push((key.clone(), self.function_rest(key)?));
                     } else {
                         props.push((key.clone(), Expr::Ident(key)));
@@ -1202,6 +1207,8 @@ struct Closure {
 
 struct Env {
     vars: HashMap<String, Value>,
+    /// The call whose locals these are.
+    call: usize,
     parent: Option<Arc<Env>>,
 }
 
@@ -1209,14 +1216,16 @@ impl Env {
     fn root() -> Arc<Env> {
         Arc::new(Env {
             vars: HashMap::new(),
+            call: 0,
             parent: None,
         })
     }
 
-    fn get(&self, name: &str) -> Option<Value> {
+    /// The value of a local, and the call that declared it.
+    fn get(&self, name: &str) -> Option<(Value, usize)> {
         self.vars
             .get(name)
-            .cloned()
+            .map(|value| (value.clone(), self.call))
             .or_else(|| self.parent.as_ref().and_then(|p| p.get(name)))
     }
 }
@@ -1270,7 +1279,7 @@ struct Module {
     /// A top-level `throw` that runs while the module loads: every member of the module fails
     /// with it, as `require` would.
     load_failure: Option<Fail>,
-    /// Some `push` of the module is not onto an array it writes inside a function.
+    /// Some `push` of the module may be onto an array that outlives the call that makes it.
     shared_push: bool,
 }
 
@@ -1431,6 +1440,7 @@ impl Includes {
                 fuel: FUEL,
                 depth: 0,
                 shared_push: self.shared_push,
+                call: 0,
                 resolve,
                 reads: Vec::new(),
             };
@@ -1607,125 +1617,224 @@ fn read_module(file: &str, text: &str) -> Module {
     module
 }
 
+/// The tokens with the code of each template interpolation written out in parentheses, so a scan
+/// for bindings sees it. `None`: an interpolation that cannot be read.
+fn with_template_code(toks: &[Tok]) -> Option<Vec<Tok>> {
+    let mut all = Vec::with_capacity(toks.len());
+    for tok in toks {
+        let Tok::Template(pieces) = tok else {
+            all.push(tok.clone());
+            continue;
+        };
+        all.push(Tok::Punct("("));
+        for piece in pieces {
+            if let TemplatePiece::Code(code) = piece {
+                if code.contains("push") {
+                    return None;
+                }
+                // code that cannot be read fails whatever runs it
+                if let Ok(code) = lex(code) {
+                    all.extend(with_template_code(&code)?);
+                }
+            }
+        }
+        all.push(Tok::Punct(")"));
+    }
+    Some(all)
+}
+
 /// Whether some `push` in a module may reach an array that outlives the call that makes it: any
-/// that is not `name.push(...)` where every `name` of the module is a `const` or `let` array
-/// literal inside a function body, never a parameter, destructured or assigned again.
+/// that is not `name.push(...)` in the very function body that declares `name` as a `const` or
+/// `let` array literal, where `name` is never bound or assigned another way. A module is loaded
+/// once, so a closure that pushes onto an array from outside it changes what later calls read.
 fn pushes_onto_more_than_locals(toks: &[Tok]) -> bool {
+    let Some(toks) = with_template_code(toks) else {
+        return true;
+    };
     let punct = |i: usize, p: &str| matches!(toks.get(i), Some(Tok::Punct(q)) if *q == p);
+    let any = |i: usize, set: &[&str]| set.iter().any(|p| punct(i, p));
     let word = |i: usize| match toks.get(i) {
         Some(Tok::Ident(n)) => Some(n.as_str()),
         _ => None,
     };
-    let member = |i: usize| i > 0 && (punct(i - 1, ".") || punct(i - 1, "?."));
-    let closing = |open: usize| {
-        let mut depth = 0i32;
-        (open..toks.len()).find(|i| {
-            if punct(*i, "(") || punct(*i, "[") || punct(*i, "{") {
-                depth += 1;
-            } else if punct(*i, ")") || punct(*i, "]") || punct(*i, "}") {
-                depth -= 1;
-            }
-            depth == 0
-        })
-    };
+    let member = |i: usize| i > 0 && any(i - 1, &[".", "?."]);
 
-    let mut pushed: HashSet<&str> = HashSet::new();
+    // the receivers: the token of each `name` in `name.push(`
+    let mut pushed: Vec<(usize, &str)> = Vec::new();
     for (i, tok) in toks.iter().enumerate() {
         match tok {
             Tok::Ident(n) if n == "push" && member(i) => match i.checked_sub(2) {
-                Some(at) if !member(at) => match word(at) {
-                    Some(name) => {
-                        pushed.insert(name);
-                    }
+                Some(at) if !member(at) && punct(i + 1, "(") => match word(at) {
+                    Some(name) => pushed.push((at, name)),
                     None => return true,
                 },
                 _ => return true,
             },
             Tok::Str(s) if s == "push" && i > 0 && punct(i - 1, "[") => return true,
-            // template parts are not read here
-            Tok::Template(pieces)
-                if pieces
-                    .iter()
-                    .any(|p| matches!(p, TemplatePiece::Code(c) if c.contains("push"))) =>
-            {
-                return true
-            }
             _ => {}
         }
     }
     if pushed.is_empty() {
         return false;
     }
+    let names: HashSet<&str> = pushed.iter().map(|(_, name)| *name).collect();
 
-    // names bound by a parameter list or a destructuring pattern, and the braces of functions
-    let mut other: HashSet<&str> = HashSet::new();
-    let mut bodies: HashSet<usize> = HashSet::new();
+    // where each bracket closes
+    let mut closes = vec![toks.len(); toks.len()];
+    let mut open: Vec<usize> = Vec::new();
     for i in 0..toks.len() {
-        if punct(i, "=>") && punct(i + 1, "{") {
-            bodies.insert(i + 1);
-        }
-        let parameters = punct(i, "(")
-            && closing(i).is_some_and(|close| {
-                i.checked_sub(1).and_then(word) == Some("function")
-                    || i.checked_sub(2).and_then(word) == Some("function")
-                    || punct(close + 1, "=>")
-                    || (punct(close + 1, "{")
-                        && i.checked_sub(1)
-                            .and_then(word)
-                            .is_some_and(|w| !matches!(w, "if" | "while" | "for" | "switch")))
-            });
-        if let Some(close) = parameters.then(|| closing(i)).flatten() {
-            if punct(close + 1, "{") {
-                bodies.insert(close + 1);
+        if any(i, &["(", "[", "{"]) {
+            open.push(i);
+        } else if any(i, &[")", "]", "}"]) {
+            if let Some(at) = open.pop() {
+                closes[at] = i;
             }
-        }
-        let pattern = (punct(i, "{") || punct(i, "["))
-            && i.checked_sub(1)
-                .and_then(word)
-                .is_some_and(|w| matches!(w, "const" | "let" | "var"));
-        if parameters || pattern {
-            let close = closing(i).unwrap_or(toks.len());
-            other.extend((i + 1..close).filter_map(word));
         }
     }
 
-    let mut declared: HashSet<&str> = HashSet::new();
-    // for each open brace, whether it is a function body
-    let mut braces: Vec<bool> = Vec::new();
+    // names bound some other way than a declaration, and the functions: the braces of each body,
+    // and the extent of each body that is an expression
+    let mut other: HashSet<&str> = HashSet::new();
+    let mut bodies: HashSet<usize> = HashSet::new();
+    let mut functions: Vec<(usize, usize)> = Vec::new();
+    for (i, &close) in closes.iter().enumerate() {
+        if punct(i, "=>") {
+            if punct(i + 1, "{") {
+                bodies.insert(i + 1);
+            } else {
+                functions.push((i + 1, expression_end(&toks, i + 1)));
+            }
+        }
+        if !any(i, &["(", "[", "{"]) {
+            continue;
+        }
+        let before = i.checked_sub(1).and_then(word);
+        let control = matches!(before, Some("if" | "while" | "for" | "switch"));
+        let parameters = punct(i, "(")
+            && (before == Some("function")
+                || i.checked_sub(2).and_then(word) == Some("function")
+                || punct(close + 1, "=>")
+                // a method, whatever its key is, and the binding of a `catch`
+                || (punct(close + 1, "{") && !control));
+        if parameters && punct(close + 1, "{") && before != Some("catch") {
+            bodies.insert(close + 1);
+        }
+        let pattern = !punct(i, "(")
+            && (matches!(before, Some("const" | "let" | "var"))
+                // a destructuring assignment, or the target of a loop
+                || punct(close + 1, "=")
+                || matches!(word(close + 1), Some("of" | "in")));
+        if parameters || pattern {
+            other.extend((i + 1..close).filter_map(word));
+        }
+    }
+    functions.extend(bodies.iter().map(|body| (*body, closes[*body])));
+    functions.sort_unstable();
+    // the innermost function of each token, named by where it starts
+    let mut inside: Vec<Option<usize>> = vec![None; toks.len()];
+    for (start, end) in functions {
+        for slot in &mut inside[start.min(toks.len())..end.min(toks.len())] {
+            *slot = Some(start);
+        }
+    }
+
+    // each declaration: its name, its token and the brace around it
+    let mut declared: Vec<(&str, usize, usize)> = Vec::new();
+    let mut braces: Vec<usize> = Vec::new();
     for i in 0..toks.len() {
         if punct(i, "{") {
-            braces.push(bodies.contains(&i));
+            braces.push(i);
         } else if punct(i, "}") {
             braces.pop();
         }
-        let Some(name) = word(i).filter(|n| pushed.contains(n) && !member(i)) else {
+        let Some(name) = word(i).filter(|n| names.contains(n) && !member(i)) else {
             continue;
         };
         match i.checked_sub(1).and_then(word) {
             Some("const" | "let") => {
-                let literal = braces.contains(&true)
-                    && punct(i + 1, "=")
+                let literal = punct(i + 1, "=")
                     && punct(i + 2, "[")
-                    && closing(i + 2).is_some_and(|close| {
-                        // the literal is the whole value: not `[list][0]`
-                        matches!(
-                            toks.get(close + 1),
-                            None | Some(Tok::Ident(_) | Tok::Punct(";" | "}"))
-                        )
-                    });
-                if !literal {
+                    // the literal is the whole value: not `[list][0]`
+                    && matches!(
+                        toks.get(closes[i + 2] + 1),
+                        None | Some(Tok::Ident(_) | Tok::Punct(";" | "}"))
+                    );
+                let in_function = inside[i].is_some_and(|start| bodies.contains(&start));
+                match braces.last() {
+                    Some(brace) if literal && in_function => declared.push((name, i, *brace)),
+                    _ => return true,
+                }
+            }
+            Some("var" | "function" | "class") => return true,
+            _ => {
+                // `=`, a compound assignment such as `||=`, `++`, or a loop target
+                let mut end = i + 1;
+                while any(
+                    end,
+                    &[
+                        "*", "/", "%", "+", "-", "&", "|", "^", "<", ">", "||", "&&", "??",
+                    ],
+                ) {
+                    end += 1;
+                }
+                if punct(end, "=")
+                    || (end > i + 1 && any(end, &["<=", ">="]))
+                    || any(i + 1, &["+=", "-=", "++", "--", "=>"])
+                    || matches!(word(i + 1), Some("of" | "in"))
+                {
                     return true;
                 }
-                declared.insert(name);
             }
-            Some("var" | "function") => return true,
-            _ if ["=", "+=", "-=", "=>"].iter().any(|p| punct(i + 1, p)) => return true,
+        }
+    }
+    pushed.iter().any(|&(at, name)| {
+        other.contains(name)
+            || !declared.iter().any(|&(declares, declaration, brace)| {
+                declares == name
+                    && declaration < at
+                    && at < closes[brace]
+                    && inside[declaration] == inside[at]
+            })
+    })
+}
+
+/// Where the expression body of an arrow that starts at `start` ends, or later: at a `,`, a `;`,
+/// a bracket it did not open, or a word that must begin another statement.
+fn expression_end(toks: &[Tok], start: usize) -> usize {
+    let mut depth = 0usize;
+    for (i, tok) in toks.iter().enumerate().skip(start) {
+        match tok {
+            Tok::Punct("(" | "[" | "{") => depth += 1,
+            Tok::Punct(")" | "]" | "}") if depth > 0 => depth -= 1,
+            Tok::Punct(")" | "]" | "}") => return i,
+            Tok::Punct("," | ";") if depth == 0 => return i,
+            Tok::Ident(word)
+                if depth == 0
+                    && i > start
+                    && !matches!(word.as_str(), "in" | "instanceof")
+                    && match &toks[i - 1] {
+                        Tok::Punct(p) => matches!(*p, ")" | "]" | "}"),
+                        Tok::Ident(before) => !matches!(
+                            before.as_str(),
+                            "typeof"
+                                | "new"
+                                | "await"
+                                | "void"
+                                | "delete"
+                                | "yield"
+                                | "async"
+                                | "function"
+                                | "class"
+                        ),
+                        _ => true,
+                    } =>
+            {
+                return i
+            }
             _ => {}
         }
     }
-    pushed
-        .iter()
-        .any(|name| !declared.contains(name) || other.contains(name))
+    toks.len()
 }
 
 fn binding_names(toks: &[Tok], start: usize) -> Vec<String> {
@@ -1811,6 +1920,7 @@ fn eval_in_module(module: &Module, expr: &Expr, fuel: &mut usize) -> Res<Value> 
         depth: 0,
         // the whole module is not read yet
         shared_push: true,
+        call: 0,
         resolve: None,
         reads: Vec::new(),
     };
@@ -2107,6 +2217,8 @@ struct Run<'a> {
     fuel: usize,
     depth: usize,
     shared_push: bool,
+    /// The call being evaluated (0 outside every function).
+    call: usize,
     resolve: Option<Resolve<'a>>,
     /// The arguments of each `ref()` called.
     reads: Vec<String>,
@@ -2123,11 +2235,15 @@ enum Flow {
     Return(Value),
 }
 
-fn build_env(frames: &[Frame], parent: &Arc<Env>) -> Arc<Env> {
+/// The number of the next call.
+static CALLS: AtomicUsize = AtomicUsize::new(1);
+
+fn build_env(frames: &[Frame], parent: &Arc<Env>, call: usize) -> Arc<Env> {
     let mut env = Arc::clone(parent);
     for frame in frames {
         env = Arc::new(Env {
             vars: frame.vars.clone(),
+            call,
             parent: Some(env),
         });
     }
@@ -2153,7 +2269,17 @@ impl Run<'_> {
 
     /// A name in scope: locals, then the module's own bindings, then (at the top) a module name.
     fn lookup(&mut self, name: &str, env: &Arc<Env>, module: Option<usize>) -> Res<Value> {
-        if let Some(value) = env.get(name) {
+        if let Some((value, call)) = env.get(name) {
+            // a closure keeps what it captured alive between calls
+            if self.shared_push
+                && call != self.call
+                && matches!(value, Value::Array(_) | Value::Object(_))
+            {
+                return Err(Fail::new(
+                    HelperReasonKind::UnsupportedCall,
+                    "a value a closure keeps that a `push` may change",
+                ));
+            }
             return Ok(value);
         }
         if let Some(index) = module {
@@ -2508,7 +2634,7 @@ impl Run<'_> {
                     let bound = if matches!(extracted, Value::Undefined) {
                         match &prop.default {
                             Some(def) => {
-                                let scope = build_env(frames, parent);
+                                let scope = build_env(frames, parent, self.call);
                                 self.eval(def, &scope, module)?
                             }
                             None => Value::Undefined,
@@ -2572,13 +2698,13 @@ impl Run<'_> {
                 expr,
                 is_const,
             } => {
-                let scope = build_env(frames, parent);
+                let scope = build_env(frames, parent, self.call);
                 let value = self.eval(expr, &scope, module)?;
                 self.bind_pattern(pat, value, *is_const, frames, parent, module)?;
                 Ok(Flow::Next)
             }
             Stmt::Assign(name, expr) => {
-                let scope = build_env(frames, parent);
+                let scope = build_env(frames, parent, self.call);
                 let value = self.eval(expr, &scope, module)?;
                 for frame in frames.iter_mut().rev() {
                     if frame.vars.contains_key(name) {
@@ -2595,12 +2721,12 @@ impl Run<'_> {
                 ))
             }
             Stmt::Expr(expr) => {
-                let scope = build_env(frames, parent);
+                let scope = build_env(frames, parent, self.call);
                 self.eval(expr, &scope, module)?;
                 Ok(Flow::Next)
             }
             Stmt::Return(expr) => {
-                let scope = build_env(frames, parent);
+                let scope = build_env(frames, parent, self.call);
                 Ok(Flow::Return(self.eval(expr, &scope, module)?))
             }
             Stmt::If {
@@ -2608,7 +2734,7 @@ impl Run<'_> {
                 then_body,
                 else_body,
             } => {
-                let scope = build_env(frames, parent);
+                let scope = build_env(frames, parent, self.call);
                 if self.eval(cond, &scope, module)?.truthy() {
                     self.exec_block(then_body, frames, parent, module)
                 } else if let Some(else_body) = else_body {
@@ -2625,6 +2751,15 @@ impl Run<'_> {
     }
 
     fn apply(&mut self, closure: &Closure, args: Vec<Value>) -> Res<Value> {
+        let caller = self.call;
+        // unique across runs: a value made while the module loads is read by a later one
+        self.call = CALLS.fetch_add(1, Ordering::Relaxed);
+        let result = self.apply_call(closure, args);
+        self.call = caller;
+        result
+    }
+
+    fn apply_call(&mut self, closure: &Closure, args: Vec<Value>) -> Res<Value> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             self.depth -= 1;
@@ -2648,7 +2783,7 @@ impl Run<'_> {
                 Some(v) if !matches!(v, Value::Undefined) => v.clone(),
                 _ => match default {
                     Some(expr) => {
-                        let scope = build_env(&frames, &closure.env);
+                        let scope = build_env(&frames, &closure.env, self.call);
                         match self.eval(expr, &scope, module) {
                             Ok(v) => v,
                             Err(fail) => {
@@ -3685,7 +3820,14 @@ mod tests {
             function count() { let out = ["x"]; const n = out.push("y", "z"); return n + ":" + out.length; }
             function alias() { const out = []; const same = out; out.push("a"); return same.join(); }
             function seen() { const out = []; const show = () => out.join(); out.push("a"); return show(); }
-            module.exports = { where, count, alias, seen };
+            // without semicolons an arrow ends where the next statement begins
+            function bare(v) {
+              const out = []
+              const same = x => x
+              out.push(same(v))
+              return out.join()
+            }
+            module.exports = { where, count, alias, seen, bare };
             "#,
         );
         for (expression, expected) in [
@@ -3694,6 +3836,7 @@ mod tests {
             ("p.count()", "3:3"),
             ("p.alias()", "a"),
             ("p.seen()", "a"),
+            (r#"p.bare("q")"#, "q"),
         ] {
             assert_eq!(value(&module, expression), expected, "{expression}");
         }
@@ -3747,5 +3890,77 @@ mod tests {
         );
         refuses(&module, "m.L.push(\"b\")");
         assert_eq!(value(&module, "m.L.length"), "1");
+    }
+
+    #[test]
+    fn a_push_onto_an_array_a_closure_keeps_is_refused() {
+        // the module is loaded once, so the array lives on between calls: in JavaScript
+        // `add("a")` and then `add("b")` give "a" and "a,b"
+        let keeps = "(v) => { seen.push(v); return seen.join(); }";
+        for text in [
+            // a factory
+            format!(
+                "const make = () => {{ const seen = []; return {keeps}; }};\n\
+                 const add = make();\nmodule.exports = {{ add }};\n"
+            ),
+            // an immediately invoked one
+            format!(
+                "const add = (() => {{ const seen = []; return {keeps}; }})();\n\
+                 module.exports = {{ add }};\n"
+            ),
+            // an expression body
+            "const make = () => { const seen = []; return (v) => seen.push(v); };\n\
+             const add = make();\nmodule.exports = { add };\n"
+                .to_string(),
+            // made by a later assignment
+            "const make = () => { const seen = [];\n\
+               return (v) => { if (v) { seen.push(v); } return seen.join(); }; };\n\
+             let add = null;\nadd = make();\nmodule.exports = { add };\n"
+                .to_string(),
+            // an object of closures
+            "const make = () => { const seen = [];\n\
+               return { add: (v) => { seen.push(v); return \"\"; }, read: () => seen.join() }; };\n\
+             const api = make();\n\
+             const add = (v) => api.add(v);\nconst read = () => api.read();\n\
+             module.exports = { add, read };\n"
+                .to_string(),
+            // a call that does not push still reads what earlier calls pushed
+            "const make = () => { const seen = [];\n\
+               return (v) => { if (v) { seen.push(v); } return seen.join(); }; };\n\
+             const add = make();\nmodule.exports = { add };\n"
+                .to_string(),
+            // a method named like a statement is a function too
+            "const make = () => { const seen = [];\n\
+               return { if(v) { if (v) { seen.push(v); } return seen.join(); } }; };\n\
+             const api = make().if;\nconst add = (v) => api(v);\nmodule.exports = { add };\n"
+                .to_string(),
+            // a callback is a function of its own
+            "const add = (v) => { const out = []; [v].map((x) => out.push(x)); return out.join(); };\n\
+             module.exports = { add };\n"
+                .to_string(),
+        ] {
+            let module = helpers("includes/m.js", &text);
+            for expression in ["m.add(\"a\")", "m.add(\"\")", "m.read()"] {
+                refuses(&module, expression);
+            }
+        }
+    }
+
+    #[test]
+    fn a_push_receiver_that_may_be_another_array_is_refused() {
+        for change in [
+            "for (x of [L]) { x.push(\"b\"); }",
+            "[x] = [L]; x.push(\"b\");",
+            "({ x } = { x: L }); x.push(\"b\");",
+            "x &&= L; x.push(\"b\");",
+            "x.push.call(L, \"b\");",
+            "try { throw L; } catch (x) { x.push(\"b\"); }",
+        ] {
+            let text = format!(
+                "const L = [\"a\"];\nconst add = () => {{ let x = []; {change} return \"\"; }};\n\
+                 const read = () => L.join();\nmodule.exports = {{ add, read }};\n"
+            );
+            refuses(&helpers("includes/m.js", &text), "m.read()");
+        }
     }
 }
