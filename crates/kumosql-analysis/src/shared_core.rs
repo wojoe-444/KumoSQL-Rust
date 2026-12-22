@@ -10,6 +10,9 @@
 //! Every cluster, rewrite and check is an **unverified hypothesis** until the check passes or a
 //! prover says otherwise. Offline and deterministic: nothing is run or written.
 
+mod canonical;
+#[cfg(test)]
+mod canonical_tests;
 mod plan;
 mod trace;
 
@@ -29,10 +32,14 @@ use sha2::{Digest, Sha256};
 
 use crate::model_overlap::{canonicalize_source, deadline_passed, resolve_key, EquivalenceMap};
 use crate::stand_in_discovery::{detect_thin_wrappers, last_part, round3, WrapperInfo};
-use plan::{check_sql, fit, may_repeat, node_columns, row_level_parts, thin, Base, Facts, Fit};
+use canonical::Equal;
+use plan::{
+    check_sql, fit, grain_node, may_repeat, node_columns, row_level_parts, thin, Base, Facts, Fit,
+};
 use trace::{
-    below_aggregate, column_of, is_calendar, is_date_bucket, joins_of, nodes_of, plain_text,
-    renumber, unresolved, Naming, Node, Own, Rel, Step, Tracer,
+    below_aggregate, column_of, column_origins, dedup_keys, grain_of, is_calendar, is_date_bucket,
+    joins_behind, joins_of, joins_to, nodes_of, origin_text, plain_text, renumber, source_table,
+    unresolved, written_joins, JoinKey, Naming, Node, Own, Rel, Step, Tracer,
 };
 
 /// Options of [`find_shared_cores`].
@@ -235,8 +242,6 @@ fn case_weight(branches: usize) -> f64 {
     (2 + branches).clamp(3, 8) as f64
 }
 
-type JoinKey = ([String; 2], String);
-
 struct Traced<'a> {
     key: String,
     query: &'a Query,
@@ -248,20 +253,30 @@ struct Traced<'a> {
 impl Traced<'_> {
     /// Every join behind the model, its own and those of the models it reads.
     fn all_joins(&self) -> BTreeSet<JoinKey> {
-        (0..self.rel.nodes.len())
-            .flat_map(|n| joins_of(&self.rel.nodes, n))
-            .collect()
+        joins_behind(&self.rel.nodes)
     }
 
     /// Canonical text of every row-level expression among its columns.
     fn column_texts(&self) -> BTreeSet<String> {
         let naming = Naming::of(&self.rel.nodes);
-        self.rel
+        let mut out: BTreeSet<String> = self
+            .rel
             .columns
             .iter()
             .filter(|(_, e)| !has_window(e) && !unresolved(e))
             .map(|(_, e)| naming.text(e))
-            .collect()
+            .collect();
+        // a column of a table that stands for a query also counts as what it comes from
+        if self.rel.nodes.iter().any(|n| n.lineage.is_some()) {
+            let origins = column_origins(&self.rel).into_iter().flatten();
+            out.extend(
+                origins
+                    .filter(|o| o.len() == 1)
+                    .flatten()
+                    .map(|origin| origin.text),
+            );
+        }
+        out
     }
 
     /// Output name to definition, aggregate taken off, and whether it is more than a column.
@@ -276,7 +291,29 @@ impl Traced<'_> {
                     && !nodes_of(body).is_empty()
                     && !is_date_bucket(body)
                     && !has_window(body);
-                states.then(|| (name.clone(), naming.text(body), !is_column(body)))
+                if !states {
+                    return None;
+                }
+                let nodes = &self.rel.nodes;
+                let traced = |n: &usize| nodes[*n].lineage.is_some() && nodes[*n].derived.is_none();
+                if !nodes_of(body).iter().any(traced) {
+                    return Some((name.clone(), naming.text(body), !is_column(body)));
+                }
+                let Some((node, path)) = column_of(body) else {
+                    return Some((name.clone(), origin_text(body, nodes), true));
+                };
+                let origins = match path {
+                    [only] => nodes[node].lineage.as_ref()?.columns.get(&only.value),
+                    _ => None,
+                };
+                match origins {
+                    Some(o) if o.len() == 1 => o
+                        .first()
+                        .map(|o| (name.clone(), o.text.clone(), o.table.is_none())),
+                    // a union column the branches define differently has no one definition
+                    _ if nodes[node].table.starts_with('(') => None,
+                    _ => Some((name.clone(), naming.text(body), false)),
+                }
             })
             .collect()
     }
@@ -488,10 +525,13 @@ fn merge_component(
         .collect()
 }
 
-/// A core join with its columns, `tables[0]` first.
+/// A core join with its columns, those of `on[0]` first.
 #[derive(Clone)]
 struct JoinShape {
+    /// The base tables it joins.
     tables: [String; 2],
+    /// The tables it is written on: the same, or ones that stand for a query over them.
+    on: [String; 2],
     text: String,
     pairs: Vec<(Expr, Expr)>,
     models: BTreeSet<usize>,
@@ -504,6 +544,8 @@ struct Engine<'a> {
     /// Stand-in pairs' kept side, by the table both count as.
     preferred: BTreeMap<String, String>,
     joins: Vec<OnceCell<BTreeSet<JoinKey>>>,
+    /// Models another model reads.
+    readers: OnceCell<BTreeSet<String>>,
 }
 
 /// One way to serve a cluster.
@@ -517,6 +559,10 @@ struct Serving {
     fits: BTreeMap<usize, Result<Fit, BTreeSet<String>>>,
     value: f64,
     notes: Vec<String>,
+    /// Consumers the base's grain cannot serve.
+    coarse: BTreeSet<usize>,
+    /// What an existing base lacks when no column can be added to it here.
+    lacking: Vec<ColumnToAdd>,
 }
 
 impl<'a> Engine<'a> {
@@ -567,36 +613,37 @@ impl<'a> Engine<'a> {
         }
         let mut out = Vec::new();
         for (join, models) in writers.into_iter().filter(|(_, w)| w.len() > 1) {
-            let shape = models.iter().find_map(|&i| {
-                let nodes = &self.models[i].rel.nodes;
-                (0..nodes.len()).find_map(|n| {
-                    if !joins_of(nodes, n).contains(join) {
-                        return None;
-                    }
-                    let flip = nodes[n].table != join.0[0];
-                    let far = if flip { &join.0[0] } else { &join.0[1] };
-                    let step = nodes[n].step.as_ref()?;
-                    let pairs: Vec<(Expr, Expr)> = step
-                        .on
-                        .iter()
-                        .filter(|(_, b)| nodes_of(b).iter().all(|o| nodes[*o].table == *far))
-                        .map(|(a, b)| {
-                            let (a, b) = (renumber(a, &|_| 0), renumber(b, &|_| 0));
-                            if flip {
-                                (b, a)
-                            } else {
-                                (a, b)
-                            }
-                        })
-                        .collect();
-                    Some(pairs)
+            // one written on the tables themselves, else on tables that stand for them
+            let shape = [true, false].into_iter().find_map(|written| {
+                models.iter().find_map(|&i| {
+                    let nodes = &self.models[i].rel.nodes;
+                    (0..nodes.len()).find_map(|n| {
+                        if written && !written_joins(nodes, n).contains(join) {
+                            return None;
+                        }
+                        let (other, _) = joins_to(nodes, n).into_iter().find(|j| j.1 == *join)?;
+                        let on = [nodes[n].table.clone(), nodes[other].table.clone()];
+                        if on.iter().any(|t| t.starts_with('(')) {
+                            return None;
+                        }
+                        let step = nodes[n].step.as_ref()?;
+                        let pairs: Vec<(Expr, Expr)> = step
+                            .on
+                            .iter()
+                            .filter(|(_, b)| nodes_of(b).contains(&other))
+                            .map(|(a, b)| (renumber(a, &|_| 0), renumber(b, &|_| 0)))
+                            .collect();
+                        Some((on, pairs))
+                    })
                 })
             });
             // a join only seen inside an aggregated subquery has no shape to rebuild
+            let (on, pairs) = shape.unwrap_or_else(|| (join.0.clone(), Vec::new()));
             out.push(JoinShape {
                 tables: join.0.clone(),
+                on,
                 text: join.1.clone(),
-                pairs: shape.unwrap_or_default(),
+                pairs,
                 models,
             });
         }
@@ -660,6 +707,11 @@ impl<'a> Engine<'a> {
             filters,
             qualify,
             step: None,
+            lineage: members
+                .iter()
+                .flat_map(|&i| &self.models[i].rel.nodes)
+                .find(|n| n.table == table)
+                .and_then(|n| n.lineage.clone()),
             derived: members
                 .iter()
                 .flat_map(|&i| &self.models[i].rel.nodes)
@@ -726,7 +778,7 @@ impl<'a> Engine<'a> {
                     return None;
                 }
                 (0..2).find_map(|side| {
-                    let (near, far) = (&shape.tables[side], &shape.tables[1 - side]);
+                    let (near, far) = (&shape.on[side], &shape.on[1 - side]);
                     let at = base.nodes.iter().position(|n| n.table == *near)?;
                     let roles = members
                         .iter()
@@ -778,7 +830,7 @@ impl<'a> Engine<'a> {
         let mut tables: BTreeSet<&String> = shapes
             .iter()
             .filter(|s| !s.pairs.is_empty())
-            .flat_map(|s| &s.tables)
+            .flat_map(|s| &s.on)
             .filter(|t| !is_pseudo_table(t))
             .collect();
         if tables.is_empty() {
@@ -838,14 +890,14 @@ impl<'a> Engine<'a> {
         facts: &Facts<'_>,
     ) -> Serving {
         let text_of = |base: &Base| -> BTreeSet<String> {
-            (0..base.nodes.len())
-                .flat_map(|n| joins_of(&base.nodes, n))
+            joins_behind(&base.nodes)
+                .into_iter()
                 .map(|(_, t)| t)
                 .collect()
         };
         let held = text_of(&base);
         let mut joins_added = Vec::new();
-        if model.is_some() && base.blockers.is_empty() {
+        if model.is_some() && base.blockers.is_empty() && !base.reshapes_rows() {
             joins_added = self.extend(&mut base, shapes, members, false);
         }
         // the base may not read, directly or not, a model that would read it
@@ -872,6 +924,13 @@ impl<'a> Engine<'a> {
             }
         }
         let covered = text_of(&base);
+        let equal = Equal::of(
+            covered
+                .iter()
+                .map(String::as_str)
+                .chain(shapes.iter().map(|s| s.text.as_str())),
+        );
+        let mut coarse = BTreeSet::new();
         let mut fits = BTreeMap::new();
         let mut value = 0.0;
         let mut notes = Vec::new();
@@ -882,7 +941,16 @@ impl<'a> Engine<'a> {
                 notes.push(format!("built from {}, which stays as it is", m.key));
                 continue;
             }
-            let result = if !base.blockers.is_empty() {
+            let keys = base.grain.as_ref().filter(|_| model.is_some());
+            if let Some(keys) = keys.filter(|k| !self.serves(k, &m.rel, &equal, facts)) {
+                let why = canonical::coarser(&base.table, keys);
+                fits.insert(i, Err(BTreeSet::from([why])));
+                coarse.insert(i);
+                continue;
+            }
+            let result = if base.reshapes_rows() {
+                Err(BTreeSet::from([canonical::reshaped(&base)]))
+            } else if !base.blockers.is_empty() {
                 Err(m
                     .rel
                     .blockers
@@ -922,15 +990,26 @@ impl<'a> Engine<'a> {
             fits,
             value,
             notes,
+            coarse,
+            lacking: Vec::new(),
         }
     }
 
-    fn existing_base(&self, i: usize) -> Option<Base> {
-        let m = &self.models[i];
-        let rel = &m.rel;
-        if rel.group.is_some() || !rel.qualify.is_empty() || rel.limited || rel.columns.is_empty() {
+    /// A filtered rollup, or a `QUALIFY` that does more than keep one row per key, drops rows.
+    fn can_be_base(&self, i: usize) -> bool {
+        let rel = &self.models[i].rel;
+        !(rel.limited
+            || rel.columns.is_empty()
+            || (rel.group.is_some() && !rel.having.is_empty())
+            || (!rel.qualify.is_empty() && dedup_keys(&rel.qualify).is_none()))
+    }
+
+    fn existing_base(&self, i: usize, facts: &Facts<'_>) -> Option<Base> {
+        if !self.can_be_base(i) {
             return None;
         }
+        let m = &self.models[i];
+        let rel = &m.rel;
         Some(Base {
             table: m.key.clone(),
             nodes: rel.nodes.clone(),
@@ -940,6 +1019,10 @@ impl<'a> Engine<'a> {
             open: rel.open.clone(),
             own_nodes: rel.nodes.len(),
             blockers: rel.blockers.clone(),
+            group: rel.group.clone(),
+            qualify: rel.qualify.clone(),
+            grain: grain_of(rel, facts),
+            origins: column_origins(rel),
         })
     }
 
@@ -980,8 +1063,13 @@ impl<'a> Engine<'a> {
             }
         }
         let mut served: Vec<(Vec<i64>, usize, Serving)> = Vec::new();
-        candidates.retain(|(_, i)| self.existing_base(*i).is_some());
-        candidates.sort_by(|a, b| {
+        // a grouped or deduplicated model is a base only when it is a canonical table
+        let mut plain: Vec<(f64, usize)> = candidates.clone();
+        plain.retain(|&(_, i)| {
+            let rel = &self.models[i].rel;
+            self.can_be_base(i) && rel.group.is_none() && rel.qualify.is_empty()
+        });
+        plain.sort_by(|a, b| {
             let filters = |i: usize| self.models[i].rel.filters.len();
             (b.0.total_cmp(&a.0))
                 .then_with(|| filters(a.1).cmp(&filters(b.1)))
@@ -991,12 +1079,19 @@ impl<'a> Engine<'a> {
                 })
                 .then_with(|| a.1.cmp(&b.1))
         });
-        candidates.truncate(MAX_BASES);
-        for (_, i) in candidates {
-            let Some(base) = self.existing_base(i) else {
+        plain.truncate(MAX_BASES);
+        for (_, i) in plain {
+            let Some(base) = self.existing_base(i, facts) else {
                 continue;
             };
+            // a report that cannot be followed (a union summary) only repeats the core
+            if !base.blockers.is_empty() && self.ad_hoc(i) {
+                continue;
+            }
             let serving = self.serve(base, Some(i), shapes, members, facts);
+            if !serving.fits.is_empty() && serving.coarse.len() == serving.fits.len() {
+                continue;
+            }
             let texts = self.models[i].column_texts();
             let defined = expressions.keys().filter(|t| texts.contains(*t)).count();
             let named = crate::stand_in_discovery::tokens(last_part(&self.models[i].key))
@@ -1014,7 +1109,7 @@ impl<'a> Engine<'a> {
         }
         served.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
         let existing = served.into_iter().next().map(|(_, _, s)| s);
-        match (existing, new) {
+        let today = match (existing, new) {
             (Some(e), Some(n)) => {
                 // being a member, the existing base serves one consumer less
                 let floor = n.value / 2.0;
@@ -1025,7 +1120,14 @@ impl<'a> Engine<'a> {
                 })
             }
             (e, n) => e.or(n),
+        };
+        // an existing canonical table beats a new one and an ad-hoc report
+        let keeps = |s: &Serving| s.model.is_some_and(|i| !self.ad_hoc(i));
+        if today.as_ref().is_some_and(keeps) {
+            return today;
         }
+        self.canonical_base(&candidates, shapes, members, facts)
+            .or(today)
     }
 
     /// The cluster of `members`; `None` when it removes too little, an error (the reason it is
@@ -1064,7 +1166,12 @@ impl<'a> Engine<'a> {
             .ok_or(NO_BASE_TABLE)?;
 
         // Score: what the consumers stop repeating.
-        let consumers: Vec<usize> = serving.fits.keys().copied().collect();
+        let consumers: Vec<usize> = serving
+            .fits
+            .keys()
+            .copied()
+            .filter(|i| !serving.coarse.contains(i))
+            .collect();
         let base_texts = serving
             .model
             .map(|i| self.models[i].column_texts())
@@ -1154,11 +1261,11 @@ impl<'a> Engine<'a> {
         if let Some(i) = base {
             let m = &self.models[i];
             let naming = Naming::of(&m.rel.nodes);
-            let held = m
-                .rel
-                .columns
-                .iter()
-                .find(|(_, e)| !has_window(e) && !unresolved(e) && naming.text(e) == text);
+            let held = m.rel.columns.iter().find(|(_, e)| {
+                !has_window(e)
+                    && !unresolved(e)
+                    && (naming.text(e) == text || origin_text(e, &m.rel.nodes) == text)
+            });
             if let Some((name, _)) = held {
                 return name.clone();
             }
@@ -1183,6 +1290,14 @@ impl<'a> Engine<'a> {
 
     /// Give the base the shared expressions and the columns its consumers need.
     fn add_columns(&self, serving: &mut Serving, facts: &Facts<'_>) {
+        let whole = serving.base.reshapes_rows() || !serving.base.blockers.is_empty();
+        // a base that reads its tables through another model can be as far from a rewrite
+        let through = serving.base.nodes.iter().any(|n| n.lineage.is_some())
+            && serving.fits.values().all(Result::is_err);
+        if serving.model.is_some() && (whole || through) {
+            serving.lacking = self.lacking(serving);
+            return;
+        }
         struct Shared {
             expr: Expr,
             who: BTreeSet<usize>,
@@ -1420,21 +1535,56 @@ impl<'a> Engine<'a> {
             });
         }
         let naming = Naming::strict(&base.nodes);
-        let grain_table = (1..base.nodes.len())
-            .rev()
-            .find(|&n| may_repeat(&base.nodes, n, facts))
-            .unwrap_or(0);
-        let grain_node = base.nodes.get(grain_table);
-        let grain = grain_node
-            .and_then(|n| self.unique_keys(&n.read))
-            .and_then(|keys| keys.iter().find(|k| !k.is_empty()))
-            .map(|k| k.iter().map(|c| c.to_lowercase()).collect())
-            .unwrap_or_default();
+        let node = base.nodes.get(grain_node(&base.nodes, facts));
+        let table = node.map(|n| source_table(n).unwrap_or_else(|| base.table.clone()));
+        let grain = match &base.grain {
+            Some(keys) => keys
+                .iter()
+                .map(|k| {
+                    let column = base
+                        .columns
+                        .iter()
+                        .find(|(_, e)| origin_text(e, &base.nodes) == k.text);
+                    column.map_or_else(|| k.text.clone(), |(name, _)| name.clone())
+                })
+                .collect(),
+            None => node
+                .and_then(|n| {
+                    let read = self.unique_keys(&n.read);
+                    read.or_else(|| self.unique_keys(table.as_ref()?))
+                })
+                .and_then(|keys| keys.iter().find(|k| !k.is_empty()))
+                .map(|k| k.iter().map(|c| c.to_lowercase()).collect())
+                .unwrap_or_default(),
+        };
         let mut notes = serving.notes.clone();
         if !base.blockers.is_empty() {
             notes.extend(base.blockers.iter().map(|b| format!("{} {b}", base.table)));
         }
+        if serving.model.is_some() && base.reshapes_rows() {
+            notes.push(canonical::reshaped(&base));
+        }
+        let whole = base.reshapes_rows() || !base.blockers.is_empty();
+        let joins_to_add = if serving.model.is_some() && whole {
+            let missing = shapes.iter().filter(|s| !serving.held.contains(&s.text));
+            missing.map(|s| s.text.clone()).collect()
+        } else {
+            serving.joins_added.clone()
+        };
+        notes.extend(self.join_hints(serving));
+        let mut columns_to_add = serving.lacking.clone();
+        let mut sql = core_query.as_ref().map(query_to_sql);
+        if !columns_to_add.is_empty() && sql.take().is_some() {
+            notes.push("no sql: the columns to add cannot be written into this model here".into());
+        }
         let entry = |(name, e): &(String, Expr)| (name.clone(), naming.text(e));
+        columns_to_add.extend(base.columns[base.existing..].iter().map(entry).map(
+            |(name, expression)| ColumnToAdd {
+                needed_by: needed.get(&name).into_iter().flatten().cloned().collect(),
+                name,
+                expression,
+            },
+        ));
         let out = CoreBase {
             kind: if serving.model.is_some() {
                 "existing"
@@ -1442,7 +1592,7 @@ impl<'a> Engine<'a> {
                 "new"
             },
             table: base.table.clone(),
-            grain_table: grain_node.map(|n| n.table.clone()).unwrap_or_default(),
+            grain_table: table.unwrap_or_default(),
             grain,
             filters: base.filters.iter().map(|f| naming.text(f)).collect(),
             reused_columns: base.columns[..base.existing]
@@ -1451,17 +1601,9 @@ impl<'a> Engine<'a> {
                 .map(entry)
                 .map(|(name, expression)| ReusedColumn { name, expression })
                 .collect(),
-            columns_to_add: base.columns[base.existing..]
-                .iter()
-                .map(entry)
-                .map(|(name, expression)| ColumnToAdd {
-                    needed_by: needed.get(&name).into_iter().flatten().cloned().collect(),
-                    name,
-                    expression,
-                })
-                .collect(),
-            joins_to_add: serving.joins_added.clone(),
-            sql: core_query.as_ref().map(query_to_sql),
+            columns_to_add,
+            joins_to_add,
+            sql,
             notes,
         };
         (out, consumers)
@@ -1479,16 +1621,23 @@ impl<'a> Engine<'a> {
         let text = |e: &Expr| plain_text(e, nodes);
         let naming = Naming::of(nodes);
         let core: BTreeSet<&str> = shapes.iter().map(|s| s.text.as_str()).collect();
-        let base_joins: BTreeSet<String> = (0..base.nodes.len())
-            .flat_map(|n| joins_of(&base.nodes, n))
+        let base_joins: BTreeSet<String> = joins_behind(&base.nodes)
+            .into_iter()
             .map(|(_, t)| t)
             .collect();
         let base_naming = Naming::of(&base.nodes);
-        let defined: BTreeSet<String> = base
+        let mut defined: BTreeSet<String> = base
             .columns
             .iter()
             .map(|(_, e)| base_naming.text(e))
             .collect();
+        if base.nodes.iter().any(|n| n.lineage.is_some()) {
+            defined.extend(
+                base.columns
+                    .iter()
+                    .map(|(_, e)| origin_text(e, &base.nodes)),
+            );
+        }
         let mut filters: Vec<String> = nodes
             .iter()
             .flat_map(|n| n.filters.iter().chain(&n.qualify))
@@ -1687,6 +1836,7 @@ pub fn find_shared_cores(pipeline: &Pipeline, options: &SharedCoreOptions<'_>) -
         pipeline,
         wrappers: &wrappers,
         joins: models.iter().map(|_| OnceCell::new()).collect(),
+        readers: OnceCell::new(),
         models,
         preferred,
     };
