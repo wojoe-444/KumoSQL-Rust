@@ -1,5 +1,5 @@
 //! `kumosql shared-core` emits the base, the thin rewrites and the checks for consumers that keep
-//! their own `DISTINCT`, rollup, ranking and lookup tables.
+//! their own `DISTINCT`, rollup, ranking, limit, subqueries and lookup tables.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_kumosql");
 
 const JOINS: &str = "FROM ${ref(\"raw\", \"orders\")} AS o JOIN ${ref(\"raw\", \"shipments\")} AS s ON o.order_id = s.order_id JOIN ${ref(\"raw\", \"carriers\")} AS c ON s.carrier_id = c.carrier_id";
 
-const CONSUMERS: [(&str, &str, &str); 4] = [
+const CONSUMERS: [(&str, &str, &str); 7] = [
     (
         "carrier_statuses",
         "SELECT DISTINCT c.carrier_name, o.status {joins}",
@@ -31,6 +31,21 @@ const CONSUMERS: [(&str, &str, &str); 4] = [
         "latest_state",
         "WITH latest AS (SELECT order_id, state FROM ${ref(\"raw\", \"events\")} WHERE state IS NOT NULL QUALIFY ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY seq DESC) = 1) SELECT DISTINCT o.order_id, c.carrier_name, l.state {joins} LEFT JOIN latest AS l ON l.order_id = o.order_id",
         "LEFT JOIN latest AS l",
+    ),
+    (
+        "ten_heaviest",
+        "SELECT s.shipment_id, c.carrier_name, s.weight {joins} ORDER BY s.weight DESC, s.shipment_id LIMIT 10",
+        "LIMIT 10",
+    ),
+    (
+        "tracked_orders",
+        "SELECT DISTINCT o.order_id, c.carrier_name {joins} WHERE o.order_id IN (SELECT order_id FROM ${ref(\"raw\", \"events\")})",
+        "core.order_id IN (",
+    ),
+    (
+        "unsent_shipments",
+        "SELECT s.shipment_id, c.carrier_name {joins} WHERE NOT EXISTS (SELECT 1 FROM ${ref(\"raw\", \"events\")} AS e WHERE e.order_id = o.order_id AND e.state = 'sent')",
+        "e.order_id = core.order_id",
     ),
 ];
 
