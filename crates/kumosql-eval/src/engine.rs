@@ -946,7 +946,7 @@ impl<'d> Compiler<'d> {
         else {
             return Err(unsup("recursive CTE that is not base UNION recursive"));
         };
-        if q.with.is_some() || !q.order_by.is_empty() || q.limit.is_some() || !q.pipes.is_empty() {
+        if !q.is_only_body() {
             return Err(unsup("recursive CTE with WITH, ORDER BY, LIMIT or pipes"));
         }
         let distinct = match quantifier {

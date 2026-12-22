@@ -2090,8 +2090,7 @@ pub fn short(key: &str) -> String {
     if key.contains(':') {
         return key.to_string();
     }
-    let parts: Vec<&str> = key.split('.').collect();
-    parts[parts.len().saturating_sub(2)..].join(".")
+    kumosql_types::ratio_check::short(key)
 }
 
 /// `1. SUM(raw.orders.amount) WHERE ...: ds.rev_a (per customer_id), ds.down (carried)`.

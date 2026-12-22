@@ -1418,12 +1418,7 @@ impl Interp {
     pub(crate) fn count_table(&self, e: &Expr, st: &State) -> Option<String> {
         let e = strip_nested(e);
         let Expr::Subquery(q) = e else { return None };
-        if q.with.is_some() || !q.pipes.is_empty() || q.limit.is_some() || !q.order_by.is_empty() {
-            return None;
-        }
-        let SetExpr::Select(s) = &q.body else {
-            return None;
-        };
+        let s = q.only_select()?;
         if s.where_clause.is_some()
             || s.group_by.is_some()
             || s.having.is_some()

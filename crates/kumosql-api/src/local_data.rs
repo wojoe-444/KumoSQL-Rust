@@ -301,18 +301,6 @@ fn failure(error: impl std::fmt::Display) -> CliError {
     })
 }
 
-/// A gate on a count that must be 0.
-fn zero_gate(gate: &str, count: usize, message: String) -> GateResult {
-    GateResult {
-        gate: gate.into(),
-        passed: count == 0,
-        measured: count as f64,
-        threshold: 0.0,
-        offenders: Vec::new(),
-        message,
-    }
-}
-
 // ------------------------------------------------------------------ data-profile
 
 /// What [`data_profile`] profiles.
@@ -519,7 +507,7 @@ pub fn key_check(args: &KeyCheckArgs) -> Result<Envelope<LocalCheckOutput>, CliE
         } else {
             problems.join(", ")
         };
-        zero_gate("problems", problems.len(), message)
+        crate::gates::zero_gate("problems", problems.len(), message)
     });
     Ok(Envelope::new(
         Command::KeyCheck,
@@ -676,7 +664,7 @@ pub fn reconcile(args: &ReconcileArgs) -> Result<Envelope<LocalCheckOutput>, Cli
     .map_err(failure)?;
     let gate = args.fail_on_unexplained.then(|| {
         let rows = result.unexplained_rows;
-        zero_gate(
+        crate::gates::zero_gate(
             "unexplained",
             rows as usize,
             format!("{rows} row(s) are unexplained"),
@@ -709,7 +697,7 @@ pub fn rules_check(args: &RulesCheckArgs) -> Result<Envelope<LocalCheckOutput>, 
     .map_err(failure)?;
     let gate = args.fail_on_flagged.then(|| {
         let flagged = result.flagged().len();
-        zero_gate("flagged", flagged, format!("{flagged} rule(s) are flagged"))
+        crate::gates::zero_gate("flagged", flagged, format!("{flagged} rule(s) are flagged"))
     });
     Ok(Envelope::new(
         Command::RulesCheck,
@@ -831,7 +819,7 @@ pub fn compare_outputs(
     }
     let differing = models.iter().filter(|m| !m.matches()).count();
     let gate = args.fail_on_difference.then(|| {
-        zero_gate(
+        crate::gates::zero_gate(
             "difference",
             differing,
             format!("{differing} table(s) do not match"),

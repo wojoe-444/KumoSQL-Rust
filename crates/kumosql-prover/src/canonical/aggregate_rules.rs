@@ -119,12 +119,7 @@ fn volatile_free(e: &Expr) -> bool {
 
 /// The derived table's columns when it is a plain grouped select that rolls up.
 fn grouped_columns(q: &Query) -> Option<(&Select, Vec<(String, Column)>)> {
-    if q.with.is_some() || !q.order_by.is_empty() || q.limit.is_some() || !q.pipes.is_empty() {
-        return None;
-    }
-    let SetExpr::Select(inner) = &q.body else {
-        return None;
-    };
+    let inner = q.only_select()?;
     if inner.distinct
         || inner.select_as.is_some()
         || inner.having.is_some()
@@ -551,11 +546,7 @@ impl Canon<'_> {
             else {
                 return false;
             };
-            if subquery.with.is_some()
-                || !subquery.order_by.is_empty()
-                || subquery.limit.is_some()
-                || !subquery.pipes.is_empty()
-            {
+            if !subquery.is_only_body() {
                 return false;
             }
             matches!(&subquery.body, SetExpr::Select(i) if i.distinct && i.select_as.is_none())

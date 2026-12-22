@@ -570,11 +570,7 @@ impl TargetModel {
             if a.func != func || a.distinct != distinct || a.filter.is_some() {
                 return false;
             }
-            match (&a.arg, arg_key) {
-                (None, None) => true,
-                (Some(e), Some(k)) => expr_key(e) == k,
-                _ => false,
-            }
+            a.arg.as_ref().map(expr_key).as_deref() == arg_key
         })
     }
 
@@ -597,11 +593,7 @@ impl TargetModel {
             if expr_key(f) != pred_key {
                 return false;
             }
-            match (&a.arg, arg_key) {
-                (None, None) => true,
-                (Some(e), Some(k)) => expr_key(e) == k,
-                _ => false,
-            }
+            a.arg.as_ref().map(expr_key).as_deref() == arg_key
         })
     }
 }

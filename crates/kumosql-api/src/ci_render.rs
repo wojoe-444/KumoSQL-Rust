@@ -145,7 +145,12 @@ fn strings(v: &Value, key: &str) -> Vec<String> {
 
 /// `a`, `b`, `c` in code spans and `+N` for the rest.
 fn names(items: &[String], shown: usize) -> String {
-    let mut out: Vec<String> = items.iter().take(shown).map(|s| code_cell(s, 60)).collect();
+    first_names(items, shown, code_cell)
+}
+
+/// The first `shown` items, each written by `cell`, and how many are left out.
+fn first_names(items: &[String], shown: usize, cell: impl Fn(&str, usize) -> String) -> String {
+    let mut out: Vec<String> = items.iter().take(shown).map(|s| cell(s, 60)).collect();
     if items.len() > shown {
         out.push(format!("+{}", items.len() - shown));
     }
@@ -153,11 +158,7 @@ fn names(items: &[String], shown: usize) -> String {
 }
 
 fn names_plain(items: &[String], shown: usize) -> String {
-    let mut out: Vec<String> = items.iter().take(shown).map(|s| cell(s, 60)).collect();
-    if items.len() > shown {
-        out.push(format!("+{}", items.len() - shown));
-    }
-    out.join(", ")
+    first_names(items, shown, cell)
 }
 
 fn number(v: f64) -> String {

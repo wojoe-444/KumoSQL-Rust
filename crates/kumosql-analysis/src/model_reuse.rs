@@ -2020,11 +2020,7 @@ fn prove(query_sql: &str, replacement_sql: &str, options: &ReuseOptions) -> Proo
 
 /// Lower-case output names of `sql`, when every one is known.
 fn known_names(sql: &str) -> Option<Vec<String>> {
-    let names = parse_one(sql).ok()?.output_names()?;
-    if names.iter().any(String::is_empty) {
-        return None;
-    }
-    Some(names.iter().map(|n| n.to_lowercase()).collect())
+    parse_one(sql).ok()?.known_output_names()
 }
 
 /// What `proof` establishes and whether a caller may substitute the replacement automatically

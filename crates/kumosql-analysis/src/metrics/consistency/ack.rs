@@ -60,15 +60,7 @@ pub struct AcknowledgementReport {
 }
 
 pub(super) fn parse_date(text: &str) -> Option<NaiveDate> {
-    let shaped = text.len() == 10
-        && text.bytes().enumerate().all(|(i, b)| {
-            if i == 4 || i == 7 {
-                b == b'-'
-            } else {
-                b.is_ascii_digit()
-            }
-        });
-    if !shaped {
+    if !kumosql_core::date::is_date_shaped(text) {
         return None;
     }
     NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()

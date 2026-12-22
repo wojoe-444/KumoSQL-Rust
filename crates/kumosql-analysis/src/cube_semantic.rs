@@ -346,11 +346,7 @@ pub fn validate_readonly_expr(expr: &str) -> bool {
     let [Statement::Query(query)] = statements.as_slice() else {
         return false;
     };
-    if query.with.is_some()
-        || !query.order_by.is_empty()
-        || query.limit.is_some()
-        || !query.pipes.is_empty()
-    {
+    if !query.is_only_body() {
         return false;
     }
     let SetExpr::Select(sel) = &query.body else {

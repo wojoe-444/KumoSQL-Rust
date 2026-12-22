@@ -222,15 +222,7 @@ fn date(value: &Json) -> Result<Option<String>, EquivalenceError> {
         Json::String(s) if s.trim().is_empty() => Ok(None),
         Json::String(s) => {
             let s = s.trim();
-            let shaped = s.len() == 10
-                && s.bytes().enumerate().all(|(i, b)| {
-                    if i == 4 || i == 7 {
-                        b == b'-'
-                    } else {
-                        b.is_ascii_digit()
-                    }
-                });
-            if !shaped {
+            if !kumosql_core::date::is_date_shaped(s) {
                 return Err(invalid("verified_at must be a date written YYYY-MM-DD"));
             }
             chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")

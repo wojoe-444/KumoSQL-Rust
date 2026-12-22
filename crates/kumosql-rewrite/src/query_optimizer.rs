@@ -307,21 +307,6 @@ fn cte_bodies(query: &Query) -> BTreeMap<String, Query> {
     bodies.1
 }
 
-/// The select of a query that is nothing but one `SELECT`.
-pub(crate) fn plain_select(query: &Query) -> Option<&Select> {
-    if query.with.is_some()
-        || !query.order_by.is_empty()
-        || query.limit.is_some()
-        || !query.pipes.is_empty()
-    {
-        return None;
-    }
-    match &query.body {
-        SetExpr::Select(s) => Some(s),
-        _ => None,
-    }
-}
-
 fn no_clauses(select: &Select) -> bool {
     !select.distinct
         && select.select_as.is_none()
@@ -369,7 +354,7 @@ fn plain_relation(factor: &TableFactor) -> bool {
 
 /// `x` when `query` is exactly `SELECT * FROM x` (nothing else).
 fn passthrough_source(query: &Query) -> Option<TableFactor> {
-    let select = plain_select(query)?;
+    let select = query.only_select()?;
     if !no_clauses(select) {
         return None;
     }
@@ -657,7 +642,7 @@ fn one_row_relation(
         } => ctes.get(&one_part(name)?.to_lowercase())?.clone(),
         _ => return None,
     };
-    let select = plain_select(&body)?;
+    let select = body.only_select()?;
     if select.distinct
         || select.select_as.is_some()
         || select.group_by.is_some()
@@ -1009,7 +994,7 @@ fn rule_merge_filter(root: &mut Query, catalog: &Catalog) -> bool {
                 else {
                     continue;
                 };
-                let Some(body) = plain_select(subquery) else {
+                let Some(body) = subquery.only_select() else {
                     continue;
                 };
                 if body.distinct
@@ -1335,7 +1320,7 @@ fn merge_projection_once(q: &Query) -> Option<Query> {
         return None;
     };
     let alias = alias.as_ref().map(|a| a.value.to_lowercase());
-    let body = plain_select(subquery)?;
+    let body = subquery.only_select()?;
     if body.distinct
         || body.select_as.is_some()
         || body.group_by.is_some()

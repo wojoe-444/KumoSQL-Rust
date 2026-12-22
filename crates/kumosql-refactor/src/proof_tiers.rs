@@ -374,16 +374,7 @@ pub fn congruent(left: &Query, right: &Query) -> bool {
 /// `query` is `SELECT <c1, .., cn> FROM (<body>) [AS alias]`, where `c1..cn` are exactly the
 /// output columns of `body` in order: it returns `body` unchanged. Returns `body` when so.
 fn identity_wrapper(query: &Query) -> Option<&Query> {
-    if query.with.is_some()
-        || !query.order_by.is_empty()
-        || query.limit.is_some()
-        || !query.pipes.is_empty()
-    {
-        return None;
-    }
-    let SetExpr::Select(select) = &query.body else {
-        return None;
-    };
+    let select = query.only_select()?;
     if select.distinct
         || select.select_as.is_some()
         || select.where_clause.is_some()

@@ -2415,8 +2415,6 @@ pub(crate) fn quote_column(name: &str) -> Option<String> {
 /// both share (zero when they hold the same distinct rows), for a candidate with no keys. `None`
 /// when a name is not a plain identifier or no column is shared.
 pub fn symmetric_difference_sql(candidate: &StandInCandidate) -> Option<String> {
-    let a = quote_path(&candidate.stand_in)?;
-    let b = quote_path(&candidate.canonical)?;
     let mut columns: Vec<String> = candidate
         .keys
         .iter()
@@ -2429,6 +2427,13 @@ pub fn symmetric_difference_sql(candidate: &StandInCandidate) -> Option<String> 
             .filter(|c| c.compatible)
             .map(|c| c.stand_in.clone()),
     );
+    difference_sql(&candidate.stand_in, &candidate.canonical, &columns)
+}
+
+/// SQL that counts the distinct rows of `columns` that only one of the two tables has.
+pub(crate) fn difference_sql(a_key: &str, b_key: &str, columns: &[String]) -> Option<String> {
+    let a = quote_path(a_key)?;
+    let b = quote_path(b_key)?;
     if columns.is_empty() {
         return None;
     }

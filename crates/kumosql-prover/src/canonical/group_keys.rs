@@ -262,11 +262,7 @@ impl Canon<'_> {
             return Ok(());
         };
         let alias = alias.value.clone();
-        if subquery.with.is_some()
-            || !subquery.order_by.is_empty()
-            || subquery.limit.is_some()
-            || !subquery.pipes.is_empty()
-        {
+        if !subquery.is_only_body() {
             return Ok(());
         }
         let SetExpr::Select(inner) = &subquery.body else {

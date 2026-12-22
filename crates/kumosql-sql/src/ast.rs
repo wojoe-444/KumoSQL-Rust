@@ -718,6 +718,22 @@ impl Query {
     pub fn is_pipe(&self) -> bool {
         !self.pipes.is_empty() || matches!(self.body, SetExpr::From(_))
     }
+
+    /// Whether the query is its body and nothing more: no WITH, ORDER BY, LIMIT or pipe.
+    pub fn is_only_body(&self) -> bool {
+        self.with.is_none()
+            && self.order_by.is_empty()
+            && self.limit.is_none()
+            && self.pipes.is_empty()
+    }
+
+    /// The select of a query that is one select and nothing more ([`Query::is_only_body`]).
+    pub fn only_select(&self) -> Option<&Select> {
+        match &self.body {
+            SetExpr::Select(s) if self.is_only_body() => Some(s),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -2286,6 +2302,13 @@ impl Query {
         let mut out = TableCollector::default();
         out.query(self);
         out.finish()
+    }
+
+    /// [`Query::output_names`] in lower case, when every column has a name.
+    pub fn known_output_names(&self) -> Option<Vec<String>> {
+        let names = self.output_names()?;
+        let named = names.iter().all(|n| !n.is_empty());
+        named.then(|| names.iter().map(|n| n.to_lowercase()).collect())
     }
 
     /// The names of the query's output columns, when every one is known (no `*`).

@@ -866,16 +866,7 @@ pub(crate) fn own_conjunct_text(conjunct: &Expr, alias: &str) -> Option<String> 
 
 /// The columns of `e`: every identifier it mentions, or `None` for an expression with a subquery.
 fn column_refs(e: &Expr) -> Option<Vec<Expr>> {
-    if crate::util::contains_subquery(e) {
-        return None;
-    }
-    let mut out = Vec::new();
-    crate::util::visit_shallow(e, &mut |x| {
-        if matches!(x, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
-            out.push(x.clone());
-        }
-    });
-    Some(out)
+    (!crate::util::contains_subquery(e)).then(|| collect_columns(e))
 }
 
 /// The top-level conjuncts of `select`'s `WHERE` plus those of its inner and cross joins' `ON`.

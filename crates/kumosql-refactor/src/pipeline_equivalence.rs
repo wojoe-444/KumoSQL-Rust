@@ -140,11 +140,7 @@ impl From<AdmissionPolicy> for Authority {
 /// The output names of `sql` when they are all known, lower case (BigQuery resolves column names
 /// without regard to case).
 fn known_output_names(sql: &str) -> Option<Vec<String>> {
-    let names = single_query(sql)?.output_names()?;
-    if names.iter().any(String::is_empty) {
-        return None;
-    }
-    Some(names.iter().map(|n| n.to_lowercase()).collect())
+    single_query(sql)?.known_output_names()
 }
 
 /// Classify `result` (the prover's answer for `left` versus `right` under `options`) and decide
