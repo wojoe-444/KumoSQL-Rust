@@ -38,9 +38,9 @@ use plan::{
     check_sql, fit, grain_node, may_repeat, node_columns, row_level_parts, thin, Base, Facts, Fit,
 };
 use trace::{
-    below_aggregate, column_of, column_origins, dedup_keys, grain_of, is_calendar, is_date_bucket,
-    joins_behind, joins_of, joins_to, nodes_of, origin_text, plain_text, renumber, source_table,
-    unresolved, written_joins, JoinKey, Naming, Node, Own, Rel, Step, Tracer,
+    below_aggregate, below_date_bucket, column_of, column_origins, dedup_keys, grain_of,
+    is_calendar, joins_behind, joins_of, joins_to, nodes_of, origin_text, plain_text, renumber,
+    source_table, unresolved, written_joins, JoinKey, Naming, Node, Own, Rel, Step, Tracer,
 };
 
 /// Options of [`find_shared_cores`].
@@ -280,44 +280,63 @@ impl Traced<'_> {
         out
     }
 
-    /// Output name to definition, aggregate taken off, and whether it is more than a column.
-    fn definitions(&self) -> Vec<(String, String, bool)> {
+    /// What each output column says, aggregate taken off.
+    fn definitions(&self) -> Vec<Definition> {
         let naming = Naming::of(&self.rel.nodes);
+        let nodes = &self.rel.nodes;
+        // the text of an expression, and whether it is more than a column
+        let said = |e: &Expr| -> Option<(String, bool)> {
+            let traced = |n: &usize| nodes[*n].lineage.is_some() && nodes[*n].derived.is_none();
+            if !nodes_of(e).iter().any(traced) {
+                return Some((naming.text(e), !is_column(e)));
+            }
+            let Some((node, path)) = column_of(e) else {
+                return Some((origin_text(e, nodes), true));
+            };
+            let origins = match path {
+                [only] => nodes[node].lineage.as_ref()?.columns.get(&only.value),
+                _ => None,
+            };
+            match origins {
+                Some(o) if o.len() == 1 => o.first().map(|o| (o.text.clone(), o.table.is_none())),
+                // a union column the branches define differently has no one definition
+                _ if nodes[node].table.starts_with('(') => None,
+                _ => Some((naming.text(e), false)),
+            }
+        };
         self.rel
             .columns
             .iter()
             .filter_map(|(name, e)| {
                 let body = below_aggregate(e);
-                let states = !unresolved(body)
-                    && !nodes_of(body).is_empty()
-                    && !is_date_bucket(body)
-                    && !has_window(body);
-                if !states {
+                if unresolved(body) || nodes_of(body).is_empty() || has_window(body) {
                     return None;
                 }
-                let nodes = &self.rel.nodes;
-                let traced = |n: &usize| nodes[*n].lineage.is_some() && nodes[*n].derived.is_none();
-                if !nodes_of(body).iter().any(traced) {
-                    return Some((name.clone(), naming.text(body), !is_column(body)));
-                }
-                let Some((node, path)) = column_of(body) else {
-                    return Some((name.clone(), origin_text(body, nodes), true));
+                let (text, derived) = said(body)?;
+                let subject = match below_date_bucket(body) {
+                    inner if std::ptr::eq(inner, body) => text.clone(),
+                    inner => said(inner)?.0,
                 };
-                let origins = match path {
-                    [only] => nodes[node].lineage.as_ref()?.columns.get(&only.value),
-                    _ => None,
-                };
-                match origins {
-                    Some(o) if o.len() == 1 => o
-                        .first()
-                        .map(|o| (name.clone(), o.text.clone(), o.table.is_none())),
-                    // a union column the branches define differently has no one definition
-                    _ if nodes[node].table.starts_with('(') => None,
-                    _ => Some((name.clone(), naming.text(body), false)),
-                }
+                Some(Definition {
+                    name: name.clone(),
+                    text,
+                    subject: without_roles(&subject),
+                    derived,
+                })
             })
             .collect()
     }
+}
+
+/// What a model says one of its output columns is.
+struct Definition {
+    name: String,
+    text: String,
+    /// The text below date truncations, without roles: two periods of one column are a choice of
+    /// grain, two columns are two definitions.
+    subject: String,
+    /// It is more than a column.
+    derived: bool,
 }
 
 /// Calendar joins, and joins on nothing but a date, are not shared logic.
@@ -1398,13 +1417,19 @@ impl<'a> Engine<'a> {
         let mut who: Vec<usize> = members.to_vec();
         who.extend(base.filter(|b| !members.contains(b)));
         who.sort_unstable();
-        let mut by_name: BTreeMap<String, BTreeMap<String, (bool, BTreeSet<usize>)>> =
-            BTreeMap::new();
+        #[derive(Default)]
+        struct Concept {
+            subjects: BTreeSet<String>,
+            derived: bool,
+            texts: BTreeMap<String, BTreeSet<usize>>,
+        }
+        let mut by_name: BTreeMap<String, Concept> = BTreeMap::new();
         for &i in &who {
-            for (name, text, derived) in self.models[i].definitions() {
-                let entry = by_name.entry(name).or_default().entry(text).or_default();
-                entry.0 |= derived;
-                entry.1.insert(i);
+            for d in self.models[i].definitions() {
+                let concept = by_name.entry(d.name).or_default();
+                concept.subjects.insert(d.subject);
+                concept.derived |= d.derived;
+                concept.texts.entry(d.text).or_default().insert(i);
             }
         }
         let keys = |who: &BTreeSet<usize>| -> Vec<String> {
@@ -1417,10 +1442,8 @@ impl<'a> Engine<'a> {
             d
         };
         let mut out = Vec::new();
-        for (name, definitions) in by_name {
-            let role_free: BTreeSet<String> =
-                definitions.keys().map(|t| without_roles(t)).collect();
-            if role_free.len() < 2 || !definitions.values().any(|(derived, _)| *derived) {
+        for (name, concept) in by_name {
+            if concept.subjects.len() < 2 || !concept.derived {
                 continue;
             }
             out.push(DefinitionConflict {
@@ -1430,9 +1453,10 @@ impl<'a> Engine<'a> {
                 ),
                 concept: name,
                 definitions: sorted(
-                    definitions
+                    concept
+                        .texts
                         .into_iter()
-                        .map(|(expression, (_, who))| ConflictDefinition {
+                        .map(|(expression, who)| ConflictDefinition {
                             expression,
                             models: keys(&who),
                         })

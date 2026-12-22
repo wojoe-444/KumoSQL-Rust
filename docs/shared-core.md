@@ -25,7 +25,7 @@ An existing **canonical** table is preferred over a new table and over an ad-hoc
 - **Rewrites and checks.** Each consumer carries `rewrite_sql` (the model as a thin query over the base) and `check_sql`. The check compares the rewrite with that model's own old query. It never compares consumers with each other. `expect` is `violations = 0`.
 - **Staging mirrors count as their source.** A model that copies one source table, even through joins of that table to itself on its key or a `LEFT JOIN` to its own previous rows, shares table names and joins with that source. A filtered or deduplicating copy still clusters, but never stands in for the source in a rewrite.
 - **Joined rollups stay.** A joined subquery that groups, ranks or filters its table is kept as a derived table: the consumer joins it to the base.
-- **Decisions.** Models that define the same column or join differently are listed under `conflicts` as a decision for the owner, not a rejection.
+- **Decisions.** Models that define the same column or join differently are listed under `conflicts` as a decision for the owner, not a rejection. Dates cut from different columns (`DATE(a)`, `DATE(b)`) are competing definitions; one column cut to different periods is only a different grain.
 - **Inline, do not share.** CTEs that only list columns of one table appear under `pass_through_ctes`.
 
 ## Guarantees
