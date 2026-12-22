@@ -1,0 +1,13 @@
+source: tickets is bigquery.table('acme-help.raw.tickets') extend {
+  primary_key: ticket_id
+  dimension: urgency is priority
+  measure:
+    ticket_count is count()
+    requesters is count(distinct requester_id)
+    solved_tickets is count() { where: state = 'solved' }
+    open_tickets is count() { where: state = 'open' }
+    solve_rate is solved_tickets / ticket_count
+    avg_reply_time is first_reply_minutes.avg()
+    avg_resolve_time is resolve_minutes.avg()
+    total_cost is handling_cost.sum()
+}

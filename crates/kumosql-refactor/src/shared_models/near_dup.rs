@@ -16,13 +16,16 @@
 //!   selects its one back under the original name;
 //! - with [`plans_for_report`], variants may be DISTINCT: the shared model keeps every row and
 //!   each DISTINCT caller removes the duplicates itself, after its own filters;
+//! - with [`plans_for_report`], aggregated variants may differ in their filters or HAVING: see
+//!   `near_dup/regroup.rs`;
 //! - when every variant has a residual filter, the shared model keeps their disjunction (written as
 //!   `col IN (v1, v2)` when each is `col = <literal>`), so a `literal_parameters` cluster shares one
 //!   narrowed model;
 //! - each caller is `SELECT <its columns> FROM <shared> WHERE <its residual filters>`.
 //!
 //! The plan refuses shapes where filtering after the fact changes the rows: windows, QUALIFY,
-//! HAVING, ORDER BY / LIMIT, grouped variants whose filters differ, and (for [`plans`]) DISTINCT.
+//! ORDER BY / LIMIT, and (for [`plans`]) DISTINCT, HAVING and grouped variants whose filters
+//! differ.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::ControlFlow;
@@ -30,6 +33,8 @@ use std::ops::ControlFlow;
 use kumosql_sql::ast::*;
 use kumosql_sql::expr_walk::{expr_any, visit_expr_mut_top_down, TopDown};
 use kumosql_sql::printer::expr_to_sql;
+
+mod regroup;
 
 /// Why no superset was planned. The text names no SQL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -51,6 +56,9 @@ pub enum PlanRefusal {
     GroupedFilters,
     /// Some variants aggregate and others do not.
     MixedAggregation,
+    /// Grouped variants whose filters differ, with an aggregate or GROUP BY that cannot be
+    /// combined again from finer groups.
+    NotReaggregable,
     /// A variant returns `*` or a column with no name.
     UnnamedColumn,
     /// Two variants return a column of one name with different definitions.
@@ -72,6 +80,7 @@ impl PlanRefusal {
             PlanRefusal::DifferentSources => "different_sources",
             PlanRefusal::GroupedFilters => "grouped_filters",
             PlanRefusal::MixedAggregation => "mixed_aggregation",
+            PlanRefusal::NotReaggregable => "not_reaggregable",
             PlanRefusal::UnnamedColumn => "unnamed_column",
             PlanRefusal::ConflictingColumn => "conflicting_column",
             PlanRefusal::UnsupportedFilter => "unsupported_filter",
@@ -93,6 +102,9 @@ impl PlanRefusal {
                 "the variants aggregate and differ in their filters, so a shared superset would change the groups"
             }
             PlanRefusal::MixedAggregation => "some variants aggregate and others do not",
+            PlanRefusal::NotReaggregable => {
+                "the variants differ in their filters or HAVING, and an aggregate or GROUP BY of one cannot be combined again from finer groups (such as COUNT or SUM of DISTINCT values, STRING_AGG or ROLLUP)"
+            }
             PlanRefusal::UnnamedColumn => "a variant returns * or an unnamed column",
             PlanRefusal::ConflictingColumn => {
                 "two variants return a column of one name with different definitions"
@@ -116,6 +128,8 @@ pub struct SupersetPlan {
     pub callers: Vec<Query>,
     /// Each variant's own filters, as the thin caller writes them.
     pub residuals: Vec<Vec<String>>,
+    /// What each caller rests on if it is not proved (FLOAT64 sums added again, AVG rebuilt).
+    pub notes: Vec<Vec<String>>,
     /// The disjunction of the variants' own filters kept in the shared model, when every variant
     /// has one.
     pub widened: Option<String>,
@@ -172,6 +186,8 @@ struct Shapes {
     rename_conflicts: bool,
     /// Share the rows before DISTINCT, and keep it in the callers that have it.
     distinct: bool,
+    /// Group finer than aggregated variants, and filter and combine in the callers.
+    regroup: bool,
 }
 
 fn aggregates(s: &Select) -> bool {
@@ -186,6 +202,23 @@ fn aggregates(s: &Select) -> bool {
 /// so that reordering or renaming the columns cannot change the groups.
 fn resolved_groups(s: &Select) -> Select {
     let mut out = s.clone();
+    if out.group_by == Some(GroupBy::All) {
+        let keys: Vec<GroupByItem> = s
+            .projection
+            .iter()
+            .filter_map(|p| match p {
+                SelectItem::Expr { expr, .. }
+                    if !kumosql_pipeline::sqlutil::has_aggregate(expr) =>
+                {
+                    Some(GroupByItem::Expr(expr.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        if !keys.is_empty() {
+            out.group_by = Some(GroupBy::Items(keys));
+        }
+    }
     let Some(GroupBy::Items(items)) = &mut out.group_by else {
         return out;
     };
@@ -245,6 +278,114 @@ fn taken_names(selects: &[&Select]) -> BTreeSet<String> {
         );
     }
     out
+}
+
+/// `expr AS name`, without the alias when the expression is already named so.
+fn aliased(expr: Expr, name: &str) -> SelectItem {
+    let bare = SelectItem::Expr {
+        expr: expr.clone(),
+        alias: None,
+    };
+    if bare.output_name().is_some_and(|n| n == name) {
+        return bare;
+    }
+    SelectItem::Expr {
+        expr,
+        alias: Some(Ident::new(name)),
+    }
+}
+
+/// `base`, or `base_2`, `base_3`, ... : the first no shared column has.
+fn free_name(base: &str, items: &[(String, String, SelectItem)]) -> String {
+    let mut candidate = base.to_string();
+    let mut n = 1;
+    while items.iter().any(|(x, _, _)| *x == candidate) {
+        n += 1;
+        candidate = format!("{base}_{n}");
+    }
+    candidate
+}
+
+/// A GROUP BY entry that cannot be read as another column's name: its position when it could.
+fn unambiguous_group(group: Expr, items: &[(String, String, SelectItem)]) -> Expr {
+    let Expr::Identifier(i) = &group else {
+        return group;
+    };
+    let printed = text(&group);
+    let shadowed = items
+        .iter()
+        .any(|(n, p, _)| n.eq_ignore_ascii_case(&i.value) && *p != printed);
+    match items.iter().position(|(_, p, _)| *p == printed) {
+        Some(position) if shadowed => Expr::Literal(Literal::Int((position + 1).to_string())),
+        _ => group,
+    }
+}
+
+/// Write the combining caller `r` into `select`: `parts` are the shared names of its columns.
+fn regrouped_caller(
+    select: &mut Select,
+    r: &regroup::Regrouped,
+    parts: &[(String, String)],
+    keys: &[String],
+    target: &ObjectName,
+) {
+    let mut shared: BTreeMap<String, String> = BTreeMap::new();
+    for (n, (name, _)) in parts.iter().enumerate() {
+        shared.insert(regroup::part_name(n), name.clone());
+    }
+    for (n, name) in keys.iter().enumerate() {
+        shared.insert(regroup::key_name(n), name.clone());
+    }
+    // GROUP BY and HAVING may read an output name before a column: qualify those
+    let renamed: BTreeSet<String> = r
+        .outputs
+        .iter()
+        .filter(|(e, name)| {
+            !matches!(e, Expr::Identifier(i)
+                if shared.get(&i.value).is_some_and(|s| s.eq_ignore_ascii_case(name)))
+        })
+        .map(|(_, name)| name.to_lowercase())
+        .collect();
+    let read = |e: &Expr, qualify: bool| {
+        let mut e = e.clone();
+        let _ = visit_expr_mut_top_down::<()>(&mut e, false, &mut |x| {
+            let Expr::Identifier(i) = x else {
+                return TopDown::Descend;
+            };
+            if let Some(name) = shared.get(&i.value) {
+                *x = match target.parts().last() {
+                    Some(table) if qualify && renamed.contains(&name.to_lowercase()) => {
+                        Expr::CompoundIdentifier(vec![
+                            Ident::new(table.clone()),
+                            Ident::new(name.clone()),
+                        ])
+                    }
+                    _ => Expr::Identifier(Ident::new(name.clone())),
+                };
+            }
+            TopDown::Skip
+        });
+        e
+    };
+    select.projection = r
+        .outputs
+        .iter()
+        .map(|(e, name)| aliased(read(e, false), name))
+        .collect();
+    let mut groups: Vec<Expr> = Vec::new();
+    for g in &r.group_by {
+        let g = read(g, true);
+        if !groups.contains(&g) {
+            groups.push(g);
+        }
+    }
+    select.group_by = (!groups.is_empty())
+        .then(|| GroupBy::Items(groups.into_iter().map(GroupByItem::Expr).collect()));
+    select.having = r.having.as_ref().map(|h| read(h, true));
+    if let Some(filter) = &r.filter {
+        let filters = select.where_clause.take();
+        select.where_clause = Expr::and_all(filters.into_iter().chain([read(filter, false)]));
+    }
 }
 
 fn from_text(s: &Select) -> String {
@@ -409,6 +550,7 @@ struct PlanContext<'a> {
     columns: Vec<String>,
     callers: Vec<Query>,
     residual_texts: Vec<Vec<String>>,
+    notes: Vec<Vec<String>>,
     variants: std::marker::PhantomData<&'a Query>,
 }
 
@@ -428,7 +570,7 @@ impl<'a> PlanContext<'a> {
         for s in &selects {
             if (s.distinct && !shapes.distinct)
                 || s.select_as.is_some()
-                || s.having.is_some()
+                || (s.having.is_some() && !(shapes.regroup && aggregates(s)))
                 || s.qualify.is_some()
                 || !s.window.is_empty()
                 || s.projection.iter().any(|i| match i {
@@ -489,15 +631,84 @@ impl<'a> PlanContext<'a> {
                     .collect()
             })
             .collect();
-        if grouped && residuals.iter().any(|r| !r.is_empty()) {
+        let filtered = residuals.iter().any(|r| !r.is_empty());
+        if grouped && filtered && !shapes.regroup {
             return Err(PlanRefusal::GroupedFilters);
         }
-        // the columns of every variant: (lower-case name, name, printed expression, item)
+        // grouped variants whose rows or groups differ are grouped finer and combined again
+        let regroup = grouped && (filtered || selects.iter().any(|s| s.having.is_some()));
+        let mut group_keys: Vec<Expr> = Vec::new();
+        let mut extra: BTreeMap<String, Expr> = BTreeMap::new();
+        let mut regrouped: Vec<regroup::Regrouped> = Vec::new();
+        if regroup {
+            group_keys = regroup::keys(&resolved[0])?;
+            let printed: Vec<String> = group_keys.iter().map(text).collect();
+            let aliases = bound_aliases(selects[0]);
+            for (index, residual) in residuals.iter().enumerate() {
+                let own_aliases = bound_aliases(selects[index]);
+                for filter in residual {
+                    if has_subquery(filter) || windowed(filter) {
+                        return Err(PlanRefusal::UnsupportedFilter);
+                    }
+                    for (reference, _) in column_refs(filter, &own_aliases)? {
+                        if !printed.contains(&reference) && !extra.contains_key(&reference) {
+                            let expr = parse_ref(&reference, &aliases)?;
+                            extra.insert(reference, expr);
+                        }
+                    }
+                }
+            }
+            for (index, s) in resolved.iter().enumerate() {
+                let fixed = regroup::pinned(&residuals[index]);
+                // one group over all rows must still return a row when none is left
+                let single_row = extra.keys().all(|c| fixed.values.contains(c))
+                    && (!group_keys.is_empty() || extra.is_empty());
+                let null_row = !group_keys.is_empty()
+                    && extra
+                        .keys()
+                        .all(|c| fixed.values.contains(c) || fixed.nulls.contains(c));
+                regrouped.push(if single_row {
+                    regroup::variant(s, &printed, true)?
+                } else {
+                    // the prover follows combined groups better than a group fixed by IS NULL
+                    match regroup::variant(s, &printed, false) {
+                        Err(_) if null_row => regroup::variant(s, &printed, true)?,
+                        combined => combined?,
+                    }
+                });
+            }
+            // an aggregate HAVING reads is often one a caller returns: share that column
+            let returned: BTreeMap<String, String> = regrouped
+                .iter()
+                .flat_map(|r| &r.parts)
+                .filter(|p| !p.having)
+                .map(|p| (text(&p.expr), p.name.clone()))
+                .collect();
+            for part in regrouped.iter_mut().flat_map(|r| &mut r.parts) {
+                if let Some(name) = returned.get(&text(&part.expr)).filter(|_| part.having) {
+                    part.name = name.clone();
+                }
+            }
+        }
+        // the columns every variant needs: (lower-case name, name, printed expression, item)
+        let needed: Vec<Vec<SelectItem>> = if regroup {
+            regrouped
+                .iter()
+                .map(|r| {
+                    r.parts
+                        .iter()
+                        .map(|p| aliased(p.expr.clone(), &p.name))
+                        .collect()
+                })
+                .collect()
+        } else {
+            selects.iter().map(|s| s.projection.clone()).collect()
+        };
         let mut returned: Vec<Vec<(String, String, String, &SelectItem)>> = Vec::new();
-        for s in &selects {
+        for projection in &needed {
             let mut mine = Vec::new();
             let mut mine_lower: BTreeSet<String> = BTreeSet::new();
-            for item in &s.projection {
+            for item in projection {
                 let SelectItem::Expr { expr, .. } = item else {
                     return Err(PlanRefusal::UnnamedColumn);
                 };
@@ -505,7 +716,8 @@ impl<'a> PlanContext<'a> {
                     return Err(PlanRefusal::UnnamedColumn);
                 };
                 let lower = name.to_lowercase();
-                if !mine_lower.insert(lower.clone()) {
+                // two parts of one caller may prefer one name: they are renamed below
+                if !mine_lower.insert(lower.clone()) && !regroup {
                     return Err(PlanRefusal::UnnamedColumn);
                 }
                 mine.push((lower, name, text(expr), item));
@@ -570,6 +782,31 @@ impl<'a> PlanContext<'a> {
             }
             outputs.push(reads);
         }
+        // the group keys, which callers combine by
+        let mut shared_keys: Vec<String> = Vec::new();
+        for key in &group_keys {
+            let printed = text(key);
+            let existing = items
+                .iter()
+                .find(|(_, p, _)| *p == printed)
+                .map(|(n, _, _)| n.clone());
+            let name = match existing {
+                Some(n) => n,
+                None => {
+                    let base = match key {
+                        Expr::Identifier(i) => i.value.to_lowercase(),
+                        Expr::CompoundIdentifier(parts) => parts
+                            .last()
+                            .map_or_else(|| "key".into(), |i| i.value.to_lowercase()),
+                        _ => "key".into(),
+                    };
+                    let name = free_name(&base, &items);
+                    items.push((name.clone(), printed, aliased(key.clone(), &name)));
+                    name
+                }
+            };
+            shared_keys.push(name);
+        }
         // the columns each residual filter reads, named in the shared model
         let aliases = bound_aliases(selects[0]);
         let mut names: BTreeMap<String, String> = BTreeMap::new();
@@ -594,12 +831,7 @@ impl<'a> PlanContext<'a> {
                     let name = match reuse {
                         Some(n) => n,
                         None => {
-                            let mut candidate = lower.clone();
-                            let mut n = 1;
-                            while items.iter().any(|(x, _, _)| *x == candidate) {
-                                n += 1;
-                                candidate = format!("{lower}_{n}");
-                            }
+                            let candidate = free_name(&lower, &items);
                             let source = parse_ref(&printed, &aliases)?;
                             items.push((
                                 candidate.clone(),
@@ -618,6 +850,7 @@ impl<'a> PlanContext<'a> {
             }
         }
         if residuals.iter().all(Vec::is_empty)
+            && !regroup
             && outputs.iter().collect::<BTreeSet<_>>().len() == 1
             && selects.iter().all(|s| s.distinct == selects[0].distinct)
         {
@@ -666,10 +899,31 @@ impl<'a> PlanContext<'a> {
                 .collect();
             residual_texts.push(rewritten.iter().map(text).collect());
             select.where_clause = Expr::and_all(rewritten);
+            if let Some(r) = regrouped.get(index) {
+                regrouped_caller(&mut select, r, &outputs[index], &shared_keys, target);
+            }
             callers.push(Query::from_select(select));
         }
         let mut first = resolved[0].clone();
         first.distinct = false;
+        if regroup {
+            // HAVING is the callers'; the shared model also groups by the filtered columns
+            first.having = None;
+            let groups: Vec<GroupByItem> = group_keys
+                .iter()
+                .cloned()
+                .chain(extra.into_values())
+                .map(|g| GroupByItem::Expr(unambiguous_group(g, &items)))
+                .collect();
+            first.group_by = (!groups.is_empty()).then_some(GroupBy::Items(groups));
+        }
+        let notes = (0..residuals.len())
+            .map(|i| {
+                regrouped.get(i).map_or_else(Vec::new, |r| {
+                    r.notes.iter().map(|n| n.to_string()).collect()
+                })
+            })
+            .collect();
         Ok(PlanContext {
             first,
             shared_filters,
@@ -678,6 +932,7 @@ impl<'a> PlanContext<'a> {
             columns,
             callers,
             residual_texts,
+            notes,
             variants: std::marker::PhantomData,
         })
     }
@@ -696,6 +951,7 @@ impl<'a> PlanContext<'a> {
             columns: self.columns.clone(),
             callers: self.callers.clone(),
             residuals: self.residual_texts.clone(),
+            notes: self.notes.clone(),
             widened: widen.as_ref().map(text),
         }
     }
@@ -706,8 +962,8 @@ pub fn plans(variants: &[Query], target: &ObjectName) -> Result<Vec<SupersetPlan
     all_plans(&PlanContext::new(variants, target, Shapes::default())?)
 }
 
-/// [`plans`] that also shares a column name with two definitions, and DISTINCT variants (see the
-/// module documentation).
+/// [`plans`] that also shares a column name with two definitions, DISTINCT variants, and
+/// aggregated variants with different filters (see the module documentation).
 /// Every caller still has to be proved.
 pub(crate) fn plans_for_report(
     variants: &[Query],
@@ -716,6 +972,7 @@ pub(crate) fn plans_for_report(
     let shapes = Shapes {
         rename_conflicts: true,
         distinct: true,
+        regroup: true,
     };
     all_plans(&PlanContext::new(variants, target, shapes)?)
 }

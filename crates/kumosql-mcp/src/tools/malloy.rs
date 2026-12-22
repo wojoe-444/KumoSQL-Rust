@@ -55,6 +55,41 @@ fn keys_text(keys: &[String]) -> String {
     }
 }
 
+/// The `--malloy` folders, resolved.
+pub(crate) fn malloy_folders(p: &Project) -> Vec<PathBuf> {
+    p.settings
+        .malloy
+        .iter()
+        .map(|f| f.canonicalize().unwrap_or_else(|_| f.clone()))
+        .collect()
+}
+
+/// The file or folder `given` names inside the project folder (or the current folder, when there
+/// is none) or one of the `--malloy` `folders`; `None` when there is no such thing there.
+pub(crate) fn inside_roots(p: &Project, folders: &[PathBuf], given: &str) -> Option<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    roots.push(
+        p.root()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_default()),
+    );
+    roots.extend(folders.iter().cloned());
+    let roots: Vec<PathBuf> = roots
+        .iter()
+        .map(|r| r.canonicalize().unwrap_or_else(|_| r.clone()))
+        .collect();
+    let candidate = Path::new(given);
+    let targets: Vec<PathBuf> = if candidate.is_absolute() {
+        vec![candidate.to_path_buf()]
+    } else {
+        roots.iter().map(|root| root.join(candidate)).collect()
+    };
+    targets
+        .into_iter()
+        .filter_map(|target| target.canonicalize().ok())
+        .find(|target| roots.iter().any(|root| target.starts_with(root)))
+}
+
 /// The files a call names: `text`, a `path` inside the project or a `--malloy` folder, or every
 /// `--malloy` folder; with the import loader and how the answer names them.
 fn tool_files(p: &Project, args: &Args) -> Result<ToolFiles, ToolError> {
@@ -65,12 +100,7 @@ fn tool_files(p: &Project, args: &Args) -> Result<ToolFiles, ToolError> {
             "the text given".into(),
         ));
     }
-    let folders: Vec<PathBuf> = p
-        .settings
-        .malloy
-        .iter()
-        .map(|f| f.canonicalize().unwrap_or_else(|_| f.clone()))
-        .collect();
+    let folders = malloy_folders(p);
     if let Some(given) = args.str("path") {
         if !p.load_saved_profiles_and_equivalences {
             return Err(
@@ -78,30 +108,7 @@ fn tool_files(p: &Project, args: &Args) -> Result<ToolFiles, ToolError> {
                     .with_next("Pass text=... with the Malloy source instead."),
             );
         }
-        let mut roots: Vec<PathBuf> = Vec::new();
-        roots.push(
-            p.root()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| std::env::current_dir().unwrap_or_default()),
-        );
-        roots.extend(folders.iter().cloned());
-        let roots: Vec<PathBuf> = roots
-            .iter()
-            .map(|r| r.canonicalize().unwrap_or_else(|_| r.clone()))
-            .collect();
-        let candidate = Path::new(given);
-        let targets: Vec<PathBuf> = if candidate.is_absolute() {
-            vec![candidate.to_path_buf()]
-        } else {
-            roots.iter().map(|root| root.join(candidate)).collect()
-        };
-        for target in targets {
-            let Ok(target) = target.canonicalize() else {
-                continue;
-            };
-            if !roots.iter().any(|root| target.starts_with(root)) {
-                continue;
-            }
+        if let Some(target) = inside_roots(p, &folders, given) {
             let files = read_files(&target).map_err(|e| {
                 ToolError::new(clip(&e.to_string(), 200)).with_next(
                     "Pass a .malloy file or a folder of them, relative to the project folder.",

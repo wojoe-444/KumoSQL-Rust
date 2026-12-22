@@ -52,9 +52,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use kumosql_prover::util::quote_ident as ident;
+use kumosql_sql::ast::{walk_statement, Expr, Visitor};
+use kumosql_sql::parser::parse_statements_strict;
 use kumosql_sql::quote_backtick_ident_escaped as table_ref;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::cost::{
     day_range, sum_bytes, CostContext, CostEstimate, DayRange, Field, QueryRead, Source,
@@ -329,12 +332,20 @@ pub struct Measure {
     /// The output column name.
     pub name: String,
     pub agg: Agg,
-    /// `TABLE.COLUMN`; absent only for `COUNT(*)`.
+    /// `TABLE.COLUMN`; absent for `COUNT(*)` and for a measure over `expr`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column: Option<String>,
+    /// Scalar SQL aggregated instead of `column`, over the fact table's own columns written
+    /// `f.column` (the build query reads the fact table as `f`). Two measures share a cube
+    /// column only when `agg`, `expr` and filters are identical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expr: Option<String>,
     /// Measure filters (`AGG(...) FILTER (WHERE ...)`), all of which must hold.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub filters: Vec<Filter>,
+    /// A `SUM` or `COUNT` of no rows is 0 instead of NULL, as in Malloy.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub empty_as_zero: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -1224,9 +1235,17 @@ fn validate_spec(spec: &CubeSpec, at: &str) -> Result<(), String> {
         if measure.name.is_empty() || !measure_names.insert(measure.name.as_str()) {
             return Err(format!("{here}.name: empty or repeated"));
         }
-        match &measure.column {
-            Some(col) if !known(col) => return Err(bad_col(format!("{here}.column"))),
-            None if measure.agg != Agg::Count => {
+        match (&measure.column, &measure.expr) {
+            (Some(_), Some(_)) => {
+                return Err(format!("{here}.expr: give `column` or `expr`, not both"))
+            }
+            (Some(col), None) if !known(col) => return Err(bad_col(format!("{here}.column"))),
+            (None, Some(expr)) if !scalar_over_fact(expr) => {
+                return Err(format!(
+                    "{here}.expr: expected read-only scalar SQL over the fact table's columns, written f.column"
+                ))
+            }
+            (None, None) if measure.agg != Agg::Count => {
                 return Err(format!("{here}.column: required except for COUNT(*)"))
             }
             _ => {}
@@ -1234,6 +1253,55 @@ fn validate_spec(spec: &CubeSpec, at: &str) -> Result<(), String> {
         check_filters(&measure.filters, format!("{here}.filters"))?;
     }
     Ok(())
+}
+
+/// Whether `expr` is one read-only scalar expression whose every column is written `f.column`.
+/// Anything else could read a joined dimension, which the roll-up proof does not see.
+pub(crate) fn scalar_over_fact(expr: &str) -> bool {
+    // words that stand alone in date functions
+    const PARTS: [&str; 16] = [
+        "microsecond",
+        "millisecond",
+        "second",
+        "minute",
+        "hour",
+        "day",
+        "dayofweek",
+        "dayofyear",
+        "week",
+        "isoweek",
+        "month",
+        "quarter",
+        "year",
+        "isoyear",
+        "date",
+        "time",
+    ];
+    struct Columns(bool);
+    impl Visitor for Columns {
+        fn visit_expr(&mut self, e: &Expr) {
+            match e {
+                Expr::Identifier(i) => {
+                    self.0 &= PARTS.iter().any(|p| i.value.eq_ignore_ascii_case(p))
+                }
+                Expr::CompoundIdentifier(parts) => {
+                    self.0 &= parts.first().is_some_and(|p| p.value == "f")
+                }
+                _ => {}
+            }
+        }
+    }
+    if !crate::cube_semantic::validate_readonly_expr(expr) {
+        return false;
+    }
+    let Ok(statements) = parse_statements_strict(&format!("SELECT (\n{expr}\n)")) else {
+        return false;
+    };
+    let mut columns = Columns(true);
+    for statement in &statements {
+        walk_statement(statement, &mut columns);
+    }
+    columns.0
 }
 
 fn scalar(v: &Value) -> bool {
@@ -1273,7 +1341,51 @@ enum Kind {
 struct Def {
     agg: Agg,
     column: Option<String>,
+    expr: Option<String>,
     filters: BTreeSet<String>,
+    empty_as_zero: bool,
+}
+
+impl Def {
+    /// What a cube stores for this measure: no zero for a group without a value, so the column
+    /// serves both kinds of reader.
+    fn stored(&self, agg: Agg, filters: BTreeSet<String>) -> Def {
+        Def {
+            agg,
+            column: self.column.clone(),
+            expr: self.expr.clone(),
+            filters,
+            empty_as_zero: false,
+        }
+    }
+
+    /// The planner's name for a cube column holding this measure, before its filter suffix.
+    fn base_name(&self) -> String {
+        let agg = self.agg.sql().to_lowercase();
+        match (&self.column, &self.expr) {
+            (Some(c), _) => format!("{agg}_{}", cube_col(c)),
+            (None, Some(e)) => format!("{agg}_expr_{}", short_hash([e.as_str()])),
+            (None, None) => format!("{agg}_rows"),
+        }
+    }
+
+    /// What the measure aggregates, for messages.
+    fn what(&self) -> &str {
+        self.column
+            .as_deref()
+            .or(self.expr.as_deref())
+            .unwrap_or("*")
+    }
+}
+
+fn short_hash<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
+    let mut hasher = Sha256::new();
+    for part in parts {
+        hasher.update(part.as_bytes());
+        hasher.update([0]);
+    }
+    let digest = hasher.finalize();
+    digest.iter().take(4).map(|b| format!("{b:02x}")).collect()
 }
 
 #[derive(Debug, Clone)]
@@ -1298,7 +1410,11 @@ struct Node {
 
 impl Node {
     fn shape_key(&self) -> String {
-        let defs: BTreeSet<&Def> = self.measures.iter().map(|(_, d)| d).collect();
+        let defs: BTreeSet<Def> = self
+            .measures
+            .iter()
+            .map(|(_, d)| d.stored(d.agg, d.filters.clone()))
+            .collect();
         format!(
             "{}|{:?}|{:?}|{:?}|{:?}",
             self.fact, self.joins, self.grain, self.filters, defs
@@ -1817,7 +1933,9 @@ impl Planner {
                 let def = Def {
                     agg: m.agg,
                     column: m.column.clone(),
+                    expr: m.expr.clone(),
                     filters,
+                    empty_as_zero: m.empty_as_zero,
                 };
                 (m.name.clone(), def)
             })
@@ -2068,19 +2186,27 @@ impl Planner {
         })
     }
 
-    /// The source measure of `agg` over `column` whose filters are a subset of `wanted`, the
-    /// remaining filters resolved on the source: `(source column, remaining condition)`.
+    /// The source measure of `agg` over what `def` aggregates whose filters are a subset of
+    /// `def`'s, the remaining filters resolved on the source: `(source column, remaining
+    /// condition)`.
     fn find_measure(
         &self,
         s: &Node,
         agg: Agg,
-        column: &Option<String>,
-        wanted: &BTreeSet<String>,
+        def: &Def,
         late: &BTreeSet<String>,
     ) -> Option<(String, Option<String>)> {
+        let wanted = &def.filters;
+        // a source that already turned an empty sum into 0 cannot give a reader its NULL back
+        let zero_ok = def.empty_as_zero || def.agg == Agg::Avg;
         let mut best: Option<(usize, &String, Option<String>)> = None;
         for (name, d) in &s.measures {
-            if d.agg != agg || &d.column != column || !d.filters.is_subset(wanted) {
+            if d.agg != agg
+                || d.column != def.column
+                || d.expr != def.expr
+                || (d.empty_as_zero && !zero_ok)
+                || !d.filters.is_subset(wanted)
+            {
                 continue;
             }
             let rem: Vec<&String> = wanted.difference(&d.filters).collect();
@@ -2103,7 +2229,11 @@ impl Planner {
     }
 
     fn measure_expr(&self, def: &Def, s: &Node, late: &BTreeSet<String>) -> Result<String, String> {
-        let col = def.column.as_deref().unwrap_or("*");
+        let col = def.what();
+        let zeroed = |sql: String| match def.empty_as_zero {
+            true => format!("COALESCE({sql}, 0)"),
+            false => sql,
+        };
         let wrap = |expr: &str, cond: &Option<String>| match cond {
             Some(c) => format!("CASE WHEN {c} THEN {expr} END"),
             None => expr.to_string(),
@@ -2111,9 +2241,13 @@ impl Planner {
         match def.agg {
             Agg::Sum | Agg::Min | Agg::Max => {
                 debug_assert!(def.agg.decomposable());
-                if let Some((m, cond)) = self.find_measure(s, def.agg, &def.column, &def.filters, late)
-                {
-                    return Ok(format!("{}({})", def.agg.sql(), wrap(&m, &cond)));
+                if let Some((m, cond)) = self.find_measure(s, def.agg, def, late) {
+                    let sql = format!("{}({})", def.agg.sql(), wrap(&m, &cond));
+                    return Ok(if def.agg == Agg::Sum {
+                        zeroed(sql)
+                    } else {
+                        sql
+                    });
                 }
                 if def.agg != Agg::Sum {
                     if let Some(expr) = def.column.as_deref().and_then(|c| self.resolve(c, s, late)) {
@@ -2129,16 +2263,16 @@ impl Planner {
                     def.agg.sql()
                 ))
             }
-            Agg::Count => match self.find_measure(s, Agg::Count, &def.column, &def.filters, late) {
-                Some((m, None)) => Ok(format!("SUM({m})")),
+            Agg::Count => match self.find_measure(s, Agg::Count, def, late) {
+                Some((m, None)) => Ok(zeroed(format!("SUM({m})"))),
                 Some((m, cond)) => Ok(format!("COALESCE(SUM({}), 0)", wrap(&m, &cond))),
                 None => Err(format!(
                     "the source has no COUNT of {col} whose filters are a subset of the target's, with the rest on its grain"
                 )),
             },
             Agg::Avg => {
-                let sum = self.find_measure(s, Agg::Sum, &def.column, &def.filters, late);
-                let count = self.find_measure(s, Agg::Count, &def.column, &def.filters, late);
+                let sum = self.find_measure(s, Agg::Sum, def, late);
+                let count = self.find_measure(s, Agg::Count, def, late);
                 match (sum, count) {
                     (Some((sm, sc)), Some((cm, cc))) => Ok(format!(
                         "SUM({}) / NULLIF(SUM({}), 0)",
@@ -2194,7 +2328,11 @@ impl Planner {
             ));
         }
         for (name, def) in &node.measures {
-            let arg = def.column.as_deref().map(|c| self.base_col(node, c));
+            let arg = def
+                .column
+                .as_deref()
+                .map(|c| self.base_col(node, c))
+                .or_else(|| def.expr.clone());
             let cond: Vec<String> = def
                 .filters
                 .iter()
@@ -2218,6 +2356,10 @@ impl Planner {
                     }
                 }
                 (_, None, _) => "COUNT(*)".to_string(),
+            };
+            let expr = match def.agg {
+                Agg::Sum if def.empty_as_zero => format!("COALESCE({expr}, 0)"),
+                _ => expr,
             };
             select.push(format!("{expr} AS {}", ident(name)));
         }
@@ -2446,11 +2588,7 @@ impl Planner {
                     add(&self.filters[key].column, &mut grain);
                 }
                 let mut push = |agg: Agg| {
-                    defs.insert(Def {
-                        agg,
-                        column: def.column.clone(),
-                        filters: kept.clone(),
-                    });
+                    defs.insert(def.stored(agg, kept.clone()));
                 };
                 match def.agg {
                     Agg::Sum | Agg::Count | Agg::Min | Agg::Max => push(def.agg),
@@ -2473,17 +2611,16 @@ impl Planner {
             defs.insert(Def {
                 agg: Agg::Count,
                 column: None,
+                expr: None,
                 filters: BTreeSet::new(),
+                empty_as_zero: false,
             });
         }
         let mut filter_sets: Vec<&BTreeSet<String>> = Vec::new();
         let mut names = BTreeSet::new();
         let mut measures = Vec::new();
         for def in &defs {
-            let mut name = match &def.column {
-                Some(c) => format!("{}_{}", def.agg.sql().to_lowercase(), cube_col(c)),
-                None => format!("{}_rows", def.agg.sql().to_lowercase()),
-            };
+            let mut name = def.base_name();
             if !def.filters.is_empty() {
                 let i = match filter_sets.iter().position(|f| *f == &def.filters) {
                     Some(i) => i,
@@ -2979,7 +3116,9 @@ impl Planner {
                     name: name.clone(),
                     agg: def.agg,
                     column: def.column.clone(),
+                    expr: def.expr.clone(),
                     filters: filters(&def.filters),
+                    empty_as_zero: def.empty_as_zero,
                 })
                 .collect(),
             rows: Some(node.rows),
@@ -3142,7 +3281,9 @@ fn bridge_measures(spec: &CubeSpec) -> Vec<Measure> {
                         name: format!("{}__{suffix}", m.name),
                         agg,
                         column: m.column.clone(),
+                        expr: m.expr.clone(),
                         filters: m.filters.clone(),
+                        empty_as_zero: m.empty_as_zero,
                     });
                 }
             }
@@ -3154,7 +3295,9 @@ fn bridge_measures(spec: &CubeSpec) -> Vec<Measure> {
             name: "bridge_rows".into(),
             agg: Agg::Count,
             column: None,
+            expr: None,
             filters: Vec::new(),
+            empty_as_zero: false,
         });
     }
     out
@@ -3373,7 +3516,7 @@ fn distinct_option(
     }
 }
 
-fn filter_sql(expr: &str, f: &Filter) -> String {
+pub(crate) fn filter_sql(expr: &str, f: &Filter) -> String {
     match f.op {
         FilterOp::IsNull | FilterOp::IsNotNull => format!("{expr} {}", f.op.sql()),
         FilterOp::In | FilterOp::NotIn => {

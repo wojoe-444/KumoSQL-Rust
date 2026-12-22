@@ -13,7 +13,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use kumosql_analysis::data_profile::{Executor, Node, ProfileError};
 use kumosql_analysis::duplicates::{duplicate_selects, near_duplicate_selects};
 use kumosql_analysis::fingerprint::{
     compare_tables_sql, diff_rows_sql, plan_output_comparison, table_fingerprint_sql, Location,
@@ -45,8 +44,7 @@ use kumosql_analysis::metrics::{
 use kumosql_analysis::model_reuse::{rewrite_over_model, ReuseOptions};
 use kumosql_analysis::overlap::{find_overlaps, OverlapOptions, OverlapTarget};
 use kumosql_analysis::reconcile::{
-    plan_reconcile_inputs, Column as ReconcileColumn, InputSpec, ReconcileExecutor,
-    ReconcileOptions,
+    plan_reconcile_inputs, Column as ReconcileColumn, InputSpec, ReconcileOptions, SchemaExecutor,
 };
 use kumosql_analysis::rollups::{find_rollups, GrainMapping, RollupOptions, RollupTarget};
 use kumosql_analysis::source_grain::{self, GrainClaim};
@@ -62,8 +60,7 @@ use kumosql_pipeline::job_reads::{
     DEFAULT_EXAMPLES, MAX_EXAMPLES,
 };
 use kumosql_pipeline::{
-    docs_keys, malloy as malloy_keys, HistoryWindow, InputResolution, Pipeline, SchemaField,
-    SchemaFile,
+    docs_keys, malloy as malloy_keys, HistoryWindow, InputResolution, Pipeline, SchemaFile,
 };
 use kumosql_prover::admission::AdmissionPolicy;
 use kumosql_prover::VerdictReason;
@@ -325,29 +322,6 @@ pub(crate) fn schema_to_sources_map(schema: Option<&SchemaFile>) -> Map<String, 
         .collect()
 }
 
-fn schema_field_to_node(field: &SchemaField) -> Node {
-    let children = if field.fields.is_empty() {
-        None
-    } else {
-        Some(field.fields.iter().map(schema_field_to_node).collect())
-    };
-    Node {
-        name: field.name.clone(),
-        r#type: field.field_type.clone().unwrap_or_default(),
-        repeated: field.is_repeated(),
-        children,
-    }
-}
-
-fn schema_field_to_column(field: &SchemaField) -> ReconcileColumn {
-    ReconcileColumn {
-        name: field.name.clone(),
-        r#type: field.field_type.clone().unwrap_or_default(),
-        repeated: field.is_repeated(),
-        fields: field.fields.iter().map(schema_field_to_column).collect(),
-    }
-}
-
 fn classify_input_spec(spec: &str) -> Result<InputSpec<'_>, CliError> {
     let text = spec.trim();
     if text.is_empty() {
@@ -460,125 +434,6 @@ pub(crate) fn known_reconcile_error(msg: &str) -> Option<String> {
         ));
     }
     None
-}
-
-/// Offline [`ReconcileExecutor`] backed purely by a [`SchemaFile`]. Never executes SQL.
-struct SchemaExecutor<'a> {
-    schema: &'a SchemaFile,
-}
-
-impl<'a> SchemaExecutor<'a> {
-    fn new(schema: &'a SchemaFile) -> Self {
-        Self { schema }
-    }
-
-    fn resolve_table_columns(&self, name: &str) -> Result<Vec<ReconcileColumn>, ProfileError> {
-        let fields = self
-            .schema
-            .fields(name)
-            .ok_or_else(|| ProfileError::Invalid("table not found in schema".into()))?;
-        Ok(fields.iter().map(schema_field_to_column).collect())
-    }
-
-    fn query_columns(&self, sql: &str) -> Result<Vec<ReconcileColumn>, ProfileError> {
-        let pipeline = Pipeline::from_sql_with_schema(sql, Some(self.schema));
-        let key = if pipeline.models.contains_key("query") {
-            "query".to_string()
-        } else if let Some(last) = pipeline
-            .topological_order()
-            .iter()
-            .rev()
-            .find(|k| pipeline.models.contains_key(*k))
-        {
-            last.clone()
-        } else {
-            return Err(ProfileError::Invalid(
-                "could not derive output columns for query".into(),
-            ));
-        };
-        let names = pipeline.output_columns(&key);
-        if names.is_empty() || names.iter().any(|c| c.is_empty() || c == "*") {
-            return Err(ProfileError::Invalid(
-                "could not determine explicit output columns for query".into(),
-            ));
-        }
-        let mut type_hints: BTreeMap<String, ReconcileColumn> = BTreeMap::new();
-        if let Ok(parsed) = kumosql_sql::parse_query(sql) {
-            for dep in parsed.referenced_tables() {
-                if let Some(fields) = self.schema.fields(&dep.dotted()) {
-                    for f in fields {
-                        type_hints
-                            .entry(f.name.to_ascii_lowercase())
-                            .or_insert_with(|| schema_field_to_column(f));
-                    }
-                }
-            }
-        }
-        let mut cols = Vec::with_capacity(names.len());
-        for name in names {
-            if let Some(hint) = type_hints.get(&name.to_ascii_lowercase()) {
-                let mut col = hint.clone();
-                col.name = name;
-                cols.push(col);
-            } else {
-                cols.push(ReconcileColumn::new(&name, ""));
-            }
-        }
-        Ok(cols)
-    }
-}
-
-impl Executor for SchemaExecutor<'_> {
-    fn dialect(&self) -> &str {
-        "bigquery"
-    }
-
-    fn table_sql(&self, table: &str) -> Result<String, ProfileError> {
-        let resolved = self
-            .schema
-            .resolve(table)
-            .ok_or_else(|| ProfileError::Invalid("table not found in schema".into()))?;
-        Ok(format!("`{resolved}`"))
-    }
-
-    fn fields(&self, table: &str) -> Result<Vec<Node>, ProfileError> {
-        let fields = self
-            .schema
-            .fields(table)
-            .ok_or_else(|| ProfileError::Invalid("table not found in schema".into()))?;
-        Ok(fields.iter().map(schema_field_to_node).collect())
-    }
-
-    fn run(&mut self, _sql: &str) -> Result<Vec<BTreeMap<String, Value>>, ProfileError> {
-        Err(ProfileError::Invalid(
-            "offline schema executor does not run queries".into(),
-        ))
-    }
-}
-
-impl ReconcileExecutor for SchemaExecutor<'_> {
-    fn as_executor(&self) -> &dyn Executor {
-        self
-    }
-
-    fn columns(
-        &mut self,
-        source: &str,
-    ) -> Result<Vec<ReconcileColumn>, kumosql_analysis::reconcile::ReconcileError> {
-        let trimmed = source.trim();
-        let inner = trimmed
-            .strip_prefix('(')
-            .and_then(|s| s.strip_suffix(')'))
-            .map(str::trim);
-        if let Some(sql) = inner {
-            self.query_columns(sql)
-                .map_err(|e| kumosql_analysis::reconcile::ReconcileError::Invalid(e.to_string()))
-        } else {
-            let table = trimmed.trim_matches('`');
-            self.resolve_table_columns(table)
-                .map_err(|e| kumosql_analysis::reconcile::ReconcileError::Invalid(e.to_string()))
-        }
-    }
 }
 
 fn check_project_sql(sql: &str) -> Result<(), CliError> {

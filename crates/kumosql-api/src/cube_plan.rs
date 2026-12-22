@@ -1090,6 +1090,8 @@ fn merge_semantic_reports(
         spec: OUTPUT_SPEC_ID.to_string(),
         measures_total: 0,
         measures_covered: 0,
+        measures_rolled_up: 0,
+        measures_from_base_table: 0,
         share_covered: 1.0,
         measures: Vec::new(),
         join_plans: Vec::new(),
@@ -1105,6 +1107,8 @@ fn merge_semantic_reports(
     for report in reports {
         merged.measures_total += report.measures_total;
         merged.measures_covered += report.measures_covered;
+        merged.measures_rolled_up += report.measures_rolled_up;
+        merged.measures_from_base_table += report.measures_from_base_table;
         merged.measures.extend(report.measures);
         merged.join_plans.extend(report.join_plans);
         merged.merges.extend(report.merges);

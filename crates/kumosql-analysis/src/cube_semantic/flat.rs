@@ -2650,6 +2650,13 @@ pub(super) fn translate_flat(
                     m.reason = cov.reason.clone();
                     continue;
                 }
+                if cov.base_table.is_some() {
+                    m.reason = Some(ReasonCode::UnsupportedExpression.at(format!(
+                        "{} is read from the base tables (semantic.measures[].base_table); the product SQL reads cubes only",
+                        m.column
+                    )));
+                    continue;
+                }
                 m.additivity = cov.additivity;
                 let formula = cov.formula.clone().unwrap_or_default();
                 m.parts = Vec::new();
@@ -2691,6 +2698,10 @@ pub(super) fn translate_flat(
                         .find(|c| c.output == id && c.name == m.column)
                     {
                         entry.covered = false;
+                        entry.next_step = Some(
+                            "group by the untruncated date, or aggregate the column with sum, count, min or max"
+                                .to_string(),
+                        );
                         entry.reason = Some(reason.clone());
                     }
                     m.reason = Some(reason);

@@ -16,7 +16,13 @@ use kumosql_pipeline::{load_from_files, load_sqlx_project, Pipeline, SchemaFile}
 use serde::Deserialize;
 
 fn fixture() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/report_map")
+    fixture_dir("report_map")
+}
+
+fn fixture_dir(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
 }
 
 #[derive(Debug, Deserialize)]
@@ -25,6 +31,9 @@ struct Key {
     branch: Option<usize>,
     column: String,
     expect: Option<String>,
+    /// Other fields that are equally right.
+    #[serde(default)]
+    accept: Vec<String>,
     label: String,
     trap: Option<String>,
 }
@@ -36,10 +45,13 @@ struct Project {
 }
 
 fn project() -> Project {
-    let root = fixture();
+    project_at(&fixture())
+}
+
+fn project_at(root: &Path) -> Project {
     let schema = SchemaFile::load(root.join("schema.json")).expect("schema");
     let pipeline =
-        load_sqlx_project(&root, Some(schema.to_source_schema())).expect("the fixture project");
+        load_sqlx_project(root, Some(schema.to_source_schema())).expect("the fixture project");
     let malloy = read_malloy_dir(&root.join("malloy"));
     assert!(malloy.unknown.is_empty(), "{:?}", malloy.unknown);
     Project {
@@ -126,19 +138,42 @@ fn label_name(label: ColumnLabel) -> &'static str {
     }
 }
 
-#[test]
-fn the_matcher_meets_the_hand_written_key_and_beats_names_alone() {
-    let project = project();
-    let keys: Vec<Key> = serde_yaml::from_str(
-        &std::fs::read_to_string(fixture().join("answer_key.yaml")).expect("key"),
-    )
-    .expect("the key parses");
+/// How the matcher and the name baseline did on one answer key.
+struct Score {
+    keys: usize,
+    expected: usize,
+    top1: usize,
+    top3: usize,
+    base1: usize,
+    base3: usize,
+    labels: usize,
+    /// Every row where the matcher and the key disagree.
+    misses: Vec<String>,
+    /// Rows called proven that are not, or that put a wrong field first.
+    false_proven: Vec<String>,
+    /// Rows that put the key's trap first.
+    traps_first: Vec<String>,
+}
+
+fn score(dir: &Path) -> Score {
+    let project = project_at(dir);
+    let keys: Vec<Key> =
+        serde_yaml::from_str(&std::fs::read_to_string(dir.join("answer_key.yaml")).expect("key"))
+            .expect("the key parses");
     let fields = all_fields(&project);
     let mut reports: BTreeMap<String, ReportMap> = BTreeMap::new();
-
-    let (mut expected, mut top1, mut top3, mut base1, mut base3) = (0, 0, 0, 0, 0);
-    let mut labels = 0;
-    let mut failures = Vec::new();
+    let mut out = Score {
+        keys: keys.len(),
+        expected: 0,
+        top1: 0,
+        top3: 0,
+        base1: 0,
+        base3: 0,
+        labels: 0,
+        misses: Vec::new(),
+        false_proven: Vec::new(),
+        traps_first: Vec::new(),
+    };
     for key in &keys {
         let mapped = reports
             .entry(key.report.clone())
@@ -154,55 +189,110 @@ fn the_matcher_meets_the_hand_written_key_and_beats_names_alone() {
             ranked
         );
         println!("{row}");
+        let claimed = got.label == ColumnLabel::Proven
+            || got
+                .candidates
+                .iter()
+                .any(|c| c.label == CandidateLabel::Proven);
+        let mut right: Vec<&str> = key.accept.iter().map(String::as_str).collect();
         if let Some(want) = &key.expect {
-            expected += 1;
+            right.push(want);
+            out.expected += 1;
             let names = baseline(&fields, &key.column);
-            top1 += usize::from(ranked.first() == Some(&want.as_str()));
-            top3 += usize::from(ranked.contains(&want.as_str()));
-            base1 += usize::from(names.first() == Some(want));
-            base3 += usize::from(names.contains(want));
-            if ranked.first() != Some(&want.as_str()) {
-                failures.push(format!("top-1 is not {want}: {row}"));
+            let first = |f: Option<&&str>| f.is_some_and(|f| right.contains(f));
+            out.top1 += usize::from(first(ranked.first()));
+            out.top3 += usize::from(ranked.iter().any(|f| right.contains(f)));
+            out.base1 += usize::from(names.first().is_some_and(|f| right.contains(&f.as_str())));
+            out.base3 += usize::from(names.iter().any(|f| right.contains(&f.as_str())));
+            if !first(ranked.first()) {
+                out.misses.push(format!("top-1 is not {want}: {row}"));
             }
-        } else {
-            // a gap: nothing may claim the column
-            assert_eq!(got.label, ColumnLabel::NoMeasureYet, "{row}");
-            assert!(
-                got.candidates
-                    .iter()
-                    .all(|c| c.label == CandidateLabel::NameOnly),
-                "{row}"
-            );
+        } else if got.label != ColumnLabel::NoMeasureYet
+            || got
+                .candidates
+                .iter()
+                .any(|c| c.label != CandidateLabel::NameOnly)
+        {
+            out.misses.push(format!("a gap is claimed: {row}"));
         }
         if label_name(got.label) == key.label {
-            labels += 1;
+            out.labels += 1;
         } else {
-            failures.push(format!("label is not {}: {row}", key.label));
+            out.misses
+                .push(format!("label is not {}: {row}", key.label));
         }
-        if key.label != "proven" {
-            assert_ne!(got.label, ColumnLabel::Proven, "{row}");
-            assert!(
-                got.candidates
-                    .iter()
-                    .all(|c| c.label != CandidateLabel::Proven),
-                "{row}"
-            );
+        let wrong_first =
+            got.label == ColumnLabel::Proven && !ranked.first().is_some_and(|f| right.contains(f));
+        if (key.label != "proven" && claimed) || wrong_first {
+            out.false_proven.push(row.clone());
         }
-        if let Some(trap) = &key.trap {
-            assert_ne!(ranked.first(), Some(&trap.as_str()), "{row}");
+        if key
+            .trap
+            .as_deref()
+            .is_some_and(|t| ranked.first() == Some(&t))
+        {
+            out.traps_first.push(row);
         }
     }
-    let share = |n: usize, of: usize| n as f64 / of as f64;
+    let Score {
+        expected,
+        top1,
+        top3,
+        base1,
+        base3,
+        labels,
+        ..
+    } = out;
     println!("\n| | top-1 | top-3 |\n|---|---|---|");
     println!("| report_map | {top1}/{expected} | {top3}/{expected} |");
     println!("| names alone | {base1}/{expected} | {base3}/{expected} |");
-    println!("labels right: {labels}/{}", keys.len());
-    for f in &failures {
-        println!("MISS {f}");
+    println!("labels right: {labels}/{}", out.keys);
+    for m in &out.misses {
+        println!("MISS {m}");
     }
-    assert!(top1 > base1 && top3 > base3, "{failures:?}");
-    assert!(share(top1, expected) >= 0.9, "{failures:?}");
-    assert_eq!(labels, keys.len(), "{failures:?}");
+    out
+}
+
+#[test]
+fn the_matcher_meets_the_hand_written_key_and_beats_names_alone() {
+    let s = score(&fixture());
+    assert!(s.top1 > s.base1 && s.top3 > s.base3, "{:?}", s.misses);
+    assert!(s.top1 as f64 >= 0.9 * s.expected as f64, "{:?}", s.misses);
+    assert_eq!(s.labels, s.keys, "{:?}", s.misses);
+    assert!(s.false_proven.is_empty(), "{:?}", s.false_proven);
+    assert!(s.traps_first.is_empty(), "{:?}", s.traps_first);
+}
+
+/// A second project written after the matcher and never used to tune it
+/// (`tests/fixtures/report_map_heldout`).
+#[test]
+fn the_matcher_holds_up_on_a_held_out_project() {
+    let s = score(&fixture_dir("report_map_heldout"));
+    assert!(s.top1 > s.base1 && s.top3 >= s.base3, "{:?}", s.misses);
+    assert!(s.false_proven.is_empty(), "{:?}", s.false_proven);
+    assert!(s.traps_first.is_empty(), "{:?}", s.traps_first);
+}
+
+/// A field whose name matches but which sums something else is named in the check, not offered,
+/// and a scaled measure's check keeps the scale.
+#[test]
+fn a_look_alike_is_named_not_offered_and_checks_keep_the_scale() {
+    let project = project_at(&fixture_dir("report_map_heldout"));
+    let check = |report: &str, column: &str| {
+        let mapped = map(&project, report);
+        let found = mapped
+            .columns
+            .iter()
+            .find(|c| c.column == column)
+            .unwrap_or_else(|| panic!("no column {column}"));
+        (found.candidates.len(), found.check.clone().unwrap())
+    };
+    let (candidates, total_cost) = check("support_weekly", "total_cost");
+    assert_eq!(candidates, 0, "{total_cost}");
+    assert!(total_cost.contains("tickets.total_cost"), "{total_cost}");
+    assert!(total_cost.contains("handling_cost"), "{total_cost}");
+    let (_, hours) = check("agent_hours", "hours_worked");
+    assert!(hours.contains("/ 60"), "{hours}");
 }
 
 /// The draft as `serve` reads it, with the model's files beside it.

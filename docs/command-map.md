@@ -108,7 +108,7 @@ schema` name is the first column.
 | `boundary` | `kumosql boundary` | `kumosql_api::boundary` | `kumosql_pipeline::boundary` | `kumosql/boundary/v1` |
 | `shared-logic` | `kumosql shared-logic` | `kumosql_api::shared_logic` | `kumosql_analysis::shared_logic` | `kumosql/shared-logic/v1` |
 | `filter-pushdown` | `kumosql filter-pushdown` | `kumosql_api::filter_pushdown` | `kumosql_rewrite::filter_pushdown` | `kumosql/filter-pushdown/v1` |
-| `report-map` | `kumosql report-map` | `kumosql_api::report_map` | `kumosql_analysis::report_map` | `kumosql/report-map/v1` |
+| `report-map` | `kumosql report-map` | `kumosql_api::report_map` | `kumosql_refactor::report_mapping` | `kumosql/report-map/v1` |
 | `equivalence-list` | `kumosql equivalence list` | `kumosql_api::equivalence_list` | `kumosql_analysis::equivalences` | `kumosql/equivalence-list/v1` |
 | `equivalence-add` | `kumosql equivalence add` | `kumosql_api::equivalence_add` | `kumosql_analysis::equivalences` | `kumosql/equivalence-add/v1` |
 | `equivalence-remove` | `kumosql equivalence remove` | `kumosql_api::equivalence_remove` | `kumosql_analysis::equivalences` | `kumosql/equivalence-remove/v1` |
@@ -330,6 +330,7 @@ means adding a command or writing down why not.
 | `kumosql_refactor::recommendations` | | Record type for application recommendation views. |
 | `kumosql_refactor::reduction_app` | | Request validation for an application page; `reduce` covers the analysis. |
 | `kumosql_refactor::refactor` | | Interactive refactor session over protected and editable tables; `reduce` and `minimize` are the one-shot forms. |
+| `kumosql_refactor::report_mapping` | `report-map` | |
 | `kumosql_refactor::repositories` | | Application state: connected repositories. |
 | `kumosql_refactor::savings` | | Ledger of accepted changes kept by an application. |
 | `kumosql_refactor::scope_queries` | | Application state: scope conditions. |
