@@ -49,6 +49,7 @@ fn request(sql: &str, rules: &[&str], inputs: &Inputs) -> Request {
         schema: inputs.schema.clone(),
         facts: inputs.facts.clone(),
         contracts: inputs.contracts.clone(),
+        admit: Default::default(),
     }
 }
 
