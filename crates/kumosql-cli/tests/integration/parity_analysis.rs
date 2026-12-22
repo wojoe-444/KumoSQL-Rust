@@ -1998,3 +1998,23 @@ fn advisor_reports_that_storing_a_tie_dependent_view_changes_results() {
     assert!(labels.contains("ANY_VALUE"), "{out}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Every command reads files through one bounded reader and keeps its own error kind.
+#[test]
+fn a_file_that_is_not_utf8_keeps_each_commands_error_kind() {
+    let path = std::env::temp_dir().join(format!("kumosql-not-utf8-{}.json", std::process::id()));
+    std::fs::write(&path, [0xff, 0xfe]).unwrap();
+    let file = path.to_str().unwrap();
+    for (args, kind) in [
+        (&["view-candidates", "--workload", file], "bad_input"),
+        (&["replay", file, "--offline"], "not_readable"),
+    ] {
+        let (out, err, code) = cli(args);
+        assert_eq!(code, Some(2), "{args:?}: {out}\n{err}");
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(doc["error"]["kind"], kind, "{doc:#}");
+        let message = doc["error"]["message"].as_str().unwrap();
+        assert!(message.ends_with("is not UTF-8 text"), "{message}");
+    }
+    let _ = std::fs::remove_file(path);
+}
