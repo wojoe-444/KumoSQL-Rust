@@ -1,0 +1,2 @@
+config { type: "table", schema: "staging" }
+SELECT order_id, sku, quantity FROM ${ref("raw", "items")}

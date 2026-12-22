@@ -1,0 +1,8 @@
+config { type: "table", schema: "reports" }
+SELECT big.order_id, big.net
+FROM (
+  SELECT order_id, region, amount - discount AS net, IF(status = 'paid', 1, 0) AS is_paid
+  FROM ${ref("staging", "stg_orders")}
+  WHERE amount - discount > 10 AND customer_id IS NOT NULL
+) AS big
+WHERE big.region = 'north' AND big.is_paid = 1
