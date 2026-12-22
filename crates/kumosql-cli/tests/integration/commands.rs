@@ -225,7 +225,7 @@ fn inline_and_stdin_match_for_every_query_command() {
 }
 
 #[test]
-fn query_comparisons_keep_direction_multiplicity_and_tie_assumptions() {
+pub(crate) fn query_comparisons_keep_direction_multiplicity_and_tie_assumptions() {
     let cmd = "query-containment";
     let all = "SELECT id FROM items";
     let distinct = "SELECT DISTINCT id FROM items";

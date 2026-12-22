@@ -210,6 +210,43 @@ impl std::fmt::Debug for ProveOptions {
 }
 
 impl ProveOptions {
+    /// The options of a proof a caller asked for: the settings a caller decides, every other one
+    /// at its default. Build from this wherever a caller's inputs reach the prover, so each place
+    /// states them all. A further setting a caller decides becomes a parameter here.
+    pub fn for_caller(
+        schema: Option<ProverSchema>,
+        same_tie_breaking: bool,
+        search: SearchConfig,
+    ) -> Self {
+        // every option is listed: a new one does not compile until this decides who sets it
+        let Self {
+            ignore_row_order,
+            compare_names,
+            schema: _,
+            counterexamples,
+            conditional,
+            search: _,
+            oracle,
+            oracle_seeds,
+            extended_syntax,
+            timeout,
+            same_tie_breaking: _,
+        } = Self::default();
+        Self {
+            ignore_row_order,
+            compare_names,
+            schema,
+            counterexamples,
+            conditional,
+            search,
+            oracle,
+            oracle_seeds,
+            extended_syntax,
+            timeout,
+            same_tie_breaking,
+        }
+    }
+
     /// Replace the entire schema, including any previously supplied inline facts.
     pub fn with_schema(mut self, schema: ProverSchema) -> Self {
         self.schema = Some(schema);

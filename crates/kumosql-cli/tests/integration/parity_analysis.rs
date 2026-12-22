@@ -1263,7 +1263,7 @@ fn the_max_sql_bytes_config_key_sets_the_cap_and_a_flag_overrides_it() {
 }
 
 #[test]
-fn minimize_takes_a_compiled_graph_and_counts_where_the_columns_came_from() {
+pub(crate) fn minimize_takes_a_compiled_graph_and_counts_where_the_columns_came_from() {
     let dir = std::env::temp_dir().join(format!(
         "kumosql_cli_minimize_compiled_{}",
         std::process::id()
@@ -1868,7 +1868,7 @@ fn model_reuse_unsupported_reason_does_not_echo_input_identifiers() {
 }
 
 #[test]
-fn admit_execution_lets_minimize_rely_on_stable_calls_and_bad_categories_are_refused() {
+pub(crate) fn admit_execution_lets_minimize_rely_on_stable_calls_and_bad_categories_are_refused() {
     let stable = kumosql_prover::volatile::STABLE_QUERY_ASSUMPTION;
     let tables = serde_json::json!({
         "recent": "SELECT order_id, amount, CURRENT_DATE() AS as_of FROM shop.orders WHERE amount > 0",

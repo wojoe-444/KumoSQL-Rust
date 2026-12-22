@@ -2,7 +2,7 @@
 //! destructuring it, so a new field does not compile until every conversion places it.
 
 /// `--congruence` and `--shared-choice`: a second way to prove an edit, for `minimize`, `reduce`,
-/// `verify`, `apply-plan`, `plan-refactor` and `consolidate`. Both are off by default.
+/// `verify`, `apply-plan` and `plan-refactor`. Both are off by default.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CongruenceArgs {
     /// Also prove a changed query by congruence when the whole-query proof fails: the changed

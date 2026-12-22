@@ -285,7 +285,7 @@ fn plan_refactor_plans_every_stage_proves_kept_outputs_and_usage_readers_and_wri
 }
 
 #[test]
-fn apply_plan_refuses_a_stand_in_without_data_admission_and_prints_its_check_sql() {
+pub(crate) fn apply_plan_refuses_a_stand_in_without_data_admission_and_prints_its_check_sql() {
     let setup = Setup::new("stand-in-refused");
     let plan = json!({"schema": "kumosql/plan/v1", "keep": ["big_orders"],
                       "steps": [{"op": "replace_stand_in"}, {"op": "reduce", "rewrite": false}]});

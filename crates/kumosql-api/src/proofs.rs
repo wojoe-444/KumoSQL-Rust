@@ -539,33 +539,11 @@ fn prove_core(
         SelectionPolicy::contractual(),
         &AdmissionContext::new(),
     );
-    // every prover option is listed: a new one does not compile until it is placed
-    let ProveOptions {
-        ignore_row_order,
-        compare_names,
-        schema: _,
-        counterexamples,
-        conditional,
-        search: _,
-        oracle,
-        oracle_seeds,
-        extended_syntax,
-        timeout,
-        same_tie_breaking: _,
-    } = ProveOptions::default();
-    let options = ProveOptions {
-        ignore_row_order,
-        compare_names,
-        schema: (!tables.is_empty()).then_some(tables),
-        counterexamples,
-        conditional,
-        search,
-        oracle,
-        oracle_seeds,
-        extended_syntax,
-        timeout,
+    let options = ProveOptions::for_caller(
+        (!tables.is_empty()).then_some(tables),
         same_tie_breaking,
-    };
+        search,
+    );
     let bridged = prove_equivalent_with_bridge(&l, &r, &bridge, &options);
     let mut applied_facts: Vec<FactId> = bridged
         .applied

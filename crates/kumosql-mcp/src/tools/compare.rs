@@ -664,10 +664,12 @@ struct Comparison {
 fn options(mode: Comparison, schema: Option<ProverSchema>, conditional: bool) -> ProveOptions {
     ProveOptions {
         ignore_row_order: !mode.ordered,
-        same_tie_breaking: mode.same_tie_breaking,
-        schema,
         conditional,
-        ..ProveOptions::default()
+        ..ProveOptions::for_caller(
+            schema,
+            mode.same_tie_breaking,
+            kumosql_prover::SearchConfig::default(),
+        )
     }
 }
 

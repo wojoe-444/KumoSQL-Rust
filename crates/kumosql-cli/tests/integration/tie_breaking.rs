@@ -152,7 +152,7 @@ fn verify_without_the_flag_is_unknown_and_gives_the_tie_check() {
 }
 
 #[test]
-fn verify_proves_an_edit_beside_an_untouched_window_and_states_the_premise() {
+pub(crate) fn verify_proves_an_edit_beside_an_untouched_window_and_states_the_premise() {
     let upstream = ranked("alias2", STG_SAME, &report("updated_at DESC", "amount > 0"));
     let local = ranked("local", STG_BASE, &report("updated_at DESC", "0 < amount"));
     let base = base("verify_proves_an_edit_beside_an_untouched_window_and_states_the_premise");
@@ -264,7 +264,7 @@ fn a_choice_with_no_ordering_is_not_a_tie() {
 }
 
 #[test]
-fn consolidate_takes_the_tie_premise() {
+pub(crate) fn consolidate_takes_the_tie_premise() {
     let base = base("consolidate_takes_the_tie_premise");
     let fold = |flags: &[&str]| {
         run(
@@ -315,7 +315,7 @@ fn chain() -> PathBuf {
 }
 
 #[test]
-fn reduce_folds_above_an_untouched_window_only_with_the_premise() {
+pub(crate) fn reduce_folds_above_an_untouched_window_only_with_the_premise() {
     let dir = chain();
     let reduce = |flags: &[&str]| run(&["reduce", path(&dir), "--keep", "report"], flags);
     let off = reduce(&["--admit", "universal"]);
@@ -367,7 +367,7 @@ fn reduce_never_copies_a_tie_dependent_table_into_two_readers() {
 }
 
 #[test]
-fn minimize_takes_the_tie_premise() {
+pub(crate) fn minimize_takes_the_tie_premise() {
     let dir = project("tables", &[]);
     let tables = dir.join("tables.json");
     let sql = json!({
@@ -390,7 +390,7 @@ fn minimize_takes_the_tie_premise() {
 }
 
 #[test]
-fn apply_plan_takes_the_tie_premise() {
+pub(crate) fn apply_plan_takes_the_tie_premise() {
     let dir = base("apply_plan_takes_the_tie_premise");
     let plan = project("plan", &[]).join("plan.json");
     let steps = json!({
@@ -411,7 +411,7 @@ fn apply_plan_takes_the_tie_premise() {
 }
 
 #[test]
-fn rewrite_takes_the_tie_premise() {
+pub(crate) fn rewrite_takes_the_tie_premise() {
     let sql = "WITH o AS (SELECT * FROM shop.orders) SELECT customer_id, order_id FROM o \
                QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY ordered_at DESC) = 1";
     let off = run(&["rewrite", sql], &["--admit", "universal"]);
