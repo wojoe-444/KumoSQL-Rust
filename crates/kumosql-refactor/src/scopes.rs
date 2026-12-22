@@ -315,68 +315,55 @@ impl Rule {
         describe_rule(self, true)
     }
 
-    /// Every field the rule names, in first-use order (scope references are not followed).
-    pub fn fields(&self) -> Vec<String> {
-        let mut found = Vec::new();
-        fn walk(rule: &Rule, found: &mut Vec<String>) {
-            match rule {
-                Rule::Scope(_) => {}
-                Rule::Condition(c) => {
-                    if !found.contains(&c.field) {
-                        found.push(c.field.clone());
-                    }
-                }
-                Rule::Not(child) => walk(child, found),
-                Rule::All(children) | Rule::Any(children) => {
-                    for child in children {
-                        walk(child, found);
-                    }
+    /// The conditions and scope references of the rule, in the order written.
+    fn leaves<'r>(&'r self, visit: &mut dyn FnMut(&'r Rule)) {
+        match self {
+            Rule::Scope(_) | Rule::Condition(_) => visit(self),
+            Rule::Not(child) => child.leaves(visit),
+            Rule::All(children) | Rule::Any(children) => {
+                for child in children {
+                    child.leaves(visit);
                 }
             }
         }
-        walk(self, &mut found);
+    }
+
+    /// Every field the rule names, in first-use order (scope references are not followed).
+    pub fn fields(&self) -> Vec<String> {
+        let mut found = Vec::new();
+        self.leaves(&mut |leaf| {
+            if let Rule::Condition(c) = leaf {
+                if !found.contains(&c.field) {
+                    found.push(c.field.clone());
+                }
+            }
+        });
         found
     }
 
     /// Names of the saved scopes this rule refers to directly.
     pub fn references(&self) -> Vec<String> {
         let mut found = Vec::new();
-        fn walk(rule: &Rule, found: &mut Vec<String>) {
-            match rule {
-                Rule::Scope(name) => {
-                    if !found.contains(name) {
-                        found.push(name.clone());
-                    }
-                }
-                Rule::Condition(_) => {}
-                Rule::Not(child) => walk(child, found),
-                Rule::All(children) | Rule::Any(children) => {
-                    for child in children {
-                        walk(child, found);
-                    }
+        self.leaves(&mut |leaf| {
+            if let Rule::Scope(name) = leaf {
+                if !found.contains(name) {
+                    found.push(name.clone());
                 }
             }
-        }
-        walk(self, &mut found);
+        });
         found
     }
 
     /// The `in_query` conditions of the (expanded) rule.
     pub fn query_conditions(&self) -> Vec<&Condition> {
         let mut found = Vec::new();
-        fn walk<'r>(rule: &'r Rule, found: &mut Vec<&'r Condition>) {
-            match rule {
-                Rule::Condition(c) if c.op == Op::InQuery => found.push(c),
-                Rule::Condition(_) | Rule::Scope(_) => {}
-                Rule::Not(child) => walk(child, found),
-                Rule::All(children) | Rule::Any(children) => {
-                    for child in children {
-                        walk(child, found);
-                    }
+        self.leaves(&mut |leaf| {
+            if let Rule::Condition(c) = leaf {
+                if c.op == Op::InQuery {
+                    found.push(c);
                 }
             }
-        }
-        walk(self, &mut found);
+        });
         found
     }
 }
