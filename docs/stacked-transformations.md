@@ -35,7 +35,7 @@ The document `kumosql/verify/v1` has one entry in `outputs` per kept output with
 
 A dependency cycle (an incremental table that reads `${self()}`, or actions that read each other) that no kept output reads is left out of the proofs and listed in `skipped_cycles` as `{models, status, changed, reason}`. `status` is `unchanged`, `removed` (the head has none of the actions) or `unknown`: the head changes a member's query or settings, or something upstream of it. A cycle cannot be proved, so `unknown` makes the `verdict` `unknown`; when only actions upstream changed, `--keep` a member to have them proved. A changed or removed action that is kept as written (incremental, operations, pinned) is `unknown`, and so is each output that reads it; the other outputs still get their own verdict. How an action runs counts too: a change to its `pre_operations` or `post_operations`, or to what an incremental run executes (its `incremental()` branches or `uniqueKey`), is `unknown` even when the full-refresh query reads the same.
 
-`--keep` takes names, `auto`, a `--keep-file`, `--usage` exports (or `usage` in `kumosql.yaml`), and `--protect-schema` / `--protect-name` (or `protected` in `kumosql.yaml`), as in `reduce` — any one is enough without `--keep`. `--schema`, `--compiled` (the base's compiled graph) and `--timeout-seconds` are as in `reduce`.
+`--keep` takes names, `auto`, a `--keep-file`, `--usage` exports (or `usage` in `kumosql.yaml`), and `--protect-schema` / `--protect-name` (or `protected` in `kumosql.yaml`), as in `reduce` — any one is enough without `--keep`. `--schema`, `--compiled` (the base's compiled graph) and `--timeout-seconds` are as in `reduce`. `--max-seconds N` is one deadline for the whole run: an output whose proof it cuts short is `unknown`.
 
 `--base-compiled FILE` (also `--compiled`) and `--head-compiled FILE` give the `dataform compile --json` of each side. With `--head-compiled`, each side that has a graph is compared as its graph compiles it, so an edit inside an include file is seen as what it compiles to; a setting of an action that differs between the two states (its operations, its incremental run, whether it is disabled) leaves the outputs that read it `unknown`. With one graph only, what the other side's files leave unevaluated stays unknown (see [what is not evaluated is not known](pipeline-analysis.md#what-is-not-evaluated-is-not-known)). Stand-in contracts are not applied together with `--head-compiled`.
 
@@ -83,7 +83,7 @@ The final verdicts come only from that last proof of the final state against the
 
 ### Writing
 
-Nothing is written unless `--write` is given, and then only into a project **folder** (not a revision), only when every kept output of the final state is proved against the original, and only if every file the plan touches still has the content the plan started from. The writes go through the same checked path as `ProjectReduction::apply` (`kumosql_core::fs_paths`, relative paths validated, nothing written when any check fails). If the final state is not proved, `applied` is false and `notes` says why.
+Except for the `--proof-cache` folder, nothing is written unless `--write` is given, and then only into a project **folder** (not a revision), only when every kept output of the final state is proved against the original, and only if every file the plan touches still has the content the plan started from. The writes go through the same checked path as `ProjectReduction::apply` (`kumosql_core::fs_paths`, relative paths validated, nothing written when any check fails). If the final state is not proved, `applied` is false and `notes` says why.
 
 ### How a stand-in replacement is proved
 
@@ -117,7 +117,15 @@ A stage that does not prove as a whole is tried again in parts: one stand-in con
 
 `--max-seconds N` on `plan-refactor` and `apply-plan` is one deadline for the whole run: every stage, step, rewrite search and prover or solver call checks it, and a step's own `max_seconds` never runs past it. When it runs out the command stops cleanly with what it has: `plan-refactor` keeps the stages that finished (with their proof), marks a stage that was cut short with the reason `budget_exhausted`, lists the stages it never started in `skipped_stages`, and sets `budget_exhausted: true`; `apply-plan` reports the steps it never ran with the status `skipped`, lists their numbers in `skipped_steps`, sets `budget_exhausted: true`, and never writes, even with `--write`. An output the prover could not finish in time is `unknown` with a `timed out:` reason. Without the flag there is no overall deadline and neither field appears. Loading the project and the final file-level checks are not interrupted, so a run can end shortly after the deadline.
 
-The plan reproduces the result exactly: `kumosql plan-refactor ... | jq .plan | kumosql apply-plan PROJECT --plan - --usage ... --admit ...` gives the same files, verdicts and diff (pass the same `--usage` and `--admit`, which the plan does not carry), and `--write` then writes it.
+### Search limits and the proof cache
+
+`apply-plan` and `plan-refactor` take four options of [`reduce`](cli.md) for their rewrite searches: `--work-budget UNITS` (a limit that does not depend on the machine), `--max-sql-bytes BYTES` (also the `max_sql_bytes` key of `kumosql.yaml`), `--include-generated` and `--migrate-assertions`. They and `verify` also take `--proof-cache DIR`, which remembers proofs across runs in a folder on this computer. The report then has `proof_cache` with the lookups, hits and stored proofs.
+
+### What the usage exports did not match
+
+`verify`, `apply-plan` and `plan-refactor` list in `usage_unmatched` the tables of the `--usage` exports that are no action of the project. Nothing is kept for their readers, so look for a renamed or misspelled table there. `plan-refactor` also passes on what its run found: `proof_outcome`, `fact_dependencies`, `fact_admission`, `stand_in_rewrites` and `skipped_cycles`, as in `apply-plan`.
+
+The plan reproduces the result exactly: `kumosql plan-refactor ... | jq .plan | kumosql apply-plan PROJECT --plan - --usage ... --admit ...` gives the same files, verdicts and diff (pass the same `--usage`, `--admit` and search options such as `--work-budget`, which the plan does not carry), and `--write` then writes it.
 
 ## In Rust
 

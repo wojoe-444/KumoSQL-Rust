@@ -878,6 +878,7 @@ fn semantic_parity(
                 new_model,
             },
             models,
+            now: None,
         },
         schema_text,
     )

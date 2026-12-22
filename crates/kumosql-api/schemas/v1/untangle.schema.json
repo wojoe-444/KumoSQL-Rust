@@ -21,6 +21,7 @@
   ],
   "additionalProperties": false,
   "properties": {
+    "compare_cycles": {"description": "The same as cycles, for --compare.", "type": "object", "required": ["true_cycles", "benign", "limits"], "additionalProperties": false, "properties": {"true_cycles": {"type": "array", "items": {"$ref": "#/$defs/cycleDetail"}}, "benign": {"type": "array", "items": {"$ref": "#/$defs/cycleDetail"}}, "capped": {"description": "Components with more cycles than were listed.", "type": "array", "items": {"type": "object", "required": ["component", "listed", "note"], "additionalProperties": false, "properties": {"component": {"type": "array", "items": {"type": "string"}}, "listed": {"type": "integer", "minimum": 0}, "note": {"type": "string"}}}}, "limits": {"type": "object", "required": ["max_cycles_per_component", "max_edges_per_cycle"], "additionalProperties": false, "properties": {"max_cycles_per_component": {"type": "integer", "minimum": 1}, "max_edges_per_cycle": {"type": "integer", "minimum": 1}}}}},
     "gates": { "description": "The CI gates asked for, each with its verdict. Absent without gates.", "type": "array", "items": { "$ref": "#/$defs/gateResult" } },
     "cycles": {
       "description": "Dependency cycles with their edges in order, each edge's origins (file and 1-based line) and a class. Absent when the project has none. Does not affect scores or findings.",

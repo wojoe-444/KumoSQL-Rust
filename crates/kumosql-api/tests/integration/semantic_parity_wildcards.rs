@@ -62,6 +62,7 @@ fn parity(legacy: &str, replacement: &str, schema: Option<&Path>) -> Value {
             admission: Default::default(),
             reconcile: Default::default(),
             models: None,
+            now: None,
         },
         false,
     );

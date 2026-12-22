@@ -117,6 +117,10 @@ pub struct StackFlags {
     /// kumosql.yaml.
     #[arg(long = "logical-tables", value_name = "PATH")]
     logical_tables: Vec<PathBuf>,
+    /// Remember proofs in this folder across runs (created if missing). Without it nothing is
+    /// cached.
+    #[arg(long, value_name = "DIR")]
+    proof_cache: Option<PathBuf>,
     #[command(flatten)]
     admit: EditAdmitArgs,
     #[command(flatten)]
@@ -125,10 +129,31 @@ pub struct StackFlags {
     ties: EditTieArgs,
 }
 
+/// How the rewrite searches of `apply-plan` and `plan-refactor` run, as for `reduce`.
+#[derive(Debug, Default, Args)]
+pub struct StackSearchFlags {
+    /// Limit each rewrite search to this many units of prover work. Unlike --max-seconds it does
+    /// not depend on the machine: equal inputs and an equal budget give equal output.
+    #[arg(long, value_name = "UNITS")]
+    work_budget: Option<u64>,
+    /// The most bytes of SQL one table may reach in a rewrite search (1 to 67108864; default
+    /// 200000, also the `max_sql_bytes` config key).
+    #[arg(long, value_name = "BYTES")]
+    max_sql_bytes: Option<usize>,
+    /// Let a reduce step edit files whose header marks them as generated from a spec.
+    #[arg(long)]
+    include_generated: bool,
+    /// Let a reduce step fold away a table with inline `assertions` by moving its checks, as
+    /// `reduce --migrate-assertions` does.
+    #[arg(long)]
+    migrate_assertions: bool,
+}
+
 impl StackFlags {
     /// The arguments of one of the three requests. `admission` is `None` for `plan-refactor`,
     /// which keeps only stages proved without assumed assertions. Every field of the API
     /// structs is listed: a new one does not compile until this decides what these commands give.
+    #[allow(clippy::too_many_arguments)]
     fn stack_args(
         self,
         keep: Vec<String>,
@@ -137,7 +162,14 @@ impl StackFlags {
         compiled: Option<PathBuf>,
         head_compiled: Option<PathBuf>,
         admission: Option<RefactorAdmissionArgs>,
+        search: StackSearchFlags,
     ) -> Result<kumosql_cli::StackArgs, CliError> {
+        let StackSearchFlags {
+            work_budget,
+            max_sql_bytes,
+            include_generated,
+            migrate_assertions,
+        } = search;
         let Self {
             keep_file,
             usage,
@@ -146,6 +178,7 @@ impl StackFlags {
             keep_assertions,
             timeout_seconds,
             logical_tables,
+            proof_cache,
             admit,
             congruence,
             ties,
@@ -163,7 +196,7 @@ impl StackFlags {
                 protect_schemas,
                 protect_names,
                 strict_assertions: keep_assertions == Some(KeepAssertionsMode::Strict),
-                migrate_assertions: false,
+                migrate_assertions,
                 preview: false,
                 exclude_moves: Vec::new(),
                 pin: Vec::new(),
@@ -183,6 +216,12 @@ impl StackFlags {
             admission: match admission {
                 Some(flags) => flags.admission(None),
                 None => kumosql_cli::RefactorAdmission::without_assumed_assertions(admit.data),
+            },
+            limits: kumosql_cli::StackLimits {
+                work_budget,
+                max_sql_bytes,
+                include_generated,
+                proof_cache,
             },
         })
     }
@@ -405,7 +444,7 @@ pub enum ParityAnalysis {
         #[arg(long)]
         include_samples: bool,
         /// Maximum sample rows per mismatch category.
-        #[arg(long, default_value_t = 5)]
+        #[arg(long, default_value_t = 5, requires = "include_samples")]
         sample_limit: usize,
         /// Emit standalone reconciliation SQL.
         #[arg(long)]
@@ -1302,6 +1341,10 @@ pub enum ParityAnalysis {
         stand_ins: Vec<PathBuf>,
         #[command(flatten)]
         admission: RefactorAdmissionArgs,
+        /// Optional wall-clock budget of the whole run, in seconds. An output whose proof it cuts
+        /// short is not proved, and `timed_out` is true.
+        #[arg(long)]
+        max_seconds: Option<f64>,
         #[command(flatten)]
         flags: StackFlags,
         #[command(flatten)]
@@ -1344,6 +1387,8 @@ pub enum ParityAnalysis {
         stand_ins: Vec<PathBuf>,
         #[command(flatten)]
         admission: RefactorAdmissionArgs,
+        #[command(flatten)]
+        search: StackSearchFlags,
         #[command(flatten)]
         flags: StackFlags,
         #[command(flatten)]
@@ -1411,6 +1456,8 @@ pub enum ParityAnalysis {
             requires = "suggest_tests"
         )]
         suggest_tests_top: Option<usize>,
+        #[command(flatten)]
+        search: StackSearchFlags,
         #[command(flatten)]
         flags: StackFlags,
         #[command(flatten)]
@@ -2511,6 +2558,7 @@ impl ParityAnalysis {
                 head_compiled,
                 admission,
                 stand_ins,
+                max_seconds,
                 flags,
                 common,
             } => (
@@ -2524,7 +2572,9 @@ impl ParityAnalysis {
                         base_compiled,
                         head_compiled,
                         Some(admission),
+                        StackSearchFlags::default(),
                     )?,
+                    max_seconds: parse_float(max_seconds)?,
                     schema: common.schema,
                 },
                 common.pretty,
@@ -2539,6 +2589,7 @@ impl ParityAnalysis {
                 write,
                 stand_ins,
                 admission,
+                search,
                 flags,
                 common,
             } => {
@@ -2558,6 +2609,7 @@ impl ParityAnalysis {
                             compiled.compiled,
                             None,
                             Some(admission),
+                            search,
                         )?,
                         max_seconds: parse_float(max_seconds)?,
                         write,
@@ -2581,6 +2633,7 @@ impl ParityAnalysis {
                 schedule,
                 suggest_tests,
                 suggest_tests_top,
+                search,
                 flags,
                 common,
             } => (
@@ -2594,6 +2647,7 @@ impl ParityAnalysis {
                             compiled.compiled,
                             None,
                             None,
+                            search,
                         )?,
                         cube_request,
                         existing_schemas: existing_schema,

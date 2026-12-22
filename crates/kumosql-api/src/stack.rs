@@ -43,6 +43,19 @@ pub const MAX_PLAN_BYTES: usize = 4 * 1024 * 1024;
 const EVIDENCE: &str =
     "proof: every kept output of the final state is proved equal to the same output of the original";
 
+/// How far the searches and proofs of [`StackArgs`] may go, as for [`crate::ReduceLimits`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StackLimits {
+    /// Units of prover work each rewrite search may use; `verify` searches nothing.
+    pub work_budget: Option<u64>,
+    /// The most bytes of SQL one table may reach in a rewrite search.
+    pub max_sql_bytes: Option<usize>,
+    /// Let a `reduce` step edit generated files.
+    pub include_generated: bool,
+    /// A folder to remember proofs in across runs, created if missing.
+    pub proof_cache: Option<PathBuf>,
+}
+
 /// What `verify` and `apply-plan` take besides the project states.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StackArgs {
@@ -71,6 +84,7 @@ pub struct StackArgs {
     /// What the proofs may rest on: by default, the enabled assertions the head still runs,
     /// assumed to pass (see [`crate::RefactorAdmission`]).
     pub admission: crate::RefactorAdmission,
+    pub limits: StackLimits,
 }
 
 /// The state of a project: its files, and where they came from.
@@ -155,7 +169,14 @@ fn options(
         stand_ins: _,       // the stack's contracts, not the reduction's
         logical_tables: _,
         admission,
+        limits,
     } = args;
+    let StackLimits {
+        work_budget,
+        max_sql_bytes,
+        include_generated,
+        proof_cache,
+    } = limits;
     let ReduceKeepArgs {
         usage: _, // `policy`
         keep_file: _,
@@ -203,11 +224,14 @@ fn options(
         new_table_type: "view".into(),
         source_columns: schema_to_sources_map(schema),
         max_seconds: max,
-        work_budget: None,
-        max_attempts: None,
-        max_sql_bytes: None,
+        work_budget: *work_budget,
+        max_attempts: None, // a step of the plan sets its own
+        max_sql_bytes: crate::parity_analysis::check_max_sql_bytes(*max_sql_bytes)?,
         resume: None,
-        proof_cache: None,
+        proof_cache: proof_cache
+            .as_deref()
+            .map(crate::parity_analysis::open_proof_cache)
+            .transpose()?,
         timeout,
         progress: None,
         admission: policy,
@@ -220,7 +244,7 @@ fn options(
         fact_check_sql: check_sql,
         compiled_graph: compiled.as_deref().map(read_compiled_input).transpose()?,
         head_compiled_graph: None,
-        include_generated: false,
+        include_generated: *include_generated,
         generated_marker: crate::project_scan::configured_generated_marker(),
         generated_header_lines: crate::project_scan::configured_generated_header_lines(),
         keep_policy: keep_args.policy()?,
@@ -232,9 +256,15 @@ fn options(
     })
 }
 
+/// What the proof cache of a run did, when it had one.
+fn proof_cache_json(options: &ReduceOptions) -> Option<Value> {
+    let cache = options.proof_cache.as_ref()?;
+    Some(crate::parity_analysis::proof_cache_stats(&cache.stats()))
+}
+
 /// A reduction error is shown only when it names the caller's own input; anything the loaders
 /// said stays out of the document.
-fn input_error(error: ReductionError, what: &str) -> CliError {
+pub(crate) fn input_error(error: ReductionError, what: &str) -> CliError {
     let message = error.0;
     let own = message.starts_with('\'')
         || message.starts_with("--pin")
@@ -295,6 +325,13 @@ pub struct VerifyOutput {
     /// With `--stand-ins`: every rewrite refused, with typed reasons and the check SQL.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub stand_in_checks: Vec<Value>,
+    /// The tables of `--usage` that are no action of the project: nothing is kept for their
+    /// readers.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub usage_unmatched: Vec<String>,
+    /// What the proof cache did, when one was given: `{lookups, hits, misses, stored, hit_rate}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proof_cache: Option<Value>,
     /// Dependency cycles no kept output reads, each `{models, status, changed, reason}`. They are
     /// not proved; one the head touches makes the verdict `unknown`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -309,19 +346,20 @@ pub fn verify(
     args: &StackArgs,
     schema: Option<&Path>,
 ) -> Result<Envelope<VerifyOutput>, CliError> {
-    verify_with_schema(base, head, args, load_schema(schema)?.as_ref())
+    verify_with_schema(base, head, args, None, load_schema(schema)?.as_ref())
 }
 
 pub(crate) fn verify_with_schema(
     base: &Path,
     head: &Path,
     args: &StackArgs,
+    max_seconds: Option<FloatArg>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<VerifyOutput>, CliError> {
     if args.keep.is_empty() && !args.keep_args.has_keep_roots() {
         return Err(bad_args(crate::reduce_keep::NO_KEEP_ROOTS));
     }
-    let mut options = options(args, schema, None)?;
+    let mut options = options(args, schema, max_seconds)?;
     options.head_compiled_graph = args
         .head_compiled
         .as_deref()
@@ -358,6 +396,8 @@ pub(crate) fn verify_with_schema(
             stand_in_rewrites: verification.stand_in_rewrites.clone(),
             stand_in_checks: verification.stand_in_checks.clone(),
             skipped_cycles: skipped_cycles_json(&verification),
+            usage_unmatched: verification.usage_unmatched.clone(),
+            proof_cache: proof_cache_json(&options),
         },
     ))
 }
@@ -410,6 +450,13 @@ pub struct ApplyPlanOutput {
     pub stand_in_rewrites: Vec<Value>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub timed_out: bool,
+    /// The tables of `--usage` that are no action of the project: nothing is kept for their
+    /// readers.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub usage_unmatched: Vec<String>,
+    /// What the proof cache did, when one was given: `{lookups, hits, misses, stored, hit_rate}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proof_cache: Option<Value>,
     /// Dependency cycles no kept output reads, as for [`VerifyOutput::skipped_cycles`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped_cycles: Vec<Value>,
@@ -527,6 +574,8 @@ pub(crate) fn apply_plan_with_schema(
             stand_in_rewrites: run.stand_in_rewrites.clone(),
             timed_out: verification.timed_out,
             skipped_cycles: skipped_cycles_json(verification),
+            usage_unmatched: verification.usage_unmatched.clone(),
+            proof_cache: proof_cache_json(&options),
             budget_exhausted: run.budget_exhausted,
             skipped_steps: run.skipped_steps.clone(),
             evidence: EVIDENCE.to_string(),
@@ -634,6 +683,13 @@ pub struct PlanRefactorOutput {
     pub steps: Vec<Value>,
     pub outputs: Vec<Value>,
     pub assumptions: Vec<String>,
+    /// As for [`ApplyPlanOutput::proof_outcome`].
+    pub proof_outcome: String,
+    /// As for [`ApplyPlanOutput::fact_dependencies`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fact_dependencies: Vec<Value>,
+    /// What the run let proofs rest on (as for `reduce`).
+    pub fact_admission: Value,
     pub diagnostics: Vec<String>,
     pub actions: Value,
     pub files: Vec<Value>,
@@ -644,6 +700,19 @@ pub struct PlanRefactorOutput {
     /// query (built from the contract alone).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub stand_in_checks: Vec<Value>,
+    /// Every reader moved onto a canonical table, as for [`ApplyPlanOutput::stand_in_rewrites`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stand_in_rewrites: Vec<Value>,
+    /// Dependency cycles no kept output reads, as for [`VerifyOutput::skipped_cycles`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped_cycles: Vec<Value>,
+    /// The tables of `--usage` that are no action of the project: nothing is kept for their
+    /// readers.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub usage_unmatched: Vec<String>,
+    /// What the proof cache did, when one was given: `{lookups, hits, misses, stored, hit_rate}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proof_cache: Option<Value>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub timed_out: bool,
     /// The `--max-seconds` budget ran out: the plan is partial and best effort. Stages it left no
@@ -784,6 +853,9 @@ pub(crate) fn plan_refactor_with_schema(
             steps: run.steps.iter().map(|s| s.to_json()).collect(),
             outputs: verification.outputs.iter().map(|o| o.to_json()).collect(),
             assumptions: verification.assumptions(),
+            proof_outcome: verification.proof_outcome().to_string(),
+            fact_dependencies: verification.fact_dependencies.clone(),
+            fact_admission: verification.fact_admission.clone(),
             diagnostics: verification.diagnostics.clone(),
             actions: json!({"before": verification.actions_base, "after": verification.actions_head}),
             files: files_json(verification),
@@ -791,6 +863,10 @@ pub(crate) fn plan_refactor_with_schema(
             diff: run.patch(),
             notes,
             stand_in_checks: run.stand_in_checks.clone(),
+            stand_in_rewrites: run.stand_in_rewrites.clone(),
+            skipped_cycles: skipped_cycles_json(verification),
+            usage_unmatched: verification.usage_unmatched.clone(),
+            proof_cache: proof_cache_json(&options),
             timed_out: verification.timed_out,
             budget_exhausted: planned.budget_exhausted,
             skipped_stages: planned.skipped_stages.clone(),

@@ -76,7 +76,7 @@ kumosql impact . --table reporting.fct_sales --column amount --usage exports/usa
 
 With a column, `column_impact` adds every column built from it and the readers of those columns, each labeled by where it came from (see [targeted lineage and column impact](targeted-lineage.md)).
 
-`external_consumers` lists the readers of the target (by column when the change is to one: those that read it, read `*`, or do not say which columns they read; reason is the change kind) and then the readers of every affected model (`downstream_of_target`, table level). `safe_to_delete` stays `unknown`: an export is a record of readers seen, not of every reader.
+`external_consumers` lists the readers of the target (by column when the change is to one: those that read it, read `*`, or do not say which columns they read; reason is the change kind) and then the readers of every affected model (`downstream_of_target`, table level). Readers of a table that the project does not have are in `unmatched_external_consumers`. `safe_to_delete` stays `unknown`: an export is a record of readers seen, not of every reader.
 
 ### `reduce` and `untangle`
 

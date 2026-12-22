@@ -163,8 +163,8 @@ mod sql;
 pub use column_impact::{ColumnImpactReport, ColumnImpactSummary, ConsumerCounts, ImpactView};
 pub use job_history::{JobHistory, QueriedTable};
 pub use lineage::{
-    compiled_lineage, compiled_lineage_view, project_lineage, CompiledLineageOutput, JobWriter,
-    LineageSummary, LineageTargetInfo, LineageView, LineageWriters, RecordFormat,
+    compiled_lineage, compiled_lineage_view, project_lineage, CompiledLineageOutput, GapDetail,
+    JobWriter, LineageSummary, LineageTargetInfo, LineageView, LineageWriters, RecordFormat,
 };
 pub use sql::*;
 mod format_files;
@@ -260,7 +260,7 @@ pub use shared_core::{shared_core, SharedCoreArgs, SharedCoreOutput};
 pub use stack::{
     apply_plan, load_stand_in_contracts, load_stand_in_contracts_with_logical_tables,
     plan_refactor, verify, ApplyPlanOutput, PlanInput, PlanRefactorArgs, PlanRefactorOutput,
-    StackArgs, VerifyOutput, MAX_PLAN_BYTES, PLAN_REQUEST_SCHEMA,
+    StackArgs, StackLimits, VerifyOutput, MAX_PLAN_BYTES, PLAN_REQUEST_SCHEMA,
 };
 pub use suggest_tests::{
     suggest_tests, SuggestTestsArgs, SuggestTestsOutput, SUGGEST_TESTS_REQUEST_SCHEMA,
@@ -460,6 +460,7 @@ define_commands! {
     Optimize => ("optimize", true),
     Canonicalize => ("canonicalize", true),
     Difference => ("difference", true),
+    Certificate => ("certificate", true),
     SampleCheck => ("sample-check", true),
     SampleData => ("sample-data", true),
     ProveBackend => ("prove-backend", true),
@@ -580,12 +581,15 @@ pub struct UntangleOutput {
     pub unread: Vec<ActionUnknown>,
     /// Files, folders and configs of `--compare` that could not be read; empty without `--compare`.
     pub compare_unread: Vec<ActionUnknown>,
-    /// How many actions of `project_dir` were resolved from a compiled graph and how many from
-    /// raw files.
     /// Dependency cycles of `project_dir` with edges, origins and classes; absent when there are
     /// none. It adds to the report and changes no score or finding.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cycles: Option<UntangleCycles>,
+    /// The same for `--compare`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compare_cycles: Option<UntangleCycles>,
+    /// How many actions of `project_dir` were resolved from a compiled graph and how many from
+    /// raw files.
     pub resolution: InputResolution,
     /// The same for `--compare`; absent without it.
     pub compare_resolution: Option<InputResolution>,
@@ -1253,7 +1257,7 @@ fn untangle_with_schema(
     let mut compare_model_costs = None;
     let unread = read_gaps(&pipeline);
     let resolution = pipeline.input_resolution();
-    let cycles = {
+    let cycles_of = |pipeline: &kumosql_pipeline::Pipeline| {
         let found = pipeline.cycle_report();
         (!found.is_empty()).then_some(UntangleCycles {
             true_cycles: found.cycles,
@@ -1262,6 +1266,8 @@ fn untangle_with_schema(
             limits: found.limits,
         })
     };
+    let cycles = cycles_of(&pipeline);
+    let mut compare_cycles = None;
 
     let (compare_report, diff, compare_unread, compare_resolution, compare_snapshot) =
         match compare_dir {
@@ -1270,6 +1276,7 @@ fn untangle_with_schema(
                 let head_source = head_side.source;
                 let head_pipeline = head_side.pipeline;
                 compare_model_costs = cost_context.as_ref().map(|c| c.model_costs(&head_pipeline));
+                compare_cycles = cycles_of(&head_pipeline);
                 let mut head_report = score_pipeline(&head_pipeline, config, loaded_usage.as_ref());
                 // The diff reads the full reports; only the listed findings are cut.
                 let delta = diff_untangle(&report, &head_report);
@@ -1300,6 +1307,7 @@ fn untangle_with_schema(
             unread,
             compare_unread,
             cycles,
+            compare_cycles,
             resolution,
             compare_resolution,
             snapshot: base_side.source,
@@ -1922,6 +1930,8 @@ pub enum Request {
         /// `--model`, `--replaces`, `--base`, `--head`: take the two sides from models of a
         /// project instead of from `legacy_sql` and `replacement_sql`.
         models: Option<ModelSelection>,
+        /// Judge `contracts` at this Unix time in seconds (see [`ProveTerms::now`]).
+        now: Option<i64>,
     },
     /// Offline parity batch A requests.
     ParityCore(ParityCoreRequest),
@@ -2401,6 +2411,8 @@ pub enum Request {
         base: PathBuf,
         head: PathBuf,
         args: StackArgs,
+        /// One deadline for the whole run, in seconds: a proof it cuts short is not proved.
+        max_seconds: Option<FloatArg>,
         schema: Option<PathBuf>,
     },
     /// `kumosql apply-plan`: apply the steps of a plan to the project in memory and prove the final
@@ -3170,6 +3182,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             admission,
             reconcile,
             models,
+            now,
             ..
         } => Output::document(
             semantic_parity::semantic_parity_with_schema(
@@ -3186,6 +3199,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 admission,
                 reconcile,
                 models.as_ref(),
+                *now,
             ),
             pretty,
         ),
@@ -3383,30 +3397,29 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             mapping,
             ..
         } => Output::document(
-            known_differences
-                .as_deref()
-                .map(|path| {
-                    semantic_parity::load_known(path, old_model.as_deref(), new_model.as_deref())
-                })
-                .transpose()
-                .and_then(|known| {
-                    parity_analysis::reconcile_sql_with_schema(
-                        left,
-                        right,
-                        keys,
-                        ignore,
-                        *include_samples,
-                        *sample_limit,
-                        *standalone,
-                        *float_tolerance,
-                        *float_relative,
-                        tolerance.as_deref(),
-                        as_of.as_deref(),
-                        known,
-                        mapping,
-                        schema,
-                    )
-                }),
+            semantic_parity::load_known_opt(
+                known_differences.as_deref(),
+                old_model.as_deref(),
+                new_model.as_deref(),
+            )
+            .and_then(|known| {
+                parity_analysis::reconcile_sql_with_schema(
+                    left,
+                    right,
+                    keys,
+                    ignore,
+                    *include_samples,
+                    *sample_limit,
+                    *standalone,
+                    *float_tolerance,
+                    *float_relative,
+                    tolerance.as_deref(),
+                    as_of.as_deref(),
+                    known,
+                    mapping,
+                    schema,
+                )
+            }),
             pretty,
         ),
         Request::FingerprintSql {
@@ -3840,7 +3853,15 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             ..
         } => {
             if let Some(link) = json_link {
-                if let Err(e) = parity_analysis::check_json_link(link) {
+                let checked = if *format == ConsistencyFormat::Markdown {
+                    parity_analysis::check_json_link(link)
+                } else {
+                    Err(CliError::new(
+                        ErrorKind::BadArguments,
+                        "--json-link is for --format markdown",
+                    ))
+                };
+                if let Err(e) = checked {
                     return Output::error(&e, pretty);
                 }
             }
@@ -3940,8 +3961,15 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             Err(e) => Output::error(&e, pretty),
         },
         Request::Verify {
-            base, head, args, ..
-        } => Output::document(stack::verify_with_schema(base, head, args, schema), pretty),
+            base,
+            head,
+            args,
+            max_seconds,
+            ..
+        } => Output::document(
+            stack::verify_with_schema(base, head, args, *max_seconds, schema),
+            pretty,
+        ),
         Request::ApplyPlan {
             project,
             plan,

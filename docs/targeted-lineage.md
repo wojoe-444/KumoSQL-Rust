@@ -24,7 +24,7 @@ kumosql lineage --compiled-graph graph.json --model fct_sales --column doubled -
 
 KumoSQL first reads the table-level graph of the whole project, which needs each model's SQL to be parsed for its tables. It then traces columns only for the node, the models within `--depth` above and below it, and every ancestor of those (a column resolves against the output columns of what it reads, so those must be known). Models that are neither ancestors nor descendants are not column-traced; a model with SQL that cannot be traced does not slow the answer or change it. `target.models_analyzed` counts the models traced out of `models_total`.
 
-`complete` and `gaps` describe only the models traced. The whole-graph report is unchanged.
+`complete` and `gaps` describe only the models traced. The whole-graph report is unchanged. `gap_details` says where each gap is: the model, table or file (`asset`), its `code`, and the views that a `blocking` gap makes incomplete (`effect`).
 
 ## Counts: `--summary`
 
@@ -38,7 +38,13 @@ KumoSQL first reads the table-level graph of the whole project, which needs each
 {"command":"lineage","direction":"downstream","distance":1,"from":{"column":"doubled","node":"acme.shop.fct_sales"},"kumosql_version":"0.4.4","record":"edge","schema":"kumosql/lineage/v1","source":"project","status":"traced","to":{"column":"total","node":"acme.shop.rpt_daily"},"transform":"aggregated"}
 ```
 
-The records follow the published schema: `kumosql schema lineage` (the record is the third alternative of its `oneOf`). A consumer record (below) is the other `record` kind.
+The records follow the published schema: `kumosql schema lineage` (the record is the third alternative of its `oneOf`). A consumer record (below) is another `record` kind.
+
+When the report is not complete, the last line says so and why, so a consumer that reads only records does not miss it:
+
+```json
+{"command":"lineage","kumosql_version":"0.4.4","reasons":["unexpanded_star"],"record":"incomplete","schema":"kumosql/lineage/v1"}
+```
 
 ## One column and its readers: `impact`
 

@@ -675,17 +675,11 @@ pub fn reconcile(args: &ReconcileArgs) -> Result<Envelope<LocalCheckOutput>, Cli
     if let Some(path) = &args.rules {
         options.rules = load_rules(path)?;
     }
-    if let Some(path) = &args.known_differences {
-        options.known = Some(crate::semantic_parity::load_known(
-            path,
-            args.old_model.as_deref(),
-            args.new_model.as_deref(),
-        )?);
-    } else if args.old_model.is_some() || args.new_model.is_some() {
-        return Err(bad_args(
-            "--old-model and --new-model need --known-differences",
-        ));
-    }
+    options.known = crate::semantic_parity::load_known_opt(
+        args.known_differences.as_deref(),
+        args.old_model.as_deref(),
+        args.new_model.as_deref(),
+    )?;
     let result = reconciling::reconcile(
         &left,
         &right,

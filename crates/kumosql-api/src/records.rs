@@ -9,7 +9,13 @@ use serde_json::{json, Value};
 
 use crate::{Command, VERSION};
 
-/// A record of `kind` (`edge` or `consumer`) written by `command`, around the fields in `body`.
+/// The last record of an answer that may lack edges, with the reasons.
+pub(crate) fn incomplete<'a>(command: &str, reasons: impl IntoIterator<Item = &'a str>) -> Value {
+    let reasons: Vec<&str> = reasons.into_iter().collect();
+    record(command, "incomplete", json!({"reasons": reasons}))
+}
+
+/// A record of `kind` (`edge`, `consumer` or `incomplete`) written by `command`, around the fields in `body`.
 pub(crate) fn record(command: &str, kind: &str, body: Value) -> Value {
     let mut out = match body {
         Value::Object(fields) => fields,

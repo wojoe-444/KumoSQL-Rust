@@ -35,6 +35,13 @@ pub struct CompiledLineageOutput {
     pub complete: bool,
     /// Pipeline gap counts by code, including informational gaps.
     pub gaps: BTreeMap<String, usize>,
+    /// Where each gap is, with the reports it makes incomplete.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gap_details: Vec<GapDetail>,
+    /// With jobs: what their inputs hold (`rows`, `scripts`) and what was left out (`dry_runs`,
+    /// `failed`, `no_query_text`, `runs_folded`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub jobs_read: BTreeMap<String, usize>,
     /// How many actions of the graph were resolved from it (every one, here).
     pub resolution: InputResolution,
     /// Where each source table's column list came from (declared, a warehouse snapshot, or
@@ -56,6 +63,44 @@ pub struct CompiledLineageOutput {
     /// With `--writers`: every job statement that writes one table.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub writers: Option<LineageWriters>,
+}
+
+/// Something the analysis could not see, and where.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GapDetail {
+    /// The model, table or file.
+    pub asset: String,
+    /// The key of the count in `gaps`.
+    pub code: String,
+    /// Whether it makes the views of `effect` incomplete.
+    pub blocking: bool,
+    /// `graph`, `lineage`, `impact` or `dead_columns`.
+    pub effect: Vec<String>,
+}
+
+impl From<&kumosql_pipeline::Gap> for GapDetail {
+    fn from(gap: &kumosql_pipeline::Gap) -> Self {
+        // the message may quote SQL
+        let kumosql_pipeline::Gap {
+            asset,
+            code,
+            blocking,
+            effect,
+            kind: _,
+            message: _,
+            origin: _,
+        } = gap;
+        Self {
+            asset: asset.clone(),
+            code: code.clone(),
+            blocking: *blocking,
+            effect: if *blocking {
+                effect.clone()
+            } else {
+                Vec::new()
+            },
+        }
+    }
 }
 
 /// The job statements that write one table, each with its own column lineage.
@@ -240,24 +285,40 @@ pub(crate) fn redact_schema_error(error: CliError) -> CliError {
     }
 }
 
-/// Extend a pipeline with the SQL of job history exports, manifests and job folders.
+/// What the job inputs hold, added up: `rows`, `scripts`, and what was left out (`dry_runs`,
+/// `failed`, `no_query_text`, `runs_folded`). A manifest only has `scripts`.
+pub(crate) fn jobs_read(jobs: &[job_sql::JobSet]) -> BTreeMap<String, usize> {
+    let mut read = BTreeMap::new();
+    for (what, count) in jobs.iter().flat_map(|set| &set.summary) {
+        *read.entry(what.clone()).or_default() += count;
+    }
+    for set in jobs.iter().filter(|set| set.summary.is_empty()) {
+        *read.entry("scripts".into()).or_default() += set.scripts.len();
+    }
+    read
+}
+
+/// Extend a pipeline with the SQL of job history exports, manifests and job folders, and say
+/// what was read ([`jobs_read`]).
 /// A `CALL` is read as the body of the procedure, from the scripts or from `procedures`.
 pub(crate) fn attach_jobs(
     pipeline: &Pipeline,
     paths: &[PathBuf],
     procedures: &[PathBuf],
-) -> Result<Pipeline, CliError> {
+) -> Result<(Pipeline, BTreeMap<String, usize>), CliError> {
     let procedures = crate::script_lineage::load_procedures(procedures)?;
     let jobs = paths
         .iter()
         .map(|path| read_jobs(path, "--jobs"))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(job_sql::with_jobs_and_procedures(
-        pipeline,
-        &jobs,
-        &procedures,
+    Ok((
+        job_sql::with_jobs_and_procedures(pipeline, &jobs, &procedures),
+        jobs_read(&jobs),
     ))
 }
+
+/// What a project's history adds: the extended pipeline, the recorded reads, what was read.
+pub(crate) type RecordedJobs = (Pipeline, Vec<ObservedRead>, BTreeMap<String, usize>);
 
 /// [`attach_jobs`], and the reads that the rows of a history export record. Rows that only name the
 /// tables they read are enough here, with or without query text.
@@ -265,7 +326,7 @@ pub(crate) fn attach_recorded_jobs(
     pipeline: &Pipeline,
     paths: &[PathBuf],
     procedures: &[PathBuf],
-) -> Result<(Pipeline, Vec<ObservedRead>), CliError> {
+) -> Result<RecordedJobs, CliError> {
     let procedures = crate::script_lineage::load_procedures(procedures)?;
     let mut reads = Vec::new();
     let mut jobs = Vec::new();
@@ -277,6 +338,7 @@ pub(crate) fn attach_recorded_jobs(
     Ok((
         job_sql::with_jobs_and_procedures(pipeline, &jobs, &procedures),
         reads,
+        jobs_read(&jobs),
     ))
 }
 
@@ -395,8 +457,9 @@ fn report(
     view: &LineageView,
 ) -> Result<Envelope<CompiledLineageOutput>, CliError> {
     let resolution = pipeline.input_resolution();
+    let mut read = BTreeMap::new();
     if !jobs.is_empty() {
-        pipeline = attach_jobs(&pipeline, jobs, &view.procedures)?;
+        (pipeline, read) = attach_jobs(&pipeline, jobs, &view.procedures)?;
     }
     crate::project_scan::add_views(&mut pipeline)?;
     let records = view.format == RecordFormat::Ndjson;
@@ -508,6 +571,8 @@ fn report(
             node_identities: node_identities.unwrap_or_else(|| identities(&pipeline, None)),
             complete: errors == 0 && coverage.view("lineage"),
             gaps,
+            gap_details: coverage.gaps.iter().map(GapDetail::from).collect(),
+            jobs_read: read,
             resolution,
             column_lists,
             target,
@@ -525,12 +590,23 @@ fn report(
 }
 
 /// The NDJSON of a report: one self-describing record per edge, each a complete JSON object on its
-/// own line (`kumosql schema lineage` describes it).
+/// own line (`kumosql schema lineage` describes it). A last `incomplete` record says why edges
+/// may be missing.
 pub(crate) fn lineage_records(report: &CompiledLineageOutput) -> String {
     let edges = report.edges.as_deref().unwrap_or_default();
+    let mut reasons: BTreeSet<&str> = report
+        .gap_details
+        .iter()
+        .filter(|gap| gap.blocking && gap.effect.iter().any(|view| view == "lineage"))
+        .map(|gap| gap.code.as_str())
+        .collect();
+    if report.gaps.contains_key("compilation_error") {
+        reasons.insert("compilation_error");
+    }
     crate::records::render(
         edges
             .iter()
-            .map(|edge| crate::records::record("lineage", "edge", edge.clone())),
+            .map(|edge| crate::records::record("lineage", "edge", edge.clone()))
+            .chain((!report.complete).then(|| crate::records::incomplete("lineage", reasons))),
     )
 }

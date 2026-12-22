@@ -89,7 +89,7 @@ pub fn unused_columns(
     crate::project_scan::add_views(&mut pipeline)?;
     let mut complete = pipeline.completeness().view("dead_columns");
     if !args.jobs.is_empty() {
-        (pipeline, _) =
+        (pipeline, _, _) =
             crate::lineage::attach_recorded_jobs(&project, &args.jobs, &args.procedures)?;
         crate::project_scan::add_views(&mut pipeline)?;
         let (files, folders): (Vec<_>, Vec<_>) = args.jobs.iter().partition(|path| path.is_file());

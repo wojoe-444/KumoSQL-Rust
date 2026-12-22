@@ -347,7 +347,9 @@ fn assert_module_exists(path: &str) {
         let found = src.join(format!("{module}.rs")).is_file() || src.join(module).is_dir();
         let lib = std::fs::read_to_string(src.join("lib.rs")).unwrap_or_default();
         assert!(
-            found || lib.contains(&format!("mod {module}")),
+            found
+                || lib.contains(&format!("mod {module}"))
+                || lib.contains(&format!("::{module};")),
             "{path}: no module {module}"
         );
     }

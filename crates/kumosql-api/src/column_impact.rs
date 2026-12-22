@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use kumosql_pipeline::targeted::{count_edges, ColumnImpact, EdgeCounts, EdgeDirection};
+use kumosql_pipeline::ChangeImpact;
 use kumosql_refactor::consumer_usage::ConsumerUsage;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -151,8 +152,8 @@ pub(crate) fn report(
     }
 }
 
-/// The NDJSON of a column report: its edges, then its consumers.
-pub(crate) fn records(report: &ColumnImpactReport) -> String {
+/// The NDJSON of a column report: its edges, then its consumers, then why some may be missing.
+pub(crate) fn records(report: &ColumnImpactReport, change: &ChangeImpact) -> String {
     let edges = report
         .edges
         .iter()
@@ -163,5 +164,11 @@ pub(crate) fn records(report: &ColumnImpactReport) -> String {
         .iter()
         .flatten()
         .map(|consumer| crate::records::record("impact", "consumer", consumer.clone()));
-    crate::records::render(edges.chain(consumers))
+    let incomplete = (!change.complete).then(|| {
+        crate::records::incomplete(
+            "impact",
+            change.incomplete_reasons.iter().map(String::as_str),
+        )
+    });
+    crate::records::render(edges.chain(consumers).chain(incomplete))
 }

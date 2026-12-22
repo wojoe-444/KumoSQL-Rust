@@ -1438,7 +1438,7 @@ pub(crate) fn admission_ctx(now: Option<i64>) -> AdmissionContext {
     }
 }
 
-fn excluded_contract_lines(bridge: &ProverBridge) -> Vec<String> {
+pub(crate) fn excluded_contract_lines(bridge: &ProverBridge) -> Vec<String> {
     bridge
         .excluded()
         .iter()
@@ -2333,6 +2333,12 @@ pub struct ImpactOutput {
     /// readers (by column when the change is to one), then the readers of every affected model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external_consumers: Vec<serde_json::Value>,
+    /// Readers in `--usage` of tables the project does not have: no change reaches them here.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unmatched_external_consumers: Vec<serde_json::Value>,
+    /// With `--jobs`: as for [`crate::CompiledLineageOutput::jobs_read`].
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub jobs_read: BTreeMap<String, usize>,
     /// For a change to a column: every column built from it, with the transform of each hop and
     /// where it came from, and every reader outside the project of those columns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2400,6 +2406,12 @@ pub(crate) fn impact_with_schema(
             "--format ndjson lists the edges of a column: name one with --column or --target",
         ));
     }
+    if column.is_none() && (view.summary || view.depth.is_some()) {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "--summary and --depth are about a column: name one with --column or --target",
+        ));
+    }
     let resolved_kind = kind.unwrap_or(if column.is_some() {
         ImpactKind::DropColumn
     } else {
@@ -2414,6 +2426,7 @@ pub(crate) fn impact_with_schema(
     }
     let mut pipeline = load_project_with(project_dir, schema, compiled)?;
     let mut reads = Vec::new();
+    let mut jobs_read = BTreeMap::new();
     if view.jobs.is_empty() && !view.procedures.is_empty() {
         return Err(CliError::new(
             ErrorKind::BadArguments,
@@ -2421,7 +2434,7 @@ pub(crate) fn impact_with_schema(
         ));
     }
     if !view.jobs.is_empty() {
-        (pipeline, reads) =
+        (pipeline, reads, jobs_read) =
             crate::lineage::attach_recorded_jobs(&pipeline, &view.jobs, &view.procedures)?;
         crate::job_history::forget_result_tables(&mut reads);
     }
@@ -2475,6 +2488,7 @@ pub(crate) fn impact_with_schema(
             .ok()
             .map(|found| crate::column_impact::report(&found, usage.as_ref(), view.summary))
     });
+    let mut unmatched_external_consumers = Vec::new();
     let external_consumers = match usage {
         None => Vec::new(),
         Some(usage) => {
@@ -2499,6 +2513,12 @@ pub(crate) fn impact_with_schema(
             for model in &reached {
                 all.extend(tag(usage.affected(model, None), "downstream_of_target"));
             }
+            unmatched_external_consumers = tag(
+                usage.unmatched(|name| {
+                    pipeline.resolve(name).is_some() || all.iter().any(|e| e["table"] == name)
+                }),
+                "table_not_in_project",
+            );
             all
         }
     };
@@ -2510,6 +2530,8 @@ pub(crate) fn impact_with_schema(
             unread: read_gaps(&pipeline),
             resolution: pipeline.input_resolution(),
             external_consumers,
+            unmatched_external_consumers,
+            jobs_read,
             column_impact,
         },
     ))
@@ -2739,6 +2761,10 @@ pub struct ColumnDocsOutput {
     /// With [`ColumnDocsInputs::docs`]: what the Markdown pages gave.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub docs: Option<DocsReport>,
+    /// Entries of [`ColumnDocsInputs::column_attributes`] that name no table or column of the
+    /// project, with the reason.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unmatched_attributes: Vec<String>,
     pub unread: Vec<ActionUnknown>,
     /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
     /// files.
@@ -2754,11 +2780,12 @@ pub struct ColumnDocsInputs {
     pub column_attributes: Option<PathBuf>,
 }
 
-/// Merge a file of column attributes (`--column-attributes`) into the declared ones.
+/// Merge a file of column attributes (`--column-attributes`) into the declared ones, and say which
+/// entries name no table or column of the project.
 pub(crate) fn apply_column_attributes(
     pipeline: &mut Pipeline,
     path: &Path,
-) -> Result<(), CliError> {
+) -> Result<Vec<String>, CliError> {
     let declared = kumosql_pipeline::column_docs::read_attributes_file(path).map_err(|_| {
         CliError::new(
             ErrorKind::BadInput,
@@ -2769,8 +2796,7 @@ pub(crate) fn apply_column_attributes(
             ),
         )
     })?;
-    kumosql_pipeline::apply_attributes(pipeline, &declared);
-    Ok(())
+    Ok(kumosql_pipeline::apply_attributes(pipeline, &declared))
 }
 
 /// Extract column documentation and coverage metrics from a Dataform project.
@@ -2797,9 +2823,10 @@ pub(crate) fn column_docs_with_schema(
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<ColumnDocsOutput>, CliError> {
     let mut pipeline = load_project_with(project_dir, schema, compiled)?;
-    if let Some(path) = &inputs.column_attributes {
-        apply_column_attributes(&mut pipeline, path)?;
-    }
+    let unmatched_attributes = match &inputs.column_attributes {
+        Some(path) => apply_column_attributes(&mut pipeline, path)?,
+        None => Vec::new(),
+    };
     let mut pages = Vec::new();
     for folder in &inputs.docs {
         require_dir(folder, "--docs folder")?;
@@ -2891,6 +2918,7 @@ pub(crate) fn column_docs_with_schema(
             coverage_ratio,
             tables,
             docs,
+            unmatched_attributes,
             unread,
             resolution: pipeline.input_resolution(),
         },
@@ -2903,6 +2931,9 @@ pub(crate) fn column_docs_with_schema(
 pub struct CoverageOutput {
     #[serde(flatten)]
     pub coverage: Coverage,
+    /// Where each gap of `gaps_by_code` is.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gap_details: Vec<crate::lineage::GapDetail>,
     /// Impact reports to review, when a sample was asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub impact_sample: Option<Vec<SampledImpact>>,
@@ -3028,6 +3059,10 @@ pub(crate) fn coverage_with_schema(
     });
     let coverage: Coverage = serde_json::from_value(report["coverage"].clone())
         .map_err(|_| CliError::internal("could not build coverage report"))?;
+    let gaps: Vec<kumosql_pipeline::Gap> =
+        serde_json::from_value(report["completeness"]["gaps"].clone())
+            .map_err(|_| CliError::internal("could not build coverage report"))?;
+    let gap_details = gaps.iter().map(crate::lineage::GapDetail::from).collect();
     let impact_sample = evidence.sample.as_ref().map(|wanted| {
         kumosql_pipeline::coverage::sample_impact_reports(&report, wanted.size, &wanted.seed)
             .into_iter()
@@ -3042,6 +3077,7 @@ pub(crate) fn coverage_with_schema(
         Command::Coverage,
         CoverageOutput {
             coverage,
+            gap_details,
             impact_sample,
             unread: read_gaps(&pipeline),
             resolution: pipeline.input_resolution(),
@@ -3059,6 +3095,9 @@ pub struct WarehouseLineageOutput {
     /// many from raw files; absent without a project.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolution: Option<InputResolution>,
+    /// With `--jobs`: as for [`crate::CompiledLineageOutput::jobs_read`].
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub jobs_read: BTreeMap<String, usize>,
 }
 
 /// Build a warehouse column-lineage table from local BigQuery job-history exports (JSON/JSONL/CSV)
@@ -3186,9 +3225,25 @@ pub(crate) fn warehouse_lineage_with_schema(
             "give at least one --jobs export or --project folder",
         ));
     }
+    let window_start = crate::parity_analysis::window_bound(window_start, "--window-start")?;
+    let window_end = crate::parity_analysis::window_bound(window_end, "--window-end")?;
+    if let (Some(start), Some(end)) = (&window_start, &window_end) {
+        if start >= end {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "--window-start must be before --window-end",
+            ));
+        }
+    }
     let mut inputs = LineageTableInputs::new()
         .with_procedures(crate::script_lineage::load_procedures(procedures)?)
         .with_views(crate::project_scan::load_views()?);
+    let mut jobs_read = BTreeMap::new();
+    let mut add_jobs = |set: &job_sql::JobSet| {
+        for (what, count) in crate::lineage::jobs_read(std::slice::from_ref(set)) {
+            *jobs_read.entry(what).or_default() += count;
+        }
+    };
     for path in jobs {
         if path.is_dir() {
             require_dir(path, "jobs folder")?;
@@ -3198,6 +3253,7 @@ pub(crate) fn warehouse_lineage_with_schema(
                     format!("the jobs folder {} could not be read", display_name(path)),
                 )
             })?;
+            add_jobs(&loaded);
             inputs = inputs.with_job_history(loaded);
         } else {
             require_file(path, "job history file")?;
@@ -3234,6 +3290,7 @@ pub(crate) fn warehouse_lineage_with_schema(
                     ),
                 ));
             }
+            add_jobs(&loaded);
             inputs = inputs.with_job_history(loaded);
         }
     }
@@ -3266,10 +3323,10 @@ pub(crate) fn warehouse_lineage_with_schema(
         inputs = inputs.with_warehouse_schema(ws);
     }
     let mut window = HistoryWindow::unbounded();
-    if let Some(start) = window_start {
+    if let Some(start) = &window_start {
         window = window.with_start(start);
     }
-    if let Some(end) = window_end {
+    if let Some(end) = &window_end {
         window = window.with_end(end);
     }
     let options = LineageTableOptions::new()
@@ -3286,6 +3343,16 @@ pub(crate) fn warehouse_lineage_with_schema(
         .with_detail_job_ids(output.detail_job_ids.unwrap_or(DEFAULT_DETAIL_JOB_IDS));
     inputs = inputs.with_options(options);
     let mut table = build_lineage_table(&inputs);
+    // a pattern may match nothing, but a name is meant to be there
+    for target in targets.iter().filter(|target| !target.contains('*')) {
+        let wanted = TableFilter::matching([target]);
+        if !table.tables.iter().any(|row| wanted.matches(&row.table)) {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "a --target matches no table of the jobs or the project",
+            ));
+        }
+    }
     // Keep reports portable across machines by replacing full paths with file names only.
     table.inputs.job_sources = table
         .inputs
@@ -3298,7 +3365,11 @@ pub(crate) fn warehouse_lineage_with_schema(
     }
     Ok(Envelope::new(
         Command::WarehouseLineage,
-        WarehouseLineageOutput { table, resolution },
+        WarehouseLineageOutput {
+            table,
+            resolution,
+            jobs_read,
+        },
     ))
 }
 
@@ -3605,7 +3676,7 @@ impl ParityCoreRequest {
                             .report
                             .column_impact
                             .as_ref()
-                            .map(crate::column_impact::records)
+                            .map(|found| crate::column_impact::records(found, &doc.report.impact))
                             .unwrap_or_default(),
                         stderr: None,
                         exit_code: crate::EXIT_OK,

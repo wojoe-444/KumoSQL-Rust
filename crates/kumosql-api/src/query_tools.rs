@@ -1,8 +1,8 @@
 //! Tools over one or two standalone queries: `optimize`, `canonicalize`, `difference`,
-//! `sample-check`, `sample-data`, `prove-backend` and `rewrite-rules`.
+//! `certificate`, `sample-check`, `sample-data`, `prove-backend` and `rewrite-rules`.
 //!
-//! Nothing here reads a warehouse, and only `difference --save-rule` writes a file. `prove-backend` with `z3` or `sqlsolver`
-//! starts a prover the user installed, as a local process, and hands it the two queries.
+//! Nothing here reads a warehouse, and only `difference --save-rule` and `certificate --save`
+//! write a file. `prove-backend` with `z3` or `sqlsolver` starts a prover the user installed, as a local process, and hands it the two queries.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kumosql_analysis::reconcile_rules::{rule_from_difference_surface, save_rules};
+use kumosql_prover::certificate::{self, group_distinct, ReplayError};
 use kumosql_prover::congruence::{ChangedSubtree, SharedNondeterminism};
 use kumosql_prover::smt::{
     prove_equivalent_smt, prove_equivalent_smt_extended, SmtEquivalenceResult, SmtOptions,
@@ -488,6 +489,149 @@ pub fn difference(args: &DifferenceArgs) -> Result<Envelope<DifferenceReport>, C
             verifier_sql: build_bag_verifier_sql(&left, &right),
         },
     ))
+}
+
+// ---------------------------------------------------------------------------- certificate
+
+/// The largest certificate file `certificate --check` reads.
+const MAX_CERTIFICATE_BYTES: u64 = 1024 * 1024;
+
+/// The arguments of [`certificate`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CertificateArgs {
+    /// The query to simplify.
+    pub before: String,
+    /// The simpler query.
+    pub after: String,
+    /// Columns and types. A certificate is bound to them.
+    pub schema: Option<PathBuf>,
+    /// Do not bind the output column names.
+    pub ignore_names: bool,
+    /// Write the certificate to this new file.
+    pub save: Option<PathBuf>,
+    /// Check this saved certificate and make none.
+    pub check: Option<PathBuf>,
+}
+
+/// The report of [`certificate`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CertificateReport {
+    /// `certified` (a certificate was made and checked), `still_holds` (the given one holds for
+    /// these queries and this schema), `invalid` (it does not) or `unsupported` (no rule covers
+    /// the queries). Only the first two are evidence, and neither of the others is a refutation.
+    pub status: &'static str,
+    /// The rewrite the certificate is about.
+    pub rule: Option<String>,
+    pub reason: Option<&'static str>,
+    /// The new certificate. It holds fingerprints and column positions, never SQL.
+    pub certificate: Option<serde_json::Value>,
+    pub certificate_file: Option<String>,
+}
+
+/// The name of the rewrite that a certificate claims.
+fn certified_rule(certificate: &serde_json::Value) -> Option<String> {
+    let last = certificate["steps"]
+        .as_array()
+        .and_then(|steps| steps.last());
+    let name = match last {
+        Some(step) => step["rule"].as_str(),
+        None => certificate["direction"].as_str(),
+    }?;
+    let mut out = String::new();
+    for c in name.chars() {
+        if c.is_ascii_uppercase() && !out.is_empty() {
+            out.push('_');
+        }
+        out.push(c.to_ascii_lowercase());
+    }
+    Some(out)
+}
+
+/// A checked certificate of `before` to `after`, from either family of rules.
+fn certify(before: &str, after: &str, options: &ProveOptions) -> Option<serde_json::Value> {
+    if let Ok(made) = certificate::record(before, after, options) {
+        certificate::replay(&made, before, after, options).ok()?;
+        return serde_json::to_value(made).ok();
+    }
+    let made = group_distinct::record(before, after, options).ok()?;
+    group_distinct::replay(&made, before, after, options).ok()?;
+    serde_json::to_value(made).ok()
+}
+
+/// Make a proof certificate for one rewrite, or check a saved one against queries and a schema
+/// given anew. The check replays the claimed rule: it runs no search, no solver and no query.
+///
+/// With `save` a new file is written, and nothing else is.
+pub fn certificate(args: &CertificateArgs) -> Result<Envelope<CertificateReport>, CliError> {
+    if args.schema.is_none() {
+        return Err(bad_args("certificate needs --schema with column types"));
+    }
+    if args.check.is_some() && args.save.is_some() {
+        return Err(bad_args("give either --check or --save, not both"));
+    }
+    let before = comparison_input(&args.before)?;
+    let after = comparison_input(&args.after)?;
+    // Keys and other facts take no part, so there is no option for them.
+    let tables = TableDeclarations {
+        schema: args.schema.clone(),
+        ..TableDeclarations::default()
+    };
+    let options = prove_options(
+        declared(tables.load(&[&before, &after])?),
+        ProofChoices {
+            ignore_names: args.ignore_names,
+            ..ProofChoices::default()
+        },
+    );
+    const OUTSIDE: &str = "no certificate rule covers these queries with this schema";
+    let mut report = CertificateReport {
+        status: "unsupported",
+        rule: None,
+        reason: Some(OUTSIDE),
+        certificate: None,
+        certificate_file: None,
+    };
+    if let Some(path) = &args.check {
+        let role = "certificate file";
+        let text = crate::input::read_text_file(
+            path,
+            role,
+            MAX_CERTIFICATE_BYTES,
+            ErrorKind::NotReadable,
+        )?;
+        let unreadable =
+            || CliError::new(ErrorKind::BadInput, "the --check file is not a certificate");
+        let saved: serde_json::Value = serde_json::from_str(&text).map_err(|_| unreadable())?;
+        let answer = if saved.get("steps").is_some() {
+            let claim = serde_json::from_str(&text).map_err(|_| unreadable())?;
+            certificate::replay(&claim, &before, &after, &options)
+        } else {
+            let claim = serde_json::from_str(&text).map_err(|_| unreadable())?;
+            group_distinct::replay(&claim, &before, &after, &options)
+        };
+        report.rule = certified_rule(&saved);
+        (report.status, report.reason) = match answer {
+            Ok(()) => ("still_holds", None),
+            Err(ReplayError::Unsupported) => ("unsupported", Some(OUTSIDE)),
+            Err(ReplayError::Invalid) => (
+                "invalid",
+                Some("the certificate was made for other queries, another schema or another setting, or it was changed"),
+            ),
+        };
+    } else if let Some(made) = certify(&before, &after, &options) {
+        report.status = "certified";
+        report.rule = certified_rule(&made);
+        report.reason = None;
+        if let Some(path) = &args.save {
+            report.certificate_file =
+                Some(crate::saved_assets::save_new(&made, path, "certificate")?);
+        }
+        report.certificate = Some(made);
+    } else if certify(&after, &before, &options).is_some() {
+        report.reason =
+            Some("a certificate exists for the other direction only: give the queries in the other order");
+    }
+    Ok(Envelope::new(Command::Certificate, report))
 }
 
 // ------------------------------------------------------------------------------- sampling
@@ -1098,6 +1242,8 @@ pub enum QueryTool {
     Canonicalize(CanonicalizeArgs),
     /// [`difference`].
     Difference(DifferenceArgs),
+    /// [`certificate`].
+    Certificate(CertificateArgs),
     /// [`sample_check`].
     SampleCheck(SampleCheckArgs),
     /// [`sample_data`].
@@ -1116,6 +1262,7 @@ impl QueryTool {
             Self::Optimize(args) => Output::document(optimize_sql(args), pretty),
             Self::Canonicalize(args) => Output::document(canonicalize(args), pretty),
             Self::Difference(args) => Output::document(difference(args), pretty),
+            Self::Certificate(args) => Output::document(certificate(args), pretty),
             Self::SampleCheck(args) => Output::document(sample_check(args), pretty),
             Self::SampleData(args) => Output::document(sample_data(args), pretty),
             Self::ProveBackend(args) => Output::document(prove_backend(args), pretty),

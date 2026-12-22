@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
 use kumosql_cli::{
-    AssetAskArgs, AssetQuestion, AssetSources, RenameAction, RenameAssetArgs,
+    AssetAskArgs, AssetQuestion, AssetSources, CliError, ErrorKind, RenameAction, RenameAssetArgs,
     ReportDependenciesArgs, Request, SavedAssetsRequest, ShownPrincipals,
 };
 
@@ -413,15 +413,22 @@ pub struct RenameAsset {
     /// Workbooks that still read an old table do not fail the check.
     #[arg(long)]
     ignore_workbooks: bool,
-    /// The most references listed per group in the text form.
-    #[arg(long, value_name = "N", default_value_t = 40)]
-    limit: usize,
+    /// The most references listed per group in the text form (default 40).
+    #[arg(long, value_name = "N")]
+    limit: Option<usize>,
     #[command(flatten)]
     printed: Printed,
 }
 
 impl RenameAsset {
-    pub fn request(self) -> (Request, bool) {
+    pub fn request(self) -> Result<(Request, bool), CliError> {
+        let text = self.printed.format == TextFormat::Text;
+        if self.limit.is_some() && !text {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "--limit is for --format text: the JSON lists every reference",
+            ));
+        }
         let action = if self.check {
             RenameAction::Check { roots: self.roots }
         } else if self.apply {
@@ -443,8 +450,8 @@ impl RenameAsset {
                 ignore_generated: self.ignore_generated,
                 ignore_workbooks: self.ignore_workbooks,
             }),
-            text: (self.printed.format == TextFormat::Text).then_some(self.limit),
+            text: text.then_some(self.limit.unwrap_or(40)),
         };
-        (Request::SavedAssets(request), self.printed.pretty)
+        Ok((Request::SavedAssets(request), self.printed.pretty))
     }
 }

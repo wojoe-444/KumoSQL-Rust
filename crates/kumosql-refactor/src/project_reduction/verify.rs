@@ -153,6 +153,9 @@ pub struct Verification {
     pub stand_in_checks: Vec<Value>,
     /// Dependency cycles no kept output reads (see [`SkippedCycle`]).
     pub skipped_cycles: Vec<SkippedCycle>,
+    /// The tables of the usage exports ([`super::keep_set::KeepPolicy::usage`]) that are no action
+    /// of the base: nothing is kept or proved for their readers.
+    pub usage_unmatched: Vec<String>,
 }
 
 impl Verification {
@@ -464,6 +467,7 @@ fn verify_base(
         files,
         actions_base: project.pipeline.models.len(),
         fact_admission: fact_admission_json(&plan),
+        usage_unmatched: plan.derived.unmatched.clone(),
         notes: plan
             .stripped_facts
             .iter()

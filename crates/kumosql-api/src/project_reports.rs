@@ -475,6 +475,9 @@ pub struct SharedLogicSummary {
     pub proposals: usize,
     /// Proposals every edited model of which is proven or unchanged.
     pub ready: usize,
+    /// Proposals whose edits no proof was tried for: past `--verify-limit`, or every one without
+    /// the proofs.
+    pub not_verified: usize,
 }
 
 /// `kumosql shared-logic`.
@@ -512,6 +515,11 @@ pub fn shared_logic(
         summary: SharedLogicSummary {
             proposals: found.len(),
             ready: found.iter().filter(|p| p.ready()).count(),
+            not_verified: if args.verify {
+                found.len().saturating_sub(args.verify_limit)
+            } else {
+                found.len()
+            },
         },
         proposals: found
             .iter()

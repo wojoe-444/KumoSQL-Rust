@@ -23,6 +23,8 @@
   ],
   "additionalProperties": false,
   "properties": {
+    "proof_cache": {"type": "object", "required": ["lookups", "hits", "misses", "stored", "hit_rate"], "additionalProperties": false, "properties": {"lookups": {"type": "integer", "minimum": 0}, "hits": {"type": "integer", "minimum": 0}, "misses": {"type": "integer", "minimum": 0}, "stored": {"type": "integer", "minimum": 0}, "hit_rate": {"type": "number", "minimum": 0, "maximum": 1}}},
+    "usage_unmatched": { "description": "The tables of --usage that are no action of the project: nothing is kept for their readers. Left out when there is none.", "type": "array", "items": { "type": "string" } },
     "proof_outcome": {
       "description": "unconditional, scoped (holds where both sides succeed, accepted with --admit universal), conditional (rests on a declared fact or an assertion assumed to pass, listed in fact_dependencies and assumptions) or unresolved.",
       "enum": ["unconditional", "scoped", "conditional", "unresolved"]

@@ -59,10 +59,16 @@
       "type": "object",
       "required": [
         "proposals",
-        "ready"
+        "ready",
+        "not_verified"
       ],
       "additionalProperties": false,
       "properties": {
+        "not_verified": {
+          "description": "Proposals whose edits no proof was tried for: past --verify-limit, or all of them with --no-verify.",
+          "type": "integer",
+          "minimum": 0
+        },
         "proposals": {
           "type": "integer",
           "minimum": 0

@@ -59,6 +59,7 @@ fn parity(known: Option<&Path>, replacement: &str) -> (i32, Value) {
                 ..Default::default()
             },
             models: None,
+            now: None,
         },
         false,
     );

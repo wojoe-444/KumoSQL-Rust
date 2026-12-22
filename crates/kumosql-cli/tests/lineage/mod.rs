@@ -52,7 +52,12 @@ fn jobs_extend_a_declared_source_and_identify_its_writer() {
     ]);
     ok(&folder);
     assert!(folder.stdout.starts_with("{\n"));
-    assert_eq!(checked(&folder, "lineage"), doc);
+    // The manifest of the folder lists scripts, and the history lists runs.
+    let mut listed = checked(&folder, "lineage");
+    assert_eq!(listed["jobs_read"], json!({"scripts": 1}));
+    assert_eq!(doc["jobs_read"]["rows"], 1);
+    listed["jobs_read"] = doc["jobs_read"].clone();
+    assert_eq!(listed, doc);
 
     let mut invalid = doc;
     invalid["column_lineage"][0]["sources"][0]["column"] = json!(123);

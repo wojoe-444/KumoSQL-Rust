@@ -28,6 +28,7 @@ fn parity(flags: ReconcileFlags) -> (i32, Value) {
             admission: Default::default(),
             reconcile: flags,
             models: None,
+            now: None,
         },
         false,
     );
