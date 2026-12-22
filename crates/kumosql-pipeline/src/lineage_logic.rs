@@ -47,6 +47,7 @@ use kumosql_sql::ast::{
 };
 use kumosql_sql::expr_to_sql;
 
+use crate::lineage_filters::restore;
 use crate::types::LogicStep;
 
 const MAX_DEPTH: usize = 40;
@@ -1473,11 +1474,6 @@ fn has_window(node: &Expr) -> bool {
         !found
     });
     found
-}
-
-/// Put Dataform's masked `${...}` expressions back into a text.
-pub(crate) fn restore(text: &str, masked: &[(String, String)]) -> String {
-    crate::lineage_filters::restore(text, masked)
 }
 
 #[cfg(test)]
