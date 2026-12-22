@@ -59,7 +59,7 @@ pub fn load(explicit: Option<&Path>, none: bool) -> Result<Option<LoadedConfig>,
 }
 
 /// Subcommands whose `--schema` the file's `schema` key fills in.
-const SCHEMA_COMMANDS: [&str; 11] = [
+const SCHEMA_COMMANDS: [&str; 14] = [
     "actions",
     "transforms",
     "untangle",
@@ -67,6 +67,9 @@ const SCHEMA_COMMANDS: [&str; 11] = [
     "assertions",
     "serve",
     "rewrite",
+    "optimize",
+    "types",
+    "check",
     "cube-plan",
     "suggest-tests",
     "shared-core",
@@ -126,6 +129,9 @@ fn compiled_arg(command: &str) -> Option<&'static str> {
         | "shared-logic"
         | "filter-pushdown"
         | "report-map"
+        | "table-usage"
+        | "workload"
+        | "measured-savings"
         | "suggest" => Some("compiled"),
         "verify" => Some("base_compiled"),
         "change-report" => Some("head_compiled"),

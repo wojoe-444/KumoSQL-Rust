@@ -40,6 +40,7 @@
 //! * [`table_profile`]: the grain, column meanings and row filters used to compare definitions.
 //! * [`ratios`]: the loaded project as the ratio check of `kumosql-types` sees it.
 //! * [`schema_file`]: table schemas with nested records, read offline from a file.
+//! * [`schema_types`]: the column types, NULL modes and partitioning of a schema file.
 //! * [`actions`]: one record per Dataform action (table, file, tags, refs resolved or not,
 //!   assertions) and what the loader could not read.
 //! * [`malloy_model`]: every source of a folder of Malloy files with imports followed, inherited
@@ -99,6 +100,7 @@ pub mod schema_change;
 pub mod schema_file;
 pub mod schema_infer;
 mod schema_names;
+pub mod schema_types;
 mod script_models;
 pub mod session;
 pub mod sqlutil;

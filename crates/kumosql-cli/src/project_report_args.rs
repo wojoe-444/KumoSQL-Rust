@@ -2,10 +2,10 @@
 
 use std::path::PathBuf;
 
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 use kumosql_cli::{
-    CliError, DefinitionConflictOptions, FloatArg, ProjectReport, ProjectReportRequest, Request,
-    SharedLogicArgs,
+    CliError, DefinitionConflictOptions, FloatArg, MeasuredSavingsArgs, ProjectReport,
+    ProjectReportRequest, Request, SharedLogicArgs, WorkloadArgs,
 };
 
 use super::{Common, CompiledArg};
@@ -149,6 +149,85 @@ pub enum ProjectReports {
         #[arg(long, value_name = "N", default_value_t = 3)]
         top: usize,
     },
+    /// Report how the readers in a job history use each table: joins, keys, groups, aggregates.
+    ///
+    /// A reader is a person, a label or a destination table, and counts once however often it
+    /// runs. Records whose query cannot be examined are counted by reason.
+    TableUsage {
+        #[command(flatten)]
+        project: Project,
+        /// The job history (JSON, JSON lines or CSV), with query text.
+        #[arg(long, value_name = "FILE")]
+        jobs: PathBuf,
+        /// Only this table; repeatable.
+        #[arg(long, value_name = "TABLE")]
+        table: Vec<String>,
+    },
+    /// Report what a job history runs against the project: builds and reads per table and day,
+    /// and the most expensive queries.
+    ///
+    /// Reads with the same query text are one entry. The text is not printed. Jobs without a
+    /// measurement, cache hits, dry runs and failed jobs are left out and counted.
+    Workload {
+        #[command(flatten)]
+        project: Project,
+        /// The job history (JSON, JSON lines or CSV), with bytes and slot time.
+        #[arg(long, value_name = "FILE")]
+        jobs: PathBuf,
+        /// The days the history covers (default: from its first to its last job).
+        #[arg(long, value_name = "N")]
+        days: Option<f64>,
+        /// Only this table and the queries that read it; repeatable.
+        #[arg(long, value_name = "TABLE")]
+        table: Vec<String>,
+        /// List at most this many queries (templates_total counts all of them).
+        #[arg(long, value_name = "N", default_value_t = 50)]
+        limit: usize,
+    },
+    /// Measure what deployed changes saved, from job history before and after each one.
+    ///
+    /// The cost per day of the jobs that write or read a change's tables is compared in equal
+    /// windows. A window ends early at the next change to the same tables or at a revert. When
+    /// the change log has predictions, the report says how good they were.
+    MeasuredSavings {
+        #[command(flatten)]
+        project: Project,
+        /// The job history (JSON, JSON lines or CSV), with bytes and slot time.
+        #[arg(long, value_name = "FILE")]
+        jobs: PathBuf,
+        /// The changes (JSON or JSON lines): id, deployed_at, nodes (table names), and optionally
+        /// title, kind, reverted_at and predicted_saving (per day, in --unit).
+        #[arg(long, value_name = "FILE")]
+        changes: PathBuf,
+        /// Days compared before and after each change.
+        #[arg(long, value_name = "N", default_value_t = 14.0)]
+        window_days: f64,
+        /// What to add up.
+        #[arg(long, value_enum, value_name = "UNIT", default_value = "bytes_billed")]
+        unit: SavingUnit,
+        /// Check this many of the largest predictions against the largest measured savings.
+        #[arg(long, value_name = "N", default_value_t = 5)]
+        top: usize,
+        /// Exit with status 3 on this.
+        #[arg(long = "fail-on", value_enum, value_name = "GATE")]
+        fail_on: Vec<SavingsGate>,
+    },
+}
+
+/// The job figure `measured-savings` adds up.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+#[value(rename_all = "snake_case")]
+pub enum SavingUnit {
+    BytesBilled,
+    BytesProcessed,
+    SlotMs,
+}
+
+/// The gates of `measured-savings --fail-on`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SavingsGate {
+    /// A change costs more per day after than before.
+    Regression,
 }
 
 impl ProjectReports {
@@ -160,7 +239,10 @@ impl ProjectReports {
             | Self::Boundary { project, .. }
             | Self::SharedLogic { project, .. }
             | Self::FilterPushdown { project, .. }
-            | Self::ReportMap { project, .. } => project,
+            | Self::ReportMap { project, .. }
+            | Self::TableUsage { project, .. }
+            | Self::Workload { project, .. }
+            | Self::MeasuredSavings { project, .. } => project,
         }
     }
 
@@ -251,6 +333,56 @@ impl ProjectReports {
                     models,
                     top,
                 },
+            ),
+            Self::TableUsage {
+                project,
+                jobs,
+                table,
+            } => (
+                project,
+                ProjectReport::TableUsage {
+                    jobs,
+                    tables: table,
+                },
+            ),
+            Self::Workload {
+                project,
+                jobs,
+                days,
+                table,
+                limit,
+            } => (
+                project,
+                ProjectReport::Workload(WorkloadArgs {
+                    jobs,
+                    days: days.map(FloatArg::from_f64).transpose()?,
+                    tables: table,
+                    limit,
+                }),
+            ),
+            Self::MeasuredSavings {
+                project,
+                jobs,
+                changes,
+                window_days,
+                unit,
+                top,
+                fail_on,
+            } => (
+                project,
+                ProjectReport::MeasuredSavings(MeasuredSavingsArgs {
+                    jobs,
+                    changes,
+                    window_days: FloatArg::from_f64(window_days)?,
+                    unit: match unit {
+                        SavingUnit::BytesBilled => "bytes_billed",
+                        SavingUnit::BytesProcessed => "bytes_processed",
+                        SavingUnit::SlotMs => "slot_ms",
+                    }
+                    .into(),
+                    top,
+                    fail_on_regression: fail_on.contains(&SavingsGate::Regression),
+                }),
             ),
         };
         Ok((

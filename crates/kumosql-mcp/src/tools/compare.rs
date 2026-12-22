@@ -7,7 +7,7 @@
 //! queries return different rows) or `unknown` (with the reason; it is never read as "different"
 //! or as "the same").
 //!
-//! What the command line adds with `--conditional`, `--explain-difference` and `--verifier-sql` is
+//! What `kumosql prove` and `kumosql difference` report about conditions, differences and check SQL is
 //! asked for too, with the same prover calls, and only inside the same time limit:
 //!
 //! * when the verdict is not `equivalent`, the **conditional search** looks for facts the queries
@@ -1497,7 +1497,7 @@ fn verifier(answer: &mut Answer, sql: &str) {
         answer.field(
             "verifier_not_shown",
             format!(
-                "{} characters, longer than an answer holds; write it with kumosql prove-sql-equivalent LEFT.sql RIGHT.sql --verifier-sql OUT.sql",
+                "{} characters, longer than an answer holds; kumosql difference LEFT RIGHT prints it as verifier_sql",
                 crate::warehouse::thousands(sql.chars().count() as u64)
             ),
         );

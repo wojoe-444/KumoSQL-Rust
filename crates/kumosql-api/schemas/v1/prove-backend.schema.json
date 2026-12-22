@@ -1,0 +1,443 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/prove-backend.schema.json",
+  "title": "kumosql prove-backend",
+  "description": "One named prover's answer about two queries.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "backend",
+    "status",
+    "reason",
+    "method",
+    "assumptions",
+    "conditions",
+    "counterexample",
+    "diagnostics",
+    "normalized_left",
+    "normalized_right",
+    "verifier_sql",
+    "timed_out",
+    "unsupported"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/prove-backend/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "backend": {
+      "enum": [
+        "algebraic",
+        "congruence",
+        "shared-templates",
+        "auto",
+        "sqlsolver",
+        "z3"
+      ]
+    },
+    "status": {
+      "description": "proven_conditionally: only when conditions hold in the data.",
+      "enum": [
+        "proven",
+        "proven_conditionally",
+        "not_equivalent",
+        "unknown"
+      ]
+    },
+    "reason": {
+      "type": "string"
+    },
+    "method": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "assumptions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "conditions": {
+      "description": "Facts under which the queries are equivalent, each with a query that counts violations.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/condition"
+      }
+    },
+    "counterexample": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/counterexample"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "diagnostics": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "normalized_left": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "normalized_right": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "verifier_sql": {
+      "description": "SQL that compares the two results as bags on the data it runs on. It is not run.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "timed_out": {
+      "type": "boolean"
+    },
+    "unsupported": {
+      "description": "The prover does not model the input, so more time does not help.",
+      "type": "boolean"
+    },
+    "unknown_reason": {
+      "$ref": "#/$defs/unknown_reason"
+    },
+    "congruence": {
+      "type": "object",
+      "required": [
+        "applied",
+        "fallback_reason",
+        "subtrees",
+        "shared_nondeterminism"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "applied": {
+          "description": "Whether the verdict was reached part by part.",
+          "type": "boolean"
+        },
+        "fallback_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "subtrees": {
+          "description": "The parts that changed.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "path",
+              "kind",
+              "changed",
+              "status",
+              "proof_method",
+              "assumptions",
+              "reason"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "kind": {
+                "enum": [
+                  "cte_body",
+                  "derived_table",
+                  "set_operation_branch",
+                  "body"
+                ]
+              },
+              "changed": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "status": {
+                "enum": [
+                  "proven",
+                  "not_proven",
+                  "not_attempted"
+                ]
+              },
+              "proof_method": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "assumptions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "reason": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "shared_nondeterminism": {
+          "description": "Unstable clauses that both queries share.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "location",
+              "function",
+              "clause",
+              "columns",
+              "suggestion"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "location": {
+                "type": "string"
+              },
+              "function": {
+                "type": "string"
+              },
+              "clause": {
+                "type": "string"
+              },
+              "columns": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "suggestion": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "value": {
+      "description": "A value: null, a boolean, a number, text, or a list. NUMERIC and DATE values are text."
+    },
+    "counterexample": {
+      "description": "A small database on which the queries return different rows.",
+      "type": "object",
+      "required": [
+        "tables",
+        "columns",
+        "left_rows",
+        "right_rows",
+        "description"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "tables": {
+          "description": "Table name to rows; each row is column to value.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/value"
+              }
+            }
+          }
+        },
+        "columns": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "left_rows": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/value"
+            }
+          }
+        },
+        "right_rows": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/value"
+            }
+          }
+        },
+        "description": {
+          "type": "string"
+        }
+      }
+    },
+    "condition": {
+      "type": "object",
+      "required": [
+        "kind",
+        "table",
+        "columns",
+        "parent",
+        "parent_columns",
+        "text",
+        "check_sql"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "not_null",
+            "unique",
+            "foreign_key",
+            "not_nan"
+          ]
+        },
+        "table": {
+          "type": "string"
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "parent": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent_columns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "text": {
+          "type": "string"
+        },
+        "check_sql": {
+          "type": "string"
+        }
+      }
+    },
+    "unknown_reason": {
+      "type": "object",
+      "description": "Why a pair is neither proven nor refuted: a typed code, where the prover stopped (literals redacted) and the smallest input that would settle it.",
+      "required": [
+        "code",
+        "location",
+        "resolution"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "missing_rule",
+            "masked_template",
+            "missing_schema",
+            "missing_declaration",
+            "nondeterministic",
+            "unsupported_syntax",
+            "parse_error",
+            "statement_mismatch",
+            "timeout",
+            "size_limit",
+            "budget",
+            "invalid_request",
+            "backend_unavailable"
+          ]
+        },
+        "location": {
+          "type": "object",
+          "required": [
+            "scope"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "scope": {
+              "type": "string",
+              "minLength": 1
+            },
+            "left_fragment": {
+              "type": "string"
+            },
+            "right_fragment": {
+              "type": "string"
+            }
+          }
+        },
+        "resolution": {
+          "type": "object",
+          "required": [
+            "kind",
+            "detail"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "declaration",
+                "schema_column",
+                "compiled_graph",
+                "prover_rule",
+                "raise_limit",
+                "revise_input"
+              ]
+            },
+            "detail": {
+              "type": "string",
+              "minLength": 1
+            },
+            "rule_family": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  }
+}

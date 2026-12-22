@@ -562,9 +562,17 @@ pub fn rule_from_except_when(
     described.sort();
     described.dedup();
     let description = format!(
-        "From prove-sql-equivalent --explain-difference: the queries are equivalent except when this holds ({}){}",
-        if exact { "exactly where it holds" } else { "it covers every difference, and may cover more" },
-        if described.is_empty() { String::new() } else { format!("; tables read: {}", described.join(", ")) }
+        "From kumosql difference: the queries are equivalent except when this holds ({}){}",
+        if exact {
+            "exactly where it holds"
+        } else {
+            "it covers every difference, and may cover more"
+        },
+        if described.is_empty() {
+            String::new()
+        } else {
+            format!("; tables read: {}", described.join(", "))
+        }
     );
     let stamp = verified_at.map(str::to_string).unwrap_or_else(|| {
         chrono::Utc::now()

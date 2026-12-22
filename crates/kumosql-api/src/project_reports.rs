@@ -77,7 +77,7 @@ pub(crate) fn document<T: Serialize>(
 }
 
 /// The key of a model or declared source named by the caller.
-fn known_table(pipeline: &Pipeline, name: &str) -> Result<String, CliError> {
+pub(crate) fn known_table(pipeline: &Pipeline, name: &str) -> Result<String, CliError> {
     pipeline
         .resolve(name)
         .filter(|k| pipeline.models.contains_key(k) || pipeline.sources.contains_key(k))
@@ -634,6 +634,12 @@ pub enum ProjectReport {
     },
     /// [`crate::equivalence_suggest`].
     EquivalenceSuggest(crate::EquivalenceSuggestArgs),
+    /// [`crate::table_usage`].
+    TableUsage { jobs: PathBuf, tables: Vec<String> },
+    /// [`crate::workload_report`].
+    Workload(crate::WorkloadArgs),
+    /// [`crate::measured_savings`].
+    MeasuredSavings(crate::MeasuredSavingsArgs),
 }
 
 /// One report over one project folder.
@@ -688,6 +694,17 @@ impl ProjectReportRequest {
             ProjectReport::EquivalenceSuggest(args) => {
                 Output::document(crate::equivalence_suggest(&project, args), pretty)
             }
+            ProjectReport::TableUsage { jobs, tables } => {
+                Output::document(crate::table_usage(&project, jobs, tables), pretty)
+            }
+            ProjectReport::Workload(args) => {
+                Output::document(crate::workload_report(&project, args), pretty)
+            }
+            ProjectReport::MeasuredSavings(args) => crate::gates::gated(
+                crate::measured_savings(&project, args),
+                |r| &r.report.gates,
+                pretty,
+            ),
         }
     }
 }

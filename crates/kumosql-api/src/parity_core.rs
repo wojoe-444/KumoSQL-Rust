@@ -1238,7 +1238,15 @@ pub fn eval_sql(
         None => EvalSpec::default(),
         Some(input) => {
             let text = load_json_input(input, "tables JSON")?;
-            serde_json::from_str(&text).map_err(|_| {
+            // A saved `sample-data` report holds the document under `data`.
+            let read = |text: &str| {
+                let mut doc: JsonValue = serde_json::from_str(text)?;
+                if doc["schema"] == Command::SampleData.schema_id() {
+                    doc = doc["data"].take();
+                }
+                serde_json::from_value(doc)
+            };
+            read(&text).map_err(|_: serde_json::Error| {
                 CliError::new(
                     ErrorKind::BadInput,
                     "expected tables JSON object with tables/params/time_zone/now_micros/max_recursion",

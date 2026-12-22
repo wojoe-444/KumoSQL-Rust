@@ -501,7 +501,7 @@ fn starts_with_create_table(text: &str) -> bool {
     false
 }
 
-fn looks_like_create_table(text: &str) -> bool {
+pub(crate) fn looks_like_create_table(text: &str) -> bool {
     kumosql_sql::scripts::split_script(text)
         .iter()
         .any(|stmt| starts_with_create_table(&stmt.text))

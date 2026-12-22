@@ -1,0 +1,246 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/sample-check.schema.json",
+  "title": "kumosql sample-check",
+  "description": "Two queries run on generated rows, and whether they agreed.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "status",
+    "reason",
+    "proof",
+    "seeds_checked",
+    "failing_seed",
+    "tables",
+    "only_left",
+    "only_right",
+    "left_output",
+    "right_output",
+    "counterexample"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/sample-check/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "status": {
+      "description": "equivalent: they agreed on every sample, which is evidence and not a proof. different: a sample is a counterexample.",
+      "enum": [
+        "equivalent",
+        "different",
+        "error",
+        "inconclusive"
+      ]
+    },
+    "reason": {
+      "type": "string"
+    },
+    "proof": {
+      "description": "Samples never prove two queries equivalent.",
+      "const": false
+    },
+    "seeds_checked": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "failing_seed": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0
+    },
+    "tables": {
+      "description": "The generated tables with their columns.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/sampleColumn"
+        }
+      }
+    },
+    "only_left": {
+      "description": "Rows that only the left query returned.",
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/value"
+        }
+      }
+    },
+    "only_right": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/value"
+        }
+      }
+    },
+    "left_output": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/output"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "right_output": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/output"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "counterexample": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/counterexample"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "value": {
+      "description": "A value: null, a boolean, a number, text, or a list. NUMERIC and DATE values are text."
+    },
+    "counterexample": {
+      "description": "A small database on which the queries return different rows.",
+      "type": "object",
+      "required": [
+        "tables",
+        "columns",
+        "left_rows",
+        "right_rows",
+        "description"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "tables": {
+          "description": "Table name to rows; each row is column to value.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/value"
+              }
+            }
+          }
+        },
+        "columns": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "left_rows": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/value"
+            }
+          }
+        },
+        "right_rows": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/value"
+            }
+          }
+        },
+        "description": {
+          "type": "string"
+        }
+      }
+    },
+    "sampleColumn": {
+      "type": "object",
+      "required": [
+        "name",
+        "type"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "required": [
+        "columns",
+        "rows"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "columns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/value"
+            }
+          }
+        }
+      }
+    }
+  }
+}

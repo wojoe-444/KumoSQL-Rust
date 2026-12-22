@@ -1,6 +1,7 @@
 //! `kumosql`: parse the arguments, run the command from the `kumosql_cli` library, print its one
 //! JSON document. Nothing else happens here.
 
+mod asof_args;
 mod asset_index_args;
 mod config_args;
 mod cost_args;
@@ -39,7 +40,9 @@ mod metrics_args;
 mod parity_analysis_args;
 mod parity_core_args;
 mod project_report_args;
+mod query_tool_args;
 mod script_lineage_args;
+mod type_tool_args;
 
 const ABOUT: &str =
     "Offline, deterministic JSON reports on SQL, SQLX, Dataform projects, Malloy models, \
@@ -362,8 +365,6 @@ enum Cmd {
         #[command(flatten)]
         common: Common,
     },
-    /// Run static BigQuery checks and identify tie-dependent results.
-    Check(Query),
     /// Trace output columns in a query, a Dataform project or a compiled Dataform graph.
     #[command(group(
         clap::ArgGroup::new("graph")
@@ -648,6 +649,13 @@ enum Cmd {
     /// Where every column that BigQuery scripts write comes from, through loops, branches, CALL and
     /// EXECUTE IMMEDIATE.
     ScriptLineage(script_lineage_args::ScriptLineage),
+    #[command(flatten)]
+    QueryTools(query_tool_args::QueryTools),
+    #[command(flatten)]
+    TypeTools(type_tool_args::TypeTools),
+    /// Say whether an as-of join can match several periods, from recorded runs of the overlap
+    /// check, and print the check's SQL.
+    AsofCheck(asof_args::AsOfCheck),
     /// Read one Tableau workbook, or change its field names, tables, colors or formats.
     #[command(subcommand)]
     Workbook(workbook_args::WorkbookCmd),
@@ -1065,6 +1073,9 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
         | Cmd::SqlxConfig(_)
         | Cmd::Schedules(_)
         | Cmd::ScriptLineage(_)
+        | Cmd::QueryTools(_)
+        | Cmd::TypeTools(_)
+        | Cmd::AsofCheck(_)
         | Cmd::Workbook(_)
         | Cmd::Notebook(_)
         | Cmd::AssetIndex(_)
@@ -1084,7 +1095,6 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
         #[cfg(feature = "lsp")]
         Cmd::Lsp => return Ok(None),
         Cmd::Format { .. }
-        | Cmd::Check(_)
         | Cmd::ToSqlx { .. }
         | Cmd::BusinessChecks { .. }
         | Cmd::CubePlan { .. }
@@ -1510,12 +1520,6 @@ fn request(
             },
             common.pretty,
         ),
-        Cmd::Check(q) => (
-            Request::Check {
-                sql: read_sql(q.sql)?,
-            },
-            q.output.pretty,
-        ),
         Cmd::Lineage {
             sql,
             project,
@@ -1842,6 +1846,9 @@ fn request(
         Cmd::SqlxConfig(inner) => inner.request(),
         Cmd::Schedules(inner) => inner.request(),
         Cmd::ScriptLineage(inner) => inner.request()?,
+        Cmd::QueryTools(inner) => inner.request()?,
+        Cmd::TypeTools(inner) => inner.request()?,
+        Cmd::AsofCheck(inner) => inner.request(),
         Cmd::Workbook(inner) => inner.request(),
         Cmd::Notebook(inner) => inner.request(),
         Cmd::AssetIndex(inner) => inner.request(),

@@ -1,4 +1,4 @@
-//! The optional Z3 stage of `kumosql prove-sql-sqlsolver --backend z3`.
+//! The optional Z3 stage of `kumosql prove-backend --backend z3`.
 //!
 //! Python's `--backend z3` runs `kumo_sql_prover.smt_equivalence` through the `z3-solver` library.
 //! Here Z3 is an *external program*: [`prove_equivalent_z3`] writes an SMT-LIB 2 script, runs the
