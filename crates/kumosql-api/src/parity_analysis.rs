@@ -2645,9 +2645,7 @@ impl IncrementalFacts {
                 let query = kumosql_sql::parse_query(&model.full_sql).ok();
                 query
                     .and_then(|q| q.known_output_names())
-                    .map_or(true, |names| {
-                        names.iter().any(|name| name.eq_ignore_ascii_case(column))
-                    })
+                    .is_none_or(|names| names.iter().any(|name| name.eq_ignore_ascii_case(column)))
             });
             if !written {
                 return Err(CliError::new(
