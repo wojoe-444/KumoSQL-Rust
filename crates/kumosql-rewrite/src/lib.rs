@@ -53,7 +53,6 @@ pub mod sql_simplify;
 mod sqlx;
 pub mod synthetic_check;
 
-pub use ast_util::value_variation;
 pub use cleanup::{
     cost_rule_catalog, distinct_is_redundant, simplify_predicate, CostRuleSpec,
     DeduplicateCtesRule, RemoveRedundantDistinctRule, RemoveRedundantParenthesesRule,
@@ -79,6 +78,7 @@ pub use incremental::{
 };
 pub use inline_ctes::InlineSingleUseCtesRule;
 pub use kumosql_prover::admission::{Admission, AdmissionCode, AdmissionPolicy, AdmissionReason};
+pub use kumosql_prover::volatile::value_variation;
 pub use lift::LiftSubqueriesRule;
 pub use prune_ctes::PruneUnusedCteColumnsRule;
 pub use query_optimizer::{
