@@ -4,9 +4,10 @@
   "title": "kumosql job-lineage-compare",
   "description": "A staged table of what jobs read (one row per job, referenced table and column; CSV or JSON lines) compared with the lineage of a project, in both directions inside a window the caller names: tables and columns jobs read that no model of the project reads (unexplained_reads), and table and column edges of the project that no job exercised (unexercised_edges). Counts are complete; lists of examples are bounded by example_limit. User names are never written; only distinct-user counts are. Nothing is read but the files named, nothing is written, and the document holds no clock time.",
   "type": "object",
-  "required": ["schema", "kumosql_version", "window", "window_description", "example_limit", "input", "unexplained_reads", "unexercised_edges", "unread"],
+  "required": ["schema", "kumosql_version", "window", "window_description", "example_limit", "input", "unexplained_reads", "unexercised_edges", "unread", "resolution"],
   "additionalProperties": false,
   "properties": {
+    "resolution": {"description": "How many actions were resolved from a compiled graph (--compiled) and how many from raw files.", "type": "object", "required": ["from_compiled_graph", "from_sqlx", "assertions"], "additionalProperties": false, "properties": {"from_compiled_graph": {"description": "Actions whose SQL, target, dependencies or declaration came from the compiled Dataform graph (--compiled).", "type": "integer", "minimum": 0}, "from_sqlx": {"description": "Actions read from the raw SQLX, SQL or JavaScript files.", "type": "integer", "minimum": 0}, "assertions": {"description": "The assertions among those actions: the part of both counts above that is assertions, so the models and declarations are the difference.", "type": "object", "required": ["from_compiled_graph", "from_sqlx"], "additionalProperties": false, "properties": {"from_compiled_graph": {"type": "integer", "minimum": 0}, "from_sqlx": {"type": "integer", "minimum": 0}}}}},
     "schema": { "const": "kumosql/job-lineage-compare/v1" },
     "kumosql_version": { "$ref": "#/$defs/version" },
     "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },

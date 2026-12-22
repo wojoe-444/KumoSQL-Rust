@@ -182,6 +182,7 @@ impl MalloyText {
                         ServeOutput {
                             report: check_serving(&input),
                             unread: Vec::new(),
+                            resolution: None,
                         },
                     )),
                     pretty,

@@ -920,6 +920,7 @@ pub fn mcp_cube_planner(call: &kumosql_mcp::CubePlanCall) -> Result<Value, Strin
         names: defaults.names,
         tags: defaults.tags,
         emit_sqlx: defaults.emit_sqlx,
+        compiled: defaults.compiled,
     };
     let envelope = crate::cube_plan_output_specs_with_options(
         call.request.as_deref(),

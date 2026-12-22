@@ -1,6 +1,6 @@
 //! Locating the project under a given folder, for every command that loads one.
 //!
-//! [`load_project`] is the one loader the commands share. It finds the Dataform project under
+//! [`load_project_with`] is the one loader the commands share. It finds the Dataform project under
 //! the folder it is given ([`kumosql_pipeline::project_discovery`]), skips `node_modules`, hidden
 //! folders and the configured `ignore` globs, and records where the project was found and what
 //! was skipped. [`run_with_options`](crate::run_with_options) adds that record to the document as
@@ -211,14 +211,8 @@ pub(crate) fn entries(mut folders: Vec<IgnoredFolder>) -> IgnoredFolders {
 }
 
 /// Load the project under `project_dir`: find it, skip what is ignored, record both.
-pub(crate) fn load_project(
-    project_dir: &Path,
-    schema: Option<&SchemaFile>,
-) -> Result<Pipeline, CliError> {
-    load_project_with(project_dir, schema, None)
-}
-
-/// [`load_project`] with an optional compiled Dataform graph (`--compiled`): its SQL, targets,
+///
+/// `compiled` is an optional compiled Dataform graph (`--compiled`): its SQL, targets,
 /// dependencies and declarations are the truth, and the project folder keeps supplying the
 /// `.sqlx` paths and whatever the graph does not list.
 pub(crate) fn load_project_with(

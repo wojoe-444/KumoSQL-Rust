@@ -218,6 +218,7 @@ fn impact_lists_readers_of_the_column_and_of_what_depends_on_it() {
          Daily export,scheduled_job,shop.rpt_daily,\n",
     );
     let (code, doc) = document(&Request::ParityCore(ParityCoreRequest::Impact {
+        compiled: None,
         project_dir: dir,
         table: "shop.fct_sales".into(),
         column: Some("amount".into()),

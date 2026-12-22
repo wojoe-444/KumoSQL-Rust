@@ -11,7 +11,7 @@ use kumosql_refactor::sqlx_project::{convert_for_project, Documentation};
 
 use crate::assertions::read_documents_with;
 use crate::parity_analysis::load_conventions;
-use crate::{load_project, CliError, ErrorKind};
+use crate::{load_project_with, CliError, ErrorKind};
 
 /// The project a conversion is made for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -19,6 +19,8 @@ pub struct SqlxProjectInput {
     /// The Dataform project folder: the tables it declares become `ref()` calls, its models are
     /// searched for one that already returns the query.
     pub project_dir: PathBuf,
+    /// Compiled Dataform graph (`dataform compile --json`) of the project.
+    pub compiled: Option<PathBuf>,
     /// A YAML convention file ([`kumosql_pipeline::conventions`]): required tags and description,
     /// naming rules. Default: the `conventions` key of `kumosql.yaml`.
     pub conventions: Option<PathBuf>,
@@ -34,7 +36,7 @@ pub(crate) fn convert_in_project(
     what: &str,
     project: &SqlxProjectInput,
 ) -> Result<Conversion, CliError> {
-    let pipeline = load_project(&project.project_dir, None)?;
+    let pipeline = load_project_with(&project.project_dir, None, project.compiled.as_deref())?;
     let conventions = project
         .conventions
         .as_deref()

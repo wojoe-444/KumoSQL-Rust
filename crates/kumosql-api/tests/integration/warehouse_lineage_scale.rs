@@ -109,6 +109,7 @@ fn csv(rows: &[Value]) -> String {
 
 fn request(jobs: &Path, targets: &[&str], output: WarehouseOutputOptions) -> Request {
     Request::ParityCore(ParityCoreRequest::WarehouseLineage {
+        compiled: None,
         jobs: vec![jobs.to_path_buf()],
         project: None,
         columns: None,

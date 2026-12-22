@@ -88,6 +88,7 @@ fn duplicates(
         py,
         Request::Duplicates {
             project_dir,
+            compiled: None,
             min_nodes,
             threshold,
             schema,
@@ -308,6 +309,7 @@ fn fingerprint_sql(
         py,
         Request::FingerprintSql {
             project_dir,
+            compiled: None,
             before,
             after,
             before_dataset,
@@ -425,6 +427,9 @@ fn ci_check(
         Request::CiCheck {
             base,
             head,
+            base_compiled: None,
+            head_compiled: None,
+            repo: None,
             fail_on_unproven,
             schema,
         },
@@ -728,6 +733,7 @@ fn metric_definition(
         py,
         Request::MetricDefinition {
             project_dir,
+            compiled: None,
             model,
             column,
             assume_grain,
@@ -834,6 +840,7 @@ fn metric_proof(
         py,
         Request::MetricProof {
             project_dir,
+            compiled: None,
             left,
             right,
             assume_grain,
@@ -887,6 +894,7 @@ fn metric_consistency(
         py,
         Request::MetricConsistency {
             project_dir,
+            compiled: None,
             params: kumosql_api::MetricConsistencyParams {
                 candidates: kumosql_api::MetricCandidateParams {
                     select,
@@ -939,6 +947,7 @@ fn metric_acknowledge(
         py,
         Request::MetricAcknowledge {
             project_dir,
+            compiled: None,
             params: kumosql_api::MetricAcknowledgeParams {
                 left,
                 right,
@@ -1385,6 +1394,7 @@ fn job_lineage_compare(
         py,
         Request::JobLineageCompare {
             project_dir,
+            compiled: None,
             job_lineage,
             mapping,
             window_start,

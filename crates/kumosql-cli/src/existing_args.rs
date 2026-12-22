@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use clap::Args;
 use kumosql_cli::{ExistingCubeOptions, SqlxEmitOptions};
 
+use super::shared_args::CubeProjectGraphArg;
+
 /// Which models of a project are existing cubes. The plan starts from them and reports itself
 /// as a delta: outputs that reuse an existing cube, cubes that should be extended, and new
 /// cubes. The project is read from local files only.
@@ -15,6 +17,8 @@ pub struct ExistingArgs {
     /// --existing-* flags.
     #[arg(long, value_name = "DIR")]
     pub project: Option<PathBuf>,
+    #[command(flatten)]
+    pub(crate) compiled: CubeProjectGraphArg,
     /// A schema (dataset) glob selecting existing cubes (`*` and `?`, case-insensitive).
     /// Repeatable (default: `existing_cubes.schemas` of kumosql.yaml).
     #[arg(long = "existing-schema", value_name = "GLOB")]
@@ -74,6 +78,7 @@ impl ExistingArgs {
             tags: self.existing_tag,
             emit_sqlx,
             schema: self.schema,
+            compiled: self.compiled.compiled,
         }
     }
 }

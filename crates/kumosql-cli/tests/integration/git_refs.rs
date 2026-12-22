@@ -1,4 +1,4 @@
-//! `change-report` and `untangle --compare` take git revisions: the flags, the documents and their
+//! `change-report`, `ci-check` and `untangle --compare` take git revisions: the flags, the documents and their
 //! schemas. The reading itself is covered in `kumosql-api/tests/git_refs.rs`.
 
 use std::fs;
@@ -118,6 +118,25 @@ fn change_report_takes_base_and_head_as_flags_or_arguments() {
         &["change-report", "v1", "--base", "v2", "--head", "v1"],
     );
     assert_eq!(code, 2);
+    let _ = fs::remove_dir_all(&repo);
+}
+
+#[test]
+fn ci_check_takes_revisions_and_folders() {
+    let Some(repo) = repository("ci-check") else {
+        return;
+    };
+    let commit = git(&repo, &["rev-parse", "v1"]).unwrap();
+    for args in [
+        vec!["ci-check", "v1", "v2", "--repo", "analytics"],
+        vec!["ci-check", "v1", "analytics"],
+    ] {
+        let (code, doc) = run(&repo, &args);
+        assert_eq!(code, 0, "{doc}");
+        assert_eq!(doc["changes"].as_array().unwrap().len(), 1);
+        assert_eq!(doc["snapshots"]["base"]["commit"], commit.as_str());
+        validate("ci-check", &doc);
+    }
     let _ = fs::remove_dir_all(&repo);
 }
 

@@ -9,6 +9,7 @@ use kumosql_cli::{
     Request, WarehouseChains, WarehouseFormat, WarehouseOutputOptions, WarehouseRowView,
 };
 
+use super::shared_args::{CompiledArg, OptionalProjectGraphArg};
 use super::Common;
 
 #[derive(Debug, Args)]
@@ -96,6 +97,8 @@ pub enum ParityCore {
         #[arg(long, value_name = "SECONDS")]
         max_age_seconds: Option<i64>,
         #[command(flatten)]
+        compiled: CompiledArg,
+        #[command(flatten)]
         common: Common,
     },
     /// Admit a JSON/YAML contract manifest (or saved facts report) under a policy.
@@ -176,6 +179,8 @@ pub enum ParityCore {
         #[arg(value_name = "PROJECT_DIR")]
         project_dir: PathBuf,
         #[command(flatten)]
+        compiled: CompiledArg,
+        #[command(flatten)]
         common: Common,
     },
     /// Downstream blast radius for a table or column change in a Dataform project.
@@ -221,6 +226,8 @@ pub enum ParityCore {
         #[arg(long, value_name = "FILE")]
         usage: Vec<PathBuf>,
         #[command(flatten)]
+        compiled: CompiledArg,
+        #[command(flatten)]
         common: Common,
     },
     /// Compare before/after schema snapshots against a Dataform project.
@@ -235,6 +242,8 @@ pub enum ParityCore {
         /// Updated schema snapshot file.
         #[arg(long, value_name = "FILE")]
         after: PathBuf,
+        #[command(flatten)]
+        compiled: CompiledArg,
         /// Run offline (the only mode).
         #[arg(long)]
         offline: bool,
@@ -254,6 +263,8 @@ pub enum ParityCore {
         #[command(flatten)]
         render: crate::format_args::FormatArgs,
         #[command(flatten)]
+        compiled: CompiledArg,
+        #[command(flatten)]
         common: Common,
     },
     /// Column documentation extraction and coverage metrics for a Dataform project.
@@ -265,6 +276,8 @@ pub enum ParityCore {
         /// Limit output to one table key or name.
         #[arg(long, value_name = "TABLE")]
         table: Option<String>,
+        #[command(flatten)]
+        compiled: CompiledArg,
         #[command(flatten)]
         common: Common,
     },
@@ -294,6 +307,8 @@ pub enum ParityCore {
         /// The same seed picks the same reports.
         #[arg(long, value_name = "TEXT", default_value = "0", requires = "sample")]
         sample_seed: String,
+        #[command(flatten)]
+        compiled: CompiledArg,
         #[command(flatten)]
         common: Common,
     },
@@ -340,6 +355,8 @@ pub enum ParityCore {
         /// Job ids a table's detail lists before "and K more" (default 10; 0 gives a count).
         #[arg(long, value_name = "N")]
         detail_job_ids: Option<usize>,
+        #[command(flatten)]
+        compiled: OptionalProjectGraphArg,
         #[command(flatten)]
         common: Common,
     },
@@ -489,10 +506,12 @@ impl ParityCore {
                 policy,
                 now,
                 max_age_seconds,
+                compiled,
                 common,
             } => (
                 ParityCoreRequest::FactsPropagate {
                     project_dir,
+                    compiled: compiled.compiled,
                     contracts,
                     policy,
                     now,
@@ -572,10 +591,12 @@ impl ParityCore {
             }
             ParityCore::PipelineGraph {
                 project_dir,
+                compiled,
                 common,
             } => (
                 ParityCoreRequest::PipelineGraph {
                     project_dir,
+                    compiled: compiled.compiled,
                     schema: common.schema,
                 },
                 common.pretty,
@@ -591,6 +612,7 @@ impl ParityCore {
                 format,
                 kind,
                 usage,
+                compiled,
                 common,
             } => {
                 let (table, column) = match (table, target) {
@@ -616,6 +638,7 @@ impl ParityCore {
                 (
                     ParityCoreRequest::Impact {
                         project_dir,
+                        compiled: compiled.compiled,
                         table,
                         column,
                         kind,
@@ -635,11 +658,13 @@ impl ParityCore {
                 project_dir,
                 before,
                 after,
+                compiled,
                 pretty,
                 ..
             } => (
                 ParityCoreRequest::SchemaChange {
                     project_dir,
+                    compiled: compiled.compiled,
                     before,
                     after,
                 },
@@ -649,12 +674,14 @@ impl ParityCore {
                 project_dir,
                 check,
                 render: format,
+                compiled,
                 common,
             } => {
                 render = Some(format);
                 (
                     ParityCoreRequest::ProjectChecks {
                         project_dir,
+                        compiled: compiled.compiled,
                         check,
                         schema: common.schema,
                     },
@@ -664,10 +691,12 @@ impl ParityCore {
             ParityCore::ColumnDocs {
                 project_dir,
                 table,
+                compiled,
                 common,
             } => (
                 ParityCoreRequest::ColumnDocs {
                     project_dir,
+                    compiled: compiled.compiled,
                     table,
                     schema: common.schema,
                 },
@@ -681,6 +710,7 @@ impl ParityCore {
                 verdicts,
                 sample,
                 sample_seed,
+                compiled,
                 common,
             } => {
                 check_single_stdin(
@@ -699,6 +729,7 @@ impl ParityCore {
                 (
                     ParityCoreRequest::Coverage {
                         project_dir,
+                        compiled: compiled.compiled,
                         thresholds,
                         evidence,
                         schema: common.schema,
@@ -719,11 +750,13 @@ impl ParityCore {
                 chains,
                 compact,
                 detail_job_ids,
+                compiled,
                 common,
             } => (
                 ParityCoreRequest::WarehouseLineage {
                     jobs,
                     project,
+                    compiled: compiled.compiled,
                     columns,
                     roots: root,
                     targets: target,

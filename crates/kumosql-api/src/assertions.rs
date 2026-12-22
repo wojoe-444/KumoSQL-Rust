@@ -17,12 +17,12 @@ use kumosql_analysis::assertion_audit::{
 use kumosql_analysis::assertion_facts::{
     mine_pipeline_entries, AssertionEntry, EntryStatus, ReasonCode,
 };
-use kumosql_pipeline::SchemaFile;
+use kumosql_pipeline::{InputResolution, SchemaFile};
 use serde::Serialize;
 
 use crate::input::read_text_file;
 use crate::proofs::load_contracts;
-use crate::{display_name, load_project, load_schema, CliError, Command, Envelope, ErrorKind};
+use crate::{display_name, load_project_with, load_schema, CliError, Command, Envelope, ErrorKind};
 
 /// The most documents read in one run.
 pub const MAX_DOC_FILES: usize = 5_000;
@@ -109,6 +109,9 @@ pub struct AssertionsOutput {
     /// Notes on inputs that were read but gave nothing. Left out when there are none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub hints: Vec<Hint>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// files.
+    pub resolution: InputResolution,
 }
 
 /// Audit the assertions of a Dataform project.
@@ -124,6 +127,7 @@ pub fn assertions(
 ) -> Result<Envelope<AssertionsOutput>, CliError> {
     assertions_with_schema(
         project_dir,
+        None,
         documented,
         contracts,
         load_schema(schema)?.as_ref(),
@@ -132,11 +136,12 @@ pub fn assertions(
 
 pub(crate) fn assertions_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     documented: &[PathBuf],
     contracts: Option<&Path>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<AssertionsOutput>, CliError> {
-    let pipeline = load_project(project_dir, schema)?;
+    let pipeline = load_project_with(project_dir, schema, compiled)?;
     let (docs, keys) = read_documents(documented)?;
     let mut expected: Vec<Expected> = Vec::new();
     let mut not_compared = 0;
@@ -194,6 +199,7 @@ pub(crate) fn assertions_with_schema(
             round_trip: report.round_trip,
             docs,
             hints,
+            resolution: pipeline.input_resolution(),
         },
     ))
 }

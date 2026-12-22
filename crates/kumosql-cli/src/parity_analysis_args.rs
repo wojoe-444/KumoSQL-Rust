@@ -8,7 +8,8 @@ use kumosql_cli::{read_parity_text, CliError, ErrorKind, FloatArg, Request};
 
 use super::shared_args::{
     ColumnGraphArg, CompiledArg, CongruenceArgs, EditAdmitArgs, EditTieArgs, FoldAdmitArgs,
-    PatchGraphArg, ProjectGraphArg, RefactorAdmissionArgs, ReuseAdmitArgs, SearchArgs,
+    OptionalProjectGraphArg, PatchGraphArg, ProjectGraphArg, RefactorAdmissionArgs, ReuseAdmitArgs,
+    SearchArgs, SnapshotGraphArgs,
 };
 use super::{Common, SqlOutput};
 
@@ -284,6 +285,8 @@ pub enum ParityAnalysis {
         #[arg(long, default_value_t = 0.7)]
         threshold: f64,
         #[command(flatten)]
+        compiled: CompiledArg,
+        #[command(flatten)]
         common: Common,
     },
     /// Check overlap between a model or SQL query and models in a Dataform project.
@@ -502,6 +505,8 @@ pub enum ParityAnalysis {
         #[arg(long = "ignore-column", value_name = "COLUMN")]
         ignore_columns: Vec<String>,
         #[command(flatten)]
+        compiled: OptionalProjectGraphArg,
+        #[command(flatten)]
         common: Common,
     },
     /// Generate read-only key uniqueness and optional join fanout check SQL (never runs).
@@ -578,15 +583,22 @@ pub enum ParityAnalysis {
     },
     /// Produce a conservative CI check conclusion comparing two local Dataform snapshots.
     CiCheck {
-        /// Base Dataform snapshot folder.
+        /// The base: a Dataform project folder or a git revision (`origin/main`, a tag, a commit
+        /// id; `git:<name>` forces a revision).
         #[arg(value_name = "BASE")]
         base: PathBuf,
-        /// Head Dataform snapshot folder.
+        /// The head: a folder or a git revision, as the base.
         #[arg(value_name = "HEAD")]
         head: PathBuf,
         /// Fail (conclusion: failure) when any changed model is unproven.
         #[arg(long)]
         fail_on_unproven: bool,
+        /// A folder inside the git repository that revisions are read from (default: the folder
+        /// side, else the current folder). Only committed files are read; nothing is written.
+        #[arg(long, value_name = "DIR")]
+        repo: Option<PathBuf>,
+        #[command(flatten)]
+        graphs: SnapshotGraphArgs,
         #[command(flatten)]
         common: Common,
     },
@@ -989,6 +1001,8 @@ pub enum ParityAnalysis {
         #[arg(long = "assume-grain", value_name = "SPEC")]
         assume_grain: Vec<String>,
         #[command(flatten)]
+        compiled: CompiledArg,
+        #[command(flatten)]
         common: Common,
     },
     /// Explain how two output columns differ as metrics: the aggregate, measure, row scope,
@@ -1106,6 +1120,8 @@ pub enum ParityAnalysis {
         #[command(flatten)]
         search: SearchArgs,
         #[command(flatten)]
+        compiled: CompiledArg,
+        #[command(flatten)]
         common: Common,
     },
     /// Compare the definitions of each table that more than one file defines: the kept file and the
@@ -1147,6 +1163,8 @@ pub enum ParityAnalysis {
         /// The most examples listed per section (default 10, at most 1000).
         #[arg(long)]
         examples: Option<usize>,
+        #[command(flatten)]
+        compiled: CompiledArg,
         #[command(flatten)]
         common: Common,
     },
@@ -1507,10 +1525,12 @@ impl ParityAnalysis {
                 project_dir,
                 min_nodes,
                 threshold,
+                compiled,
                 common,
             } => (
                 Request::Duplicates {
                     project_dir,
+                    compiled: compiled.compiled,
                     min_nodes,
                     threshold: FloatArg::from_f64(threshold)?,
                     schema: common.schema,
@@ -1745,6 +1765,7 @@ impl ParityAnalysis {
             }
             Self::FingerprintSql {
                 project,
+                compiled,
                 before,
                 after,
                 before_dataset,
@@ -1761,6 +1782,7 @@ impl ParityAnalysis {
             } => (
                 Request::FingerprintSql {
                     project_dir: project,
+                    compiled: compiled.compiled,
                     before,
                     after,
                     before_dataset,
@@ -1878,11 +1900,20 @@ impl ParityAnalysis {
                 base,
                 head,
                 fail_on_unproven,
+                repo,
+                graphs:
+                    SnapshotGraphArgs {
+                        base_compiled,
+                        head_compiled,
+                    },
                 common,
             } => (
                 Request::CiCheck {
                     base,
                     head,
+                    base_compiled,
+                    head_compiled,
+                    repo,
                     fail_on_unproven,
                     schema: common.schema,
                 },
@@ -2153,10 +2184,12 @@ impl ParityAnalysis {
                 model,
                 column,
                 assume_grain,
+                compiled,
                 common,
             } => (
                 Request::MetricDefinition {
                     project_dir,
+                    compiled: compiled.compiled,
                     model,
                     column,
                     assume_grain,
@@ -2236,10 +2269,12 @@ impl ParityAnalysis {
                 assume_grain,
                 timeout_seconds,
                 search,
+                compiled,
                 common,
             } => (
                 Request::MetricProof {
                     project_dir,
+                    compiled: compiled.compiled,
                     left,
                     right,
                     assume_grain,
@@ -2273,10 +2308,12 @@ impl ParityAnalysis {
                 window_start,
                 window_end,
                 examples,
+                compiled,
                 common,
             } => (
                 Request::JobLineageCompare {
                     project_dir,
+                    compiled: compiled.compiled,
                     job_lineage,
                     mapping,
                     window_start,

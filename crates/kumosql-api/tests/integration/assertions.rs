@@ -12,6 +12,7 @@ fn fixtures() -> PathBuf {
 
 fn request(documented: &[&str], contracts: Option<PathBuf>) -> Request {
     Request::Assertions {
+        compiled: None,
         project_dir: fixtures().join("project"),
         documented_keys: documented.iter().map(|d| fixtures().join(d)).collect(),
         contracts,

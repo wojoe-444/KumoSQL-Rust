@@ -223,6 +223,203 @@ pub(crate) fn every_project_command_accepts_the_graph_and_counts_actions() {
     assert_eq!(plain["resolution"]["from_sqlx"], 2);
 }
 
+/// The commands of a `PROJECT_DIR` whose reports only the raw files fed before.
+#[test]
+fn the_graph_and_fact_commands_accept_the_graph_and_count_actions() {
+    let dir = project("graph-and-facts");
+    dir.write("schema.sql", "CREATE TABLE `acme.raw.orders` (id INT64);\n");
+    dir.write(
+        "reads.csv",
+        "job_id,referenced_table,referenced_column,destination_table\n\
+         j1,acme.raw.orders,id,acme.core.weekly\n",
+    );
+    let root = dir.path("");
+    let graph = dir.path("graph.json");
+    let schema = dir.path("schema.sql");
+    let reads = dir.path("reads.csv");
+    let commands: [(&[&str], &str, &[&str]); 15] = [
+        (&["facts"], "facts", &[]),
+        (&["facts-propagate"], "facts-propagate", &[]),
+        (&["assertions"], "assertions", &[]),
+        (&["pipeline-graph"], "pipeline-graph", &[]),
+        (&["impact"], "impact", &["--table", "orders"]),
+        (
+            &["schema-change"],
+            "schema-change",
+            &["--before", &schema, "--after", &schema],
+        ),
+        (&["project-checks"], "project-checks", &[]),
+        (&["column-docs"], "column-docs", &[]),
+        (&["coverage"], "coverage", &[]),
+        (&["infer-schema"], "infer-schema", &[]),
+        (&["duplicates"], "duplicates", &[]),
+        (&["metric-definition"], "metric-definition", &[]),
+        (
+            &["metric-proof"],
+            "metric-proof",
+            &["--left", "weekly.n", "--right", "weekly.n"],
+        ),
+        (&["metrics", "consistency"], "metric-consistency", &[]),
+        (
+            &["job-lineage-compare"],
+            "job-lineage-compare",
+            &["--job-lineage", &reads],
+        ),
+    ];
+    for (command, schema_name, extra) in commands {
+        let mut args = command.to_vec();
+        args.push(&root);
+        args.extend_from_slice(extra);
+        let plain = checked(&args, schema_name);
+        assert_eq!(plain["resolution"]["from_sqlx"], 2, "{command:?}");
+        for flag in ["--compiled", "--compiled-graph"] {
+            let mut args = args.clone();
+            args.extend([flag, graph.as_str()]);
+            let doc = checked(&args, schema_name);
+            assert_eq!(doc["resolution"]["from_compiled_graph"], 2, "{command:?}");
+            assert_eq!(doc["resolution"]["from_sqlx"], 0, "{command:?}");
+        }
+    }
+    // the config key does the same for a command and for a subcommand
+    dir.write("kumosql.yaml", "compiled: graph.json\n");
+    let config = dir.path("kumosql.yaml");
+    for (command, schema_name) in [
+        (vec!["facts"], "facts"),
+        (vec!["metrics", "consistency"], "metric-consistency"),
+    ] {
+        let mut args = command.clone();
+        args.extend([root.as_str(), "--config", config.as_str()]);
+        let doc = checked(&args, schema_name);
+        assert_eq!(doc["resolution"]["from_compiled_graph"], 2, "{command:?}");
+    }
+}
+
+/// The graph is the only source of a table that JavaScript publishes: what each command says
+/// about it changes with the graph.
+#[test]
+fn a_table_that_only_the_graph_lists_is_known_to_the_graph_commands() {
+    let dir = project("generated");
+    let graph: Value = serde_json::from_str(GRAPH).unwrap();
+    let mut graph = graph;
+    graph["tables"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "type": "table",
+            "target": {"database": "acme", "schema": "core", "name": "generated"},
+            "fileName": "definitions/generated.js",
+            "query": "SELECT d, SUM(n) AS total FROM `acme.core.weekly` GROUP BY d",
+            "dependencyTargets": [{"database": "acme", "schema": "core", "name": "weekly"}]
+        }));
+    dir.write("generated.json", &graph.to_string());
+    dir.write(
+        "run.malloy",
+        "source: s is bigquery.table('acme.raw.orders') extend { measure: n is count() }\n\
+         run: s -> { aggregate: n }\n",
+    );
+    let root = dir.path("");
+    let graph = dir.path("generated.json");
+    let run = dir.path("run.malloy");
+    let with = |args: &[&str], schema: &str| {
+        let mut args = args.to_vec();
+        args.extend(["--compiled", graph.as_str()]);
+        checked(&args, schema)
+    };
+
+    let nodes = |doc: &Value| doc["nodes"].as_array().unwrap().len();
+    let plain = checked(&["pipeline-graph", &root], "pipeline-graph");
+    let compiled = with(&["pipeline-graph", &root], "pipeline-graph");
+    assert_eq!(nodes(&compiled), nodes(&plain) + 1);
+
+    let args = ["impact", &root, "--table", "weekly"];
+    assert_eq!(checked(&args, "impact")["affected"], serde_json::json!([]));
+    let affected = with(&args, "impact");
+    assert_eq!(affected["affected"].as_array().unwrap().len(), 1);
+
+    // the commands of `--project`
+    let args = ["warehouse-lineage", "--project", &root];
+    let of = |doc: &Value| {
+        doc["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c.to_string().contains("acme.core.generated"))
+            .count()
+    };
+    assert_eq!(of(&checked(&args, "warehouse-lineage")), 0);
+    let table = with(&args, "warehouse-lineage");
+    assert_eq!(table["resolution"]["from_compiled_graph"], 3);
+    assert!(of(&table) > 0, "{table}");
+
+    let args = [
+        "fingerprint-sql",
+        "--project",
+        &root,
+        "--before-dataset",
+        "a",
+        "--after-dataset",
+        "b",
+        "--model",
+        "generated",
+    ];
+    assert_eq!(kumosql(&args).0, 2);
+    let sql = with(&args, "fingerprint-sql");
+    assert_eq!(sql["tables"].as_array().unwrap().len(), 1);
+    assert_eq!(sql["resolution"]["from_compiled_graph"], 3);
+
+    let args = ["check-malloy", &run, "--project", &root];
+    let malloy = with(&args, "check-malloy");
+    assert_eq!(malloy["resolution"]["from_compiled_graph"], 3);
+    let args = ["serve", &run, "--target", "generated", "--project", &root];
+    assert_eq!(checked(&args, "serve")["target_model"], Value::Null);
+    let serve = with(&args, "serve");
+    assert_ne!(serve["target_model"], Value::Null);
+    assert_eq!(serve["resolution"]["from_compiled_graph"], 3);
+
+    // to-sqlx asks for no declaration of a table the project builds
+    dir.write(
+        "q.sql",
+        "CREATE TABLE `acme.core.report` AS SELECT total FROM `acme.core.generated`;\n",
+    );
+    let query = dir.path("q.sql");
+    let args = ["to-sqlx", &query, "--project", &root];
+    let undeclared = |doc: &Value| {
+        let tables = &doc["project_changes"]["undeclared_tables"];
+        tables.as_array().unwrap().len()
+    };
+    assert_eq!(undeclared(&checked(&args, "to-sqlx")), 1);
+    assert_eq!(undeclared(&with(&args, "to-sqlx")), 0);
+
+    // without --project there is nothing for the graph to complete
+    let (code, out, _) = kumosql(&["check-malloy", &run, "--compiled", &graph]);
+    assert_eq!(code, 2);
+    assert!(out.contains("--project"), "{out}");
+}
+
+#[test]
+fn ci_check_takes_a_graph_for_each_side() {
+    let dir = project("ci-check");
+    let root = dir.path("");
+    let graph = dir.path("graph.json");
+    let doc = checked(
+        &[
+            "ci-check",
+            &root,
+            &root,
+            "--base-compiled",
+            &graph,
+            "--compiled",
+            &graph,
+        ],
+        "ci-check",
+    );
+    assert_eq!(doc["resolution"]["base"]["from_compiled_graph"], 2);
+    assert_eq!(doc["resolution"]["head"]["from_compiled_graph"], 2);
+    assert_eq!(doc["snapshots"]["base"]["kind"], "folder");
+    let plain = checked(&["ci-check", &root, &root], "ci-check");
+    assert_eq!(plain["resolution"]["head"]["from_sqlx"], 2);
+}
+
 #[test]
 fn a_bad_graph_is_an_input_error_without_its_content() {
     let dir = project("bad");

@@ -31,7 +31,8 @@ use malloy_args::{bad_args, TextArgs};
 use parity_core_args::read_sql;
 use shared_args::{
     AdmissionArgs, CompiledArg, ConfigSchemaArg, CongruenceArgs, ContainmentArgs, EditTieArgs,
-    RewriteAdmitArgs, RewriteCongruenceArg, SchemaArg, SearchArgs, TieArgs,
+    OptionalProjectGraphArg, RewriteAdmitArgs, RewriteCongruenceArg, SchemaArg, SearchArgs,
+    TieArgs,
 };
 
 mod baseline_args;
@@ -158,6 +159,8 @@ enum Cmd {
         #[arg(long, value_name = "DIR")]
         models_root: Option<PathBuf>,
         #[command(flatten)]
+        compiled: OptionalProjectGraphArg,
+        #[command(flatten)]
         common: Common,
     },
     /// Per-table transform classes and whether each table only reshapes its inputs.
@@ -262,6 +265,8 @@ enum Cmd {
         /// Compare the stacked runs and the target's SQL over seeded synthetic data (local).
         #[arg(long)]
         synthetic: bool,
+        #[command(flatten)]
+        compiled: OptionalProjectGraphArg,
         #[command(flatten)]
         common: Common,
     },
@@ -457,6 +462,8 @@ enum Cmd {
         #[arg(value_name = "PROJECT_DIR")]
         project_dir: PathBuf,
         #[command(flatten)]
+        compiled: CompiledArg,
+        #[command(flatten)]
         common: Common,
     },
     /// Report which declared Dataform assertions became facts (each one that did not, with a
@@ -474,6 +481,8 @@ enum Cmd {
         /// not-null and row-predicate facts are expected as assertions too.
         #[arg(long, value_name = "FILE")]
         contracts: Option<PathBuf>,
+        #[command(flatten)]
+        compiled: CompiledArg,
         #[command(flatten)]
         common: Common,
     },
@@ -504,6 +513,8 @@ enum Cmd {
         /// and descriptions. Repeatable. Default: `documented_keys` of kumosql.yaml.
         #[arg(long = "documented-keys", value_name = "PATH", requires = "project")]
         documented_keys: Vec<PathBuf>,
+        #[command(flatten)]
+        compiled: OptionalProjectGraphArg,
         /// Read local files only (the default and the only mode).
         #[arg(long)]
         offline: bool,
@@ -597,6 +608,8 @@ enum Cmd {
         /// The Dataform project folder.
         #[arg(value_name = "PROJECT_DIR")]
         project_dir: PathBuf,
+        #[command(flatten)]
+        compiled: CompiledArg,
         #[command(flatten)]
         common: Common,
     },
@@ -1319,6 +1332,7 @@ fn request(
         Cmd::CheckMalloy {
             path,
             project,
+            compiled,
             models_root,
             common,
         } => {
@@ -1333,6 +1347,7 @@ fn request(
                 Request::CheckMalloy {
                     path,
                     project,
+                    compiled: compiled.compiled,
                     models_root,
                     schema: common.schema,
                 },
@@ -1345,6 +1360,7 @@ fn request(
             target_sql,
             target,
             project,
+            compiled,
             models_root,
             equivalence,
             synthetic,
@@ -1405,6 +1421,7 @@ fn request(
                             run_file,
                             target,
                             project,
+                            compiled: compiled.compiled,
                             models_root,
                             equivalence,
                             synthetic,
@@ -1644,10 +1661,12 @@ fn request(
         }
         Cmd::Facts {
             project_dir,
+            compiled,
             common,
         } => (
             Request::Facts {
                 project_dir,
+                compiled: compiled.compiled,
                 schema: common.schema,
             },
             common.pretty,
@@ -1656,10 +1675,12 @@ fn request(
             project_dir,
             documented_keys,
             contracts,
+            compiled,
             common,
         } => (
             Request::Assertions {
                 project_dir,
+                compiled: compiled.compiled,
                 documented_keys,
                 contracts,
                 schema: common.schema,
@@ -1676,6 +1697,7 @@ fn request(
         Cmd::ToSqlx {
             input,
             project,
+            compiled,
             conventions,
             documented_keys,
             pretty,
@@ -1689,6 +1711,7 @@ fn request(
             };
             let project = project.map(|project_dir| kumosql_cli::SqlxProjectInput {
                 project_dir,
+                compiled: compiled.compiled,
                 conventions,
                 documented_keys,
             });
@@ -1838,10 +1861,12 @@ fn request(
         }
         Cmd::InferSchema {
             project_dir,
+            compiled,
             common,
         } => (
             Request::InferSchema {
                 project_dir,
+                compiled: compiled.compiled,
                 schema: common.schema,
             },
             common.pretty,

@@ -75,6 +75,7 @@ fn the_csv_comparison_validates_and_equals_the_library() {
 
     let api = kumosql_cli::run(
         &Request::JobLineageCompare {
+            compiled: None,
             project_dir: project.clone(),
             job_lineage: vec![jobs.clone()],
             mapping: Vec::new(),
