@@ -1,0 +1,11 @@
+config { type: "table" }
+
+WITH first_open AS (
+  SELECT
+    order_id,
+    store_id,
+    ROW_NUMBER() OVER (PARTITION BY store_id ORDER BY ordered_on) AS position
+  FROM ${ref("orders")}
+  WHERE status = 'open' AND amount > 0
+)
+SELECT order_id FROM first_open WHERE position = 1
