@@ -29,7 +29,7 @@ Most clients take the command in a configuration file:
 | `--schema FILE` | Schemas of tables the project only reads |
 | `--schema-snapshot FILE` | The deployed columns (an `INFORMATION_SCHEMA.COLUMNS` export) for `deployed_status` and `check_query` |
 | `--assume-grain TABLE=COL[,COL]` | Columns to assume identify a row; repeatable |
-| `--column-attributes FILE`, `--docs DIR` | Column descriptions, tags and Markdown docs kept outside the project |
+| `--column-attributes FILE`, `--docs DIR` | Column descriptions, time zones, units and scales (`{"orders.created_at": {"timezone": "UTC"}}`), and Markdown docs kept outside the project |
 | `--malloy DIR` | Malloy models for `find_existing` and `check_malloy`; repeatable |
 | `--boundary FILE` | Producers and consumers outside the project |
 | `--job-sql PATH` | Scheduled job SQL or a job-history export, loaded as models; repeatable |
@@ -37,6 +37,8 @@ Most clients take the command in a configuration file:
 | `--rules PATH`, `--reconcile-results PATH` | Known-difference rules and saved results for `rules_list` and `reconcile_summary`; repeatable |
 | `--data-dir DIR`, `--profiles DIR` | The KumoSQL data folder and the folder of saved data profiles |
 | `--profiles-only` | Only the saved data profiles, as resources, with no tools |
+
+[`kumosql mcp call`](cli.md#discover-and-call-local-mcp-tools) asks one question without a server and takes the same input flags, except `--profiles-only`.
 
 `ignore`, `generated_marker`, `schema`, `compiled` and `semantic` of `kumosql.yaml` apply as they do to other commands. Bad input stops the server before it starts, with one line on stderr and exit status 2: stdout carries only protocol messages.
 

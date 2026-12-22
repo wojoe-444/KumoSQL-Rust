@@ -236,6 +236,19 @@ impl Project {
         project
     }
 
+    /// A project for one question, with the inputs a server would be started with. The data
+    /// folder (saved profiles, crosswalk, catalog) is read only when `read_saved` says so.
+    pub fn for_one_call(
+        pipeline: Pipeline,
+        settings: Settings,
+        inputs: Inputs,
+        read_saved: bool,
+    ) -> Self {
+        let mut project = Self::new(pipeline, Arc::new(settings)).with_inputs(Arc::new(inputs));
+        project.load_saved_profiles_and_equivalences = read_saved;
+        project
+    }
+
     pub fn with_saved(pipeline: Pipeline, settings: Arc<Settings>, saved: Saved) -> Self {
         Project {
             draft_only: false,

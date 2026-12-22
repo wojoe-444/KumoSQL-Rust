@@ -52,9 +52,14 @@
         "truncated": { "description": "Present and true when the answer leaves something out; `cursor` asks for the next part.", "const": true },
         "cursor": { "description": "Opaque token of the same tool: pass it back as `cursor` for the next page of the main list, or for a larger bound when only other lists were cut.", "type": "string", "minLength": 1 },
         "references": {
-          "description": "Where to open the source: the action (model) key and its project-relative file, written with forward slashes.",
+          "description": "Where to open the source: the action (model) key and its project-relative file, written with forward slashes. For the tool `references`: each place that names the table or column, with the file relative to the folder `roots` lists under `s`.",
           "type": "array",
-          "items": { "type": "object", "required": ["action"], "additionalProperties": false, "properties": { "action": { "type": "string", "minLength": 1 }, "path": { "type": "string", "minLength": 1 } } }
+          "items": {
+            "anyOf": [
+              { "type": "object", "required": ["action"], "additionalProperties": false, "properties": { "action": { "type": "string", "minLength": 1 }, "path": { "type": "string", "minLength": 1 } } },
+              { "type": "object", "required": ["kind", "path", "line"], "not": { "required": ["action"] }, "properties": { "kind": { "type": "string", "minLength": 1 }, "path": { "type": "string", "minLength": 1 }, "line": { "type": "integer", "minimum": 0 } } }
+            ]
+          }
         },
         "next": { "type": "array", "items": { "type": "string" } },
         "unknown": { "type": "array" }

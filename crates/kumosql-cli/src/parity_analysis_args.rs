@@ -8,7 +8,7 @@ use kumosql_cli::{read_parity_text, CliError, ErrorKind, FloatArg, Request};
 
 use super::shared_args::{
     ColumnGraphArg, CompiledArg, CongruenceArgs, EditAdmitArgs, EditTieArgs, PatchGraphArg,
-    ProjectGraphArg, RefactorAdmissionArgs,
+    ProjectGraphArg, RefactorAdmissionArgs, SearchArgs,
 };
 use super::{Common, SqlOutput};
 
@@ -1075,6 +1075,8 @@ pub enum ParityAnalysis {
         /// Optional per-proof timeout in seconds. A proof cut short is `unknown`.
         #[arg(long)]
         timeout_seconds: Option<f64>,
+        #[command(flatten)]
+        search: SearchArgs,
         #[command(flatten)]
         common: Common,
     },
@@ -2184,6 +2186,7 @@ impl ParityAnalysis {
                 snapshot,
                 assume_grain,
                 timeout_seconds,
+                search,
                 common,
             } => (
                 Request::MetricProof {
@@ -2195,6 +2198,7 @@ impl ParityAnalysis {
                     tolerance,
                     snapshot,
                     timeout_seconds: parse_float(timeout_seconds)?,
+                    search: search.bounds(),
                     schema: common.schema,
                 },
                 common.pretty,

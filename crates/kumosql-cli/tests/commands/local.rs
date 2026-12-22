@@ -124,7 +124,24 @@ fn semantic_config() -> String {
 fn discovery_and_invocation_share_the_local_tool_set() {
     let discovery = report(&["mcp", "tools"], "mcp-tools");
     let tools = discovery["tools"].as_array().unwrap();
+    let index = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("mcp-call-index.json");
+    let index = index.to_string_lossy().into_owned();
+    let _ = std::fs::remove_file(&index);
+    ok(&kumosql(&[
+        "asset-index",
+        "add",
+        "--dataform",
+        &fixture("dataform"),
+        "--no-git",
+        "--index",
+        &index,
+    ]));
+    let saved = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("mcp-call-data");
     let calls = [
+        // a name that is found comes with the folders of the index, which are absolute paths
+        ("references", json!({"name":"not_named_here"})),
+        ("rules_list", json!({})),
+        ("crosswalk_lookup", json!({})),
         ("list_tables", json!({})),
         ("describe_table", json!({"table":"summary"})),
         (
@@ -212,6 +229,15 @@ fn discovery_and_invocation_share_the_local_tool_set() {
         ];
         if name == "cube_plan" {
             argv.splice(0..0, ["--config".to_string(), config.clone()]);
+        }
+        // two tools answer from a file or folder the caller names
+        match name {
+            "references" => argv.extend(["--asset-index".to_string(), index.clone()]),
+            "crosswalk_lookup" => argv.extend([
+                "--data-dir".to_string(),
+                saved.to_string_lossy().into_owned(),
+            ]),
+            _ => {}
         }
         let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
         let run = kumosql(&argv);

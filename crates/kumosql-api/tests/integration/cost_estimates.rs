@@ -93,6 +93,7 @@ fn change_report(base: &Path, head: &Path, cost: CostOptions) -> Value {
             usage: Vec::new(),
             cost,
             gates: Default::default(),
+            overlaps: false,
         },
         false,
     ))
@@ -238,6 +239,7 @@ fn a_bad_stats_file_is_an_input_error_naming_the_file_only() {
                 ..CostOptions::default()
             },
             gates: Default::default(),
+            overlaps: false,
         },
         false,
     );

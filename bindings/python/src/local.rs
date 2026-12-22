@@ -70,6 +70,7 @@ fn change_report(
             usage: usage.unwrap_or_default(),
             cost,
             gates: Default::default(),
+            overlaps: false,
         },
         schema_text,
     )
@@ -109,6 +110,7 @@ fn mcp_call(
             tool,
             arguments: ToolArguments::Json(arguments),
             schema,
+            inputs: Default::default(),
         },
         schema_text,
         config.as_ref(),

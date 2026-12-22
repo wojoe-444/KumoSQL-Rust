@@ -583,7 +583,23 @@ pub fn query_containment(
     set: bool,
     same_tie_breaking: bool,
 ) -> Result<Envelope<ProofOutput<ContainmentStatus>>, CliError> {
-    query_containment_with_schema(narrow, broad, set, same_tie_breaking, None)
+    let terms = ContainmentTerms::default();
+    query_containment_with_schema(narrow, broad, set, same_tie_breaking, None, &terms)
+}
+
+/// What a containment may rest on, and how hard a counterexample is looked for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ContainmentTerms {
+    /// The caller relies on the containment by column position only, or has checked that both
+    /// queries return the same columns: containment compares neither names nor types, so without
+    /// this no containment is admitted.
+    pub columns_by_position: bool,
+    /// A contract manifest or a saved facts report. Its facts authorize the proofs that rest on
+    /// them, as in `rewrite`.
+    pub contracts: Option<std::path::PathBuf>,
+    /// Assumption categories to admit, as [`crate::project_edit_admission`] reads them.
+    pub admit: kumosql_prover::CategorySet,
+    pub search: crate::SearchBounds,
 }
 
 /// [`query_containment`] with a table schema.
@@ -593,6 +609,7 @@ pub(crate) fn query_containment_with_schema(
     set: bool,
     same_tie_breaking: bool,
     schema: Option<&kumosql_pipeline::SchemaFile>,
+    terms: &ContainmentTerms,
 ) -> Result<Envelope<ProofOutput<ContainmentStatus>>, CliError> {
     let semantics = if set {
         ContainmentSemantics::Set
@@ -601,7 +618,14 @@ pub(crate) fn query_containment_with_schema(
     };
     let n = comparison_input(narrow)?;
     let b = comparison_input(broad)?;
+    let search = terms.search.config()?;
     let mut tables = prover_schema_from_schema(schema);
+    if let Some(path) = &terms.contracts {
+        crate::proofs::apply_contracts(&crate::proofs::load_contracts(path)?, &mut tables);
+    }
+    // execution is no premise of a containment: a tie-dependent result is never admitted
+    let (mut admission, _) = crate::edit_policy(terms.admit);
+    admission.authorized_facts |= terms.contracts.is_some();
     crate::parity_core::align_prover_schema_to_sqls(&mut tables, &[&n, &b]);
     let tables = (!tables.is_empty()).then_some(tables);
     let result = check_containment_with_ties(
@@ -609,23 +633,17 @@ pub(crate) fn query_containment_with_schema(
         &b,
         tables.as_ref(),
         semantics,
-        &Default::default(),
+        &search,
         same_tie_breaking,
     );
     let decision = result.decision(
         &n,
         &b,
         tables.as_ref(),
-        // nothing to authorize: a schema file states no facts, and containment compares neither
-        // names nor types, so automatic use is never permitted from here
         &kumosql_prover::ContainmentPolicy {
             semantics,
-            columns_by_position: false,
-            admission: kumosql_prover::admission::AdmissionPolicy {
-                authorized_facts: false,
-                accept_error_scope: false,
-                authorized_column_types: false,
-            },
+            columns_by_position: terms.columns_by_position,
+            admission,
         },
     );
     let listed = assumptions(result.assumptions, narrow, broad, same_tie_breaking);

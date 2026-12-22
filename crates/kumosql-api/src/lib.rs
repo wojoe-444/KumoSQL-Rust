@@ -203,7 +203,7 @@ pub use catalog_files::{
 pub use kumosql_assets::bi_workbook::patch::Patch as WorkbookChange;
 mod mcp_serve;
 pub use kumosql_mcp::default_profiles_dir;
-pub use mcp_serve::{mcp_cache_dir, mcp_serve, McpPrincipals, McpServeOptions};
+pub use mcp_serve::{mcp_cache_dir, mcp_serve, McpCallInputs, McpPrincipals, McpServeOptions};
 mod capabilities;
 pub use capabilities::{
     api_function, capabilities, invocation, library_module, Capabilities, CommandCapability,
@@ -1651,6 +1651,7 @@ pub enum Request {
         broad: String,
         set: bool,
         same_tie_breaking: bool,
+        terms: ContainmentTerms,
         /// A table schema file (column names and types for the prover).
         schema: Option<PathBuf>,
     },
@@ -1681,6 +1682,9 @@ pub enum Request {
         cost: CostOptions,
         /// `--fail-on behavior_change` and the protected outputs it checks.
         gates: ChangeGates,
+        /// Compare each added or modified model with the tables of the head that may already
+        /// compute the same thing.
+        overlaps: bool,
     },
     McpTools,
     /// Empty the analysis cache folder (`--cache-dir`, or the per-user default).
@@ -1722,6 +1726,7 @@ pub enum Request {
         tool: String,
         arguments: ToolArguments,
         schema: Option<PathBuf>,
+        inputs: McpCallInputs,
     },
     Facts {
         project_dir: PathBuf,
@@ -1743,6 +1748,8 @@ pub enum Request {
         /// `--assume-assertions`: assume the enabled assertion contracts pass, admitting the facts
         /// they state as conditional premises (see [`proofs::prove_assuming_assertions`]).
         assume_assertions: bool,
+        /// How hard a counterexample is looked for.
+        search: SearchBounds,
     },
     /// Re-check a proof record offline.
     Replay {
@@ -2193,6 +2200,8 @@ pub enum Request {
         snapshot: Option<String>,
         /// `--timeout-seconds`: stop each prover call after this long.
         timeout_seconds: Option<FloatArg>,
+        /// How hard a counterexample is looked for.
+        search: SearchBounds,
         schema: Option<PathBuf>,
     },
     /// `kumosql metrics consistency`: the ranked consistency report of the metric clusters, with
@@ -2796,9 +2805,17 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             broad,
             set,
             same_tie_breaking,
+            terms,
             ..
         } => Output::document(
-            sql::query_containment_with_schema(narrow, broad, *set, *same_tie_breaking, schema),
+            sql::query_containment_with_schema(
+                narrow,
+                broad,
+                *set,
+                *same_tie_breaking,
+                schema,
+                terms,
+            ),
             pretty,
         ),
         Request::Assets { kind, path } => Output::document(scan_assets(*kind, path), pretty),
@@ -2812,6 +2829,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             usage,
             cost,
             gates,
+            overlaps,
             ..
         } => match local::change_report_with_schema(
             base,
@@ -2823,6 +2841,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             usage,
             cost,
             gates,
+            *overlaps,
         ) {
             Ok(document) => {
                 let failed = gates::failures(&document.report.gates);
@@ -2840,9 +2859,10 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             project_dir,
             tool,
             arguments,
+            inputs,
             ..
         } => Output::document(
-            local::mcp_call_with_schema(project_dir, tool, arguments, schema),
+            local::mcp_call_with_schema(project_dir, tool, arguments, schema, inputs),
             pretty,
         ),
         Request::Facts { project_dir, .. } => {
@@ -2871,6 +2891,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             admission,
             as_of,
             assume_assertions,
+            search,
             ..
         } => Output::document(
             proofs::prove_recording_with_schema(
@@ -2883,6 +2904,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 admission,
                 as_of.as_deref(),
                 *assume_assertions,
+                *search,
             ),
             pretty,
         ),
@@ -3561,6 +3583,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             tolerance,
             snapshot,
             timeout_seconds,
+            search,
             ..
         } => Output::document(
             parity_analysis::metric_proof_with_schema(
@@ -3572,6 +3595,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 tolerance.as_deref(),
                 snapshot.as_deref(),
                 *timeout_seconds,
+                *search,
                 schema,
             ),
             pretty,

@@ -99,6 +99,7 @@ fn prove(s: &Scratch, contracts: PathBuf, assume: bool, data: Option<&str>) -> V
         record: None,
         as_of: None,
         assume_assertions: assume,
+        search: Default::default(),
     })
 }
 

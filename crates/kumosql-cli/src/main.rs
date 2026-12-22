@@ -30,8 +30,8 @@ use kumosql_cli::{
 use malloy_args::{bad_args, TextArgs};
 use parity_core_args::read_sql;
 use shared_args::{
-    AdmissionArgs, CompiledArg, ConfigSchemaArg, CongruenceArgs, EditTieArgs, RewriteAdmitArgs,
-    RewriteCongruenceArg, SchemaArg, TieArgs,
+    AdmissionArgs, CompiledArg, ConfigSchemaArg, CongruenceArgs, ContainmentArgs, EditTieArgs,
+    RewriteAdmitArgs, RewriteCongruenceArg, SchemaArg, SearchArgs, TieArgs,
 };
 
 mod baseline_args;
@@ -357,6 +357,8 @@ enum Cmd {
         /// as verified. Declared-only, disabled and failed contracts are not assumed.
         #[arg(long, requires = "contracts")]
         assume_assertions: bool,
+        #[command(flatten)]
+        search: SearchArgs,
     },
     /// Re-check a proof record written by `prove --record`, offline.
     Replay {
@@ -435,6 +437,8 @@ enum Cmd {
         /// Ignore duplicate rows.
         #[arg(long)]
         set: bool,
+        #[command(flatten)]
+        terms: ContainmentArgs,
         #[command(flatten)]
         schema: SchemaArg,
     },
@@ -1504,6 +1508,7 @@ fn request(
             as_of,
             admission,
             assume_assertions,
+            search,
         } => {
             let admission = admission.policy()?;
             let (left, right) = inputs(pair.left, pair.right)?;
@@ -1518,6 +1523,7 @@ fn request(
                     admission,
                     as_of,
                     assume_assertions,
+                    search: search.bounds(),
                 },
                 pair.output.pretty,
             )
@@ -1592,7 +1598,13 @@ fn request(
             };
             (request, output.pretty)
         }
-        Cmd::QueryContainment { pair, set, schema } => {
+        Cmd::QueryContainment {
+            pair,
+            set,
+            terms,
+            schema,
+        } => {
+            let terms = terms.terms()?;
             let (narrow, broad) = inputs(pair.left, pair.right)?;
             (
                 Request::QueryContainment {
@@ -1600,6 +1612,7 @@ fn request(
                     broad,
                     set,
                     same_tie_breaking: pair.ties.same_tie_breaking,
+                    terms,
                     schema: schema.schema,
                 },
                 pair.output.pretty,

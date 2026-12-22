@@ -345,7 +345,7 @@ fn entry(command: Command) -> Option<Entry> {
             "query-containment",
             "query_containment",
             "kumosql_prover",
-            &["sql"],
+            &["sql", "contracts", "table-schema"],
         ),
         Command::Assets => e(
             "assets",
@@ -379,6 +379,15 @@ fn entry(command: Command) -> Option<Entry> {
                 "malloy-dir",
                 "output-spec",
                 "stand-in-contracts",
+                "fd-contracts",
+                "semantic-catalog",
+                "compiled-graph-json",
+                "job-history",
+                "boundary-file",
+                "asset-index",
+                "reconcile-rules",
+                "crosswalk",
+                "profiles-json",
             ],
         ),
         Command::Facts => e(
@@ -505,7 +514,12 @@ fn entry(command: Command) -> Option<Entry> {
             "coverage",
             "coverage",
             "kumosql_pipeline::coverage",
-            &["dataform-project", "json-input", "table-schema"],
+            &[
+                "dataform-project",
+                "json-input",
+                "table-schema",
+                "job-history",
+            ],
         ),
         Command::WarehouseLineage => e(
             "warehouse-lineage",

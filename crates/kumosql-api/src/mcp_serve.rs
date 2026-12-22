@@ -41,7 +41,7 @@ pub struct McpServeOptions {
     pub schema_snapshot: Option<PathBuf>,
     /// Grains to assume, each `TABLE=COLUMN[,COLUMN...]`.
     pub assume_grain: Vec<String>,
-    /// Column descriptions, tags and policy tags kept outside the project.
+    /// Column descriptions, time zones, units and scales kept outside the project.
     pub column_attributes: Option<PathBuf>,
     /// Folders of Markdown docs that describe tables and columns.
     pub docs: Vec<PathBuf>,
@@ -78,6 +78,82 @@ pub struct McpServeOptions {
     pub semantic: SemanticPaths,
 }
 
+/// The files and folders beside the project that one [`crate::mcp_call_with_inputs`] reads: the
+/// same inputs [`McpServeOptions`] gives the server.
+///
+/// The data folder (saved data profiles, crosswalk and BigQuery catalog) is read only when
+/// `data_dir` or `profiles_dir` is given.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct McpCallInputs {
+    /// The compiled graph of the project folder.
+    pub compiled: Option<PathBuf>,
+    /// The deployed columns `deployed_status` and `check_query` compare with.
+    pub schema_snapshot: Option<PathBuf>,
+    /// Grains to assume, each `TABLE=COLUMN[,COLUMN...]`.
+    pub assume_grain: Vec<String>,
+    /// Column descriptions, time zones, units and scales kept outside the project.
+    pub column_attributes: Option<PathBuf>,
+    /// Folders of Markdown docs that describe tables and columns.
+    pub docs: Vec<PathBuf>,
+    /// Folders of `.malloy` files.
+    pub malloy: Vec<PathBuf>,
+    /// Producers and consumers outside the project.
+    pub boundary: Option<PathBuf>,
+    /// Folders of scheduled job SQL, or job-history exports, loaded as models.
+    pub job_sql: Vec<PathBuf>,
+    /// A saved asset index the asset tools answer from, instead of the project's own code.
+    pub asset_index: Option<PathBuf>,
+    /// How people in job history are shown.
+    pub principals: McpPrincipals,
+    /// Known-difference rules, files or folders.
+    pub rules: Vec<PathBuf>,
+    /// Saved reconciliation results, files or folders.
+    pub reconcile_results: Vec<PathBuf>,
+    /// The KumoSQL data folder to read.
+    pub data_dir: Option<PathBuf>,
+    /// The folder of saved data profiles (default: `data-profiles` in the data folder).
+    pub profiles_dir: Option<PathBuf>,
+}
+
+impl McpCallInputs {
+    /// Whether the call may read the saved profiles, crosswalk and catalog.
+    pub(crate) fn reads_data_folder(&self) -> bool {
+        self.data_dir.is_some() || self.profiles_dir.is_some()
+    }
+
+    /// The server options that describe the same project and inputs.
+    pub(crate) fn serve_options(
+        &self,
+        project: &Path,
+        semantic: &SemanticPaths,
+    ) -> McpServeOptions {
+        McpServeOptions {
+            project: Some(project.to_path_buf()),
+            compiled: self.compiled.clone(),
+            schema: None,
+            schema_snapshot: self.schema_snapshot.clone(),
+            assume_grain: self.assume_grain.clone(),
+            column_attributes: self.column_attributes.clone(),
+            docs: self.docs.clone(),
+            malloy: self.malloy.clone(),
+            boundary: self.boundary.clone(),
+            job_sql: self.job_sql.clone(),
+            asset_index: self.asset_index.clone(),
+            principals: self.principals,
+            rules: self.rules.clone(),
+            reconcile_results: self.reconcile_results.clone(),
+            data_dir: self.data_dir.clone(),
+            profiles_dir: self.profiles_dir.clone(),
+            profiles_only: false,
+            cache_dir: None,
+            ignore: crate::project_scan::configured_ignore(),
+            generated_marker: crate::project_scan::configured_generated_marker(),
+            generated_header_lines: crate::project_scan::configured_generated_header_lines(),
+            semantic: semantic.clone(),
+        }
+    }
+}
+
 /// How people in job history are shown.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
@@ -92,7 +168,7 @@ pub enum McpPrincipals {
 }
 
 impl McpPrincipals {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Show => "show",
             Self::Redact => "redact",
@@ -118,6 +194,14 @@ fn require_path(path: &Path, role: &str) -> Result<(), CliError> {
 
 /// The session `options` describe, checked but not started: nothing of the project is loaded yet.
 fn session(options: &McpServeOptions) -> Result<std::sync::Arc<Session>, CliError> {
+    let (settings, load, inputs) = session_parts(options)?;
+    Ok(Session::with_inputs(settings, load, inputs))
+}
+
+/// What [`session`] is made of, with every path checked.
+pub(crate) fn session_parts(
+    options: &McpServeOptions,
+) -> Result<(Settings, Options, kumosql_mcp::Inputs), CliError> {
     for (path, role) in [
         (&options.schema_snapshot, "schema snapshot"),
         (&options.column_attributes, "column attributes file"),
@@ -242,7 +326,7 @@ fn session(options: &McpServeOptions) -> Result<std::sync::Arc<Session>, CliErro
         refresh_interval: Duration::ZERO,
         warm_wait: Duration::from_secs_f64(DEFAULT_WAIT_SECONDS),
     };
-    Ok(Session::with_inputs(settings, load, inputs))
+    Ok((settings, load, inputs))
 }
 
 /// Serve MCP over `input` and `output` until `input` closes: one JSON-RPC message per line each

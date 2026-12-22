@@ -390,6 +390,43 @@
         "definition_changed": { "$ref": "#/$defs/strings" },
         "class": { "$ref": "#/$defs/changeClass" },
         "class_evidence": { "$ref": "#/$defs/classEvidence" },
+        "overlaps": {
+          "description": "With --overlaps, for an added or modified model: the other tables of the head that already compute what it computes. At most 25 models are compared.",
+          "type": "object",
+          "required": ["status", "summary", "matches", "unknown"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "enum": ["ok", "unavailable"] },
+            "reason": { "description": "Why the comparison is unavailable.", "type": "string" },
+            "summary": { "type": "string" },
+            "matches": {
+              "description": "As matches of kumosql/overlap/v1, with whether the table is part of the same change.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["table", "kind", "in_this_change"],
+                "properties": {
+                  "table": { "type": "string", "minLength": 1 },
+                  "kind": { "type": "string", "minLength": 1 },
+                  "in_this_change": { "type": "boolean" }
+                }
+              }
+            },
+            "unknown": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["table", "reason"],
+                "additionalProperties": false,
+                "properties": {
+                  "table": { "type": "string", "minLength": 1 },
+                  "reason": { "type": ["string", "null"] }
+                }
+              }
+            },
+            "compared": { "type": "integer", "minimum": 0 }
+          }
+        },
         "external_consumers": {
           "description": "Readers outside the project (from --usage) that this change reaches, with the columns they read and why they are listed.",
           "type": "array",

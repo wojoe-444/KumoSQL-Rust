@@ -263,6 +263,7 @@ pub(crate) fn prove_with_contracts_and_schema(
         policy,
         None,
         false,
+        crate::SearchBounds::default(),
     )
 }
 
@@ -293,6 +294,7 @@ pub fn prove_recording(
         policy,
         as_of,
         false,
+        crate::SearchBounds::default(),
     )
 }
 
@@ -323,6 +325,7 @@ pub fn prove_assuming_assertions(
         policy,
         as_of,
         true,
+        crate::SearchBounds::default(),
     )
 }
 
@@ -337,7 +340,16 @@ pub(crate) fn prove_recording_with_schema(
     policy: &AssumptionPolicy,
     as_of: Option<&str>,
     assume_assertions: bool,
+    search: crate::SearchBounds,
 ) -> Result<Envelope<crate::ProofOutput<EquivalenceStatus>>, CliError> {
+    if record.is_some() && !search.is_default() {
+        // a replay searches with the default bounds, so it could not repeat this answer
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "a proof record keeps no search bounds: leave out --record, or --search-trials, --search-rows and --search-seed",
+        ));
+    }
+    let search = search.config()?;
     let pin = as_of
         .map(kumosql_prover::SnapshotPin::parse)
         .transpose()
@@ -358,6 +370,7 @@ pub(crate) fn prove_recording_with_schema(
         policy,
         pin.as_ref(),
         assume_assertions,
+        search,
     )?;
     if let Some(path) = record {
         let inputs = RecordInputs {
@@ -514,6 +527,7 @@ fn prove_core(
     policy: &AssumptionPolicy,
     pin: Option<&kumosql_prover::SnapshotPin>,
     assume_assertions: bool,
+    search: kumosql_prover::SearchConfig,
 ) -> Result<(Envelope<crate::ProofOutput<EquivalenceStatus>>, ProofRecord), CliError> {
     let l = crate::sql::comparison_input(left)?;
     let r = crate::sql::comparison_input(right)?;
@@ -532,7 +546,7 @@ fn prove_core(
         schema: _,
         counterexamples,
         conditional,
-        search,
+        search: _,
         oracle,
         oracle_seeds,
         extended_syntax,
@@ -890,6 +904,7 @@ pub(crate) fn replay_with_schema(
         &AssumptionPolicy::default(),
         None,
         false,
+        Default::default(),
     )?;
 
     let declared: std::collections::BTreeSet<String> = set

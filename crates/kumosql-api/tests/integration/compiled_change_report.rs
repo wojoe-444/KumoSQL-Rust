@@ -126,6 +126,7 @@ fn report(base: &Path, head: &Path, graphs: Option<(PathBuf, PathBuf)>, schema: 
             usage: Vec::new(),
             cost: Default::default(),
             gates: Default::default(),
+            overlaps: false,
         },
         false,
     );

@@ -466,6 +466,13 @@ fn change_details(c: &Value) -> String {
             names(&consumers, 12)
         ));
     }
+    for m in list(&c["overlaps"], "matches").iter().take(5) {
+        body.push_str(&format!(
+            "- Overlaps with {} ({})\n",
+            code_cell(text(m, "table"), 80),
+            cell(text(m, "kind"), 40)
+        ));
+    }
     let external = list(c, "external_consumers");
     for e in external.iter().take(20) {
         let columns = strings(e, "affected_columns");

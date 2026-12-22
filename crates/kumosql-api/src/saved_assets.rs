@@ -54,7 +54,7 @@ fn index_error(error: AssetIndexError) -> CliError {
     }
 }
 
-fn read_index(given: Option<&Path>) -> Result<AssetIndex, CliError> {
+pub(crate) fn read_index(given: Option<&Path>) -> Result<AssetIndex, CliError> {
     let path = index_file(given);
     if !path.exists() {
         return Err(CliError::new(

@@ -246,15 +246,20 @@ pub(crate) fn redact_schema_error(error: CliError) -> CliError {
 
 /// Extend a pipeline with the SQL of a job history export, manifest or job folder.
 pub(crate) fn attach_jobs(pipeline: &Pipeline, path: &Path) -> Result<Pipeline, CliError> {
+    Ok(job_sql::with_jobs(pipeline, &[read_jobs(path, "--jobs")?]))
+}
+
+/// The scripts of a job history export, manifest or job folder given with `flag`.
+pub(crate) fn read_jobs(path: &Path, flag: &str) -> Result<job_sql::JobSet, CliError> {
     if !path.is_dir() {
-        require_file(path, "--jobs input")?;
+        require_file(path, &format!("{flag} input"))?;
     }
     // The underlying error may quote manifest values, SQL or script paths.
     let invalid = || {
         CliError::new(
             ErrorKind::BadInput,
             format!(
-                "--jobs {} must be a job history with query text, a manifest or a job folder",
+                "{flag} {} must be a job history with query text, a manifest or a job folder",
                 display_name(path)
             ),
         )
@@ -265,7 +270,7 @@ pub(crate) fn attach_jobs(pipeline: &Pipeline, path: &Path) -> Result<Pipeline, 
     if jobs.scripts.is_empty() && jobs.summary.get("no_query_text").is_some_and(|n| *n > 0) {
         return Err(invalid());
     }
-    Ok(job_sql::with_jobs(pipeline, &[jobs]))
+    Ok(jobs)
 }
 
 /// The jobs' writers of the nodes in `keep` (all of them when `None`).

@@ -839,6 +839,7 @@ fn metric_proof(
             snapshot,
             timeout_seconds: None,
             schema,
+            search: Default::default(),
         },
         schema_text,
     )
