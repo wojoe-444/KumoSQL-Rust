@@ -394,7 +394,7 @@ fn by_region(columns: &str, filter: &str) -> String {
     format!("SELECT {columns} {ORDERS} WHERE {filter} GROUP BY o.region")
 }
 
-fn sql_of<'a>(caller: &'a Value) -> &'a str {
+fn sql_of(caller: &Value) -> &str {
     caller["sql"]
         .as_str()
         .or_else(|| caller["candidate_sql"].as_str())
