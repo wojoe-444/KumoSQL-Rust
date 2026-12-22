@@ -1389,6 +1389,14 @@ fn pass_forms(tree: &Query, volatile: bool) -> Vec<Query> {
     }
     let simple: Vec<Query> = out.iter().map(simplify_tree).collect();
     out.extend(simple);
+    let pruned: Vec<Query> = std::iter::once(tree)
+        .chain(&out)
+        .filter_map(|q| {
+            let mut q = q.clone();
+            (crate::prune_ctes::prune_cte_columns(&mut q) > 0).then_some(q)
+        })
+        .collect();
+    out.extend(pruned);
     out
 }
 

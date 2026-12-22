@@ -3,10 +3,10 @@
 //! * [`engine`]: the [`RewriteRule`] trait, the driver every rule shares (SQLX masking, scripts,
 //!   per-statement isolation, token-level source splicing, self-checks) and the deterministic
 //!   [`RuleRegistry`].
-//! * [`cleanup`], [`inline_ctes`], [`lift`], [`format`]: the built-in rules
+//! * [`cleanup`], [`prune_ctes`], [`inline_ctes`], [`lift`], [`format`]: the built-in rules
 //!   (`remove_trivial_predicates`, `remove_redundant_parentheses`, `deduplicate_ctes`,
-//!   `remove_unused_ctes`, `remove_redundant_distinct`, `inline_single_use_ctes`,
-//!   `lift_subqueries`, `format_sql`).
+//!   `remove_unused_ctes`, `prune_unused_cte_columns`, `remove_redundant_distinct`,
+//!   `inline_single_use_ctes`, `lift_subqueries`, `format_sql`).
 //! * [`rewrite`]: [`apply_rule`], [`apply_rules`], [`verify_rewrite`], [`check_idempotence`],
 //!   [`canonical_rule_order`] and the opt-in [`attach_planner_check`] (BigQuery dry runs through a
 //!   caller-supplied transport). Every step is verified by `kumosql-prover`; only `unchanged` and
@@ -46,6 +46,7 @@ pub mod format;
 pub mod incremental;
 pub mod inline_ctes;
 pub mod lift;
+pub mod prune_ctes;
 pub mod query_optimizer;
 pub mod rewrite;
 pub mod sql_simplify;
@@ -78,6 +79,7 @@ pub use incremental::{
 pub use inline_ctes::InlineSingleUseCtesRule;
 pub use kumosql_prover::admission::{Admission, AdmissionCode, AdmissionPolicy, AdmissionReason};
 pub use lift::LiftSubqueriesRule;
+pub use prune_ctes::PruneUnusedCteColumnsRule;
 pub use query_optimizer::{
     optimize, rewrite_candidates, Candidate, Catalog, OptimizeOptions, Outcome,
 };

@@ -1611,7 +1611,8 @@ pub fn check_idempotence_in<S: AsRef<str>>(
 /// `lift_subqueries` and `inline_single_use_ctes` are inverses, so a pipeline holding both undoes
 /// and redoes its own work on every run: the canonical order keeps the inliner and leaves the
 /// lifter (and opt-in rules) to be run on their own. Removing unused and duplicate CTEs can leave
-/// another CTE with a single reader, so inlining comes after both. Rules that re-render a
+/// another CTE with a single reader, so inlining comes after both, and after unused CTE columns
+/// are pruned. Rules that re-render a
 /// statement discard the layout `format_sql` produced, so `format_sql` goes last.
 pub fn canonical_rule_order() -> Vec<String> {
     canonical_rule_order_in(default_registry())
@@ -1626,7 +1627,12 @@ pub fn canonical_rule_order_in(registry: &RuleRegistry) -> Vec<String> {
         .collect();
     if let Some(position) = names.iter().position(|n| n == "inline_single_use_ctes") {
         let inliner = names.remove(position);
-        let after = ["deduplicate_ctes", "remove_unused_ctes"]
+        // pruning needs the CTE that inlining would turn into a derived table
+        let after = [
+            "deduplicate_ctes",
+            "remove_unused_ctes",
+            "prune_unused_cte_columns",
+        ]
             .iter()
             .filter_map(|n| names.iter().position(|x| x == n))
             .max();
