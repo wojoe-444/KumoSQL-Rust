@@ -237,6 +237,9 @@ pub(super) struct Rel {
     pub blockers: BTreeSet<String>,
 }
 
+/// Stands for a column that holds a whole row of a node, whose columns are not known.
+pub(super) const WHOLE_ROW: &str = "~row";
+
 pub(super) fn column(node: usize, name: &str) -> Expr {
     Expr::CompoundIdentifier(vec![
         Ident::new(format!("~{node}")),

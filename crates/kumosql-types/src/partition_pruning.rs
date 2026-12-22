@@ -40,7 +40,7 @@ use kumosql_sql::ast::{
     BinaryOperator, DataType, Expr, FunctionArg, JoinConstraint, JoinKind, Literal, ObjectName,
     Query, Select, SelectItem, SetExpr, TableFactor, TableName, UnaryOperator, WindowType,
 };
-use kumosql_sql::catalog::{volatility, Volatility};
+use kumosql_sql::catalog::{date_part_position, volatility, Volatility};
 use kumosql_sql::{expr_to_sql, parse_expr, parse_query};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -88,30 +88,6 @@ const UNSUPPORTED: [&str; 6] = [
     "UNIX_DATE",
     "UNIX_SECONDS",
 ];
-const DATE_PARTS: [&str; 21] = [
-    "MICROSECOND",
-    "MILLISECOND",
-    "NANOSECOND",
-    "SECOND",
-    "MINUTE",
-    "HOUR",
-    "DAY",
-    "DAYOFWEEK",
-    "DAYOFYEAR",
-    "WEEK",
-    "ISOWEEK",
-    "MONTH",
-    "QUARTER",
-    "YEAR",
-    "ISOYEAR",
-    "DATE",
-    "TIME",
-    "DATETIME",
-    "DECADE",
-    "CENTURY",
-    "MILLENNIUM",
-];
-
 /// Why each rule does not prune, as the finding says it.
 pub fn why(rule: &str) -> &'static str {
     match rule {
@@ -683,22 +659,6 @@ fn as_col(e: &Expr) -> Option<Col<'_>> {
     }
 }
 
-fn date_part_position(name: &str) -> Option<usize> {
-    Some(match name {
-        "DATE_TRUNC" | "DATETIME_TRUNC" | "TIMESTAMP_TRUNC" | "TIME_TRUNC" | "LAST_DAY" => 1,
-        "DATE_DIFF" | "DATETIME_DIFF" | "TIMESTAMP_DIFF" | "TIME_DIFF" => 2,
-        _ => return None,
-    })
-}
-
-fn is_date_part(e: &Expr) -> bool {
-    match e {
-        Expr::Identifier(i) => DATE_PARTS.contains(&i.value.to_ascii_uppercase().as_str()),
-        Expr::Function(f) => matches!(f.upper_name().as_str(), "WEEK" | "ISOWEEK"),
-        _ => false,
-    }
-}
-
 /// The direct sub-expressions that are values (date parts left out).
 fn value_children(e: &Expr) -> Vec<&Expr> {
     match e {
@@ -714,7 +674,7 @@ fn value_children(e: &Expr) -> Vec<&Expr> {
             let mut out = Vec::new();
             for (i, arg) in f.args.iter().enumerate() {
                 if let FunctionArg::Expr(a) = arg {
-                    if Some(i) == position && is_date_part(a) {
+                    if Some(i) == position && a.is_date_part_word() {
                         continue;
                     }
                     out.push(a);
@@ -748,20 +708,6 @@ fn columns(node: &Expr) -> Vec<Col<'_>> {
     let mut out = Vec::new();
     walk(node, &mut out);
     out
-}
-
-fn has_subquery(node: &Expr) -> bool {
-    let mut found = false;
-    node.walk_shallow(&mut |e| {
-        if matches!(
-            e,
-            Expr::Subquery(_) | Expr::Exists(_) | Expr::ArraySubquery(_) | Expr::InSubquery { .. }
-        ) {
-            found = true;
-        }
-        !found
-    });
-    found
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -954,7 +900,7 @@ fn filters_scan(node: &Expr, scan: &Scan<'_, '_>) -> bool {
     if !(is_predicate_shape(node) || matches!(node, Expr::Like { .. })) {
         return false;
     }
-    if has_subquery(node) {
+    if node.has_subquery() {
         return false;
     }
     let found = columns(node);
@@ -2066,7 +2012,7 @@ fn transitive_rewrite(node: &Expr, side: &Side<'_>, scan: &Scan<'_, '_>) -> Opti
         {
             continue;
         }
-        if has_subquery(conjunct) {
+        if conjunct.has_subquery() {
             continue;
         }
         let mut copy = conjunct.clone();
@@ -2360,6 +2306,15 @@ mod tests {
             let (issues, gaps) = check(sql, day_partitioned(Some(true)));
             assert!(issues.is_empty() && gaps.is_empty(), "{sql}: {issues:?} {gaps:?}");
         }
+    }
+
+    #[test]
+    fn a_like_any_subquery_is_not_a_filter_on_another_column() {
+        let (issues, _) = check(
+            "SELECT * FROM p.d.events WHERE x = IF(y LIKE ANY (SELECT d FROM p.d.days), 1, 2)",
+            day_partitioned(Some(true)),
+        );
+        assert_eq!(issues[0].rule, "no_filter");
     }
 
     #[test]

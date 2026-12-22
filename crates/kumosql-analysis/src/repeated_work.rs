@@ -179,13 +179,9 @@ fn short(text: &str) -> String {
 /// Tables a select's own FROM names, with the CTE body a bare name refers to.
 fn direct_tables<'a>(site: &SelectSite<'a>) -> Vec<(String, Option<&'a Query>)> {
     let mut out = Vec::new();
-    fn walk<'a>(
-        f: &'a TableFactor,
-        site: &SelectSite<'a>,
-        out: &mut Vec<(String, Option<&'a Query>)>,
-    ) {
-        match f {
-            TableFactor::Table { name, .. } => {
+    for t in &site.select.from {
+        t.walk_factors(&mut |f| {
+            if let TableFactor::Table { name, .. } = f {
                 let parts = name.parts();
                 let cte = if parts.len() == 1 {
                     site.cte_bodies.get(&parts[0].to_lowercase()).copied()
@@ -194,24 +190,7 @@ fn direct_tables<'a>(site: &SelectSite<'a>) -> Vec<(String, Option<&'a Query>)> 
                 };
                 out.push((parts.join("."), cte));
             }
-            TableFactor::NestedJoin { table, .. } => {
-                walk(&table.relation, site, out);
-                for j in &table.joins {
-                    walk(&j.relation, site, out);
-                }
-            }
-            TableFactor::Pivot { table, .. }
-            | TableFactor::Unpivot { table, .. }
-            | TableFactor::MatchRecognize { table, .. }
-            | TableFactor::Align { table, .. } => walk(table, site, out),
-            _ => {}
-        }
-    }
-    for t in &site.select.from {
-        walk(&t.relation, site, &mut out);
-        for j in &t.joins {
-            walk(&j.relation, site, &mut out);
-        }
+        });
     }
     out
 }

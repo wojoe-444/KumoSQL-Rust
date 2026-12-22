@@ -40,7 +40,7 @@ use serde::Serialize;
 
 use crate::ast_util::{
     and_all, body_selects_mut, collect_refs, conjuncts, expr_is_volatile, for_each_query_mut,
-    has_aggregate, has_subquery, has_window, one_part, query_is_volatile, walk_refs_mut,
+    has_aggregate, has_window, one_part, query_is_volatile, walk_refs_mut,
 };
 use crate::cleanup::factor_name;
 use crate::sqlx::Input;
@@ -267,7 +267,7 @@ pub type OptimizerRule = fn(&mut Query, &Catalog) -> bool;
 // ------------------------------------------------------------------ helpers
 
 /// Lower-case CTE name -> how many `WITH` clauses of the tree define it.
-fn cte_name_counts(query: &Query) -> BTreeMap<String, usize> {
+pub(crate) fn cte_name_counts(query: &Query) -> BTreeMap<String, usize> {
     struct Counts(BTreeMap<String, usize>);
     impl Visitor for Counts {
         fn visit_query(&mut self, q: &Query) {
@@ -958,7 +958,7 @@ fn resolve_into(
     new_alias: &str,
     columns: Option<&Vec<String>>,
 ) -> Option<Expr> {
-    if has_subquery(pred) {
+    if pred.has_subquery() {
         return None;
     }
     let mut out = pred.clone();
@@ -1360,7 +1360,7 @@ fn merge_projection_once(q: &Query) -> Option<Query> {
         let SelectItem::Expr { expr, alias } = item else {
             return None;
         };
-        if has_agg_or_window(expr) || has_subquery(expr) {
+        if has_agg_or_window(expr) || expr.has_subquery() {
             return None;
         }
         let name = alias

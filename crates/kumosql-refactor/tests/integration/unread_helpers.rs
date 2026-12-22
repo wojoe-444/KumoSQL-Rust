@@ -506,3 +506,63 @@ fn an_action_only_the_graphs_list_is_compared() {
     let (got, reason) = label(&verification, "other");
     assert_eq!(got, "unknown", "{reason}");
 }
+
+#[test]
+fn a_ref_passed_to_a_helper_is_a_read_of_its_action() {
+    let helpers =
+        "function source(ref) { return ref(\"hidden\"); }\nmodule.exports = { source };\n";
+    let base = files(&[
+        (
+            "workflow_settings.yaml",
+            "defaultProject: p\ndefaultDataset: d\n",
+        ),
+        (
+            "definitions/orders.sqlx",
+            "config { type: \"declaration\", schema: \"raw\", name: \"orders\" }\n",
+        ),
+        (
+            "definitions/hidden.sqlx",
+            "config { type: \"view\" }\nSELECT id, amount FROM ${ref(\"raw\", \"orders\")}\n",
+        ),
+        (
+            "definitions/unused.sqlx",
+            "config { type: \"view\" }\nSELECT id FROM ${ref(\"raw\", \"orders\")}\nWHERE id > 0\n",
+        ),
+        (
+            "definitions/via.sqlx",
+            "config { type: \"table\" }\nSELECT id FROM ${helpers.source(ref)}\n",
+        ),
+        ("includes/helpers.js", helpers),
+    ]);
+    let result = reduce_files(base.clone(), &["via".to_string()], &options()).unwrap();
+    let shown = serde_json::to_string_pretty(&result.to_json()).unwrap();
+    assert!(!shown.contains("was not evaluated"), "{shown}");
+    // the call is a read of `hidden`: folding it away must rewrite the reader, not orphan it
+    let via = result
+        .files
+        .iter()
+        .find(|f| f.path == "definitions/via.sqlx");
+    let via = via.expect("via rewritten");
+    assert!(
+        via.after.contains(r#"ref("raw", "orders")"#),
+        "{}",
+        via.after
+    );
+    assert!(
+        result
+            .removed
+            .iter()
+            .any(|r| r.to_string().contains("folded")),
+        "{shown}"
+    );
+
+    let moved = with(
+        base.clone(),
+        "includes/helpers.js",
+        &helpers.replace("\"hidden\"", "\"unused\""),
+    );
+    let verification = verify(base, moved, &["via"]);
+    let (got, reason) = label(&verification, "via");
+    assert!(!verification.verified(), "{got}: {reason}");
+    assert_ne!(got, "unchanged", "{reason}");
+}

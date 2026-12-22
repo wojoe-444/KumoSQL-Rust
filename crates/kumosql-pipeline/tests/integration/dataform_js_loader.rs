@@ -36,23 +36,17 @@ fn benign_declare_properties_are_ignored_and_helpers_are_evaluated() {
         "{:?}",
         report.unknown
     );
-    // the only helpers left unevaluated are the reached throw and the regular expression, each
-    // with a precise typed reason
+    // the only helper left unevaluated is the reached throw, with a precise typed reason
     let gaps: Vec<&str> = report
         .unknown
         .iter()
         .filter(|u| u.code == "include_helper_unevaluated")
         .map(|u| u.reason.as_str())
         .collect();
-    assert_eq!(gaps.len(), 2, "{gaps:?}");
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
     assert!(
         gaps.iter()
             .any(|r| r.contains("quoted was not evaluated (throws:")),
-        "{gaps:?}"
-    );
-    assert!(
-        gaps.iter().any(|r| r
-            .contains("escapeQuotes was not evaluated (unsupported_syntax: regular expression)")),
         "{gaps:?}"
     );
     assert!(
@@ -90,15 +84,13 @@ fn helper_values_with_quotes_numbers_and_guards_reach_the_sql() {
         "{}",
         quoted.sql
     );
-    // a reached throw and a regular expression stay masked: never a silently wrong value
+    // a reached throw stays masked: never a silently wrong value
     let unquoted = &pipeline.models["acme.analytics.orders_unquoted"];
     assert_eq!(
         unquoted.masked_expressions,
-        vec![
-            r#"${text.quoted("")}"#.to_string(),
-            r#"${text.escapeQuotes("x")}"#.to_string()
-        ]
+        vec![r#"${text.quoted("")}"#.to_string()]
     );
+    assert!(unquoted.sql.contains("x AS escaped"), "{}", unquoted.sql);
 }
 
 fn project(extra: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -163,4 +155,75 @@ fn truly_invalid_declarations_still_error() {
         r#"declare({ schema: "raw", name: "orders", primaryKey: ["order_id"] });"#,
     )]);
     assert!(invalid_config(&benign).is_empty());
+}
+
+#[test]
+fn a_ref_passed_to_a_helper_is_resolved_and_read() {
+    let files = project(&[
+        (
+            "definitions/orders.sqlx",
+            "config { type: \"table\" }\nSELECT 1 AS id\n",
+        ),
+        (
+            "definitions/users.sqlx",
+            "config { type: \"table\" }\nSELECT 2 AS id\n",
+        ),
+        (
+            "definitions/report.sqlx",
+            "config { type: \"table\" }\nSELECT id FROM ${helpers.source(ref)}\n\
+             UNION ALL ${helpers.both({ ref })}\n",
+        ),
+        (
+            "includes/helpers.js",
+            "function source(ref) { return ref(\"orders\"); }\n\
+             function both({ ref }) { return `SELECT id FROM ${ref(\"core\", \"users\")}`; }\n\
+             module.exports = { source, both };\n",
+        ),
+    ]);
+    let pipeline = load_from_files_with(&files, &LoadOptions::default()).unwrap();
+    let report = &pipeline.models["acme.core.report"];
+    assert!(report.masked_expressions.is_empty(), "{report:?}");
+    assert!(
+        report.sql.contains("FROM `acme.core.orders`"),
+        "{}",
+        report.sql
+    );
+    assert!(
+        report.sql.contains("FROM `acme.core.users`"),
+        "{}",
+        report.sql
+    );
+    let mut reads: Vec<String> = report.dependencies.iter().map(|t| t.key()).collect();
+    reads.sort();
+    assert_eq!(reads, ["acme.core.orders", "acme.core.users"]);
+}
+
+#[test]
+fn a_ref_a_helper_cannot_resolve_stays_masked_and_is_reported() {
+    let files = project(&[
+        (
+            "definitions/report.sqlx",
+            "config { type: \"table\" }\nSELECT id FROM ${helpers.source(ref)}\n",
+        ),
+        (
+            "definitions/own.sqlx",
+            "config { type: \"table\" }\njs { const ref = (x) => x; }\n\
+             SELECT id FROM ${helpers.source(ref)}\n",
+        ),
+        (
+            "includes/helpers.js",
+            "function source(ref) { return ref({ name: \"orders\", tag: \"x\" }); }\n\
+             module.exports = { source };\n",
+        ),
+    ]);
+    let pipeline = load_from_files_with(&files, &LoadOptions::default()).unwrap();
+    for name in ["acme.core.report", "acme.core.own"] {
+        let model = &pipeline.models[name];
+        assert_eq!(
+            model.masked_expressions,
+            ["${helpers.source(ref)}"],
+            "{name}"
+        );
+        assert!(model.dependencies.is_empty(), "{name}: {model:?}");
+    }
 }
