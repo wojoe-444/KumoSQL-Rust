@@ -25,6 +25,7 @@
 //!
 //! Suggestions are candidates, not proven rewrites: check them with the prover.
 
+use kumosql_core::num::round_half_away;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 
@@ -119,10 +120,6 @@ pub struct NearDuplicateCluster {
     pub parameters: Vec<QueryParameter>,
 }
 
-fn round3(x: f64) -> f64 {
-    (x * 1000.0).round() / 1000.0
-}
-
 impl NearDuplicateCluster {
     pub fn min_similarity(&self) -> f64 {
         self.variants
@@ -134,12 +131,12 @@ impl NearDuplicateCluster {
     pub fn to_json(&self) -> Value {
         let mut out = json!({
             "kind": self.kind,
-            "min_similarity": round3(self.min_similarity()),
+            "min_similarity": round_half_away(self.min_similarity(), 3),
             "variants": self.variants.iter().map(|v| {
                 let mut row = json!({
                     "fingerprint": v.fingerprint,
                     "node_count": v.node_count,
-                    "similarity": round3(v.similarity),
+                    "similarity": round_half_away(v.similarity, 3),
                     "occurrences": v.occurrences.iter().map(|(m, l)| format!("{m} ({l})")).collect::<Vec<_>>(),
                     "sql": v.sql,
                     "differences": v.differences.iter().map(|d| json!({

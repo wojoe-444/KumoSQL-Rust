@@ -10,6 +10,7 @@
 //!   totals. Every finding lists the groups of its models.
 //! * **Deltas.** [`diff_groups`] compares the groups of two reports, largest change first.
 
+use kumosql_core::num::round_finite;
 use std::collections::{BTreeMap, BTreeSet};
 
 use kumosql_pipeline::Model;
@@ -164,18 +165,6 @@ pub struct GroupDelta {
     pub axes: BTreeMap<String, f64>,
 }
 
-fn round4(x: f64) -> f64 {
-    if !x.is_finite() {
-        return 0.0;
-    }
-    let v = (x * 10_000.0).round() / 10_000.0;
-    if v == 0.0 {
-        0.0
-    } else {
-        v
-    }
-}
-
 /// Each model's unweighted score per axis. A finding's penalty is split equally over its models.
 pub fn model_axis_scores(
     models: &[ModelUntangleScore],
@@ -218,15 +207,19 @@ pub fn axis_reports(
 ) -> Vec<AxisReport> {
     AXES.iter()
         .map(|axis| {
-            let total = round4(totals.get(axis).copied().unwrap_or(0.0));
+            let total = round_finite(totals.get(axis).copied().unwrap_or(0.0), 4);
             let weight = axis_weight(weights, axis);
             let mut models: Vec<AxisModel> = per_model[axis]
                 .iter()
                 .filter(|(_, s)| **s > 0.0)
                 .map(|(m, s)| AxisModel {
                     model: m.clone(),
-                    score: round4(*s),
-                    share: if total > 0.0 { round4(*s / total) } else { 0.0 },
+                    score: round_finite(*s, 4),
+                    share: if total > 0.0 {
+                        round_finite(*s / total, 4)
+                    } else {
+                        0.0
+                    },
                 })
                 .collect();
             models.sort_by(|a, b| {
@@ -236,9 +229,9 @@ pub fn axis_reports(
             });
             AxisReport {
                 axis: (*axis).to_string(),
-                weight: round4(weight),
+                weight: round_finite(weight, 4),
                 total,
-                weighted_total: round4(total * weight),
+                weighted_total: round_finite(total * weight, 4),
                 models,
             }
         })
@@ -363,11 +356,11 @@ pub fn build_groupings(
             .into_values()
             .map(|mut e| {
                 for v in e.axes.values_mut() {
-                    *v = round4(*v);
+                    *v = round_finite(*v, 4);
                 }
-                e.score = round4(e.axes.values().sum());
+                e.score = round_finite(e.axes.values().sum(), 4);
                 e.share = if total_score > 0.0 {
-                    round4(e.score / total_score)
+                    round_finite(e.score / total_score, 4)
                 } else {
                     0.0
                 };
@@ -382,7 +375,7 @@ pub fn build_groupings(
         out.push(GroupingReport {
             by: by.as_str().to_string(),
             total_models: members.len(),
-            total_score: round4(total_score),
+            total_score: round_finite(total_score, 4),
             groups,
         });
     }
@@ -413,12 +406,12 @@ pub fn diff_groups(before: &[GroupingReport], after: &[GroupingReport]) -> Vec<G
             let ae = a.get(name);
             let before_score = be.map_or(0.0, |e| e.score);
             let after_score = ae.map_or(0.0, |e| e.score);
-            let delta = round4(after_score - before_score);
+            let delta = round_finite(after_score - before_score, 4);
             let mut axes = BTreeMap::new();
             for axis in AXES {
                 let x = ae.and_then(|e| e.axes.get(axis)).copied().unwrap_or(0.0);
                 let y = be.and_then(|e| e.axes.get(axis)).copied().unwrap_or(0.0);
-                let d = round4(x - y);
+                let d = round_finite(x - y, 4);
                 if d != 0.0 {
                     axes.insert(axis.to_string(), d);
                 }

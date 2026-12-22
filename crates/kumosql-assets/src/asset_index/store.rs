@@ -23,6 +23,7 @@
 //!   in them, with exact character offsets of each name part ([`super::references`]).
 //! * `gaps`: what could not be seen, per source and scope (`project:P`, `table:K`, `file:F`).
 
+pub use kumosql_core::text::similarity;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -1078,45 +1079,6 @@ impl AssetIndex {
             .values()
             .filter(move |e| e.relation == relation && keys.contains(&e.asset))
     }
-}
-
-/// The ratio of two strings as Python's `difflib.SequenceMatcher(None, a, b).ratio()` computes it
-/// (matching blocks found by longest common substrings).
-pub fn similarity(a: &str, b: &str) -> f64 {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    if a.is_empty() && b.is_empty() {
-        return 1.0;
-    }
-    fn matches(a: &[char], b: &[char]) -> usize {
-        if a.is_empty() || b.is_empty() {
-            return 0;
-        }
-        let mut best = (0, 0, 0);
-        let mut previous = vec![0usize; b.len() + 1];
-        for (i, ca) in a.iter().enumerate() {
-            let mut current = vec![0usize; b.len() + 1];
-            for (j, cb) in b.iter().enumerate() {
-                if ca == cb {
-                    current[j + 1] = previous[j] + 1;
-                    if current[j + 1] > best.2 {
-                        best = (
-                            i + 1 - current[j + 1],
-                            j + 1 - current[j + 1],
-                            current[j + 1],
-                        );
-                    }
-                }
-            }
-            previous = current;
-        }
-        let (i, j, k) = best;
-        if k == 0 {
-            return 0;
-        }
-        k + matches(&a[..i], &b[..j]) + matches(&a[i + k..], &b[j + k..])
-    }
-    2.0 * matches(&a, &b) as f64 / (a.len() + b.len()) as f64
 }
 
 /// Python's `difflib.get_close_matches`: the best `n` candidates scoring at least `cutoff`.
