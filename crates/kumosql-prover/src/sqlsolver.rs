@@ -312,12 +312,6 @@ pub fn flatten_table_name(name: &str) -> String {
     out
 }
 
-fn plain_identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 fn solver_type(type_name: &str) -> Option<&'static str> {
     let upper = type_name.to_ascii_uppercase();
     let base = upper.split(['<', '(']).next().unwrap_or("").trim();
@@ -338,7 +332,7 @@ fn flat_tables(schema: &SqlSolverSchema) -> Result<IndexMap<String, &str>, Trans
     let mut flat: IndexMap<String, &str> = IndexMap::new();
     for table in schema.tables.keys() {
         let name = flatten_table_name(table);
-        if !plain_identifier(&name) {
+        if !kumosql_sql::is_plain_name(&name) {
             return refuse(format!("table {table} has no plain SQL name"));
         }
         if let Some(other) = flat.insert(name.clone(), table) {
@@ -359,7 +353,7 @@ pub fn schema_to_ddl(schema: &SqlSolverSchema) -> Result<String, TranslationErro
         let mut columns = Vec::new();
         for (name, type_name) in &schema.tables[*table] {
             let lower = name.to_ascii_lowercase();
-            if !plain_identifier(&lower) {
+            if !kumosql_sql::is_plain_name(&lower) {
                 return refuse(format!("column {name} of {table} has no plain SQL name"));
             }
             if !seen.insert(lower.clone()) {
@@ -792,7 +786,7 @@ fn render_calcite(printed: &str) -> Result<String, TranslationError> {
             TokenKind::Word => token.text.to_ascii_lowercase(),
             TokenKind::QuotedIdentifier(name) => {
                 let lower = name.to_ascii_lowercase();
-                if !plain_identifier(&lower) {
+                if !kumosql_sql::is_plain_name(&lower) {
                     return refuse(format!("name {name:?} is not a plain SQL identifier"));
                 }
                 lower

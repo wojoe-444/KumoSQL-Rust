@@ -35,18 +35,6 @@ fn d_column(e: &Expr, d: &str) -> Option<String> {
     }
 }
 
-fn is_comparison_op(op: BinaryOperator) -> bool {
-    matches!(
-        op,
-        BinaryOperator::Eq
-            | BinaryOperator::NotEq
-            | BinaryOperator::Lt
-            | BinaryOperator::LtEq
-            | BinaryOperator::Gt
-            | BinaryOperator::GtEq
-    )
-}
-
 /// The derived table's select when it is one plain select with named columns.
 fn plain_select(q: &Query) -> Option<&Select> {
     if q.with.is_some() || !q.order_by.is_empty() || q.limit.is_some() || !q.pipes.is_empty() {
@@ -310,7 +298,7 @@ impl Canon<'_> {
                 }
                 let compared = |c: &str| {
                     on_parts.iter().any(|p| match p.unnested() {
-                        Expr::BinaryOp { left, op, right } if is_comparison_op(*op) => {
+                        Expr::BinaryOp { left, op, right } if op.is_comparison() => {
                             d_column(left, &d).as_deref() == Some(c)
                                 || d_column(right, &d).as_deref() == Some(c)
                         }

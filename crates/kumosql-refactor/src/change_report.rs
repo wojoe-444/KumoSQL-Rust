@@ -967,6 +967,25 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
             }
         }
     }
+    // actions JavaScript makes that could not be read are in no list above, so a change to what
+    // makes them would go unsaid
+    let same_support = !base.support_digest.is_empty()
+        && base.support_digest == head.support_digest
+        && !head.reads_unlisted_files;
+    if !same_support {
+        for (side, pipeline) in [("base", base), ("head", head)] {
+            for path in &pipeline.unread_definitions {
+                diagnostics.push(json!({
+                    "asset": path,
+                    "message": format!(
+                        "{side}: not every action this file defines could be read without running \
+                         it, so a change to one may be missing here; supply a compiled graph \
+                         (--compiled)"
+                    ),
+                }));
+            }
+        }
+    }
     let unmatched = options.usage.map(|usage| {
         let known: BTreeSet<String> = base
             .models

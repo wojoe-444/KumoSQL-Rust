@@ -37,10 +37,23 @@ pub fn quote_backtick_ident_escaped(name: &str) -> String {
     out
 }
 
+/// A dotted table name with each part quoted by [`quote_backtick_ident_escaped`].
+pub fn quote_table_parts(table: &str) -> String {
+    let parts = table.split('.').map(quote_backtick_ident_escaped);
+    parts.collect::<Vec<_>>().join(".")
+}
+
 /// Quote a BigQuery single-quoted string literal with full backslash, newline, carriage-return,
 /// tab, and control-character escaping.
 pub fn quote_string_literal(text: &str) -> String {
     format!("'{}'", escape_string(text, QuoteStyle::Single))
+}
+
+/// Whether `text` is a name that needs no quotes: ASCII letters, digits and `_`, not starting
+/// with a digit. Reserved words are the caller's question.
+pub fn is_plain_name(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// `text` with each masked `${...}` token (`__sqlx_token_N__`, `__kumo_x_…__`, in any case) put
@@ -85,6 +98,16 @@ mod tests {
             quote_string_literal("a'b\\c\nd\re\tf"),
             "'a\\'b\\\\c\\nd\\re\\tf'"
         );
+    }
+
+    #[test]
+    fn plain_names_need_no_quotes() {
+        for name in ["a", "_a1", "Orders"] {
+            assert!(is_plain_name(name), "{name}");
+        }
+        for name in ["", "1a", "a-b", "a.b", "été"] {
+            assert!(!is_plain_name(name), "{name}");
+        }
     }
 
     #[test]

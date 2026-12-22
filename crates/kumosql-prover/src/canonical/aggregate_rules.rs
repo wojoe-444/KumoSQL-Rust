@@ -112,10 +112,6 @@ fn derived_column<'e>(e: &'e Expr, alias: &str) -> Option<&'e str> {
     }
 }
 
-fn is_zero(e: &Expr) -> bool {
-    matches!(e.unnested(), Expr::Literal(Literal::Int(n)) if n == "0")
-}
-
 fn volatile_free(e: &Expr) -> bool {
     let found = crate::volatile::scan_expr(e);
     found.per_row.is_empty() && found.routines.is_empty() && found.system.is_empty()
@@ -223,7 +219,7 @@ impl Rollup<'_> {
         if let Expr::Function(f) = e.unnested() {
             if f.upper_name() == "COALESCE" && plain_call(f) {
                 if let [FunctionArg::Expr(sum), FunctionArg::Expr(zero)] = f.args.as_slice() {
-                    if is_zero(zero) {
+                    if zero.is_int_literal("0") {
                         if let Expr::Function(g) = sum.unnested() {
                             if let Some(counted) = self.sum_of_counts(g) {
                                 return Some(counted);
@@ -918,9 +914,9 @@ impl Canon<'_> {
                 else {
                     return None;
                 };
-                let call = if is_one_literal(right) {
+                let call = if right.is_int_literal("1") {
                     left
-                } else if is_one_literal(left) {
+                } else if left.is_int_literal("1") {
                     right
                 } else {
                     return None;
@@ -981,10 +977,6 @@ impl Canon<'_> {
         }
         self.step("numbering window over a declared unique partition keeps every row");
     }
-}
-
-fn is_one_literal(e: &Expr) -> bool {
-    matches!(e.unnested(), Expr::Literal(Literal::Int(n)) if n == "1")
 }
 
 /// Read every `b.c` (in nested queries too) as `a.c`.

@@ -667,7 +667,9 @@ pub fn semantic_files(paths: &[PathBuf], what: &str) -> Result<Vec<PathBuf>, Cli
                 )
             })?
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| kumosql_pipeline::fs_paths::is_file(p) && is_semantic_document(p))
+            .filter(|p| {
+                kumosql_pipeline::fs_paths::is_file(p) && kumosql_core::paths::is_json_or_yaml(p)
+            })
             .collect();
         if entries.len() > MAX_SEMANTIC_FOLDER_FILES {
             return Err(CliError::new(
@@ -681,16 +683,6 @@ pub fn semantic_files(paths: &[PathBuf], what: &str) -> Result<Vec<PathBuf>, Cli
         out.extend(entries);
     }
     Ok(out)
-}
-
-fn is_semantic_document(path: &Path) -> bool {
-    matches!(
-        path.extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("json" | "yaml" | "yml")
-    )
 }
 
 fn bad(name: &str, detail: &str) -> CliError {

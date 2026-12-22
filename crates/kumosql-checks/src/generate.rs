@@ -17,6 +17,7 @@ use kumosql_facts::{PredicateSqlFormat, Term};
 
 use crate::error::{CheckError, Unsupported};
 use crate::options::{CheckOptions, TableRef};
+use crate::typed::fresh;
 
 /// Which dialect of text is being produced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,15 +52,6 @@ pub(crate) fn indent(text: &str, levels: usize) -> String {
         .map(|l| format!("{pad}{l}"))
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-pub(crate) fn fresh(base: &str, taken: &BTreeSet<String>) -> String {
-    // BigQuery column names are case-insensitive: `Violation` and `violation` collide.
-    let mut s = base.to_owned();
-    while taken.iter().any(|t| t.to_lowercase() == s.to_lowercase()) {
-        s.push('_');
-    }
-    s
 }
 
 /// Every column name the fact mentions, in any relation.

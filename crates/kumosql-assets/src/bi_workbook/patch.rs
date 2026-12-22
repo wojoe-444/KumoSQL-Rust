@@ -1280,14 +1280,6 @@ fn written_tables(sql: &str) -> Result<Vec<Written>, String> {
     Ok(out)
 }
 
-fn plain_identifier(part: &str) -> bool {
-    let mut chars = part.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 /// The statements with every table name spelled as plain parts (`` `p.d.t` `` and `p.d.t` alike),
 /// and the names in `mapping` (lower-cased written parts -> new parts) replaced.
 fn normalized(
@@ -1371,7 +1363,7 @@ pub fn swap_sql(
                     written.join(".")
                 ));
             }
-            let quote_all = !target.split('.').all(plain_identifier);
+            let quote_all = !target.split('.').all(kumosql_sql::is_plain_name);
             for place in places {
                 let source = &sql[place.start..place.end];
                 let plain: String = source.chars().filter(|c| *c != '`' && *c != ' ').collect();

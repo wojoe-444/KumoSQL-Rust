@@ -170,7 +170,8 @@ pub struct AssetIndexAddOutput {
     pub tables: usize,
 }
 
-fn exists(path: &Path, role: &str) -> Result<(), CliError> {
+/// An error naming the `role` of a path that does not exist.
+pub(crate) fn require_path(path: &Path, role: &str) -> Result<(), CliError> {
     if path.exists() {
         return Ok(());
     }
@@ -228,7 +229,7 @@ pub fn asset_index_add(args: &AssetSources) -> Result<Envelope<AssetIndexAddOutp
     ];
     for (role, paths) in lists {
         for path in paths {
-            exists(path, role)?;
+            require_path(path, role)?;
         }
     }
     if lists[..8].iter().all(|(_, paths)| paths.is_empty()) && args.unavailable.is_empty() {
@@ -866,7 +867,7 @@ pub fn rename_asset(args: &RenameAssetArgs) -> Result<Envelope<RenameAssetOutput
 
     if let RenameAction::Check { roots } = &args.action {
         for root in roots {
-            exists(root, "folder to search")?;
+            require_path(root, "folder to search")?;
         }
         let roots: Vec<PathBuf> = roots.iter().map(|r| fsutil::absolute(r)).collect();
         let check = match &args.plan {

@@ -2777,14 +2777,6 @@ fn expr_contains_agg_text(sql: &str) -> bool {
         .is_some_and(|e| contains_agg(&e))
 }
 
-fn is_literal_one(expr: &Expr) -> bool {
-    matches!(expr.unnested(), Expr::Literal(Literal::Int(s)) if s == "1")
-}
-
-fn is_literal_zero(expr: &Expr) -> bool {
-    matches!(expr.unnested(), Expr::Literal(Literal::Int(s)) if s == "0")
-}
-
 fn is_literal_null(expr: &Expr) -> bool {
     matches!(expr.unnested(), Expr::Literal(Literal::Null))
 }
@@ -2879,7 +2871,7 @@ fn parse_one_hot_def(expr: &Expr) -> Option<OneHotDef> {
             else {
                 return None;
             };
-            if is_literal_one(t) && (is_literal_zero(e) || is_literal_null(e)) {
+            if t.is_int_literal("1") && (e.is_int_literal("0") || is_literal_null(e)) {
                 let (col, lit) = extract_eq_col_lit(cond)?;
                 Some(OneHotDef {
                     source_key: expr_key(&col),
@@ -2899,8 +2891,8 @@ fn parse_one_hot_def(expr: &Expr) -> Option<OneHotDef> {
             let b = &branches[0];
             let ok_else = else_result
                 .as_deref()
-                .is_none_or(|e| is_literal_zero(e) || is_literal_null(e));
-            if is_literal_one(&b.result) && ok_else {
+                .is_none_or(|e| e.is_int_literal("0") || is_literal_null(e));
+            if b.result.is_int_literal("1") && ok_else {
                 let (col, lit) = extract_eq_col_lit(&b.condition)?;
                 Some(OneHotDef {
                     source_key: expr_key(&col),
@@ -2994,10 +2986,10 @@ fn parse_agg_info(expr: &Expr) -> Option<AggInfo> {
         FunctionArg::Expr(inner) => {
             if !f.distinct && matches!(name.as_str(), "SUM" | "COUNT" | "MIN" | "MAX") {
                 if let Some((pred, val, else_e)) = parse_filtered_expr(inner) {
-                    let is_count_one = name == "COUNT" && is_literal_one(&val);
+                    let is_count_one = name == "COUNT" && val.is_int_literal("1");
                     let else_zero_or_null = else_e
                         .as_ref()
-                        .is_none_or(|e| is_literal_zero(e) || is_literal_null(e));
+                        .is_none_or(|e| e.is_int_literal("0") || is_literal_null(e));
                     if else_zero_or_null {
                         return Some(AggInfo {
                             func: name,
@@ -3009,7 +3001,7 @@ fn parse_agg_info(expr: &Expr) -> Option<AggInfo> {
                     }
                 }
             }
-            if name == "COUNT" && !f.distinct && is_literal_one(inner) {
+            if name == "COUNT" && !f.distinct && inner.is_int_literal("1") {
                 return Some(AggInfo {
                     func: name,
                     distinct: false,
@@ -3529,7 +3521,7 @@ fn parse_ratio(expr: &Expr) -> Option<(Expr, Expr, RatioStyle)> {
                 if f.upper_name() == "NULLIF" && f.args.len() == 2 {
                     if let (FunctionArg::Expr(den), FunctionArg::Expr(z)) = (&f.args[0], &f.args[1])
                     {
-                        if is_literal_zero(z) {
+                        if z.is_int_literal("0") {
                             return Some((
                                 left.as_ref().clone(),
                                 den.clone(),

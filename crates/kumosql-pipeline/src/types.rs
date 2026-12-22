@@ -152,6 +152,19 @@ impl ModelKind {
         }
     }
 
+    /// Whether the model is a query that builds a table or view: unlike [`ModelKind::is_query`],
+    /// not an assertion, a test or an unknown kind.
+    pub fn builds_table(self) -> bool {
+        matches!(
+            self,
+            ModelKind::Table
+                | ModelKind::View
+                | ModelKind::Incremental
+                | ModelKind::MaterializedView
+                | ModelKind::Sql
+        )
+    }
+
     /// Whether the model's SQL is one query whose result is the table.
     pub fn is_query(self) -> bool {
         !matches!(self, ModelKind::Operations | ModelKind::Declaration)

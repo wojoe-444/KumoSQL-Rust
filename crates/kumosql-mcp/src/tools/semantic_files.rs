@@ -93,16 +93,6 @@ pub fn name(path: &Path) -> String {
         .unwrap_or_else(|| "(folder)".to_string())
 }
 
-fn is_document(path: &Path) -> bool {
-    matches!(
-        path.extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("json" | "yaml" | "yml")
-    )
-}
-
 /// One file to read: its path and whether it came from a folder listing.
 pub struct Listed {
     pub path: PathBuf,
@@ -127,7 +117,7 @@ pub fn list_documents(paths: &[PathBuf]) -> Result<Vec<Listed>, ToolError> {
         let mut entries: Vec<PathBuf> = kumosql_core::fs_paths::read_dir(path)
             .map_err(|_| ToolError::new("a folder could not be read"))?
             .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|f| f.is_file() && is_document(f))
+            .filter(|f| f.is_file() && kumosql_core::paths::is_json_or_yaml(f))
             .collect();
         entries.sort();
         out.extend(entries.into_iter().map(|path| Listed {

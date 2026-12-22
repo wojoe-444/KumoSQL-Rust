@@ -24,6 +24,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use kumosql_sql::ast::*;
 use serde::{Deserialize, Serialize};
 
+use crate::joinorder::{equal_columns, qualifier_of};
 use crate::model_reuse::{read_for_mining, read_for_mining_query, ReadQuery, ReuseOptions};
 use crate::sqlutil;
 
@@ -164,15 +165,6 @@ impl Candidate {
     }
 }
 
-fn parts(e: &Expr) -> Option<(String, String)> {
-    match e.unnested() {
-        Expr::CompoundIdentifier(p) if p.len() == 2 => {
-            Some((p[0].value.clone(), p[1].value.clone()))
-        }
-        _ => None,
-    }
-}
-
 /// The join graph of the query's own SELECT, or `None` when the query cannot be read (see
 /// [`Mined::skips`]). A query with CTEs has one graph per CTE as well; [`mine`] reads them all.
 pub fn graph_of(sql: &str, schema: &BTreeMap<String, Vec<String>>) -> Option<Graph> {
@@ -199,47 +191,21 @@ pub fn graphs_of(
 
 fn graph_from(read: ReadQuery) -> Graph {
     let tables: BTreeMap<String, String> = read.tables.into_iter().collect();
-    let mut parents: BTreeMap<(String, String), (String, String)> = BTreeMap::new();
-    fn find(
-        parents: &mut BTreeMap<(String, String), (String, String)>,
-        x: (String, String),
-    ) -> (String, String) {
-        parents.entry(x.clone()).or_insert_with(|| x.clone());
-        let mut current = x;
-        loop {
-            let p = parents[&current].clone();
-            if p == current {
-                return current;
-            }
-            current = p;
-        }
-    }
-    for c in &read.conjuncts {
-        if let Expr::BinaryOp {
+    let groups = equal_columns(read.conjuncts.iter().filter_map(|c| match c.unnested() {
+        Expr::BinaryOp {
             left,
             op: BinaryOperator::Eq,
             right,
-        } = c.unnested()
-        {
-            if let (Some(a), Some(b)) = (parts(left), parts(right)) {
-                if a.0 != b.0 {
-                    let ra = find(&mut parents, a);
-                    let rb = find(&mut parents, b);
-                    parents.insert(ra, rb);
-                }
-            }
+        } => {
+            let (a, b) = (qualifier_of(left)?, qualifier_of(right)?);
+            (a.0 != b.0).then_some((a, b))
         }
-    }
-    let mut groups: BTreeMap<(String, String), BTreeSet<(String, String)>> = BTreeMap::new();
-    let keys: Vec<(String, String)> = parents.keys().cloned().collect();
-    for column in keys {
-        let root = find(&mut parents, column.clone());
-        groups.entry(root).or_default().insert(column);
-    }
+        _ => None,
+    }));
     let mut columns: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for root in &read.roots {
         for c in sqlutil::columns_of(root) {
-            if let Some((t, n)) = parts(c) {
+            if let Some((t, n)) = qualifier_of(c) {
                 columns.entry(t).or_default().insert(n);
             }
         }
@@ -247,7 +213,7 @@ fn graph_from(read: ReadQuery) -> Graph {
     // A CTE's name is not a table: its columns are not part of any join shape, but equalities
     // that pass through it still tie the real tables together (the classes were closed first).
     let classes = groups
-        .into_values()
+        .into_iter()
         .map(|members| {
             members
                 .into_iter()

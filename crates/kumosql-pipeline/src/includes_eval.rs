@@ -121,7 +121,7 @@ impl fmt::Display for HelperFailure {
 // ------------------------------------------------------------------------ tokens
 
 #[derive(Debug, Clone, PartialEq)]
-enum Tok {
+pub(crate) enum Tok {
     Ident(String),
     Num(f64),
     Str(String),
@@ -134,7 +134,7 @@ enum Tok {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum TemplatePiece {
+pub(crate) enum TemplatePiece {
     Text(String),
     Code(String),
 }
@@ -1387,6 +1387,26 @@ impl Includes {
         includes
     }
 
+    /// Some function of a module may change an array or object it is handed.
+    pub(crate) fn may_change_arguments(&self) -> bool {
+        self.shared_push
+    }
+
+    /// The files of the modules nothing is read from: something they do while they load, or that
+    /// other code does to them, is not known.
+    pub(crate) fn unread_files(&self) -> Vec<&str> {
+        let unread = |m: &&Module| m.load_failure.is_some();
+        let files = self.modules.iter().filter(unread);
+        files.map(|m| m.file.as_str()).collect()
+    }
+
+    /// Code outside `includes/` may change a module, so nothing read from one is sure.
+    pub(crate) fn changed_from_outside(&mut self) {
+        for module in &mut self.modules {
+            module.unread(Fail::syntax("code outside includes/ changes a module"));
+        }
+    }
+
     /// Whether a module of this name exists.
     pub fn has_module(&self, name: &str) -> bool {
         self.names.iter().any(|n| n == name)
@@ -2023,6 +2043,34 @@ fn with_template_code(toks: &[Tok]) -> Option<Vec<Tok>> {
     Some(all)
 }
 
+/// The tokens of JavaScript code, with the code of each template interpolation in parentheses, or
+/// `None` when some of it cannot be read.
+pub(crate) fn code_tokens(text: &str) -> Option<Vec<Tok>> {
+    fn expand(toks: Vec<Tok>, depth: usize, into: &mut Vec<Tok>) -> Option<()> {
+        for tok in toks {
+            let Tok::Template(pieces) = tok else {
+                into.push(tok);
+                continue;
+            };
+            into.push(Tok::Punct("("));
+            for piece in pieces {
+                if let TemplatePiece::Code(code) = piece {
+                    if depth == 0 {
+                        return None;
+                    }
+                    expand(lex(&code).ok()?, depth - 1, into)?;
+                    into.push(Tok::Punct(";"));
+                }
+            }
+            into.push(Tok::Punct(")"));
+        }
+        Some(())
+    }
+    let mut out = Vec::new();
+    expand(lex(text).ok()?, 16, &mut out)?;
+    Some(out)
+}
+
 /// What the functions and statements of a module change.
 #[derive(Default)]
 struct Writes {
@@ -2037,7 +2085,7 @@ struct Writes {
 }
 
 /// Methods that change the array they are called on, and those whose result is a new array.
-const MUTATORS: &[&str] = &[
+pub(crate) const MUTATORS: &[&str] = &[
     "pop",
     "shift",
     "unshift",

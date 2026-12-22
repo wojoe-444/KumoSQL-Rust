@@ -277,13 +277,15 @@ impl SchemaFile {
                         if let Some(schema) = parse_value(&value, source)? {
                             return Ok(schema);
                         }
-                        if has_extension(source, &["yaml", "yml"]) {
+                        if kumosql_core::paths::has_extension(source, &["yaml", "yml"]) {
                             return Err(PipelineError::Invalid(format!(
                                 "{source}: YAML document is not a recognized schema shape"
                             )));
                         }
                     }
-                    Err(yaml_err) if has_extension(source, &["yaml", "yml"]) => {
+                    Err(yaml_err)
+                        if kumosql_core::paths::has_extension(source, &["yaml", "yml"]) =>
+                    {
                         return Err(PipelineError::Invalid(yaml_error_message(
                             source, &yaml_err,
                         )));
@@ -654,13 +656,6 @@ fn snapshot_to_schema_file(snapshot: kumosql_types::SchemaSnapshot) -> SchemaFil
         tables,
         column_sources,
     }
-}
-
-fn has_extension(source: &str, exts: &[&str]) -> bool {
-    Path::new(source)
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| exts.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
 fn yaml_error_message(source: &str, err: &serde_yaml::Error) -> String {

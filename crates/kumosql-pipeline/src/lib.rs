@@ -92,6 +92,7 @@ pub mod malloy;
 pub mod malloy_check;
 pub mod malloy_model;
 mod masked;
+mod outside_code;
 pub mod pipeline;
 pub mod policy_tags;
 pub mod procedures;

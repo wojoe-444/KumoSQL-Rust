@@ -34,16 +34,6 @@ fn bad_input(message: impl Into<String>) -> CliError {
     CliError::new(ErrorKind::BadInput, message)
 }
 
-fn is_contract_file(path: &Path) -> bool {
-    matches!(
-        path.extension()
-            .and_then(|e| e.to_str())
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("json" | "yaml" | "yml")
-    )
-}
-
 /// The `schema` a document declares, when it is a JSON or YAML mapping that declares one.
 fn declared_schema(name: &str, text: &str) -> Option<String> {
     let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text).trim_start();
@@ -145,7 +135,7 @@ pub(crate) fn load_stand_ins_with_logical_tables(
                     )
                 })?
                 .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| crate::fs_paths::is_file(p) && is_contract_file(p))
+                .filter(|p| crate::fs_paths::is_file(p) && kumosql_core::paths::is_json_or_yaml(p))
                 .collect();
             entries.sort();
             if entries.len() > MAX_FOLDER_FILES {

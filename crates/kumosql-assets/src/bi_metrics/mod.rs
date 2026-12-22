@@ -285,18 +285,6 @@ impl Known {
     }
 }
 
-fn slug(text: &str) -> String {
-    let mut out = String::new();
-    for c in text.chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
-        } else if !out.ends_with('_') {
-            out.push('_');
-        }
-    }
-    out.trim_matches('_').to_string()
-}
-
 fn column_type(datatype: Option<&str>) -> &'static str {
     match datatype {
         Some("integer") => "INT64",
@@ -553,8 +541,8 @@ impl Translator<'_> {
             ));
             format!(
                 "bi_custom_sql.{}.{}",
-                slug(&format!("{}_{}", self.asset, self.ds.caption)),
-                slug(&relation.name)
+                kumosql_core::text::slug(&format!("{}_{}", self.asset, self.ds.caption)),
+                kumosql_core::text::slug(&relation.name)
             )
         };
         // A model's aggregate column is read as a column of its own table: the field aggregates it
@@ -566,7 +554,11 @@ impl Translator<'_> {
             let mut hash = <sha2::Sha256 as sha2::Digest>::new();
             sha2::Digest::update(&mut hash, key.to_lowercase().as_bytes());
             let digest = hex::encode(sha2::Digest::finalize(hash));
-            let pseudo = format!("bi_model_column.m{}.{}", &digest[..12], slug(&key));
+            let pseudo = format!(
+                "bi_model_column.m{}.{}",
+                &digest[..12],
+                kumosql_core::text::slug(&key)
+            );
             self.rewrites.insert(pseudo.clone(), key.clone());
             self.agg_reads.insert((key.clone(), column.clone()));
             pseudo
@@ -1209,7 +1201,10 @@ mod tests {
 
     #[test]
     fn slugs() {
-        assert_eq!(slug("a/Orders (sales).twb"), "a_orders_sales_twb");
+        assert_eq!(
+            kumosql_core::text::slug("a/Orders (sales).twb"),
+            "a_orders_sales_twb"
+        );
     }
 
     #[test]

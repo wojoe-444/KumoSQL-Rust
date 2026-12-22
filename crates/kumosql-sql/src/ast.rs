@@ -2009,6 +2009,11 @@ impl Expr {
         }
     }
 
+    /// Whether this is the integer literal written `text` (parentheses ignored).
+    pub fn is_int_literal(&self, text: &str) -> bool {
+        matches!(self.unnested(), Expr::Literal(Literal::Int(n)) if n == text)
+    }
+
     /// The column path of an identifier or a dotted identifier (`a`, `t.a`, `t.s.f`).
     pub fn column_parts(&self) -> Option<Vec<&str>> {
         match self {

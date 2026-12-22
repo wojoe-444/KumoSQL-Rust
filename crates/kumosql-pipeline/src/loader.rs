@@ -36,6 +36,10 @@ use crate::column_docs::{columns_from_js, compiled_columns, read_include_refs, C
 use crate::error::{PipelineError, Result};
 use crate::js_project::{read_js, JsAction};
 use crate::lineage::LineageLimits;
+use crate::outside_code::{
+    defines_elsewhere, defining_files, global_name, js_changes_a_module, loops_over_unread,
+    required_paths, sqlx_changes_a_module,
+};
 use crate::pipeline::Pipeline;
 use crate::policy_tags::{compiled_policy_tags, policy_tags_from_js};
 pub use crate::project_discovery::{IgnoreRules, IgnoredFolder};
@@ -425,6 +429,7 @@ struct Project {
     unread_definitions: Vec<String>,
     unread_tables: BTreeMap<String, String>,
     input_digest: String,
+    support_digest: String,
     reads_unlisted_files: bool,
     incomplete_js: bool,
     /// `(reader, table, function)` for each `ref()` or `resolve()` that reads a table's output.
@@ -1392,50 +1397,18 @@ fn unread_config(config: &SqlxConfig, resolver: &RefLookup<'_>) -> Vec<String> {
 /// Whether some file `require`s something that is not one of `files`: a package, a JSON file, or
 /// a path written as an expression.
 fn requires_unlisted(files: &BTreeMap<String, String>) -> bool {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    let re = RE.get_or_init(|| {
-        Regex::new(r#"\brequire\s*\(\s*(?:"([^"]*)"|'([^']*)'|`([^`$]*)`)?"#).expect("valid regex")
-    });
     files.iter().any(|(path, text)| {
-        if !text.contains("require")
-            || !(ends_with_ascii_ci(path, ".js") || ends_with_ascii_ci(path, ".sqlx"))
-        {
-            return false;
-        }
-        re.captures_iter(&kumosql_sql::js::strip_comments(text))
-            .any(|caps| {
-                let Some(written) = caps.get(1).or(caps.get(2)).or(caps.get(3)) else {
-                    return true;
-                };
-                let written = written.as_str();
-                let mut parts: Vec<&str> = if written.starts_with('.') {
-                    path.split('/')
-                        .rev()
-                        .skip(1)
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .rev()
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                for part in written.split('/') {
-                    match part {
-                        "" | "." => {}
-                        ".." => {
-                            parts.pop();
-                        }
-                        part => parts.push(part),
-                    }
-                }
-                let target = parts.join("/");
-                !files.contains_key(&target) && !files.contains_key(&format!("{target}.js"))
+        (ends_with_ascii_ci(path, ".js") || ends_with_ascii_ci(path, ".sqlx"))
+            && required_paths(path, text).into_iter().any(|target| {
+                target.is_none_or(|target| {
+                    !files.contains_key(&target) && !files.contains_key(&format!("{target}.js"))
+                })
             })
     })
 }
 
 /// A digest of the paths and contents of `files`.
-fn digest(files: &BTreeMap<String, String>) -> String {
+fn digest<'a>(files: impl Iterator<Item = (&'a String, &'a String)>) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     for (path, text) in files {
@@ -1628,7 +1601,10 @@ fn build(
         })
         .collect();
     let inside_nested = |p: &str| nested.iter().any(|n| p.starts_with(n.as_str()));
-    project.input_digest = digest(&files);
+    project.input_digest = digest(files.iter());
+    project.support_digest = digest(files.iter().filter(|(path, _)| {
+        !ends_with_ascii_ci(path, ".sqlx") && !ends_with_ascii_ci(path, ".sql")
+    }));
     project.reads_unlisted_files = requires_unlisted(&files);
     let use_definitions = files.keys().any(|p| p.starts_with("definitions/"));
     project.include_modules = files
@@ -1642,12 +1618,37 @@ fn build(
         })
         .map(|p| p[9..p.len() - 3].to_string())
         .collect();
-    let helpers = crate::includes_eval::Includes::from_files(
+    let mut helpers = crate::includes_eval::Includes::from_files(
         files
             .iter()
             .filter(|(p, _)| !inside_nested(p))
             .map(|(p, t)| (p.as_str(), t.as_str())),
     );
+    let runs = |path: &str| {
+        !inside_nested(path)
+            && !path.contains("node_modules/")
+            && !path.starts_with("includes/")
+            && (!use_definitions || path.starts_with("definitions/"))
+    };
+    let global: HashSet<&str> = files.keys().filter_map(|p| global_name(p)).collect();
+    let passes_on = helpers.may_change_arguments();
+    let changed_from_outside = !helpers.is_empty()
+        && files
+            .iter()
+            .filter(|(path, _)| runs(path))
+            .any(|(path, text)| {
+                if ends_with_ascii_ci(path, ".sqlx") {
+                    sqlx_changes_a_module(text, &global, passes_on)
+                } else {
+                    ends_with_ascii_ci(path, ".js") && js_changes_a_module(text, &global, passes_on)
+                }
+            });
+    if changed_from_outside {
+        helpers.changed_from_outside();
+    }
+    let defining = defining_files(&files);
+    let unread_modules = helpers.unread_files().into_iter().map(str::to_string);
+    let unread_modules: BTreeSet<String> = unread_modules.collect();
     project.includes = Some(std::sync::Arc::new(helpers));
     let modules: IndexMap<String, IndexMap<String, JsValue>> = files
         .iter()
@@ -1659,6 +1660,8 @@ fn build(
 
     // JavaScript actions and declarations
     let mut js_assets: Vec<(String, JsAction)> = Vec::new();
+    // actions a later statement sets something on, by file and name
+    let mut detached: HashSet<(String, String)> = HashSet::new();
     for (path, text) in &files {
         if !ends_with_ascii_ci(path, ".js") || path.contains("node_modules/") || inside_nested(path)
         {
@@ -1683,6 +1686,8 @@ fn build(
             && reading.actions.is_empty()
             && kumosql_sql::js::strip_comments(text).contains('(')
             || !reading.complete
+            || defines && defines_elsewhere(path, text, &files, &defining)
+            || defines && loops_over_unread(path, text, &files, &unread_modules)
         {
             project.unread_definitions.push(path.clone());
         }
@@ -1695,6 +1700,9 @@ fn build(
             );
         }
         for action in reading.actions {
+            if reading.detached.contains(&action.name) {
+                detached.insert((path.clone(), action.name.clone()));
+            }
             if action.function == "declare" || !use_definitions || path.starts_with("definitions/")
             {
                 js_assets.push((path.clone(), action));
@@ -1877,7 +1885,11 @@ fn build(
             // the config is rebuilt from values, so nothing in it has a place in the file
             config_offset: None,
             config_unreadable: false,
-            unread: Vec::new(),
+            unread: if detached.contains(&(path.clone(), action.name.clone())) {
+                vec!["what is set on the action after its call".to_string()]
+            } else {
+                Vec::new()
+            },
         };
         let label = format!("columns config in {path}");
         if let Some(asset) = project.first_step(
@@ -2066,6 +2078,7 @@ fn finish(mut project: Project, options: &LoadOptions) -> Pipeline {
         unread_definitions: project.unread_definitions,
         unread_tables: project.unread_tables,
         input_digest: project.input_digest,
+        support_digest: project.support_digest,
         reads_unlisted_files: project.reads_unlisted_files,
         limits: options.limits.unwrap_or_else(LineageLimits::from_env),
         warehouse_schema: options.warehouse_schema.clone(),

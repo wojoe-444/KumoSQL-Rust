@@ -21,8 +21,8 @@ use kumosql_pipeline::project_discovery::IgnoreRules;
 
 use crate::parity_analysis::bad_args;
 use crate::{
-    display_name, find_project, load_schema, read_compiled_input, require_dir, require_file,
-    CliError, ErrorKind, SemanticPaths, RUN_STACK_BYTES,
+    find_project, load_schema, read_compiled_input, require_dir, require_file, CliError, ErrorKind,
+    SemanticPaths, RUN_STACK_BYTES,
 };
 
 /// What the server loads and how it answers. Every field is optional: without a project it
@@ -182,16 +182,6 @@ pub fn mcp_cache_dir() -> PathBuf {
     kumosql_mcp::cache::default_dir()
 }
 
-fn require_path(path: &Path, role: &str) -> Result<(), CliError> {
-    if path.exists() {
-        return Ok(());
-    }
-    Err(CliError::new(
-        ErrorKind::NotFound,
-        format!("the {role} {} does not exist", display_name(path)),
-    ))
-}
-
 /// The session `options` describe, checked but not started: nothing of the project is loaded yet.
 fn session(options: &McpServeOptions) -> Result<std::sync::Arc<Session>, CliError> {
     let (settings, load, inputs) = session_parts(options)?;
@@ -218,7 +208,7 @@ pub(crate) fn session_parts(
         (&options.reconcile_results, "reconcile results path"),
     ] {
         for path in paths {
-            require_path(path, role)?;
+            crate::saved_assets::require_path(path, role)?;
         }
     }
     for (paths, role) in [

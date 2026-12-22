@@ -249,20 +249,16 @@ fn simple_exists_item(item: &SelectItem) -> bool {
     options.replace.iter().all(|r| simple_exists_expr(&r.expr))
 }
 
-fn is_int(e: &Expr, text: &str) -> bool {
-    matches!(e.unnested(), Expr::Literal(Literal::Int(t)) if t == text)
-}
-
 /// For `x > n`, `x >= next`, `n < x` and `next <= x` (`next` being `n + 1`), the `x`.
 fn operand_above<'a>(e: &'a Expr, n: &str, next: &str) -> Option<&'a Expr> {
     let Expr::BinaryOp { left, op, right } = e.unnested() else {
         return None;
     };
     match op {
-        BinaryOperator::Gt if is_int(right, n) => Some(left),
-        BinaryOperator::GtEq if is_int(right, next) => Some(left),
-        BinaryOperator::Lt if is_int(left, n) => Some(right),
-        BinaryOperator::LtEq if is_int(left, next) => Some(right),
+        BinaryOperator::Gt if right.is_int_literal(n) => Some(left),
+        BinaryOperator::GtEq if right.is_int_literal(next) => Some(left),
+        BinaryOperator::Lt if left.is_int_literal(n) => Some(right),
+        BinaryOperator::LtEq if left.is_int_literal(next) => Some(right),
         _ => None,
     }
 }

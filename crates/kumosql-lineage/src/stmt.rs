@@ -1210,7 +1210,7 @@ impl Interp {
             on.push(per);
             trows.push(row);
         }
-        let certain_src: Vec<bool> = src.rows.iter().map(certain_row).collect();
+        let certain_src: Vec<bool> = src.rows.iter().map(|r| certain(&r.rows)).collect();
         // `ON target.c = source.k` with a plain source table: the key it matches on
         let talias = m
             .target_alias
@@ -1229,7 +1229,7 @@ impl Interp {
             .and_then(|(table, salias)| {
                 key_equality(&m.on, &talias, &salias).map(|(tc, sc)| (tc, table, sc))
             });
-        let certain_tgt: Vec<bool> = groups.iter().map(certain_group).collect();
+        let certain_tgt: Vec<bool> = groups.iter().map(|g| certain(&g.rows)).collect();
 
         let mut new_groups: Vec<RowGroup> = Vec::new();
         for (gi, g) in groups.iter().enumerate() {
@@ -2353,19 +2353,10 @@ fn assign_all_cover(assign: &[Assignment]) -> bool {
 }
 
 /// Rows that surely exist: built from constants with no condition.
-fn certain_row(r: &ARow) -> bool {
-    r.rows.i.is_empty()
-        && !r.rows.d.is_empty()
-        && r.rows
-            .d
-            .iter()
-            .all(|n| matches!(n, Node::Origin(Origin::Constant { text }) if text == "ROW"))
-}
-
-fn certain_group(g: &RowGroup) -> bool {
-    g.rows.i.is_empty()
-        && !g.rows.d.is_empty()
-        && g.rows
+fn certain(rows: &Val) -> bool {
+    rows.i.is_empty()
+        && !rows.d.is_empty()
+        && rows
             .d
             .iter()
             .all(|n| matches!(n, Node::Origin(Origin::Constant { text }) if text == "ROW"))
