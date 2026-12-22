@@ -43,7 +43,7 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql snapshot-check FILE [--max-age-days N]` | What an `INFORMATION_SCHEMA.COLUMNS` export holds, and how old it is |
 | `kumosql lineage [SQL]` | Input `tables`, output `columns` and their sources, and columns used in row `conditions` |
 | `kumosql query-containment NARROW BROAD [--set] [--schema FILE] [--columns-by-position]` | Whether every row in the first result appears at least as often in the second. `--set` ignores duplicates. |
-| `kumosql lineage --project DIR` or `--compiled-graph FILE [--jobs PATH] [--model X [--column C] [--depth N]] [--summary] [--format ndjson]` | Trace output columns through a Dataform project, or its compiled actions, and optional scheduled jobs; one node's neighborhood, counts or one record per edge: [targeted lineage](targeted-lineage.md) |
+| `kumosql lineage --project DIR` or `--compiled-graph FILE [--jobs PATH [--procedures PATH]...] [--model X [--column C] [--depth N]] [--summary] [--format ndjson]` | Trace output columns through a Dataform project, or its compiled actions, and optional scheduled jobs; one node's neighborhood, counts or one record per edge: [targeted lineage](targeted-lineage.md) |
 | `kumosql assets tableau <path>` | Table reads from Tableau workbooks |
 | `kumosql assets notebook <path>` | Table reads and writes from notebook SQL cells |
 | `kumosql change-report <base> <head>` | Model changes between two Dataform project states, each a local folder or a git revision; `--format markdown\|sarif` for pull requests. `--fail-on behavior_change` is a [CI gate](baseline-gates.md) for protected outputs |
@@ -126,7 +126,7 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql semantic-coverage <project-dir>` | How much of the project its Malloy models, output specs and catalog cover |
 | `kumosql facts-propagate <project-dir>` | Admitted contract facts propagated through a Dataform pipeline |
 | `kumosql pipeline-graph <project-dir> [--jobs FILE]...` | The project DAG: nodes, edges, topological layers, roots, leaves and cycles. `--jobs` adds the edges that a [job history](#readers-from-job-history-and-reports) records |
-| `kumosql impact <project-dir> --table TABLE [--column C] [--usage FILE] [--jobs PATH] [--reports FILE] [--select GLOB] [--tag TAG] [--folder DIR]` (or `--target TABLE.COLUMN`) | The downstream blast radius of a table or column change, with the [readers outside the project](external-consumers.md) a usage export names. For a column, every [downstream column and reader](targeted-lineage.md) with the transform of each hop |
+| `kumosql impact <project-dir> --table TABLE [--column C] [--usage FILE] [--jobs PATH [--procedures PATH]...] [--reports FILE] [--select GLOB] [--tag TAG] [--folder DIR]` (or `--target TABLE.COLUMN`) | The downstream blast radius of a table or column change, with the [readers outside the project](external-consumers.md) a usage export names. For a column, every [downstream column and reader](targeted-lineage.md) with the transform of each hop |
 | `kumosql schema-change <project-dir> --before FILE --after FILE` | Before and after schema snapshots compared against a project |
 | `kumosql project-checks <project-dir>` | Static repository checks for a Dataform project, including `join_key_type_mismatch`; `--format markdown\|sarif` for pull requests |
 | `kumosql column-docs <project-dir>` | Column documentation and its coverage |
@@ -691,6 +691,20 @@ kumosql schema lineage
 In the first report, `proj.core.totals.revenue` depends on `proj.stage.paid.amount`. The second adds the writer of `proj.stage.paid`, so you can follow `amount` back to `proj.raw.orders.amount`. The `node_identities` map names the writer as job `paid_orders`, step 1.
 
 `--jobs` accepts a saved job history (JSON, JSON lines or CSV), a manifest (YAML or JSON), or a folder containing `jobs.yaml`, `jobs.yml` or `jobs.json`. Use trusted manifests. The loader reads each script relative to its manifest. The example folder `jobs/` produces the same result as `history.json`. Failed jobs and dry runs are skipped. Multiple writers for a declaration leave it unresolved.
+
+`--procedures PATH` (repeatable, also in `impact` and `warehouse-lineage`) gives the stored procedures that the jobs call and do not define. A `CALL` is then read as [the procedure's body](pipeline-analysis.md#scripts-and-stored-procedures), so the tables it writes are traced. Without it, such a `CALL` is the gap `job_call_not_inlined`. `PATH` is a `.sql` file or folder with `CREATE PROCEDURE` statements, or a saved result (JSON, JSON lines or CSV) of this query:
+
+```sql
+SELECT routine_schema, routine_name, ddl
+FROM `my-project.region-us.INFORMATION_SCHEMA.ROUTINES`
+WHERE routine_type = 'PROCEDURE'
+```
+
+```sh
+kumosql lineage --project . --jobs jobs.json --procedures routines.json
+```
+
+When two paths define the same procedure, the first one is used. A path that defines no SQL procedure is refused. Nothing is run or fetched.
 
 The `kumosql/lineage/v1` document lists `column_lineage` rows in node and column order. Each row gives its direct `sources`, `transform`, `status` (`traced`, `constant` or `unknown`) and whether its entire upstream trace is `complete`. An unknown row can include a `reason`. Expressions, filters and intermediate steps can contain SQL and literal values. Treat the report as sensitive.
 

@@ -97,7 +97,7 @@ A `CALL` of a known procedure with simple arguments is read as the procedure bod
 Procedures are looked up in this order:
 
 1. The definition in the script itself.
-2. Procedures you supply as `CREATE PROCEDURE` text in a `ProcedureSet`, such as procedures that live only in BigQuery. Pass them to `Pipeline::from_sql_with_procedures`, `job_sql::script_steps_with`, `job_sql::with_jobs_and_procedures` or `job_sql::load_into_with`.
+2. Procedures you supply as `CREATE PROCEDURE` text in a `ProcedureSet`, such as procedures that live only in BigQuery. Pass them to `Pipeline::from_sql_with_procedures`, `job_sql::script_steps_with`, `job_sql::with_jobs_and_procedures` or `job_sql::load_into_with`. On the command line, use `--procedures` of [`lineage`](cli.md#kumosql-lineage---compiled-graph-file---jobs-path), `impact` or `warehouse-lineage`.
 3. For job SQL, a definition in another loaded job script. Manifest steps may name a table that a `CALL` writes.
 
 ```rust
@@ -114,7 +114,7 @@ An argument may be a literal, a script variable or another expression without a 
 - Job SQL reports the `CALL` as a `job_call_not_inlined` diagnostic with its statement number and reason. Later steps keep the `CALL` as written. `job_sql::script_call_gaps` lists these gaps for one script.
 - An `EXECUTE IMMEDIATE` whose text is not known before the script runs is not expanded either. Its statement stays visible as a gap, and the models around it load. See [Dynamic SQL in scripts](#dynamic-sql-in-scripts) for the text that is read.
 
-None of this runs SQL or contacts BigQuery. Procedure texts come only from the script, the other loaded job files, or the `ProcedureSet` you pass.
+None of this runs SQL or contacts BigQuery. Procedure texts come only from the script, the other loaded job files, or the `ProcedureSet` or `--procedures` files you pass.
 
 Use `kumosql::analysis::malloy_serving::check_serving_path` to check whether the `run:` statements of a Malloy file can serve a table. It compiles the common query subset—including `timezone:` directives (lowering naive timestamp literals and typed `::date`/`::timestamp` casts explicitly, and refusing ambiguous unknown-type casts under non-UTC timezones), `|` alternations, `~`/`!~` pattern matches (`LIKE` and `r'...'` regexes via `REGEXP_CONTAINS`), `@YYYY-MM-DD` / `@YYYY-MM-DD HH:MM:SS` literals, `pick` (with or without `else`), `?` with partial comparisons and applied picks, `now`, temporal filter literals (`f'last 7 days'`), timeframe truncation, extraction, offsets and interval measurement (`x.month`, `month(x)`, `x + 7 days`, `days(a to b)`, in the query timezone), and Malloy's keyed (symmetric) aggregates over `join_many` and `join_cross` fan-out (see [supported Malloy constructs](cli.md#supported-malloy-constructs-in-serve))—to BigQuery SQL offline, stacks the runs with `UNION ALL BY NAME`, and compares columns, types, grain, measure additivity, and layout with the target model or schema entry. It reports any run it cannot compile as `unknown` with the reason. Set `ServingOptions::equivalence` or `ServingOptions::synthetic` to also compare the stacked SQL with the target's SQL using the prover or seeded synthetic data.
 
