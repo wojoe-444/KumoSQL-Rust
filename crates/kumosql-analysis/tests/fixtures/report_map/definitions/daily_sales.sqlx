@@ -1,0 +1,17 @@
+config { type: "table", database: "acme-shop", schema: "reports", name: "daily_sales" }
+WITH base AS (
+  SELECT * FROM `acme-shop.staging.stg_orders` WHERE order_state != 'test'
+)
+SELECT
+  DATE(TS) AS SALES_DATE,
+  chan AS origin,
+  SUM(amt) AS turnover,
+  SUM(gross) AS net_sales,
+  COUNTIF(order_state = 'paid') AS settled,
+  COUNT(DISTINCT buyer_id) AS shoppers,
+  COUNT(*) AS tickets,
+  SAFE_DIVIDE(SUM(amt), COUNT(*)) AS basket,
+  SUM(IF(order_state = 'paid', amt, NULL)) AS banked,
+  SUM(disc) AS markdowns
+FROM base
+GROUP BY SALES_DATE, origin

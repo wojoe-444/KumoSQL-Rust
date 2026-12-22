@@ -1,0 +1,20 @@
+import "customers.malloy"
+
+source: orders is bigquery.table('acme-shop.raw.orders') extend {
+  primary_key: order_id
+  join_one: buyer is customers with customer_id
+
+  dimension:
+    order_day is created_ts::date
+    sales_channel is channel
+
+  measure:
+    order_count is count()
+    net_revenue is net_amount.sum()
+    gross_revenue is gross_amount.sum()
+    paid_orders is count() { where: status = 'paid' }
+    cancelled_orders is count() { where: status = 'cancelled' }
+    customers is count(distinct customer_id)
+    average_order_value is net_revenue / order_count
+    largest_order is gross_amount.max()
+}

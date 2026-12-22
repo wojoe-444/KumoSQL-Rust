@@ -1,0 +1,90 @@
+{
+  "acme-shop.raw.orders": {
+    "fields": [
+      {
+        "name": "order_id",
+        "type": "INT64"
+      },
+      {
+        "name": "customer_id",
+        "type": "INT64"
+      },
+      {
+        "name": "status",
+        "type": "STRING"
+      },
+      {
+        "name": "gross_amount",
+        "type": "NUMERIC"
+      },
+      {
+        "name": "net_amount",
+        "type": "NUMERIC"
+      },
+      {
+        "name": "discount_amount",
+        "type": "NUMERIC"
+      },
+      {
+        "name": "created_ts",
+        "type": "TIMESTAMP"
+      },
+      {
+        "name": "channel",
+        "type": "STRING"
+      }
+    ]
+  },
+  "acme-shop.raw.customers": {
+    "fields": [
+      {
+        "name": "customer_id",
+        "type": "INT64"
+      },
+      {
+        "name": "region",
+        "type": "STRING"
+      }
+    ]
+  },
+  "acme-shop.raw.refunds": {
+    "fields": [
+      {
+        "name": "refund_id",
+        "type": "INT64"
+      },
+      {
+        "name": "order_id",
+        "type": "INT64"
+      },
+      {
+        "name": "refund_amount",
+        "type": "NUMERIC"
+      },
+      {
+        "name": "refunded_at",
+        "type": "TIMESTAMP"
+      }
+    ]
+  },
+  "acme-shop.raw.web_events": {
+    "fields": [
+      {
+        "name": "event_id",
+        "type": "INT64"
+      },
+      {
+        "name": "visitor_id",
+        "type": "INT64"
+      },
+      {
+        "name": "page",
+        "type": "STRING"
+      },
+      {
+        "name": "event_ts",
+        "type": "TIMESTAMP"
+      }
+    ]
+  }
+}

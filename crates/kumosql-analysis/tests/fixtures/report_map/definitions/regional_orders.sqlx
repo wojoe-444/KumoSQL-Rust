@@ -1,0 +1,8 @@
+config { type: "table", database: "acme-shop", schema: "reports", name: "regional_orders" }
+SELECT
+  c.area AS territory,
+  COUNT(*) AS customers,
+  MAX(o.gross) AS biggest_ticket
+FROM `acme-shop.staging.stg_orders` AS o
+LEFT JOIN `acme-shop.staging.stg_customers` AS c ON o.buyer_id = c.buyer_id
+GROUP BY territory

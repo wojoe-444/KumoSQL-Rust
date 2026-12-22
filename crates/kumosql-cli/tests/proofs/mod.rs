@@ -40,8 +40,14 @@ fn inconclusive_is_a_successful_report() {
     let same = checked(&run, "prove");
     assert_eq!(same["status"], "proven", "{same}");
     assert!(same.get("unknown_reason").is_none());
+    // a layout-only edit is the same query too
+    let spaced = volatile.replacen("SELECT", "SELECT ", 1);
+    let run = kumosql(&["prove", volatile, &spaced, "--pretty"]);
+    ok(&run);
+    assert_eq!(checked(&run, "prove")["status"], "proven");
     // a respelled volatile query is still a successful report, with a typed reason
-    let respelled = volatile.replacen("SELECT", "SELECT ", 1);
+    let respelled = volatile.replacen(" AS ", " ", 1);
+    assert_ne!(respelled, volatile);
     let run = kumosql(&["prove", volatile, &respelled, "--pretty"]);
     ok(&run);
     let report = checked(&run, "prove");

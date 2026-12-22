@@ -1,0 +1,7 @@
+config { type: "table", database: "acme-shop", schema: "reports", name: "web_traffic" }
+SELECT
+  DATE(EVENT_TS) AS day,
+  COUNT(*) AS hits,
+  COUNT(DISTINCT VISITOR_ID) AS uniques
+FROM `acme-shop.staging.stg_web_events`
+GROUP BY day

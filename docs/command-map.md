@@ -185,6 +185,7 @@ means adding a command or writing down why not.
 | `kumosql_analysis::reconcile` | `reconcile-sql` | |
 | `kumosql_analysis::reconcile_rules` | | Support module: named known-difference predicates for a reconciliation (the predicate checker `known_differences` entries reuse); not a flag of `reconcile-sql`, whose file is `--known-differences`. |
 | `kumosql_analysis::repeated_work` | `repeated-work` | |
+| `kumosql_analysis::report_map` | | Library-only: maps a SQL report's columns onto a Malloy model and drafts the Malloy query. The command is not wired up yet. |
 | `kumosql_analysis::rollups` | `rollups` | |
 | `kumosql_analysis::semantic_contracts` | | Exposed offline through MCP tools `check_fd_contracts` and `check_stand_ins` (via `kumosql mcp call` and `kumosql-mcp`), with inline text, path arguments or the `semantic.contracts` of `kumosql.yaml`; `fd_contract_consumers` and `resolve_stand_in_tables` back their table resolution, check SQL and consumer lists. |
 | `kumosql_analysis::contract_tables` | | Contract table name resolution (exact key, Dataform naming settings, unique table name, logical names): used by `check_fd_contracts`, `check_stand_ins` (`logical_tables`, `logical_tables_text`, or `semantic.logical_tables`) and the stand-in rewrites of `reduce`, `verify`, `apply-plan` and `plan-refactor` (`--logical-tables` or `semantic.logical_tables`). |
