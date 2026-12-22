@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use kumosql_prover::volatile::Nondeterminism;
 use kumosql_sql::ast::*;
 
 /// The query a statement's rewrite may change: the statement itself, the `AS` query of
@@ -602,17 +603,26 @@ pub(crate) fn and_all(items: Vec<Expr>) -> Option<Expr> {
     Expr::and_all(items.into_iter().map(Expr::parenthesized_if_or))
 }
 
+/// Why two evaluations of what was scanned can differ within one run, or `None`. Routine calls,
+/// `LIMIT` and where a table is read from are the caller's question.
+pub fn value_variation(scan: &Nondeterminism) -> Option<String> {
+    let ties = scan.positional_windows.first().or(scan.row_frames.first());
+    scan.blocking()
+        .into_iter()
+        .next()
+        .or_else(|| (scan.stable.first()).map(|s| format!("value nondeterminism: {s}")))
+        .or_else(|| ties.map(|s| format!("depends on how ties are broken: {s}")))
+}
+
 /// Whether an expression holds a function call whose value changes between evaluations or
 /// depends on the order of rows (`RAND()`, `CURRENT_TIMESTAMP()`, `ANY_VALUE`, ...).
 pub(crate) fn expr_is_volatile(expr: &Expr) -> bool {
-    let scan = kumosql_prover::volatile::scan_expr(expr);
-    !scan.blocking().is_empty() || !scan.stable.is_empty() || !scan.positional_windows.is_empty()
+    value_variation(&kumosql_prover::volatile::scan_expr(expr)).is_some()
 }
 
 /// [`expr_is_volatile`] for a whole query.
 pub(crate) fn query_is_volatile(query: &Query) -> bool {
-    let scan = kumosql_prover::volatile::scan_query(query);
-    !scan.blocking().is_empty() || !scan.stable.is_empty() || !scan.positional_windows.is_empty()
+    value_variation(&kumosql_prover::volatile::scan_query(query)).is_some()
 }
 
 /// Whether an expression holds a subquery.
@@ -659,4 +669,41 @@ pub(crate) fn columns_of(expr: &Expr) -> Vec<Vec<String>> {
         std::ops::ControlFlow::<()>::Continue(())
     });
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_class_of_the_prover_scan_counts_as_variation() {
+        // no `..`: a class added to the scan fails to build here until it is placed
+        let Nondeterminism {
+            per_row: _,
+            stable: _,
+            order_dependent: _,
+            approximate: _,
+            positional_windows: _,
+            row_frames: _,
+            sampling: _,
+            system: _,
+            // judged by the callers that doubt routines or `LIMIT`
+            routines: _,
+            inner_limits: _,
+        } = Nondeterminism::default();
+        let site = || vec!["f()".to_string()];
+        let mut scans: [Nondeterminism; 8] = Default::default();
+        scans[0].per_row = site();
+        scans[1].stable = site();
+        scans[2].order_dependent = site();
+        scans[3].approximate = site();
+        scans[4].positional_windows = site();
+        scans[5].row_frames = site();
+        scans[6].sampling = true;
+        scans[7].system = site();
+        for scan in scans {
+            assert!(value_variation(&scan).is_some(), "{scan:?}");
+        }
+        assert_eq!(value_variation(&Nondeterminism::default()), None);
+    }
 }
