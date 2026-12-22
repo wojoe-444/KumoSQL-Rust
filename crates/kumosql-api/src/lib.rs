@@ -46,7 +46,7 @@ pub fn admission_policy(
 }
 
 /// `--admit` for the commands that edit or re-prove SQL (`rewrite`, `minimize`, `reduce`, `verify`,
-/// `apply-plan`): the assumption categories a kept step or output may rest on. `universal`
+/// `apply-plan`, `shared-models`): the assumption categories a kept step or output may rest on. `universal`
 /// accepts the successful-results scope (`AdmissionPolicy::accept_error_scope`), `data` the
 /// declared facts of the schema (`AdmissionPolicy::authorized_facts`) and `execution` the
 /// execution assumptions, among them `stable_query` (stable-per-query calls such as
@@ -57,7 +57,7 @@ pub fn project_edit_admission(admit: Option<&str>) -> Result<CategorySet, CliErr
     if set.user {
         return Err(CliError::new(
             ErrorKind::BadArguments,
-            "--admit for rewrite, minimize, reduce, verify and apply-plan accepts universal, execution and data, not user",
+            "--admit for commands that edit SQL accepts universal, execution and data, not user",
         ));
     }
     Ok(set)
@@ -245,7 +245,7 @@ mod stack;
 mod stand_ins;
 mod suggest_tests;
 pub use parity_analysis::*;
-pub use reduce_keep::ReduceKeepArgs;
+pub use reduce_keep::{MoveAxes, ReduceKeepArgs};
 pub use shared_core::{shared_core, SharedCoreArgs, SharedCoreOutput};
 pub use stack::{
     apply_plan, load_stand_in_contracts, load_stand_in_contracts_with_logical_tables,
@@ -1869,6 +1869,8 @@ pub enum Request {
         sql: Option<String>,
         assume_grain: Vec<String>,
         role_declared: Vec<String>,
+        /// `--sizes`: a table sizes file, whose row counts are a signal of a table's role.
+        sizes: Option<PathBuf>,
         schema: Option<PathBuf>,
     },
     Duplicates {
@@ -1887,6 +1889,8 @@ pub enum Request {
         /// `--min-coverage`: the smallest share (`0..=1`) of the target's columns that must be
         /// comparable with a table; the default is 0.5.
         min_coverage: Option<FloatArg>,
+        /// Which models are compared, and what the caller knows about table roles.
+        scope: CandidateScope,
         schema: Option<PathBuf>,
     },
     Rollups {
@@ -1900,6 +1904,8 @@ pub enum Request {
         /// `--min-coverage`: the smallest share (`0..=1`) of the target's non-key columns that
         /// must be comparable with a table; the default is 0 (any comparable column).
         min_coverage: Option<FloatArg>,
+        /// Which models are compared, and what the caller knows about table roles.
+        scope: CandidateScope,
         schema: Option<PathBuf>,
     },
     ModelReuse {
@@ -1946,6 +1952,8 @@ pub enum Request {
         /// (default: the table names of `left` and `right`).
         old_model: Option<String>,
         new_model: Option<String>,
+        /// `--map`, `--data-dir` and `--rules`: matching columns and explained differences.
+        mapping: ReconcileMapping,
         schema: Option<PathBuf>,
     },
     FingerprintSql {
@@ -2042,6 +2050,8 @@ pub enum Request {
         /// extra filter, a different constant), each thin caller proved
         /// ([`kumosql_refactor::shared_models::near_duplicate_supersets`]).
         near_duplicates: bool,
+        /// `--admit`, `--similarity` and `--conditions`.
+        proofs: SharedModelProofs,
         schema: Option<PathBuf>,
     },
     Minimize {
@@ -2070,6 +2080,8 @@ pub enum Request {
         same_tie_breaking: bool,
         /// `--congruence` and `--shared-choice`: prove a step by congruence too.
         congruence: CongruenceArgs,
+        /// What the search must leave alone, and how it judges its moves.
+        rules: MinimizeRules,
         schema: Option<PathBuf>,
     },
     Reduce {
@@ -2117,6 +2129,8 @@ pub enum Request {
         days: Option<FloatArg>,
         budget_bytes: Option<FloatArg>,
         limit: Option<usize>,
+        /// `--min-readers` and `--max-per-kind`: the limits of `static_advice`.
+        static_limits: StaticAdviceLimits,
         schema: Option<PathBuf>,
     },
     MetricDefinition {
@@ -2136,6 +2150,8 @@ pub enum Request {
         right: String,
         assume_grain: Vec<String>,
         markdown: bool,
+        /// What the comparison may assume about source columns.
+        facts: MetricColumnFacts,
         schema: Option<PathBuf>,
     },
     /// `kumosql metric-candidates`: clusters of metrics that are probably the same metric.
@@ -2173,6 +2189,8 @@ pub enum Request {
         top: Option<usize>,
         tolerance: Option<String>,
         snapshot: Option<String>,
+        /// `--timeout-seconds`: stop each prover call after this long.
+        timeout_seconds: Option<FloatArg>,
         schema: Option<PathBuf>,
     },
     /// `kumosql metrics consistency`: the ranked consistency report of the metric clusters, with
@@ -2997,6 +3015,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             sql,
             assume_grain,
             role_declared,
+            sizes,
             ..
         } => Output::document(
             parity_analysis::table_profile_with_schema(
@@ -3005,6 +3024,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 sql.as_deref(),
                 assume_grain,
                 role_declared,
+                sizes.as_deref(),
                 schema,
             ),
             pretty,
@@ -3048,6 +3068,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             sql,
             assume_grain,
             min_coverage,
+            scope,
             ..
         } => Output::document(
             parity_analysis::overlap_with_schema(
@@ -3057,6 +3078,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 sql.as_deref(),
                 assume_grain,
                 *min_coverage,
+                scope,
                 schema,
             ),
             pretty,
@@ -3069,6 +3091,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             mappings,
             assume_grain,
             min_coverage,
+            scope,
             ..
         } => Output::document(
             parity_analysis::rollups_with_schema(
@@ -3079,6 +3102,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 mappings,
                 assume_grain,
                 *min_coverage,
+                scope,
                 schema,
             ),
             pretty,
@@ -3142,6 +3166,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             known_differences,
             old_model,
             new_model,
+            mapping,
             ..
         } => Output::document(
             known_differences
@@ -3164,6 +3189,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                         tolerance.as_deref(),
                         as_of.as_deref(),
                         known,
+                        mapping,
                         schema,
                     )
                 }),
@@ -3314,6 +3340,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             conventions,
             tiers,
             near_duplicates,
+            proofs,
             ..
         } => Output::document(
             parity_analysis::shared_models_with_schema(
@@ -3326,6 +3353,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 conventions.as_deref(),
                 *tiers,
                 *near_duplicates,
+                proofs,
                 schema,
             ),
             pretty,
@@ -3346,6 +3374,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             admit,
             same_tie_breaking,
             congruence,
+            rules,
             ..
         } => Output::document(
             parity_analysis::minimize_with_schema(
@@ -3366,6 +3395,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                     congruence: *congruence,
                 },
                 *max_sql_bytes,
+                rules,
                 schema,
             ),
             pretty,
@@ -3425,6 +3455,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             days,
             budget_bytes,
             limit,
+            static_limits,
             ..
         } => Output::document(
             parity_analysis::advisor_with_schema(
@@ -3436,6 +3467,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *days,
                 *budget_bytes,
                 *limit,
+                static_limits,
                 schema,
             ),
             pretty,
@@ -3463,6 +3495,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             right,
             assume_grain,
             markdown,
+            facts,
             ..
         } => {
             let result = parity_analysis::metric_diff_with_schema(
@@ -3471,6 +3504,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 left,
                 right,
                 assume_grain,
+                facts,
                 schema,
             );
             match result {
@@ -3524,6 +3558,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             top,
             tolerance,
             snapshot,
+            timeout_seconds,
             ..
         } => Output::document(
             parity_analysis::metric_proof_with_schema(
@@ -3534,6 +3569,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *top,
                 tolerance.as_deref(),
                 snapshot.as_deref(),
+                *timeout_seconds,
                 schema,
             ),
             pretty,

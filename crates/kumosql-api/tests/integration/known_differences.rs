@@ -141,6 +141,7 @@ fn reconcile(known: Option<&Path>, old_model: Option<&str>) -> (i32, Value) {
             known_differences: known.map(Path::to_path_buf),
             old_model: old_model.map(str::to_string),
             new_model: None,
+            mapping: Default::default(),
             schema: Some(schema()),
         },
         false,

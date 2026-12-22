@@ -1199,7 +1199,7 @@ impl<'a> Canon<'a> {
                 let result = self.resolve_query(subquery);
                 self.scopes.push(saved);
                 result?;
-                let columns = output_columns(subquery);
+                let columns = output_columns(subquery).or_else(|| self.star_columns(subquery));
                 self.bind_derived(alias, columns);
                 if let Some(alias) = alias {
                     self.derived
@@ -2190,6 +2190,44 @@ impl<'a> Canon<'a> {
         s.projection = out;
         self.assume(format!("{key} has exactly its declared columns (declared)"));
         self.step("SELECT * listed as the table's declared columns");
+    }
+
+    /// The names `SELECT * FROM t` gives, for one base table whose columns the schema declares
+    /// (read directly or through another such query). A bare name then resolves through the
+    /// query as it does in a join with the table itself.
+    fn star_columns(&self, q: &Query) -> Option<Vec<String>> {
+        if !q.pipes.is_empty() {
+            return None;
+        }
+        let s = match &q.body {
+            SetExpr::Select(s) => s,
+            SetExpr::Query(q) => return self.star_columns(q),
+            _ => return None,
+        };
+        let [SelectItem::Wildcard(options)] = s.projection.as_slice() else {
+            return None;
+        };
+        if !options.except.is_empty() || !options.replace.is_empty() || s.select_as.is_some() {
+            return None;
+        }
+        let [TableWithJoins { relation, joins }] = s.from.as_slice() else {
+            return None;
+        };
+        if !joins.is_empty() {
+            return None;
+        }
+        match relation {
+            TableFactor::Table {
+                alias: Some(alias), ..
+            } => {
+                let (_, table) = self.table_of_ci(&alias.value)?;
+                (!table.columns.is_empty()).then(|| table.columns.clone())
+            }
+            TableFactor::Derived { subquery, .. } => {
+                output_columns(subquery).or_else(|| self.star_columns(subquery))
+            }
+            _ => None,
+        }
     }
 
     /// `WHERE c = 10` (or `c IS NULL`) on a declared INT64 column fixes what a plain select

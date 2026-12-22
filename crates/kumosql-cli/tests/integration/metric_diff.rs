@@ -86,6 +86,7 @@ fn the_output_validates_and_equals_the_library() {
             right: "revenue_b.revenue".into(),
             assume_grain: Vec::new(),
             markdown: false,
+            facts: Default::default(),
             schema: Some(schema.clone()),
         },
         false,

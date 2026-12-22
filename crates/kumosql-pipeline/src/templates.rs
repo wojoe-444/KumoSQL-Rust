@@ -424,34 +424,8 @@ fn replace(
             "self" if args.trim().is_empty() => return own.sql(),
             "ref" | "resolve" => match resolver.resolve_args(args) {
                 Ok(target) => {
-                    if !resolver.is_known(&target) && !resolver.known.is_empty() {
-                        let spelled: Vec<&String> = resolver
-                            .known
-                            .keys()
-                            .filter(|k| k.eq_ignore_ascii_case(&target.name) && **k != target.name)
-                            .collect();
-                        let hint = spelled
-                            .first()
-                            .map(|s| {
-                                format!("; the action is named {s:?} (names are case-sensitive)")
-                            })
-                            .unwrap_or_default();
-                        out.problems.push((
-                            "missing_ref".into(),
-                            format!(
-                                "{name}() names {:?}, which no action or declaration of the project defines, so Dataform rejects the project{hint}",
-                                target.name
-                            ),
-                        ));
-                    }
                     let sql = target.sql();
-                    if name == "ref" {
-                        if !out.refs.contains(&target) {
-                            out.refs.push(target);
-                        }
-                    } else if !out.resolved.contains(&target) {
-                        out.resolved.push(target);
-                    }
+                    record_read(name, target, resolver, out);
                     return sql;
                 }
                 Err(message) => {
@@ -502,7 +476,22 @@ fn replace(
         }
     }
     if let Some(includes) = &resolver.includes {
-        match includes.evaluate(body, resolver.shadowed) {
+        // a helper handed `ref` reads what it calls it with
+        let resolve = |args: &str| resolver.resolve_args(args).ok().map(|t| t.sql());
+        let own_ref = resolver.shadowed.iter().any(|name| name == "ref");
+        let mut reads = Vec::new();
+        let evaluated = includes.evaluate_reading(
+            body,
+            resolver.shadowed,
+            (!own_ref).then_some(&resolve),
+            &mut reads,
+        );
+        for args in reads {
+            if let Ok(target) = resolver.resolve_args(&args) {
+                record_read("ref", target, resolver, out);
+            }
+        }
+        match evaluated {
             // text that still holds an expression was not fully evaluated
             Some(Ok(text)) if !text.contains("${") => return text,
             Some(Ok(_)) | None => {}
@@ -525,6 +514,36 @@ fn replace(
     }
     note_unread(out, expression_label(body));
     original.to_string()
+}
+
+/// Record the table a `ref()` or `resolve()` names, reporting one the project does not define.
+fn record_read(name: &str, target: Target, resolver: &RefLookup<'_>, out: &mut Rendered) {
+    if !resolver.is_known(&target) && !resolver.known.is_empty() {
+        let spelled: Vec<&String> = resolver
+            .known
+            .keys()
+            .filter(|k| k.eq_ignore_ascii_case(&target.name) && **k != target.name)
+            .collect();
+        let hint = spelled
+            .first()
+            .map(|s| format!("; the action is named {s:?} (names are case-sensitive)"))
+            .unwrap_or_default();
+        out.problems.push((
+            "missing_ref".into(),
+            format!(
+                "{name}() names {:?}, which no action or declaration of the project defines, so Dataform rejects the project{hint}",
+                target.name
+            ),
+        ));
+    }
+    let seen = if name == "ref" {
+        &mut out.refs
+    } else {
+        &mut out.resolved
+    };
+    if !seen.contains(&target) {
+        seen.push(target);
+    }
 }
 
 fn note_unread(out: &mut Rendered, what: String) {

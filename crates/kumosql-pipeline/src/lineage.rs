@@ -22,6 +22,7 @@ use kumosql_sql::printer::expr_to_sql;
 use serde::{Deserialize, Serialize};
 
 use crate::sqlutil::{date_part_position, is_date_part};
+use crate::transforms::literal_name;
 use crate::types::{ColumnRef, FilterKind, Transform};
 
 // ------------------------------------------------------------------------ limits
@@ -2967,16 +2968,6 @@ fn column_path(expr: &Expr) -> Option<Vec<String>> {
             Some(parts)
         }
         _ => None,
-    }
-}
-
-fn literal_name(expr: &Expr) -> String {
-    match expr.unnested() {
-        Expr::Literal(Literal::String(s)) => s.value.clone(),
-        Expr::Literal(Literal::Int(i)) => i.clone(),
-        other => expr_to_sql(other)
-            .trim_matches(['\'', '"', '`'])
-            .to_string(),
     }
 }
 

@@ -92,6 +92,7 @@ fn overlap(dir: &Dir, min_coverage: Option<f64>) -> Request {
         sql: None,
         assume_grain: Vec::new(),
         min_coverage: min_coverage.map(|v| FloatArg::from_f64(v).unwrap()),
+        scope: Default::default(),
         schema: None,
     }
 }
@@ -105,6 +106,7 @@ fn rollups(dir: &Dir, min_coverage: Option<f64>) -> Request {
         mappings: Vec::new(),
         assume_grain: Vec::new(),
         min_coverage: min_coverage.map(|v| FloatArg::from_f64(v).unwrap()),
+        scope: Default::default(),
         schema: None,
     }
 }
@@ -259,6 +261,7 @@ fn the_advisor_returns_static_advice_without_any_job_history() {
             days: None,
             budget_bytes: None,
             limit: None,
+            static_limits: Default::default(),
             schema: None,
         },
         false,

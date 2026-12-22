@@ -14,7 +14,7 @@ use kumosql_pipeline::sqlutil::{has_aggregate, is_aggregate_call};
 use kumosql_sql::ast::*;
 use kumosql_sql::expr_walk::{expr_any, visit_expr_mut_top_down, TopDown};
 
-use super::{has_subquery, literal_choice, text, PlanRefusal};
+use super::{literal_choice, text, PlanRefusal};
 
 /// What a caller that sums finer groups rests on when its proof does not go through.
 const SUM_NOTE: &str = "the caller adds up finer groups: exact for INT64 and NUMERIC sums, but a \
@@ -63,7 +63,7 @@ pub(super) fn keys(s: &Select) -> Result<Vec<Expr>, PlanRefusal> {
         Some(GroupBy::Items(items)) => items
             .iter()
             .map(|i| match i {
-                GroupByItem::Expr(e) if !has_aggregate(e) && !has_subquery(e) => Ok(e.clone()),
+                GroupByItem::Expr(e) if !has_aggregate(e) && !e.has_subquery() => Ok(e.clone()),
                 _ => Err(PlanRefusal::NotReaggregable),
             })
             .collect(),
@@ -296,7 +296,7 @@ pub(super) fn variant(
         let aggregated = has_aggregate(expr);
         let output = if aggregated && !single_row {
             rewrite.expr(expr, &name)?
-        } else if !aggregated && !reads_columns(expr) && !has_subquery(expr) {
+        } else if !aggregated && !reads_columns(expr) && !expr.has_subquery() {
             // a constant needs no shared column
             expr.clone()
         } else {

@@ -8,8 +8,10 @@
 
 use std::collections::BTreeSet;
 
-use super::*;
+use kumosql_prover::volatile::{scan_query, value_variation};
 use kumosql_sql::printer::query_to_sql_compact;
+
+use super::*;
 
 /// A model with and without the lookups a query does not read.
 struct Reduced {
@@ -378,8 +380,8 @@ fn drop_unread_ctes(q: &mut Query) {
 /// exactly when none of them matches a row twice. `None` when the model can return different
 /// rows from one evaluation to the next, so two counts could not be compared.
 fn fan_out_check(model: &Reduced) -> Option<String> {
-    let volatile = kumosql_prover::volatile::scan_query(&model.full);
-    if !volatile.per_row.is_empty() || !volatile.stable.is_empty() || volatile.inner_limits > 0 {
+    let found = scan_query(&model.full);
+    if value_variation(&found).is_some() || found.inner_limits > 0 {
         return None;
     }
     let count = |of: &Query| -> Option<String> {

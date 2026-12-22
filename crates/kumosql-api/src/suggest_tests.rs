@@ -20,7 +20,7 @@ use crate::cost_options::CostOptions;
 use crate::git_input::{load_side, Anchors, SnapshotSource};
 use crate::parity_analysis::{
     bad_args, bad_input, key_check_sql_with_schema, parse_timeout, reconcile_sql_with_schema,
-    FloatArg,
+    FloatArg, ReconcileMapping,
 };
 use crate::{load_schema, CliError, Command, Envelope};
 
@@ -458,6 +458,7 @@ fn reconcile(
         None,
         None,
         None,
+        &ReconcileMapping::default(),
         Some(schema),
     )
     .map(|e| e.report.sql)

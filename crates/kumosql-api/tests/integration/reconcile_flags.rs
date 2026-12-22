@@ -118,6 +118,7 @@ fn reconcile(as_of: Option<&str>) -> Value {
             float_tolerance: kumosql_api::FloatArg::from_f64(1e-12).unwrap(),
             float_relative: kumosql_api::FloatArg::from_f64(1e-9).unwrap(),
             tolerance: None,
+            mapping: Default::default(),
             schema: Some(schema()),
             as_of: as_of.map(str::to_string),
             known_differences: None,

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use clap::{Subcommand, ValueEnum};
+use clap::{Args, Subcommand, ValueEnum};
 use kumosql_cli::{read_parity_text, CliError, ErrorKind, FloatArg, Request};
 
 use super::shared_args::{
@@ -149,6 +149,47 @@ impl StackKeepRules {
     }
 }
 
+/// Which models `overlap` and `rollups` compare the target with, and what is known about table
+/// roles.
+#[derive(Debug, Default, Args)]
+pub struct ScopeArgs {
+    /// Compare only with models whose key or name matches this glob (repeatable; `*` and `?`).
+    #[arg(long = "select", value_name = "GLOB")]
+    select: Vec<String>,
+    /// Compare only with models that have this tag (repeatable).
+    #[arg(long = "tag", value_name = "TAG")]
+    tags: Vec<String>,
+    /// Compare only with models whose file is in this project folder (repeatable).
+    #[arg(long = "folder", value_name = "DIR")]
+    folders: Vec<String>,
+    /// Declared table role as TABLE=dimension|fact|bridge (repeatable).
+    #[arg(long = "role", value_name = "SPEC")]
+    roles: Vec<String>,
+    /// A JSON file of table sizes, as `advisor --sizes` reads it. Row counts help tell a
+    /// dimension from a fact table.
+    #[arg(long, value_name = "FILE")]
+    sizes: Option<PathBuf>,
+}
+
+impl ScopeArgs {
+    fn scope(self) -> kumosql_api::CandidateScope {
+        let Self {
+            select,
+            tags,
+            folders,
+            roles,
+            sizes,
+        } = self;
+        kumosql_api::CandidateScope {
+            select,
+            tags,
+            folders,
+            roles,
+            sizes,
+        }
+    }
+}
+
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 pub enum ParityAnalysis {
@@ -170,6 +211,10 @@ pub enum ParityAnalysis {
         /// Declared table role as TABLE=dimension|fact|bridge (repeatable).
         #[arg(long = "role", value_name = "SPEC")]
         role_declared: Vec<String>,
+        /// A JSON file of table sizes, as `advisor --sizes` reads it. Row counts help tell a
+        /// dimension from a fact table.
+        #[arg(long, value_name = "FILE")]
+        sizes: Option<PathBuf>,
         #[command(flatten)]
         compiled: CompiledArg,
         #[command(flatten)]
@@ -207,6 +252,8 @@ pub enum ParityAnalysis {
         #[arg(long = "min-coverage", value_name = "RATIO")]
         min_coverage: Option<f64>,
         #[command(flatten)]
+        scope: ScopeArgs,
+        #[command(flatten)]
         compiled: CompiledArg,
         #[command(flatten)]
         common: Common,
@@ -231,6 +278,8 @@ pub enum ParityAnalysis {
         /// Smallest share (0 to 1) of the target's non-key columns with known lineage needed to compare a table; below it the table is skipped (default 0, any known column).
         #[arg(long = "min-coverage", value_name = "RATIO")]
         min_coverage: Option<f64>,
+        #[command(flatten)]
+        scope: ScopeArgs,
         #[command(flatten)]
         compiled: CompiledArg,
         #[command(flatten)]
@@ -348,6 +397,17 @@ pub enum ParityAnalysis {
         /// The name of the new model (default: the right table).
         #[arg(long, value_name = "NAME")]
         new_model: Option<String>,
+        /// Which left column is which right column: a .json, .yml or .yaml crosswalk file, or
+        /// `saved` for the entries of `kumosql equivalence`.
+        #[arg(long, value_name = "FILE|saved")]
+        map: Option<String>,
+        /// The folder --map saved reads (default: the KumoSQL data folder).
+        #[arg(long, value_name = "DIR", requires = "map")]
+        data_dir: Option<PathBuf>,
+        /// A .yml, .yaml or .json file of known-difference rules (name, predicate over l and r,
+        /// verified_at). The first rule that holds explains a row.
+        #[arg(long, value_name = "FILE")]
+        rules: Option<PathBuf>,
         #[command(flatten)]
         common: Common,
     },
@@ -567,6 +627,17 @@ pub enum ParityAnalysis {
         #[arg(long)]
         near_duplicates: bool,
         #[command(flatten)]
+        admit: EditAdmitArgs,
+        /// Least similarity (0 to 1) of a near duplicate to the variant its cluster is built on
+        /// (default 0.7).
+        #[arg(long, value_name = "RATIO", requires = "near_duplicates")]
+        similarity: Option<f64>,
+        /// For each near duplicate that is not proven, also list the facts it would hold under
+        /// (`conditions`, with check SQL) and what would settle it (`unlockers`). No status
+        /// changes. Costs more proofs.
+        #[arg(long, requires = "near_duplicates")]
+        conditions: bool,
+        #[command(flatten)]
         compiled: CompiledArg,
         #[command(flatten)]
         common: Common,
@@ -611,6 +682,36 @@ pub enum ParityAnalysis {
         admit: EditAdmitArgs,
         #[command(flatten)]
         congruence: CongruenceArgs,
+        /// Keep this table exactly as given (repeatable). Its SQL is not read, so list its
+        /// columns as TABLE=col1,col2 if other tables select * from it.
+        #[arg(long, value_name = "TABLE[=COLUMNS]")]
+        pin: Vec<String>,
+        /// Never prune these columns of a table, as TABLE=col1,col2 (repeatable).
+        #[arg(long = "keep-column", value_name = "TABLE=COLUMNS")]
+        keep_columns: Vec<String>,
+        /// This table may go, but while it exists it must stay proved equal on the columns it
+        /// keeps (repeatable).
+        #[arg(long, value_name = "TABLE")]
+        check: Vec<String>,
+        /// Leave this move out of the search (repeatable): an id from `move_details` of an earlier
+        /// run (`m-` and ten hex digits), or the exact text of the move.
+        #[arg(long = "exclude-move", value_name = "ID")]
+        exclude_moves: Vec<String>,
+        /// Limit the search to this many prover checks (candidate moves checked).
+        #[arg(long, value_name = "CHECKS")]
+        max_attempts: Option<u64>,
+        /// Weight an axis of the moves (repeatable, `AXIS=N`): `complexity`, `duplication` or
+        /// `depth`, default 1. With any weight the search takes a move only when the weighted
+        /// change of the axes is below 0.
+        #[arg(long = "score-weight", value_name = "AXIS=N")]
+        score_weights: Vec<String>,
+        /// Refuse a move that improves one axis while worsening another by more than N (weighted
+        /// units).
+        #[arg(long, value_name = "N")]
+        max_axis_worsening: Option<f64>,
+        /// Take moves --max-axis-worsening would refuse (they stay flagged).
+        #[arg(long)]
+        allow_worsening: bool,
         #[command(flatten)]
         ties: EditTieArgs,
         #[command(flatten)]
@@ -782,6 +883,13 @@ pub enum ParityAnalysis {
         /// Limit incremental-fit advice to the first N tables.
         #[arg(long)]
         limit: Option<usize>,
+        /// Suggest a view as a table only when at least this many models read it (default 3).
+        #[arg(long, value_name = "N")]
+        min_readers: Option<usize>,
+        /// List at most this many findings of each kind in `static_advice` (default 100). Its
+        /// summary counts them all.
+        #[arg(long, value_name = "N")]
+        max_per_kind: Option<usize>,
         #[command(flatten)]
         compiled: CompiledArg,
         #[command(flatten)]
@@ -826,6 +934,18 @@ pub enum ParityAnalysis {
         /// Assumed table grain as TABLE=col1,col2 (repeatable).
         #[arg(long = "assume-grain", value_name = "SPEC")]
         assume_grain: Vec<String>,
+        /// A source column that is never NULL, as PROJECT.SCHEMA.TABLE.COLUMN (repeatable). The
+        /// comparison of row scopes may assume it.
+        #[arg(long, value_name = "COLUMN")]
+        not_null: Vec<String>,
+        /// A source column that holds whole numbers, INT64 (repeatable; written as for
+        /// --not-null).
+        #[arg(long, value_name = "COLUMN")]
+        integer: Vec<String>,
+        /// A source column of an exact numeric type: INT64, NUMERIC or BIGNUMERIC (repeatable;
+        /// written as for --not-null).
+        #[arg(long, value_name = "COLUMN")]
+        exact: Vec<String>,
         #[command(flatten)]
         compiled: CompiledArg,
         #[command(flatten)]
@@ -900,6 +1020,9 @@ pub enum ParityAnalysis {
         /// Assumed table grain as TABLE=col1,col2 (repeatable).
         #[arg(long = "assume-grain", value_name = "SPEC")]
         assume_grain: Vec<String>,
+        /// Optional per-proof timeout in seconds. A proof cut short is `unknown`.
+        #[arg(long)]
+        timeout_seconds: Option<f64>,
         #[command(flatten)]
         common: Common,
     },
@@ -1368,6 +1491,7 @@ impl ParityAnalysis {
                 assume_grain,
                 role_declared,
                 compiled,
+                sizes,
                 common,
             } => {
                 let sql = match sql {
@@ -1381,6 +1505,7 @@ impl ParityAnalysis {
                         sql,
                         assume_grain,
                         role_declared,
+                        sizes,
                         schema: common.schema,
                     },
                     common.pretty,
@@ -1407,6 +1532,7 @@ impl ParityAnalysis {
                 assume_grain,
                 compiled,
                 min_coverage,
+                scope,
                 common,
             } => {
                 let sql = match sql {
@@ -1421,6 +1547,7 @@ impl ParityAnalysis {
                         sql,
                         assume_grain,
                         min_coverage: parse_float(min_coverage)?,
+                        scope: scope.scope(),
                         schema: common.schema,
                     },
                     common.pretty,
@@ -1434,6 +1561,7 @@ impl ParityAnalysis {
                 assume_grain,
                 compiled,
                 min_coverage,
+                scope,
                 common,
             } => {
                 let sql = match sql {
@@ -1449,6 +1577,7 @@ impl ParityAnalysis {
                         mappings,
                         assume_grain,
                         min_coverage: parse_float(min_coverage)?,
+                        scope: scope.scope(),
                         schema: common.schema,
                     },
                     common.pretty,
@@ -1578,6 +1707,9 @@ impl ParityAnalysis {
                 known_differences,
                 old_model,
                 new_model,
+                map,
+                data_dir,
+                rules,
                 common,
             } => {
                 if left == "-" && right == "-" {
@@ -1609,6 +1741,11 @@ impl ParityAnalysis {
                         known_differences,
                         old_model,
                         new_model,
+                        mapping: kumosql_api::ReconcileMapping {
+                            map,
+                            data_dir,
+                            rules,
+                        },
                         schema: common.schema,
                     },
                     common.pretty,
@@ -1802,6 +1939,9 @@ impl ParityAnalysis {
                 tiers,
                 near_duplicates,
                 compiled,
+                admit,
+                similarity,
+                conditions,
                 common,
             } => (
                 Request::SharedModels {
@@ -1814,6 +1954,11 @@ impl ParityAnalysis {
                     conventions,
                     tiers,
                     near_duplicates,
+                    proofs: kumosql_api::SharedModelProofs {
+                        admit: admit.categories()?,
+                        similarity: parse_float(similarity)?,
+                        conditions,
+                    },
                     schema: common.schema,
                 },
                 common.pretty,
@@ -1833,6 +1978,14 @@ impl ParityAnalysis {
                 congruence,
                 ties,
                 compiled,
+                pin,
+                keep_columns,
+                check,
+                exclude_moves,
+                max_attempts,
+                score_weights,
+                max_axis_worsening,
+                allow_worsening,
                 common,
             } => {
                 let admit = admit.categories()?;
@@ -1858,6 +2011,18 @@ impl ParityAnalysis {
                         admit,
                         same_tie_breaking: ties.same_tie_breaking,
                         congruence: congruence.options(),
+                        rules: kumosql_api::MinimizeRules {
+                            pin,
+                            keep_columns,
+                            check,
+                            exclude_moves,
+                            max_attempts,
+                            axes: kumosql_api::MoveAxes {
+                                score_weights: parse_weights(&score_weights)?,
+                                max_axis_worsening: parse_float(max_axis_worsening)?,
+                                allow_worsening,
+                            },
+                        },
                         schema: common.schema,
                     },
                     common.pretty,
@@ -1951,6 +2116,8 @@ impl ParityAnalysis {
                 budget_bytes,
                 limit,
                 compiled,
+                min_readers,
+                max_per_kind,
                 common,
             } => (
                 Request::Advisor {
@@ -1962,6 +2129,10 @@ impl ParityAnalysis {
                     days: parse_float(days)?,
                     budget_bytes: parse_float(budget_bytes)?,
                     limit,
+                    static_limits: kumosql_api::StaticAdviceLimits {
+                        min_readers,
+                        max_per_kind,
+                    },
                     schema: common.schema,
                 },
                 common.pretty,
@@ -1989,6 +2160,9 @@ impl ParityAnalysis {
                 format,
                 assume_grain,
                 compiled,
+                not_null,
+                integer,
+                exact,
                 common,
             } => (
                 Request::MetricDiff {
@@ -1998,6 +2172,11 @@ impl ParityAnalysis {
                     right,
                     assume_grain,
                     markdown: format == MetricDiffFormat::Markdown,
+                    facts: kumosql_api::MetricColumnFacts {
+                        not_null,
+                        integer,
+                        exact,
+                    },
                     schema: common.schema,
                 },
                 common.pretty,
@@ -2042,6 +2221,7 @@ impl ParityAnalysis {
                 tolerance,
                 snapshot,
                 assume_grain,
+                timeout_seconds,
                 common,
             } => (
                 Request::MetricProof {
@@ -2052,6 +2232,7 @@ impl ParityAnalysis {
                     top,
                     tolerance,
                     snapshot,
+                    timeout_seconds: parse_float(timeout_seconds)?,
                     schema: common.schema,
                 },
                 common.pretty,

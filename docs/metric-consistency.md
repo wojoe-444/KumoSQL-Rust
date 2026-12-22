@@ -366,6 +366,7 @@ The document gains four members when `--assets` is given: `assets` (each file re
 
 ```
 kumosql metric-diff <project-dir> --left MODEL.COLUMN --right MODEL.COLUMN [--format json|markdown] [--assume-grain ...] [--schema FILE]
+                    [--not-null COLUMN]... [--integer COLUMN]... [--exact COLUMN]...
 ```
 
 ```rust
@@ -389,6 +390,8 @@ Two definitions that are not equal still need explaining: which part differs, in
 ```
 
 ### What the diff says
+
+Two row conditions can keep the same rows only because of what a source column holds: `qty > 0` and `qty >= 1` agree when `qty` is a whole number, and `qty IS NOT NULL` keeps every row when `qty` is never `NULL`. The diff assumes nothing about your data, so it reports these. Say what you know with `--integer`, `--not-null` or `--exact` (an exact numeric type), each naming a source column as `project.schema.table.column`, the way `metric-definition` prints it. A name that matches no column has no effect.
 
 `equal_definitions` is **definitional** equality: no difference, and nothing unresolved on either side. It is not a proof that the two columns hold equal values. The data, the contents of upstream tables, and anything outside the definition are not compared. A definition with an unresolved part is never equal to anything, and an unresolved part is a difference of its own (`unresolved`, with its reason), never skipped.
 
@@ -431,7 +434,7 @@ Only a proof counts as "covered" or "equivalent". `subset` means A's condition i
 
 ## Prove, counterexample and gap SQL
 
-`kumosql metric-proof <project> --left MODEL.COLUMN --right MODEL.COLUMN [--top N] [--tolerance abs:V|rel:V|V] [--snapshot TIMESTAMP]` (`kumosql_refactor::metric_proof::prove_metric_pair`, schema `kumosql/metric-proof/v1`) asks whether two output columns hold the same metric, and answers with one of three verdicts. Everything runs locally; **no SQL is executed**. The SQL the document carries is for you to read and, if you choose, run in your own project.
+`kumosql metric-proof <project> --left MODEL.COLUMN --right MODEL.COLUMN [--top N] [--tolerance abs:V|rel:V|V] [--snapshot TIMESTAMP] [--timeout-seconds N]` (`kumosql_refactor::metric_proof::prove_metric_pair`, schema `kumosql/metric-proof/v1`) asks whether two output columns hold the same metric, and answers with one of three verdicts. Everything runs locally; **no SQL is executed**. The SQL the document carries is for you to read and, if you choose, run in your own project.
 
 | `verdict.status` | Means | Does not mean |
 |---|---|---|

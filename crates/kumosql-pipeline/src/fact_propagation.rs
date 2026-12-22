@@ -506,7 +506,7 @@ impl<'a> Planner<'a> {
             for c in w.split_conjuncts() {
                 match subquery_conjunct(c) {
                     Conjunct::Plain => {
-                        if contains_subquery(c) {
+                        if c.has_subquery() {
                             self.notes.push(
                                 "WHERE has a subquery under OR, NOT or an expression, which is not modeled"
                                     .to_owned(),
@@ -1802,19 +1802,6 @@ fn subquery_conjunct(c: &Expr) -> Conjunct<'_> {
     }
 }
 
-/// Whether an expression contains a subquery anywhere.
-fn contains_subquery(e: &Expr) -> bool {
-    struct V(bool);
-    impl Visitor for V {
-        fn visit_query(&mut self, _: &ast::Query) {
-            self.0 = true;
-        }
-    }
-    let mut v = V(false);
-    ast::walk_expr(e, &mut v);
-    v.0
-}
-
 /// An unclassified function may be a user-defined aggregate, producing one
 /// row even when the correlation has no matches.
 fn projection_calls_function(e: &Expr) -> bool {
@@ -2021,12 +2008,12 @@ impl Planner<'_> {
                 if projection_calls_function(expr) {
                     return fail("the subquery select list contains a function call (possible aggregates or windows)");
                 }
-                if contains_subquery(expr) {
+                if expr.has_subquery() {
                     return fail("the subquery has a nested subquery");
                 }
             }
         }
-        if sel.where_clause.as_ref().is_some_and(contains_subquery) {
+        if sel.where_clause.as_ref().is_some_and(Expr::has_subquery) {
             return fail("the subquery has a nested subquery");
         }
         let names = Correlation {

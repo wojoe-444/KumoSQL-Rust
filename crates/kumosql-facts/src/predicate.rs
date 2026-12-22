@@ -445,6 +445,17 @@ impl Predicate {
         }
     }
 
+    /// The operands of nested `AND`s, as a set; `TRUE` adds none. Nothing is normalized.
+    pub fn conjunct_set(&self) -> BTreeSet<Predicate> {
+        match self {
+            Predicate::True => BTreeSet::new(),
+            Predicate::And { operands } => {
+                operands.iter().flat_map(Predicate::conjunct_set).collect()
+            }
+            other => BTreeSet::from([other.clone()]),
+        }
+    }
+
     /// The columns the predicate mentions.
     pub fn columns(&self) -> BTreeSet<Column> {
         let mut out = BTreeSet::new();

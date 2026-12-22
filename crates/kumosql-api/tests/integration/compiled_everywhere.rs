@@ -198,6 +198,7 @@ fn table_profile(f: &Fixture, with: bool) -> Value {
         sql: None,
         assume_grain: Vec::new(),
         role_declared: Vec::new(),
+        sizes: None,
         schema: None,
     })
 }
@@ -221,6 +222,7 @@ fn table_profile_of_a_query_has_no_resolution() {
         sql: Some("SELECT id FROM raw.orders GROUP BY id".into()),
         assume_grain: Vec::new(),
         role_declared: Vec::new(),
+        sizes: None,
         schema: None,
     });
     assert!(doc.get("resolution").is_none(), "{doc}");
@@ -234,6 +236,7 @@ fn overlap(f: &Fixture, with: bool) -> (i32, Value) {
         sql: None,
         assume_grain: Vec::new(),
         min_coverage: None,
+        scope: Default::default(),
         schema: None,
     })
 }
@@ -261,6 +264,7 @@ fn rollups(f: &Fixture, with: bool) -> (i32, Value) {
         mappings: Vec::new(),
         assume_grain: Vec::new(),
         min_coverage: None,
+        scope: Default::default(),
         schema: None,
     })
 }
@@ -373,6 +377,7 @@ fn advisor(f: &Fixture, with: bool) -> Value {
         days: None,
         budget_bytes: None,
         limit: None,
+        static_limits: Default::default(),
         schema: None,
     })
 }
@@ -411,6 +416,7 @@ fn metric_diff(f: &Fixture, with: bool) -> (i32, Value) {
         right: "b.status".into(),
         assume_grain: Vec::new(),
         markdown: false,
+        facts: Default::default(),
         schema: None,
     })
 }
@@ -488,6 +494,7 @@ fn shared_models(f: &Fixture, with: bool, group_id: Option<&str>) -> Value {
         conventions: None,
         tiers: false,
         near_duplicates: false,
+        proofs: Default::default(),
         schema: None,
     })
 }

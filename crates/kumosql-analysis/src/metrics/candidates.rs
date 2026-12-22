@@ -125,6 +125,23 @@ pub struct MetricSelection {
     pub folders: Vec<String>,
 }
 
+impl MetricSelection {
+    /// Whether nothing narrows the selection: every model is in it.
+    pub fn is_empty(&self) -> bool {
+        let Self {
+            models,
+            tags,
+            folders,
+        } = self;
+        models.is_empty() && tags.is_empty() && folders.is_empty()
+    }
+
+    /// Whether the selection includes the model with this key.
+    pub fn selects(&self, key: &str, model: &kumosql_pipeline::Model) -> bool {
+        selected(model, key, self)
+    }
+}
+
 /// How much each signal counts toward a pair's score. The weights add to 1 by default, so a pair
 /// matched by name alone reaches at most `name` (`0.40`): it can appear as a candidate pair at the
 /// default `pair_threshold`, but needs at least one confirming signal to survive splitting inside a
