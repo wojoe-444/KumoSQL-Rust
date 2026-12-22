@@ -73,6 +73,22 @@ fn a_division_moved_past_a_filter_keeps_the_caveat_and_explains_it() {
 }
 
 #[test]
+fn an_interval_moved_past_a_filter_keeps_the_caveat() {
+    // out of range for a large `b`
+    let (code, doc, err) = cli(&[
+        "prove",
+        "SELECT INTERVAL b YEAR AS r FROM shop.orders WHERE b < 9",
+        "SELECT r FROM (SELECT INTERVAL b YEAR AS r, b FROM shop.orders) WHERE b < 9",
+    ]);
+    assert_eq!(code, Some(0), "{err}");
+    valid(Command::Prove, &doc);
+    assert_eq!(doc["status"], "proven", "{doc:#}");
+    assert_eq!(doc["admission"]["permitted"], false, "{doc:#}");
+    assert_eq!(doc["error_preservation"]["preserved"], false);
+    assert_eq!(doc["assumption_details"][0]["code"], "runtime_errors");
+}
+
+#[test]
 fn the_policy_flags_decide_admission_and_name_the_rule() {
     let left = "SELECT a / b AS r FROM shop.orders WHERE b <> 0";
     let right = "SELECT r FROM (SELECT a / b AS r, b FROM shop.orders) WHERE b <> 0";

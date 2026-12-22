@@ -292,6 +292,30 @@ fn an_operation_that_can_fail_scopes_the_containment_to_successful_runs() {
 }
 
 #[test]
+fn an_interval_can_fail() {
+    // `INTERVAL a YEAR` is out of range for a large `a`, so the narrow query can raise an error.
+    let schema = typed();
+    let broad = "SELECT a FROM t WHERE a > 5";
+    for (condition, can_fail) in [
+        ("INTERVAL a YEAR IS NOT NULL", true),
+        ("b IS NOT NULL", false),
+    ] {
+        let narrow = format!("SELECT a FROM t WHERE a > 5 AND {condition}");
+        let r = check(&narrow, broad, Some(&schema), BAG);
+        assert!(r.contained(), "{r:?}");
+        let d = r.decision(&narrow, broad, Some(&schema), &positional(BAG));
+        let errors = d
+            .assessment
+            .premises
+            .iter()
+            .find(|p| p.text == ERRORS_ASSUMPTION)
+            .unwrap();
+        assert_eq!(errors.discharge == Discharge::Scope, can_fail, "{d:?}");
+        assert_eq!(d.admission.permitted, !can_fail, "{d:?}");
+    }
+}
+
+#[test]
 fn bag_and_set_decisions_stay_apart() {
     let schema = typed();
     let plain = "SELECT a FROM t";
