@@ -98,12 +98,34 @@ const COST_COMMANDS: [&str; 5] = [
 /// head project's). A flag beats the file's `compiled` key.
 fn compiled_arg(command: &str) -> Option<&'static str> {
     match command {
-        "actions" | "transforms" | "untangle" | "reduce" | "apply-plan" | "plan-refactor"
-        | "suggest-tests" | "shared-core" | "shared-models" | "overlap" | "rollups"
-        | "consolidate" | "view-candidates" | "repeated-work" | "advisor" | "table-profile"
-        | "duplicate-drift" | "metric-candidates" | "metric-diff" | "incremental" => {
-            Some("compiled")
-        }
+        "actions"
+        | "transforms"
+        | "untangle"
+        | "reduce"
+        | "apply-plan"
+        | "plan-refactor"
+        | "suggest-tests"
+        | "shared-core"
+        | "shared-models"
+        | "overlap"
+        | "rollups"
+        | "consolidate"
+        | "view-candidates"
+        | "repeated-work"
+        | "advisor"
+        | "table-profile"
+        | "duplicate-drift"
+        | "metric-candidates"
+        | "metric-diff"
+        | "incremental"
+        | "find-expression"
+        | "definition-conflicts"
+        | "policy-tags"
+        | "boundary"
+        | "shared-logic"
+        | "filter-pushdown"
+        | "report-map"
+        | "suggest" => Some("compiled"),
         "verify" => Some("base_compiled"),
         "change-report" => Some("head_compiled"),
         _ => None,
@@ -133,7 +155,9 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
         .map(|p| p.get_id().as_str().to_string());
     // `baseline write` and `baseline update` score as `untangle` does: they read its defaults.
     let baseline_sub = depth == 2 && (name == "write" || name == "update");
-    let top = depth == 1 || baseline_sub;
+    // `equivalence suggest` reads a project, as the commands of one word do.
+    let suggest = depth == 2 && name == "suggest";
+    let top = depth == 1 || baseline_sub || suggest;
     let name = if baseline_sub {
         "untangle".to_string()
     } else {

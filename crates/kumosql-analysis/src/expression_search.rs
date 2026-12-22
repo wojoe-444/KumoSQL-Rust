@@ -57,6 +57,21 @@ fn token_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"__sqlx_token_(\d+)__").expect("valid regex"))
 }
 
+/// The hash [`build_untangle_index`] records for `expr`, a whole expression of a query whose
+/// sources are `sources`.
+pub(crate) fn computation_hash(
+    expr: &Expr,
+    sources: &BTreeSet<String>,
+    masked: &[String],
+) -> String {
+    let canon = canonical_root(expr, &|name, _| sources.contains(name));
+    let top = match &canon {
+        Expr::Nested(inner) => inner,
+        other => other,
+    };
+    digest16(&resolve_tokens(&clause_sql(top), masked))
+}
+
 /// The Dataform expressions behind the loader's placeholders.
 fn resolve_tokens(text: &str, masked: &[String]) -> String {
     if !text.contains("__sqlx_token_") {
@@ -161,7 +176,7 @@ fn tidy(e: &mut Expr, parent: Parent) {
         }
     }
     let me = parent_kind(e);
-    for child in sqlutil::children_mut(e) {
+    for child in e.children_mut() {
         tidy(child, me);
     }
 }
@@ -217,12 +232,7 @@ fn nodes_of(e: &Expr) -> usize {
     match e {
         Expr::Identifier(_) => 2,
         Expr::CompoundIdentifier(parts) => 1 + parts.len(),
-        other => {
-            1 + sqlutil::children(other)
-                .into_iter()
-                .map(nodes_of)
-                .sum::<usize>()
-        }
+        other => 1 + other.children().into_iter().map(nodes_of).sum::<usize>(),
     }
 }
 
@@ -289,7 +299,7 @@ fn sized_nodes(e: &Expr) -> Vec<(&Expr, usize, usize)> {
             _ => 1,
         };
         let mut ast_nodes = 1;
-        for child in sqlutil::children(e) {
+        for child in e.children() {
             let (cs, ca) = walk(child, out);
             size += cs;
             ast_nodes += ca;
@@ -651,7 +661,7 @@ impl ExpressionIndex {
     }
 }
 
-fn sources_of(select: &Select) -> BTreeSet<String> {
+pub(crate) fn sources_of(select: &Select) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     let factors = select
         .from
@@ -670,7 +680,7 @@ fn sources_of(select: &Select) -> BTreeSet<String> {
     names
 }
 
-fn roots(select: &Select) -> Vec<(String, &Expr)> {
+pub(crate) fn roots(select: &Select) -> Vec<(String, &Expr)> {
     let mut out = Vec::new();
     for item in &select.projection {
         if let SelectItem::Expr { expr, .. } = item {
@@ -708,7 +718,7 @@ fn roots(select: &Select) -> Vec<(String, &Expr)> {
     out
 }
 
-fn scope_note(site: &SelectSite<'_>) -> String {
+pub(crate) fn scope_note(site: &SelectSite<'_>) -> String {
     let location = &site.location;
     if location == "query" {
         return String::new();

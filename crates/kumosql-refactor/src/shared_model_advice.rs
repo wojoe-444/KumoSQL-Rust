@@ -274,21 +274,6 @@ pub(crate) fn last_ident(e: &Expr) -> Option<String> {
     }
 }
 
-fn conjuncts<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
-    match e {
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::And,
-            right,
-        } => {
-            conjuncts(left, out);
-            conjuncts(right, out);
-        }
-        Expr::Nested(inner) => conjuncts(inner, out),
-        other => out.push(other),
-    }
-}
-
 /// Output columns that are plain columns of the one table the query reads and that its WHERE
 /// clause rejects NULL for (`IS NOT NULL`, or a comparison with a constant, which is never true
 /// of NULL). Nothing else is claimed.
@@ -305,10 +290,8 @@ pub(crate) fn filtered_not_null(sql: &str) -> Vec<String> {
     let Some(filter) = &select.where_clause else {
         return Vec::new();
     };
-    let mut parts = Vec::new();
-    conjuncts(filter, &mut parts);
     let mut rejected: BTreeSet<String> = BTreeSet::new();
-    for part in parts {
+    for part in filter.split_conjuncts() {
         match part {
             Expr::IsNull {
                 expr,

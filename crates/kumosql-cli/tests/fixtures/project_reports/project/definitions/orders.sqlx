@@ -1,0 +1,1 @@
+config { type: "declaration", database: "shop", schema: "raw", name: "orders" }

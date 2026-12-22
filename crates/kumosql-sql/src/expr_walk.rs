@@ -383,6 +383,41 @@ impl Expr {
         out
     }
 
+    /// The operands of a chain of `op` (`AND` or `OR`), each keeping its own parentheses: they
+    /// are looked through only around such a chain (or around more parentheses). Use this where
+    /// operands are printed or written back; [`Expr::split_conjuncts`] drops them.
+    pub fn split_chain_as_written(&self, op: BinaryOperator) -> Vec<&Expr> {
+        fn go<'a>(e: &'a Expr, op: BinaryOperator, out: &mut Vec<&'a Expr>) {
+            match e {
+                Expr::Nested(inner)
+                    if matches!(&**inner, Expr::Nested(_))
+                        || matches!(&**inner, Expr::BinaryOp { op: o, .. } if *o == op) =>
+                {
+                    go(inner, op, out)
+                }
+                Expr::BinaryOp { left, op: o, right } if *o == op => {
+                    go(left, op, out);
+                    go(right, op, out);
+                }
+                other => out.push(other),
+            }
+        }
+        let mut out = Vec::new();
+        go(self, op, &mut out);
+        out
+    }
+
+    /// `self`, in parentheses when it is an `OR`, so that it can be an operand of `AND`.
+    pub fn parenthesized_if_or(self) -> Expr {
+        match self {
+            Expr::BinaryOp {
+                op: BinaryOperator::Or,
+                ..
+            } => Expr::Nested(Box::new(self)),
+            other => other,
+        }
+    }
+
     /// Combine expressions with left-associative `AND`; returns `None` when empty.
     pub fn and_all(exprs: impl IntoIterator<Item = Expr>) -> Option<Expr> {
         exprs
@@ -418,10 +453,10 @@ impl Expr {
 /// When `descend_subqueries` is `false`, subqueries (`(SELECT ...)`, `EXISTS`, `IN (SELECT ...)`,
 /// `ARRAY(SELECT ...)`, `LIKE ANY (SELECT ...)`) are visited as nodes without entering their
 /// inner [`Query`].
-pub fn walk_expr_cf<B>(
-    expr: &Expr,
+pub fn walk_expr_cf<'a, B>(
+    expr: &'a Expr,
     descend_subqueries: bool,
-    f: &mut impl FnMut(&Expr) -> ControlFlow<B>,
+    f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     f(expr)?;
     expr.visit_children_cf(&mut |child| walk_expr_cf(child, descend_subqueries, f))?;
@@ -530,9 +565,9 @@ impl Statement {
 
 // ------------------------------------------------------------------------- read-only & mutable query walks
 
-fn visit_group_item_exprs_cf<B>(
-    item: &GroupByItem,
-    f: &mut impl FnMut(&Expr) -> ControlFlow<B>,
+fn visit_group_item_exprs_cf<'a, B>(
+    item: &'a GroupByItem,
+    f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     match item {
         GroupByItem::Expr(e) => walk_expr_cf(e, true, f),
@@ -552,9 +587,9 @@ fn visit_group_item_exprs_cf<B>(
     }
 }
 
-fn visit_select_items_exprs_cf<B>(
-    items: &[SelectItem],
-    f: &mut impl FnMut(&Expr) -> ControlFlow<B>,
+fn visit_select_items_exprs_cf<'a, B>(
+    items: &'a [SelectItem],
+    f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     for item in items {
         match item {
@@ -575,9 +610,9 @@ fn visit_select_items_exprs_cf<B>(
     ControlFlow::Continue(())
 }
 
-fn visit_factor_exprs_cf<B>(
-    factor: &TableFactor,
-    f: &mut impl FnMut(&Expr) -> ControlFlow<B>,
+fn visit_factor_exprs_cf<'a, B>(
+    factor: &'a TableFactor,
+    f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     match factor {
         TableFactor::Table {
@@ -646,9 +681,9 @@ fn visit_factor_exprs_cf<B>(
     }
 }
 
-fn visit_twj_exprs_cf<B>(
-    twj: &TableWithJoins,
-    f: &mut impl FnMut(&Expr) -> ControlFlow<B>,
+fn visit_twj_exprs_cf<'a, B>(
+    twj: &'a TableWithJoins,
+    f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     visit_factor_exprs_cf(&twj.relation, f)?;
     for join in &twj.joins {
@@ -660,9 +695,9 @@ fn visit_twj_exprs_cf<B>(
     ControlFlow::Continue(())
 }
 
-fn visit_set_expr_exprs_cf<B>(
-    body: &SetExpr,
-    f: &mut impl FnMut(&Expr) -> ControlFlow<B>,
+fn visit_set_expr_exprs_cf<'a, B>(
+    body: &'a SetExpr,
+    f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     match body {
         SetExpr::Select(s) => {
@@ -704,9 +739,9 @@ fn visit_set_expr_exprs_cf<B>(
 
 /// Visit every expression inside `query` (including CTEs, subqueries, `LIMIT`, `WINDOW`,
 /// `ORDER BY ... COLLATE`, `Unpivot` alias expressions, and all pipe operators), with early exit.
-pub fn visit_query_exprs_cf<B>(
-    query: &Query,
-    f: &mut impl FnMut(&Expr) -> ControlFlow<B>,
+pub fn visit_query_exprs_cf<'a, B>(
+    query: &'a Query,
+    f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     if let Some(with) = &query.with {
         for cte in &with.ctes {
@@ -1107,17 +1142,17 @@ fn visit_factor_mut_top_down<B>(
 /// Visit `query` and every nested [`Query`] inside it (CTEs, derived tables, set operations,
 /// expression subqueries, `LIMIT`, `WINDOW`, `Pivot`/`Unpivot`/`MatchRecognize`/`Align`, and
 /// pipe operators) in pre-order, with early exit via [`ControlFlow`].
-pub fn visit_queries_cf<B>(
-    query: &Query,
-    f: &mut impl FnMut(&Query) -> ControlFlow<B>,
+pub fn visit_queries_cf<'a, B>(
+    query: &'a Query,
+    f: &mut impl FnMut(&'a Query) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     f(query)?;
     visit_child_queries_cf(query, f)
 }
 
-fn visit_expr_subqueries_cf<B>(
-    expr: &Expr,
-    f: &mut impl FnMut(&Query) -> ControlFlow<B>,
+fn visit_expr_subqueries_cf<'a, B>(
+    expr: &'a Expr,
+    f: &mut impl FnMut(&'a Query) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     walk_expr_cf(expr, false, &mut |e| match e {
         Expr::Subquery(q)
@@ -1132,9 +1167,9 @@ fn visit_expr_subqueries_cf<B>(
     })
 }
 
-fn visit_factor_queries_cf<B>(
-    factor: &TableFactor,
-    f: &mut impl FnMut(&Query) -> ControlFlow<B>,
+fn visit_factor_queries_cf<'a, B>(
+    factor: &'a TableFactor,
+    f: &mut impl FnMut(&'a Query) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     match factor {
         TableFactor::Table {
@@ -1203,9 +1238,9 @@ fn visit_factor_queries_cf<B>(
     }
 }
 
-fn visit_twj_queries_cf<B>(
-    twj: &TableWithJoins,
-    f: &mut impl FnMut(&Query) -> ControlFlow<B>,
+fn visit_twj_queries_cf<'a, B>(
+    twj: &'a TableWithJoins,
+    f: &mut impl FnMut(&'a Query) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     visit_factor_queries_cf(&twj.relation, f)?;
     for join in &twj.joins {
@@ -1217,9 +1252,9 @@ fn visit_twj_queries_cf<B>(
     ControlFlow::Continue(())
 }
 
-fn visit_set_expr_queries_cf<B>(
-    body: &SetExpr,
-    f: &mut impl FnMut(&Query) -> ControlFlow<B>,
+fn visit_set_expr_queries_cf<'a, B>(
+    body: &'a SetExpr,
+    f: &mut impl FnMut(&'a Query) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     match body {
         SetExpr::Select(s) => {
@@ -1284,9 +1319,9 @@ fn visit_set_expr_queries_cf<B>(
     }
 }
 
-fn visit_child_queries_cf<B>(
-    query: &Query,
-    f: &mut impl FnMut(&Query) -> ControlFlow<B>,
+fn visit_child_queries_cf<'a, B>(
+    query: &'a Query,
+    f: &mut impl FnMut(&'a Query) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     if let Some(with) = &query.with {
         for cte in &with.ctes {
@@ -1409,13 +1444,13 @@ fn visit_child_queries_cf<B>(
 
 /// Visit every [`Select`] inside `query` (including inside set operations, CTEs, subqueries, and
 /// pipe operators), with early exit via [`ControlFlow`].
-pub fn visit_selects_cf<B>(
-    query: &Query,
-    f: &mut impl FnMut(&Select) -> ControlFlow<B>,
+pub fn visit_selects_cf<'a, B>(
+    query: &'a Query,
+    f: &mut impl FnMut(&'a Select) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
-    fn set_expr_selects<B>(
-        body: &SetExpr,
-        f: &mut impl FnMut(&Select) -> ControlFlow<B>,
+    fn set_expr_selects<'a, B>(
+        body: &'a SetExpr,
+        f: &mut impl FnMut(&'a Select) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
         match body {
             SetExpr::Select(s) => f(s),

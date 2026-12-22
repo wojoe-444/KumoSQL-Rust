@@ -694,3 +694,16 @@ fn every_sketch_is_one_read_only_query() {
         }
     }
 }
+
+#[test]
+fn only_the_config_keys_dataform_reads_name_a_model() {
+    let dir = project();
+    table(
+        dir.path(),
+        "daily",
+        "SELECT day, amount FROM ${ref(\"events\")}",
+        ", dependencies: [{ name: \"events\" }]",
+    );
+    let names: Vec<String> = plain(dir.path()).into_keys().collect();
+    assert_eq!(names, ["daily"]);
+}

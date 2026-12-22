@@ -1,0 +1,10 @@
+config {
+  type: "table",
+  schema: "staging",
+  columns: {
+    customer_id: { description: "Buyer", bigqueryPolicyTags: ["projects/shop/locations/us/taxonomies/1/policyTags/2"] },
+    region: { description: "Region", bigqueryPolicyTags: [constants.regionTag] }
+  }
+}
+SELECT order_id, customer_id, amount, discount, status, region
+FROM ${ref("raw", "orders")}

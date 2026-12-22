@@ -200,6 +200,7 @@ fn native(op: Operation) -> Value {
             schema: None,
             facts: None,
             contracts: None,
+            admit: Default::default(),
         },
         _ => return error("unsupported"),
     };

@@ -270,10 +270,6 @@ fn ident(name: &str) -> Result<String, ProfileError> {
     })
 }
 
-fn literal(text: &str) -> String {
-    kumosql_sql::quote_string_literal(text)
-}
-
 /// The filter re-rendered from its parse tree: one boolean expression, no subquery, no comment.
 pub fn checked_filter(row_filter: Option<&str>) -> Result<Option<String>, ProfileError> {
     let Some(text) = row_filter.filter(|t| !t.trim().is_empty()) else {
@@ -416,7 +412,7 @@ fn top_sql(chunk: &[&Item], base: &str, limit: usize) -> String {
             let col = item.alias();
             format!(
                 "SELECT {} AS kumo_col, kumo_v, kumo_n FROM (SELECT CAST({col} AS STRING) AS kumo_v, COUNT(*) AS kumo_n FROM src WHERE {col} IS NOT NULL GROUP BY 1 ORDER BY kumo_n DESC, kumo_v LIMIT {limit})",
-                literal(&item.index.to_string())
+                kumosql_sql::quote_string_literal(&item.index.to_string())
             )
         })
         .collect();

@@ -310,6 +310,7 @@ fn keyed(authorized: bool) -> IncrementalOptions {
             authorized_facts: authorized,
             ..Default::default()
         },
+        ..Default::default()
     }
 }
 

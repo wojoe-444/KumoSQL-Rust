@@ -32,8 +32,9 @@ use kumosql_facts::{
 };
 use kumosql_prover::{prove_equivalent, EquivalenceResult, ProveOptions, ProverSchema};
 use kumosql_sql::ast::{
-    BinaryOperator, Expr, FunctionArg, GroupBy, GroupByItem, Ident, Join, JoinConstraint, JoinKind,
-    Literal, OrderByExpr, Query, Select, SelectItem, SetExpr, TableFactor, UnaryOperator,
+    BinaryOperator, Expr, GroupBy, GroupByItem, Ident, Join, JoinConstraint, JoinKind,
+    LikePatterns, Literal, OrderByExpr, Query, Select, SelectItem, SetExpr, TableFactor,
+    UnaryOperator,
 };
 use kumosql_sql::{parse_expr, parse_query, query_to_sql};
 
@@ -612,7 +613,7 @@ impl<'a> ShortcutEnv<'a> {
         let mut ref_on_filters: Vec<Predicate> = Vec::new();
         let mut src_on_filters: Vec<Predicate> = Vec::new();
 
-        for conjunct in split_and(on_expr) {
+        for conjunct in on_expr.split_conjuncts() {
             if let Some((sk, rk, m)) = parse_join_key_pair(conjunct, &src_lower, &ref_lower) {
                 key_pairs.push((sk, rk));
                 matchings.push(m);
@@ -651,7 +652,7 @@ impl<'a> ShortcutEnv<'a> {
         let mut src_conjuncts = src_on_filters;
         let mut ref_conjuncts = ref_on_filters;
         if let Some(w) = &sel.where_clause {
-            for c in split_and(w) {
+            for c in w.split_conjuncts() {
                 if let Some(p) = translate_single_table(c, &src_lower) {
                     src_conjuncts.push(p);
                 } else if join.kind == JoinKind::Inner {
@@ -1133,21 +1134,6 @@ fn has_duplicate_aliases(aliases: &[String]) -> bool {
     aliases.iter().any(|a| !seen.insert(a.as_str()))
 }
 
-fn split_and(expr: &Expr) -> Vec<&Expr> {
-    match expr.unnested() {
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::And,
-            right,
-        } => {
-            let mut out = split_and(left);
-            out.extend(split_and(right));
-            out
-        }
-        other => vec![other],
-    }
-}
-
 fn qualified_col(e: &Expr) -> Option<(String, Column)> {
     match e.unnested() {
         Expr::CompoundIdentifier(parts) if parts.len() == 2 => Some((
@@ -1557,96 +1543,25 @@ fn check_expr(
         Expr::Subquery(q) | Expr::Exists(q) | Expr::ArraySubquery(q) => {
             check_subquery(q, ref_lower, used)
         }
-        Expr::InSubquery { expr, subquery, .. } => {
+        Expr::InSubquery { expr, subquery, .. }
+        | Expr::LikeQuantified {
+            expr,
+            patterns: LikePatterns::Subquery(subquery),
+            ..
+        } => {
             check_expr(expr, ref_lower, allowed_aliases, used)?;
             check_subquery(subquery, ref_lower, used)
         }
-        Expr::Function(f) => {
-            for arg in &f.args {
-                match arg {
-                    FunctionArg::Expr(a) => check_expr(a, ref_lower, allowed_aliases, used)?,
-                    FunctionArg::Wildcard | FunctionArg::Table(_) | FunctionArg::Model(_) => {}
-                }
-            }
-            for o in &f.order_by {
-                check_expr(&o.expr, ref_lower, allowed_aliases, used)?;
-            }
-            if let Some(limit) = &f.limit {
-                check_expr(limit, ref_lower, allowed_aliases, used)?;
-            }
-            if let Some(kumosql_sql::ast::WindowType::Spec(spec)) = &f.over {
-                for p in &spec.partition_by {
-                    check_expr(p, ref_lower, allowed_aliases, used)?;
-                }
-                for o in &spec.order_by {
-                    check_expr(&o.expr, ref_lower, allowed_aliases, used)?;
-                }
-            }
-            Ok(())
-        }
-        Expr::Nested(inner)
-        | Expr::UnaryOp { expr: inner, .. }
-        | Expr::IsNull { expr: inner, .. }
-        | Expr::IsBool { expr: inner, .. }
-        | Expr::Cast { expr: inner, .. }
-        | Expr::Extract { expr: inner, .. }
-        | Expr::InUnnest { expr: inner, .. } => check_expr(inner, ref_lower, allowed_aliases, used),
-        Expr::BinaryOp { left, right, .. } | Expr::IsDistinctFrom { left, right, .. } => {
-            check_expr(left, ref_lower, allowed_aliases, used)?;
-            check_expr(right, ref_lower, allowed_aliases, used)
-        }
-        Expr::Between {
-            expr, low, high, ..
-        } => {
-            check_expr(expr, ref_lower, allowed_aliases, used)?;
-            check_expr(low, ref_lower, allowed_aliases, used)?;
-            check_expr(high, ref_lower, allowed_aliases, used)
-        }
-        Expr::InList { expr, list, .. } => {
-            check_expr(expr, ref_lower, allowed_aliases, used)?;
-            for item in list {
-                check_expr(item, ref_lower, allowed_aliases, used)?;
-            }
-            Ok(())
-        }
-        Expr::Like { expr, pattern, .. } => {
-            check_expr(expr, ref_lower, allowed_aliases, used)?;
-            check_expr(pattern, ref_lower, allowed_aliases, used)
-        }
-        Expr::Case {
-            operand,
-            branches,
-            else_result,
-        } => {
-            if let Some(op) = operand {
-                check_expr(op, ref_lower, allowed_aliases, used)?;
-            }
-            for branch in branches {
-                check_expr(&branch.condition, ref_lower, allowed_aliases, used)?;
-                check_expr(&branch.result, ref_lower, allowed_aliases, used)?;
-            }
-            if let Some(el) = else_result {
-                check_expr(el, ref_lower, allowed_aliases, used)?;
-            }
-            Ok(())
-        }
-        Expr::Literal(_) | Expr::Parameter(_) => Ok(()),
-        other => {
-            let mut err = None;
-            other.walk_shallow(&mut |child| {
-                if err.is_none() {
-                    if let Err(e) = check_expr(child, ref_lower, allowed_aliases, used) {
-                        err = Some(e);
-                        return false;
-                    }
-                }
-                true
-            });
-            match err {
-                Some(e) => Err(e),
-                None => Ok(()),
-            }
-        }
+        // the part (`DAY`) is not a column
+        Expr::Extract {
+            expr, time_zone, ..
+        } => std::iter::once(expr)
+            .chain(time_zone)
+            .try_for_each(|x| check_expr(x, ref_lower, allowed_aliases, used)),
+        other => other
+            .children()
+            .into_iter()
+            .try_for_each(|x| check_expr(x, ref_lower, allowed_aliases, used)),
     }
 }
 

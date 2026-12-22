@@ -1178,6 +1178,8 @@ dependencies = [
  "kumosql",
  "kumosql-analysis",
  "kumosql-api",
+ "kumosql-eval",
+ "kumosql-mcp",
  "kumosql-prover",
  "serde_json",
 ]

@@ -1142,22 +1142,6 @@ fn js(value: &str) -> String {
     crate::shared_model_advice::js_string(value)
 }
 
-fn sql_string_literal(value: &str) -> String {
-    let mut out = String::with_capacity(value.len() + 2);
-    out.push('\'');
-    for ch in value.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '\'' => out.push_str("\\'"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            _ => out.push(ch),
-        }
-    }
-    out.push('\'');
-    out
-}
-
 fn matching_output_metas<'a>(
     cube: &PlannedCube,
     semantic: &'a SemanticReport,
@@ -1270,7 +1254,7 @@ fn format_invariant_condition(inv: &InvariantSpec) -> String {
     match &inv.row_kind {
         Some(rk) => format!(
             "NOT (row_kind = {}) OR ({})",
-            sql_string_literal(rk),
+            kumosql_sql::quote_string_literal(rk),
             inv.condition.trim()
         ),
         None => inv.condition.trim().to_string(),
@@ -1357,7 +1341,7 @@ fn apply_product_projection(
         if let Some(rk) = &meta.row_kind {
             push_extra(
                 "row_kind",
-                format!("{} AS row_kind", sql_string_literal(rk)),
+                format!("{} AS row_kind", kumosql_sql::quote_string_literal(rk)),
             );
         }
         for col in &meta.omitted_grain {

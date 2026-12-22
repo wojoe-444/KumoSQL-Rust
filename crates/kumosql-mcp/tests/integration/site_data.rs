@@ -78,6 +78,7 @@ fn site_data() {
         no_cache: true,
         refresh_interval: Duration::ZERO,
         warm_wait: Duration::from_secs(30),
+        ..Options::default()
     };
     let pipeline = kumosql_mcp::index::load(&options, &[]).unwrap();
     let settings = Settings {

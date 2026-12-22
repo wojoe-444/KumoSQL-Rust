@@ -203,18 +203,20 @@ pub struct PassThroughCte {
 /// The result of [`find_shared_cores`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct SharedCoreReport {
-    /// Most logic removed first, then by id.
+    /// Actionable clusters first (an existing base, a base that can be written or a rewrite), then
+    /// most logic removed, then by id.
     pub clusters: Vec<SharedCoreCluster>,
     pub pass_through_ctes: Vec<PassThroughCte>,
     pub models_analyzed: usize,
-    /// Why models were left out, by reason.
+    /// Why models (and, as `cluster_…`, whole clusters) were left out, by reason.
     pub skipped: BTreeMap<String, usize>,
     pub timed_out: bool,
 }
 
 // ------------------------------------------------------------------------------- engine
 
-/// Two models belong together when what they share is this much of the smaller one's logic.
+/// Two models without a shared multi-table core belong together when what they share is this much
+/// of the smaller one's logic.
 const MIN_SIMILARITY: f64 = 0.5;
 /// A cluster that removes less than one join is not worth a base.
 const MIN_SCORE: f64 = 3.0;
@@ -222,6 +224,10 @@ const JOIN_WEIGHT: f64 = 3.0;
 /// Existing models tried as the base of one cluster.
 const MAX_BASES: usize = 12;
 const MAX_PASS_THROUGH: usize = 200;
+/// Shared joins that make two models copies of one multi-table core.
+const CORE_JOINS: u32 = 2;
+/// Why a cluster with no real table to build on and no existing base is left out.
+const NO_BASE_TABLE: &str = "cluster_without_a_real_base_table";
 
 fn case_weight(branches: usize) -> f64 {
     (2 + branches).clamp(3, 8) as f64
@@ -299,7 +305,15 @@ fn models_reached(pipeline: &Pipeline, from: impl IntoIterator<Item = String>) -
     seen
 }
 
+/// A table the tracer made up for something it could not follow, such as `(a set operation)`.
+fn is_pseudo_table(table: &str) -> bool {
+    table.starts_with('(')
+}
+
 /// Average-linkage groups over the pairs that share enough logic, as sorted index lists.
+///
+/// Two models that share [`CORE_JOINS`] joins repeat one core, whatever lookups or definitions
+/// each adds. Two that each repeat that many joins and share fewer have different cores.
 fn cluster(models: &[Traced<'_>]) -> Vec<Vec<usize>> {
     let mut readers: BTreeMap<(u8, &str), (f64, Vec<usize>)> = BTreeMap::new();
     let mut lone = vec![0.0f64; models.len()];
@@ -327,27 +341,42 @@ fn cluster(models: &[Traced<'_>]) -> Vec<Vec<usize>> {
                 .push(i);
         }
     }
-    let mut shared: HashMap<(usize, usize), f64> = HashMap::new();
-    for ((kind, _), (weight, who)) in &readers {
+    // per pair, the weight and the number of joins of what both write
+    let mut shared: HashMap<(usize, usize), (f64, u32)> = HashMap::new();
+    // per model, the joins another model writes too
+    let mut repeated = vec![0u32; models.len()];
+    for ((kind, _), (weight, mut who)) in readers {
+        who.dedup();
         if who.len() < 2 {
             // an extra join counts a little against a match, an extra column not at all
-            if *kind == 0 {
+            if kind == 0 {
                 lone[who[0]] += weight / 2.0;
             }
             continue;
         }
+        let join = u32::from(kind == 0);
         for (n, &a) in who.iter().enumerate() {
             lone[a] += weight;
+            repeated[a] += join;
             for &b in &who[n + 1..] {
-                *shared.entry((a, b)).or_default() += weight;
+                let pair = shared.entry((a, b)).or_default();
+                pair.0 += weight;
+                pair.1 += join;
             }
         }
     }
+    let core: Vec<bool> = repeated.iter().map(|&n| n >= CORE_JOINS).collect();
     let total = lone;
     let mut links: Vec<Vec<usize>> = vec![Vec::new(); models.len()];
     let mut similar: HashMap<(usize, usize), f64> = HashMap::new();
-    for ((a, b), weight) in shared {
-        let s = weight / total[a].min(total[b]).max(f64::MIN_POSITIVE);
+    for ((a, b), (weight, joins)) in shared {
+        let s = if joins >= CORE_JOINS {
+            1.0
+        } else if core[a] && core[b] {
+            continue;
+        } else {
+            weight / total[a].min(total[b]).max(f64::MIN_POSITIVE)
+        };
         similar.insert((a, b), s);
         if s >= MIN_SIMILARITY {
             links[a].push(b);
@@ -372,13 +401,20 @@ fn cluster(models: &[Traced<'_>]) -> Vec<Vec<usize>> {
             }
         }
         component.sort_unstable();
-        out.extend(merge_component(&component, &similar));
+        out.extend(merge_component(&component, &similar, &core));
     }
     out.retain(|c| c.len() > 1);
     out
 }
 
-fn merge_component(members: &[usize], similar: &HashMap<(usize, usize), f64>) -> Vec<Vec<usize>> {
+/// Merge the closest groups of one component. `core` marks the models with a multi-table core:
+/// once a group holds one, only those count towards how close it is to another group, so a model
+/// with one common join never pulls two cores together.
+fn merge_component(
+    members: &[usize],
+    similar: &HashMap<(usize, usize), f64>,
+    core: &[bool],
+) -> Vec<Vec<usize>> {
     let n = members.len();
     let mut s = vec![0.0f32; n * n];
     for a in 0..n {
@@ -392,6 +428,7 @@ fn merge_component(members: &[usize], similar: &HashMap<(usize, usize), f64>) ->
         }
     }
     let mut groups: Vec<Option<Vec<usize>>> = members.iter().map(|m| Some(vec![*m])).collect();
+    let mut cores: Vec<usize> = members.iter().map(|&m| usize::from(core[m])).collect();
     let best_of = |s: &[f32], groups: &[Option<Vec<usize>>], a: usize| -> (f32, usize) {
         let mut best = (-1.0f32, usize::MAX);
         for b in 0..n {
@@ -415,7 +452,12 @@ fn merge_component(members: &[usize], similar: &HashMap<(usize, usize), f64>) ->
         let (a, b) = (top.1.min(best[top.1].1), top.1.max(best[top.1].1));
         let gone = groups[b].take().unwrap_or_default();
         let kept = groups[a].as_ref().map_or(0, Vec::len);
-        let (wa, wb) = (kept as f32, gone.len() as f32);
+        let (wa, wb) = if cores[a] + cores[b] > 0 {
+            (cores[a] as f32, cores[b] as f32)
+        } else {
+            (kept as f32, gone.len() as f32)
+        };
+        cores[a] += cores[b];
         for c in 0..n {
             if c != a && groups[c].is_some() {
                 let v = (wa * s[a * n + c] + wb * s[b * n + c]) / (wa + wb);
@@ -689,12 +731,13 @@ impl<'a> Engine<'a> {
             .iter()
             .filter(|s| !s.pairs.is_empty())
             .flat_map(|s| &s.tables)
+            .filter(|t| !is_pseudo_table(t))
             .collect();
         if tables.is_empty() {
             // one table and its derived columns
             let table = members.iter().find_map(|&i| {
                 let nodes = &self.models[i].rel.nodes;
-                (nodes.len() == 1).then(|| &nodes[0].table)
+                (nodes.len() == 1 && !is_pseudo_table(&nodes[0].table)).then(|| &nodes[0].table)
             })?;
             tables.insert(table);
         }
@@ -937,7 +980,9 @@ impl<'a> Engine<'a> {
         }
     }
 
-    fn plan(&self, members: &[usize]) -> Option<SharedCoreCluster> {
+    /// The cluster of `members`; `None` when it removes too little, an error (the reason it is
+    /// skipped) when there is nothing to build its base on.
+    fn plan(&self, members: &[usize]) -> Result<Option<SharedCoreCluster>, &'static str> {
         let declared_unique =
             |t: &str, c: &BTreeSet<String>| -> bool { self.declared_unique(t, c) };
         let in_repo = |t: &str| {
@@ -966,7 +1011,9 @@ impl<'a> Engine<'a> {
             }
         }
         expressions.retain(|_, (_, who)| who.len() > 1);
-        let mut serving = self.choose(&shapes, &expressions, members, &facts)?;
+        let mut serving = self
+            .choose(&shapes, &expressions, members, &facts)
+            .ok_or(NO_BASE_TABLE)?;
 
         // Score: what the consumers stop repeating.
         let consumers: Vec<usize> = serving.fits.keys().copied().collect();
@@ -994,7 +1041,7 @@ impl<'a> Engine<'a> {
             score += n as f64 * weight;
         }
         if score < MIN_SCORE {
-            return None;
+            return Ok(None);
         }
 
         self.add_columns(&mut serving, &facts);
@@ -1040,7 +1087,7 @@ impl<'a> Engine<'a> {
             digest.update(part.as_bytes());
             digest.update([0]);
         }
-        Some(SharedCoreCluster {
+        Ok(Some(SharedCoreCluster {
             id: format!("sc-{}", &hex::encode(digest.finalize())[..16]),
             hypothesis: true,
             score: round3(score),
@@ -1051,7 +1098,7 @@ impl<'a> Engine<'a> {
             base: base_out,
             consumers: consumers_out,
             conflicts,
-        })
+        }))
     }
 
     /// The name an expression goes by: the base's, else the members' most common one.
@@ -1452,7 +1499,9 @@ impl<'a> Engine<'a> {
         let stem = base
             .nodes
             .first()
-            .map(|n| last_part(&n.table).to_lowercase())
+            // a rollup of a table (`orders#grouped_…`) goes by the table
+            .and_then(|n| last_part(&n.table).split('#').next())
+            .map(str::to_lowercase)
             .unwrap_or_default();
         let name = |n: usize| {
             let suffix = if n > 1 {
@@ -1601,10 +1650,32 @@ pub fn find_shared_cores(pipeline: &Pipeline, options: &SharedCoreOptions<'_>) -
             *report.skipped.entry("cluster_deadline".into()).or_default() += 1;
             continue;
         }
-        report.clusters.extend(engine.plan(&members));
+        match engine.plan(&members) {
+            Ok(cluster) => report.clusters.extend(cluster),
+            Err(why) => *report.skipped.entry(why.to_string()).or_default() += 1,
+        }
     }
-    report
-        .clusters
-        .sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| a.id.cmp(&b.id)));
+    rank(&mut report.clusters);
     report
 }
+
+/// Whether there is something to do with a cluster: an existing model to read, a new base that
+/// can be written, or a rewrite.
+fn is_actionable(cluster: &SharedCoreCluster) -> bool {
+    cluster.base.kind == "existing"
+        || cluster.base.sql.is_some()
+        || cluster.consumers.iter().any(|c| c.rewrite_sql.is_some())
+}
+
+/// Actionable clusters first, then most logic removed, then by id.
+fn rank(clusters: &mut [SharedCoreCluster]) {
+    clusters.sort_by(|a, b| {
+        is_actionable(b)
+            .cmp(&is_actionable(a))
+            .then_with(|| b.score.total_cmp(&a.score))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+}
+
+#[cfg(test)]
+mod tests;

@@ -117,6 +117,7 @@
       "additionalProperties": false,
       "properties": {
         "kind": { "type": "string" },
+        "reason": { "description": "Why no shared SQL is suggested; absent when one is.", "type": "string" },
         "min_similarity": { "type": "number" },
         "variants": { "type": "array", "items": { "$ref": "#/$defs/variant" } },
         "shared_sql": { "$ref": "#/$defs/nullable_string" },

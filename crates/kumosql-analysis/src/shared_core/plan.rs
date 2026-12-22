@@ -3,9 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kumosql_pipeline::sqlutil::{
-    children_mut, has_aggregate, has_window, is_column, node_count, visit_columns,
-};
+use kumosql_pipeline::sqlutil::{has_aggregate, has_window, is_column, node_count, visit_columns};
 use kumosql_sql::ast::*;
 use kumosql_sql::printer::query_to_sql;
 
@@ -533,7 +531,7 @@ impl<'b> Lookup<'b> {
             }
             return;
         }
-        for child in children_mut(e) {
+        for child in e.children_mut() {
             self.rewrite_in(child, missing);
         }
     }
@@ -578,8 +576,8 @@ fn table_factor(node: &Node, alias: &str) -> TableFactor {
         relation: TableFactor::table(name, Some(Ident::new("t"))),
         joins: Vec::new(),
     }];
-    select.where_clause = conjunction(node.filters.iter().map(own).collect());
-    select.qualify = conjunction(node.qualify.iter().map(own).collect());
+    select.where_clause = Expr::and_all(node.filters.iter().map(own));
+    select.qualify = Expr::and_all(node.qualify.iter().map(own));
     if select.qualify.is_some() && select.where_clause.is_none() {
         select.where_clause = Some(Expr::Literal(Literal::Bool(true)));
     }
@@ -588,10 +586,6 @@ fn table_factor(node: &Node, alias: &str) -> TableFactor {
         alias: ident,
         sample: None,
     }
-}
-
-fn conjunction(items: Vec<Expr>) -> Option<Expr> {
-    kumosql_pipeline::sqlutil::and_all(items)
 }
 
 fn aliases_of<'n>(nodes: impl Iterator<Item = (usize, &'n Node)>) -> BTreeMap<usize, String> {
@@ -693,7 +687,7 @@ pub(super) fn thin(
             }
             None => (JoinKind::Inner, turned),
         };
-        let on = conjunction(on);
+        let on = Expr::and_all(on);
         from.joins.push(Join {
             kind: if on.is_none() { JoinKind::Cross } else { kind },
             natural: false,
@@ -781,10 +775,10 @@ pub(super) fn thin(
     select.from = vec![from];
     let mut seen: BTreeSet<String> = BTreeSet::new();
     filters.retain(|f| seen.insert(kumosql_sql::expr_to_sql(f)));
-    select.where_clause = conjunction(filters);
+    select.where_clause = Expr::and_all(filters);
     select.group_by = (!group.is_empty()).then_some(GroupBy::Items(group));
-    select.having = conjunction(having);
-    select.qualify = conjunction(qualify);
+    select.having = Expr::and_all(having);
+    select.qualify = Expr::and_all(qualify);
     if select.qualify.is_some() && select.where_clause.is_none() {
         select.where_clause = Some(Expr::Literal(Literal::Bool(true)));
     }
@@ -892,7 +886,7 @@ pub(super) fn relation_query(rel: &Rel) -> Option<Query> {
             .map(|(a, b)| eq(write(a), write(b)))
             .collect();
         on.extend(step.extra.iter().map(write));
-        let on = conjunction(on);
+        let on = Expr::and_all(on);
         from.joins.push(Join {
             kind: if on.is_none() {
                 JoinKind::Cross
@@ -906,7 +900,7 @@ pub(super) fn relation_query(rel: &Rel) -> Option<Query> {
     }
     let mut select = Select::new(projection);
     select.from = vec![from];
-    select.where_clause = conjunction(rel.filters.iter().map(write).collect());
+    select.where_clause = Expr::and_all(rel.filters.iter().map(write));
     let keys = rel
         .group
         .iter()
@@ -914,8 +908,8 @@ pub(super) fn relation_query(rel: &Rel) -> Option<Query> {
         .filter(|g| !nodes_of(g).is_empty());
     let keys: Vec<GroupByItem> = keys.map(|g| GroupByItem::Expr(write(g))).collect();
     select.group_by = (!keys.is_empty()).then_some(GroupBy::Items(keys));
-    select.having = conjunction(rel.having.iter().map(write).collect());
-    select.qualify = conjunction(rel.qualify.iter().map(write).collect());
+    select.having = Expr::and_all(rel.having.iter().map(write));
+    select.qualify = Expr::and_all(rel.qualify.iter().map(write));
     if select.qualify.is_some() && select.where_clause.is_none() {
         select.where_clause = Some(Expr::Literal(Literal::Bool(true)));
     }

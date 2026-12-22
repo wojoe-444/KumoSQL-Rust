@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
 use std::time::Instant;
 
+use kumosql_pipeline::cycles::cyclic_components;
 use kumosql_prover::{work, EquivalenceStatus, ProofCache, ProverSchema, TableSchema};
 use kumosql_sql::ast::*;
 use regex::Regex;
@@ -983,35 +984,13 @@ fn prepare(
         reuse: RefCell::default(),
         near: RefCell::default(),
     };
-    // cycles
-    let keys: Vec<String> = setup.original.keys().cloned().collect();
-    let mut done: BTreeSet<String> = BTreeSet::new();
-    for start in &keys {
-        let mut stack: Vec<(String, Vec<String>)> = vec![(
-            start.clone(),
-            setup.reads(&setup.original[start]).into_iter().collect(),
-        )];
-        let mut path: BTreeSet<String> = BTreeSet::from([start.clone()]);
-        while let Some((node, children)) = stack.last_mut() {
-            match children.pop() {
-                None => {
-                    path.remove(node.as_str());
-                    done.insert(node.clone());
-                    stack.pop();
-                }
-                Some(child) if path.contains(&child) => {
-                    return Err(err("the tables read each other in a cycle"));
-                }
-                Some(child) => {
-                    if let (false, Some(sql)) = (done.contains(&child), setup.original.get(&child))
-                    {
-                        path.insert(child.clone());
-                        let next: Vec<String> = setup.reads(sql).into_iter().collect();
-                        stack.push((child, next));
-                    }
-                }
-            }
-        }
+    let reads: BTreeMap<String, BTreeSet<String>> = setup
+        .original
+        .iter()
+        .map(|(k, sql)| (k.clone(), setup.reads(sql).into_iter().collect()))
+        .collect();
+    if !cyclic_components(&reads).is_empty() {
+        return Err(err("the tables read each other in a cycle"));
     }
     let mut setup = setup;
     // an unreadable table's text is not renamed: any table whose name it mentions counts as read

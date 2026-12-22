@@ -27,8 +27,8 @@ pub fn tool() -> Tool {
         description: "Finds models of the loaded project that repeat the same joins and derived columns, \
 and proposes per group the one base they could read instead (an existing model, or a new unfiltered \
 core), what each consumer keeps on top (filters, date ranges, grain and extra columns are residuals, \
-never blockers), and a check that compares each rewrite with that model's own old query. Ranked by \
-repeated logic removed. Every cluster is an unverified hypothesis. Strictly offline: returns SQL, \
+never blockers), and a check that compares each rewrite with that model's own old query. Actionable clusters \
+rank first, then by repeated logic removed. Every cluster is an unverified hypothesis. Strictly offline: returns SQL, \
 never runs a query and never writes a file.",
         properties: vec![
             (

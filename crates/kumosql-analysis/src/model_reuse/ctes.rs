@@ -627,18 +627,9 @@ fn factor_aliases(f: &TableFactor) -> BTreeSet<String> {
 
 /// `a AND b`, with an `OR` operand parenthesized.
 fn conjoin(a: Expr, b: Expr) -> Expr {
-    let wrap = |e: Expr| {
-        if matches!(
-            e,
-            Expr::BinaryOp {
-                op: BinaryOperator::Or,
-                ..
-            }
-        ) {
-            Expr::Nested(Box::new(e))
-        } else {
-            e
-        }
-    };
-    Expr::binary(wrap(a), BinaryOperator::And, wrap(b))
+    Expr::binary(
+        a.parenthesized_if_or(),
+        BinaryOperator::And,
+        b.parenthesized_if_or(),
+    )
 }

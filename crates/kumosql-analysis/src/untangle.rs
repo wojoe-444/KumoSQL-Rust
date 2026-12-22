@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::Read;
 use std::path::Path;
 
+use kumosql_pipeline::cycles::condensation;
 use kumosql_pipeline::transforms::transform_summary;
 use kumosql_pipeline::{Model, ModelKind, Pipeline};
 use kumosql_sql::ast::{BinaryOperator, Expr, Query, Select, SetExpr, TableFactor};
@@ -831,6 +832,41 @@ pub struct UntangleFinding {
     /// For `diamond_drift`: the branch pairs, how their filters differ and checked examples.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drift: Option<DiamondDrift>,
+    /// For `repeated_expression`: the digest of the whole normalized expression.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
+    /// For `repeated_expression`: the normalized expression (table qualifiers removed), cut after
+    /// [`MAX_SHOWN_EXPRESSION`] characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<String>,
+    /// For `repeated_expression`: table columns of the project that already compute it from the
+    /// same columns.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub computed_by: Vec<ExistingColumn>,
+}
+
+/// A column of a model that computes a repeated expression.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ExistingColumn {
+    pub model: String,
+    pub column: String,
+}
+
+/// The longest [`UntangleFinding::expression`], in characters.
+pub const MAX_SHOWN_EXPRESSION: usize = 160;
+
+/// The expression on one line, cut to [`MAX_SHOWN_EXPRESSION`] characters. Line breaks inside
+/// string literals are already escapes in printed SQL.
+fn shown_expression(text: &str) -> String {
+    let line = text
+        .split(['\n', '\r'])
+        .map(str::trim)
+        .collect::<Vec<_>>()
+        .join(" ");
+    match line.char_indices().nth(MAX_SHOWN_EXPRESSION) {
+        Some((end, _)) => format!("{}...", &line[..end]),
+        None => line,
+    }
 }
 
 /// One place a finding's repeated code sits.
@@ -874,6 +910,9 @@ impl UntangleFinding {
             sites: Vec::new(),
             groups: BTreeMap::new(),
             drift: None,
+            hash: None,
+            expression: None,
+            computed_by: Vec::new(),
         }
     }
 }
@@ -1187,20 +1226,6 @@ fn query_source_aliases(query: &Query) -> BTreeSet<String> {
     out
 }
 
-fn split_conjuncts(expr: &Expr, out: &mut Vec<String>) {
-    match expr.unnested() {
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::And,
-            right,
-        } => {
-            split_conjuncts(left, out);
-            split_conjuncts(right, out);
-        }
-        other => out.push(expr_to_sql(other)),
-    }
-}
-
 fn normalize_filter_conjuncts(
     condition: &str,
     aliases: &BTreeSet<String>,
@@ -1213,9 +1238,11 @@ fn normalize_filter_conjuncts(
                 Some(expr) => {
                     let canon =
                         canonical_root(&expr, &|name, parts| aliases.contains(name) || parts == 1);
-                    let mut parts = Vec::new();
-                    split_conjuncts(&canon, &mut parts);
-                    parts
+                    canon
+                        .split_conjuncts()
+                        .into_iter()
+                        .map(expr_to_sql)
+                        .collect()
                 }
                 None => vec![fallback_normalize_sql(condition)],
             },
@@ -1246,126 +1273,6 @@ fn fallback_normalize_sql(text: &str) -> String {
 }
 
 // ------------------------------------------------------------------ DAG depth & diamonds
-
-/// Compute SCC-safe longest-path DAG depth over the pipeline's upstream map.
-///
-/// Sources/declarations and models with no upstream edges have depth `0`; downstream nodes have
-/// `max(parent_depth + 1)`. Members of a cycle share their component's depth.
-fn compute_dag_depths(pipeline: &Pipeline) -> BTreeMap<String, usize> {
-    let upstream = pipeline.upstream();
-    let mut node_set: BTreeSet<String> = pipeline.models.keys().cloned().collect();
-    for (k, parents) in upstream {
-        node_set.insert(k.clone());
-        node_set.extend(parents.iter().cloned());
-    }
-    let nodes: Vec<String> = node_set.into_iter().collect();
-    let id_of: BTreeMap<&str, usize> = nodes
-        .iter()
-        .enumerate()
-        .map(|(i, k)| (k.as_str(), i))
-        .collect();
-    let n = nodes.len();
-    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
-    for (child, parents) in upstream {
-        let Some(&ci) = id_of.get(child.as_str()) else {
-            continue;
-        };
-        for p in parents {
-            if let Some(&pi) = id_of.get(p.as_str()) {
-                if pi != ci {
-                    adj[pi].push(ci);
-                }
-            }
-        }
-    }
-    for edges in &mut adj {
-        edges.sort_unstable();
-        edges.dedup();
-    }
-
-    // Iterative Tarjan SCC to avoid stack overflow on very deep pipelines.
-    let mut index = 0usize;
-    let mut indices = vec![usize::MAX; n];
-    let mut low = vec![0usize; n];
-    let mut on_stack = vec![false; n];
-    let mut tarjan_stack = Vec::new();
-    let mut comp_of = vec![0usize; n];
-    let mut comp_count = 0usize;
-
-    for start in 0..n {
-        if indices[start] != usize::MAX {
-            continue;
-        }
-        let mut call_stack: Vec<(usize, usize)> = vec![(start, 0)];
-        indices[start] = index;
-        low[start] = index;
-        index += 1;
-        tarjan_stack.push(start);
-        on_stack[start] = true;
-
-        while let Some((v, edge_idx)) = call_stack.last_mut() {
-            let v = *v;
-            if *edge_idx < adj[v].len() {
-                let w = adj[v][*edge_idx];
-                *edge_idx += 1;
-                if indices[w] == usize::MAX {
-                    indices[w] = index;
-                    low[w] = index;
-                    index += 1;
-                    tarjan_stack.push(w);
-                    on_stack[w] = true;
-                    call_stack.push((w, 0));
-                } else if on_stack[w] {
-                    low[v] = low[v].min(indices[w]);
-                }
-            } else {
-                call_stack.pop();
-                if let Some(&(parent, _)) = call_stack.last() {
-                    low[parent] = low[parent].min(low[v]);
-                }
-                if low[v] == indices[v] {
-                    while let Some(w) = tarjan_stack.pop() {
-                        on_stack[w] = false;
-                        comp_of[w] = comp_count;
-                        if w == v {
-                            break;
-                        }
-                    }
-                    comp_count += 1;
-                }
-            }
-        }
-    }
-
-    let mut comp_next: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); comp_count];
-    let mut indegree = vec![0usize; comp_count];
-    for (u, edges) in adj.iter().enumerate() {
-        let cu = comp_of[u];
-        for &v in edges {
-            let cv = comp_of[v];
-            if cu != cv && comp_next[cu].insert(cv) {
-                indegree[cv] += 1;
-            }
-        }
-    }
-    let mut ready: VecDeque<usize> = (0..comp_count).filter(|&c| indegree[c] == 0).collect();
-    let mut comp_depth = vec![0usize; comp_count];
-    while let Some(c) = ready.pop_front() {
-        for &next_c in &comp_next[c] {
-            comp_depth[next_c] = comp_depth[next_c].max(comp_depth[c] + 1);
-            indegree[next_c] -= 1;
-            if indegree[next_c] == 0 {
-                ready.push_back(next_c);
-            }
-        }
-    }
-
-    nodes
-        .into_iter()
-        .enumerate()
-        .map(|(i, k)| (k, comp_depth[comp_of[i]]))
-        .collect()
-}
 
 struct ReadGraph {
     upstream: BTreeMap<String, BTreeSet<String>>,
@@ -1709,7 +1616,11 @@ pub fn score_pipeline(
         endpoint_map.insert(key.clone(), is_explicit_endpoint(key, model, config));
     }
 
-    let depths = compute_dag_depths(pipeline);
+    // longest-path depth over the model graph; the members of a cycle share their component's
+    let depths: BTreeMap<String, usize> = condensation(pipeline.upstream())
+        .into_iter()
+        .flat_map(|c| c.members.into_iter().map(move |m| (m, c.depth)))
+        .collect();
     let mut unknown = Vec::new();
     let mut findings = Vec::new();
 
@@ -1943,13 +1854,16 @@ pub fn score_pipeline(
         }
         let penalty = round4(weights.duplication_weight * 0.25 * extra);
         // One finding per expression: its sites list every model and place it occurs at.
+        let shown = shown_expression(text);
         let mut finding = UntangleFinding::new(
             "repeated_expression",
             penalty,
             models.into_iter().collect(),
-            format!("repeated non-trivial expression (hash {hash})"),
+            format!("repeated non-trivial expression `{shown}`"),
             hash,
         );
+        finding.hash = Some(hash.clone());
+        finding.expression = Some(shown);
         finding.nodes = Some(expr_nodes(
             text,
             recorded,
@@ -1964,7 +1878,30 @@ pub fn score_pipeline(
     }
     // A small expression that only occurs inside a larger repeated one (same models and places)
     // is the same repetition: report it once, as the larger expression, and charge it once.
-    for (mut finding, covered) in fold_subexpressions(expr_candidates) {
+    let folded = fold_subexpressions(expr_candidates);
+    let computed_by = crate::untangle_columns::existing_columns(
+        pipeline,
+        folded.iter().filter_map(|(finding, _)| {
+            let hash = finding.hash.as_deref()?;
+            Some((hash, finding.sites.as_slice()))
+        }),
+    );
+    for (mut finding, covered) in folded {
+        if let Some(columns) = finding.hash.as_ref().and_then(|h| computed_by.get(h)) {
+            const NAMED: usize = 3;
+            let mut named = columns
+                .iter()
+                .take(NAMED)
+                .map(|c| format!("{}.{}", c.model, c.column))
+                .collect::<Vec<_>>()
+                .join(", ");
+            if columns.len() > NAMED {
+                named = format!("{named} and {} more", columns.len() - NAMED);
+            }
+            let verb = if columns.len() == 1 { "s" } else { "" };
+            finding.detail = format!("{}; {named} already compute{verb} it", finding.detail);
+            finding.computed_by = columns.clone();
+        }
         if covered > 0 {
             finding.detail = format!(
                 "{}; also covers {covered} smaller repeated sub-expression{}",

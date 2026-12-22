@@ -588,7 +588,10 @@
         "impact": { "description": "Rank key: size (nodes, else 1) times copies (models) times readers (1 plus the models downstream).", "type": "number" },
         "sites": { "description": "Where the repeated code is: one entry per model and place.", "type": "array", "items": { "$ref": "#/$defs/site" } },
         "groups": { "description": "The finding's groups per grouping (--group-by), keyed by grouping.", "type": "object", "additionalProperties": { "$ref": "#/$defs/strings" } },
-        "drift": { "description": "For diamond_drift: the model, the shared ancestor, how many branch pairs meet there, and each drifted pair with the predicates that differ and checked example rows.", "$ref": "#/$defs/diamond_drift" }
+        "drift": { "description": "For diamond_drift: the model, the shared ancestor, how many branch pairs meet there, and each drifted pair with the predicates that differ and checked example rows.", "$ref": "#/$defs/diamond_drift" },
+        "hash": { "description": "For repeated_expression: the digest of the whole normalized expression.", "type": "string", "pattern": "^[0-9a-f]{16}$" },
+        "expression": { "description": "For repeated_expression: the normalized expression, table qualifiers removed, on one line and cut after 160 characters.", "type": "string" },
+        "computed_by": { "description": "For repeated_expression: columns of the project's tables that already compute it from the same columns as another model that repeats it.", "type": "array", "items": { "type": "object", "required": ["model", "column"], "additionalProperties": false, "properties": { "model": { "type": "string" }, "column": { "type": "string" } } } }
       }
     },
     "diamond_drift": {

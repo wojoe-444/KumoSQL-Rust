@@ -25,9 +25,7 @@ use kumosql_sql::{
 
 use super::{Compiler, Cx, FromData, Item, ItemRun, Scope, Source, StarCol};
 use crate::aggregates;
-use crate::ast_util::{
-    children, function_name, has_column, has_query, is_aggregate_call, path_parts,
-};
+use crate::ast_util::{function_name, has_column, has_query, is_aggregate_call, path_parts};
 use crate::error::{anal, unsup};
 use crate::runtime::{Ctx, Env, Lit, Row, R};
 use crate::types::EvalType;
@@ -41,7 +39,7 @@ pub(crate) enum Sampled {
 }
 
 fn is_volatile_tree(e: &Expr) -> bool {
-    crate::ast_util::is_volatile(e) || children(e).into_iter().any(is_volatile_tree)
+    crate::ast_util::is_volatile(e) || e.children().into_iter().any(is_volatile_tree)
 }
 
 /// The column paths an expression reads outside its subqueries.
@@ -50,7 +48,7 @@ fn column_paths(e: &Expr, out: &mut Vec<Vec<String>>) {
         out.push(parts);
         return;
     }
-    for c in children(e) {
+    for c in e.children() {
         column_paths(c, out);
     }
 }

@@ -398,6 +398,26 @@ struct Lexer<'a> {
     skip_trivia: bool,
 }
 
+/// The byte offset just past the quoted text (`'`, `"`, backtick or triple-quoted) opening at
+/// `start`, or the length of `text` when it never closes. A backslash escapes the next byte. For
+/// scanners that only need to step over literals in text the lexer cannot read, such as SQLX.
+pub fn quoted_end(text: &[u8], start: usize) -> usize {
+    let quote = text[start];
+    let triple = quote != b'`' && text[start..].starts_with(&[quote; 3]);
+    let close = &[quote; 3][..if triple { 3 } else { 1 }];
+    let mut i = start + close.len();
+    while i < text.len() {
+        if text[i] == b'\\' {
+            i += 2;
+        } else if text[i..].starts_with(close) {
+            return i + close.len();
+        } else {
+            i += 1;
+        }
+    }
+    text.len()
+}
+
 fn is_ident_start(c: u8) -> bool {
     c.is_ascii_alphabetic() || c == b'_'
 }

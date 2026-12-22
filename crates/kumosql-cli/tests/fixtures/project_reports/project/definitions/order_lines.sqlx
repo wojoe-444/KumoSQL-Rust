@@ -1,0 +1,2 @@
+config { type: "table", schema: "reports" }
+SELECT order_id, COUNT(*) AS lines FROM ${ref("staging", "stg_items")} WHERE quantity > 0 GROUP BY order_id

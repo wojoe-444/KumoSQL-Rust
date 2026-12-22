@@ -3,7 +3,8 @@ name: CI
 on:
   pull_request:
   schedule:
-    # Full nightly suite (integration tests, doc tests, 10k oracle, feature profiles, Windows, macOS).
+    # Full nightly suite (all integration tests, doc tests, 10k oracle, feature profiles, Windows,
+    # macOS). Pull requests run library unit tests and the CLI and API integration tests.
     - cron: '0 6 * * *'
   workflow_dispatch:
 
@@ -57,9 +58,15 @@ jobs:
       - uses: taiki-e/install-action@nextest
       - name: Validate changelog fragments
         run: python3 scripts/assemble-changelog.py --check
-      - name: Fast library unit tests (pull requests)
+      # One invocation, so each crate is built once with workspace-wide features; selecting with
+      # `-p` changes feature unification and rebuilds much of the workspace. This builds every
+      # `integration` test target but runs only those of kumosql-cli and kumosql-api.
+      - name: Library unit tests and CLI/API integration tests (pull requests)
         if: github.event_name == 'pull_request'
-        run: cargo nextest run --locked --workspace --lib --no-fail-fast
+        run: >-
+          cargo nextest run --locked --workspace --lib --test integration
+          -E 'not kind(test) | package(kumosql-cli) | package(kumosql-api)'
+          --no-fail-fast
       - name: Full workspace tests (nightly / manual)
         if: github.event_name != 'pull_request'
         run: cargo nextest run --locked --workspace --all-features --no-fail-fast

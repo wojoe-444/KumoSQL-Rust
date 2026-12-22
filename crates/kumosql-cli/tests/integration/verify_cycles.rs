@@ -241,3 +241,25 @@ fn changed_run_settings_of_a_kept_table_are_not_claimed_proven() {
     let doc = verify_from(&base, "comment", &[(path, &commented)], &keep);
     assert_eq!(doc["verified"], true, "{doc:#}");
 }
+
+/// The cycle is unchanged, but the head's output starts reading it. Nothing was established about
+/// the cycle, so the output is not proven, even through a read that changes no rows.
+#[test]
+fn an_output_that_starts_reading_a_skipped_cycle_is_not_claimed_proven() {
+    for (name, sql) in [
+        (
+            "new-read-unused",
+            "config { type: \"table\" }\nWITH unused AS (SELECT * FROM ${ref(\"event_log\")})\n\
+             SELECT order_id, amount FROM ${ref(\"stg_orders\")} WHERE amount > 0\n",
+        ),
+        (
+            "new-read-true",
+            "config { type: \"table\" }\nSELECT order_id, amount FROM ${ref(\"stg_orders\")}\n\
+             WHERE amount > 0 AND (TRUE OR EXISTS(SELECT 1 FROM ${ref(\"event_watermark\")}))\n",
+        ),
+    ] {
+        let doc = verify(name, &[(REPORT, sql)], &["report"]);
+        assert_eq!(doc["verified"], false, "{name}: {doc:#}");
+        assert_eq!(label(&doc, "report"), "unknown", "{name}: {doc:#}");
+    }
+}
