@@ -138,6 +138,9 @@ use serde::{Deserialize, Serialize};
 use crate::malloy_timeframe::{ExtractUnit, Offset, TimeUnit};
 use crate::table_profile::{profile_query, DeclaredGrains};
 
+mod for_cube;
+pub(crate) use for_cube::{CubeFilter, CubeQuery, CubeTranslator};
+
 /// Files read at most (the run file and its imports).
 pub const MAX_FILES: usize = 200;
 /// How deep field references may expand.
@@ -2751,6 +2754,8 @@ struct JoinLink {
     parent: String,
     /// `one`, `many` or `cross`.
     kind: String,
+    /// The join condition, compiled.
+    on: Ir,
 }
 
 /// Column types of tables, from the schema snapshot or the project's declared sources.
@@ -3082,6 +3087,7 @@ impl<'m> Compiler<'m> {
             JoinLink {
                 parent: parent.alias.clone(),
                 kind: join.kind.clone(),
+                on: on.clone(),
             },
         );
         self.joins.push(JoinUse {
@@ -4371,6 +4377,19 @@ fn compile_run(
     line: usize,
     tokens: &[Tok],
 ) -> RunOutcome {
+    compile_run_with(model, catalog, index, line, tokens, None)
+}
+
+/// [`compile_run`], for a measure `cube-plan` reads from the base tables: `cube` holds that
+/// output's structured filters, and turns on the checks a cube spec needs.
+fn compile_run_with(
+    model: &Model,
+    catalog: &Catalog<'_>,
+    index: usize,
+    line: usize,
+    tokens: &[Tok],
+    cube: Option<&[CubeFilter<'_>]>,
+) -> RunOutcome {
     let mut report = RunReport {
         index,
         source: None,
@@ -4614,6 +4633,15 @@ fn compile_run(
     }
     if limit.is_some() && order_by.is_empty() {
         problems.push("limit without order_by: Malloy's default ordering is not modelled".into());
+    }
+    if let Some(extra) = cube {
+        for f in extra {
+            match compiler.path(&base, &f.path, 0) {
+                Ok(ir) => filters.push(Ir::Lit((f.condition)(&ir.sql()), Some("BOOL".into()))),
+                Err(e) => problems.push(format!("a filter of the output: {e}")),
+            }
+        }
+        problems.extend(compiler.cube_problems(&outputs));
     }
     // Every join is known now: settle plain or keyed (symmetric) aggregate forms.
     for o in outputs.iter_mut() {

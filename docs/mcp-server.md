@@ -160,7 +160,7 @@ refused. Answers name files by their last path part. Nothing is written.
 
 **`cube_plan`** plans shared cubes for the outputs of the output specs over the Malloy models, as
 `kumosql cube-plan --outputs` does, and answers with the cubes, outputs, costs, the share of spec
-measures covered, the uncovered measures with their typed reasons and refused roll-ups (no SQL
+measures covered (and how many are read from the base tables rather than a cube), the uncovered measures with their typed reasons and next steps, and refused roll-ups (no SQL
 sketches; the CLI document has them). `policy` is `strict`, `analysis`, `contractual` (default) or
 `exploratory`. The planner lives in `kumosql_api`: set `Inputs::cube_planner` to
 `kumosql_api::mcp_cube_planner` (or build the inputs with `kumosql_api::mcp_semantic_inputs`);

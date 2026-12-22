@@ -20,7 +20,6 @@
 //! the cube's rows.
 
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::cube_existing::{ExistingCube, UnreadCube};
@@ -177,13 +176,9 @@ impl Extension {
 }
 
 fn components(def: &Def) -> Vec<Def> {
-    let with = |agg| Def {
-        agg,
-        column: def.column.clone(),
-        filters: def.filters.clone(),
-    };
+    let with = |agg| def.stored(agg, def.filters.clone());
     match def.agg {
-        Agg::Sum | Agg::Min | Agg::Max | Agg::Count => vec![def.clone()],
+        Agg::Sum | Agg::Min | Agg::Max | Agg::Count => vec![with(def.agg)],
         Agg::Avg => vec![with(Agg::Sum), with(Agg::Count)],
         Agg::CountDistinct => Vec::new(),
     }
@@ -333,11 +328,13 @@ impl Planner {
                     name: name.clone(),
                     agg: def.agg,
                     column: def.column.clone(),
+                    expr: def.expr.clone(),
                     filters: def
                         .filters
                         .iter()
                         .map(|k| self.filters[k].clone())
                         .collect(),
+                    empty_as_zero: def.empty_as_zero,
                 })
                 .collect();
             let mut extended = self.spec_of(ni);
@@ -557,19 +554,12 @@ impl Planner {
 
     /// A name for a measure an extension adds, like the planner names shared cubes' measures.
     fn measure_name(&self, node: &Node, def: &Def) -> String {
-        let agg = def.agg.sql().to_lowercase();
-        let mut name = match &def.column {
-            Some(col) => format!("{agg}_{}", cube_col(col)),
-            None => format!("{agg}_all"),
+        let mut name = match (&def.column, &def.expr) {
+            (None, None) => format!("{}_all", def.agg.sql().to_lowercase()),
+            _ => def.base_name(),
         };
         if !def.filters.is_empty() {
-            let mut hasher = Sha256::new();
-            for key in &def.filters {
-                hasher.update(key.as_bytes());
-                hasher.update([0]);
-            }
-            let digest = hasher.finalize();
-            let hex: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
+            let hex = short_hash(def.filters.iter().map(String::as_str));
             name.push_str(&format!("_f{hex}"));
         }
         unique_name(node, &name)
