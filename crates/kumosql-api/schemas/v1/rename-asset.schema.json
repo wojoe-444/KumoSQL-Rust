@@ -1,0 +1,359 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/rename-asset.schema.json",
+  "title": "kumosql rename-asset",
+  "description": "A table rename: its plan, what was written, and the old names that are left.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "status"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/rename-asset/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "status": {
+      "description": "refused: no file was changed. partly_applied: a write failed after others went through.",
+      "enum": [
+        "planned",
+        "refused",
+        "applied",
+        "partly_applied",
+        "checked"
+      ]
+    },
+    "plan": {
+      "description": "The plan. A plan file saved with --output holds the same object.",
+      "type": "object",
+      "required": [
+        "rename_asset_plan",
+        "ready",
+        "refused",
+        "summary",
+        "renames",
+        "files",
+        "references",
+        "roots"
+      ],
+      "properties": {
+        "rename_asset_plan": {
+          "description": "The version of the plan format.",
+          "const": 1
+        },
+        "created": {
+          "type": "string"
+        },
+        "index": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "options": {
+          "description": "The --edit and --include flags.",
+          "type": "object"
+        },
+        "actions": {
+          "description": "What each action of a reference means.",
+          "type": "object"
+        },
+        "renames": {
+          "description": "The old and new names.",
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "ready": {
+          "description": "The plan can be applied.",
+          "type": "boolean"
+        },
+        "refused": {
+          "description": "The conflicts that keep it from being applied.",
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "summary": {
+          "description": "Counts of references, files and edits, by action and by kind.",
+          "type": "object"
+        },
+        "locations": {
+          "description": "The source folders by number, as s refers to them.",
+          "type": "object"
+        },
+        "files": {
+          "description": "The edits by file, each file with its SHA-256.",
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "references": {
+          "description": "Every reference to an old name and what is done with it.",
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "workbooks": {
+          "description": "Workbook data sources that read an old table, with the command that changes each.",
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "workbook_patches": {
+          "description": "The workbook patches --apply makes, with --edit-workbooks.",
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "check_by_hand": {
+          "description": "Definitions whose dataset or project a rename of references does not change.",
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "unknown": {
+          "description": "What was not searched.",
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "roots": {
+          "description": "The folders searched.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "others": {
+          "description": "Other tables of the same names.",
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "saved": {
+      "description": "The name of the file the plan was saved to.",
+      "type": "string"
+    },
+    "applied": {
+      "description": "What --apply wrote.",
+      "type": "object",
+      "required": [
+        "applied",
+        "written",
+        "renamed",
+        "patched",
+        "refused",
+        "failed"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "applied": {
+          "type": "boolean"
+        },
+        "written": {
+          "description": "Files edited.",
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "renamed": {
+          "description": "Files renamed.",
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "patched": {
+          "description": "Workbooks changed.",
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "refused": {
+          "description": "Why nothing was written.",
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "failed": {
+          "description": "Writes the operating system refused.",
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "check": {
+      "description": "The search for the old names. Absent for a plan and for a refused apply.",
+      "type": "object",
+      "required": [
+        "check",
+        "passed",
+        "answer",
+        "left",
+        "generated",
+        "workbooks"
+      ],
+      "properties": {
+        "check": {
+          "type": "string"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "answer": {
+          "type": "string"
+        },
+        "renames": {
+          "description": "The old and new names.",
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "left": {
+          "description": "References left in files.",
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "generated": {
+          "description": "References left in generated files.",
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "workbooks": {
+          "description": "Workbook data sources that still read an old table.",
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "ambiguous": {
+          "description": "References that may name another table; they do not fail the check.",
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "kept": {
+          "description": "References that need no change."
+        },
+        "searched": {
+          "description": "What was searched.",
+          "type": "object"
+        },
+        "not_searched": {
+          "description": "What could not be searched.",
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "next": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "gates": {
+      "description": "plan fails for a plan that cannot be applied, apply for an apply that was refused or failed, check when an old name is left. A failed gate sets exit status 3.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/gateResult"
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "gateResult": {
+      "type": "object",
+      "required": [
+        "gate",
+        "passed",
+        "measured",
+        "threshold",
+        "offenders",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "gate": {
+          "enum": [
+            "plan",
+            "apply",
+            "check"
+          ]
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "measured": {
+          "type": "number"
+        },
+        "threshold": {
+          "type": "number"
+        },
+        "offenders": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

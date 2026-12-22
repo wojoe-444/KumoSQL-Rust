@@ -861,10 +861,10 @@ fn compare_parity(request: &ParityRequest) -> ParityReport {
         .where_clause
         .as_ref()
         .map(|w| {
-            split_conjuncts(w)
+            w.split_conjuncts()
                 .into_iter()
                 .map(|e| {
-                    normalize_expr_with_aliases(&e, legacy_single_alias.as_deref(), &legacy_aliases)
+                    normalize_expr_with_aliases(e, legacy_single_alias.as_deref(), &legacy_aliases)
                 })
                 .collect()
         })
@@ -2168,9 +2168,9 @@ fn build_target_model(
                 .where_clause
                 .as_ref()
                 .map(|w| {
-                    split_conjuncts(w)
+                    w.split_conjuncts()
                         .into_iter()
-                        .map(|e| normalize_expr(&e, single_alias.as_deref()))
+                        .map(|e| normalize_expr(e, single_alias.as_deref()))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -2223,9 +2223,9 @@ fn build_target_model(
                 .where_clause
                 .as_ref()
                 .map(|w| {
-                    split_conjuncts(w)
+                    w.split_conjuncts()
                         .into_iter()
-                        .map(|e| normalize_expr(&e, f_alias.as_deref()))
+                        .map(|e| normalize_expr(e, f_alias.as_deref()))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -2678,26 +2678,6 @@ fn walk_expr_read(e: &Expr, f: &mut impl FnMut(&Expr)) {
 }
 
 // ================================================================================ expression normalization
-
-fn split_conjuncts(expr: &Expr) -> Vec<Expr> {
-    let mut out = Vec::new();
-    fn go(e: &Expr, out: &mut Vec<Expr>) {
-        match e {
-            Expr::Nested(inner) => go(inner, out),
-            Expr::BinaryOp {
-                left,
-                op: BinaryOperator::And,
-                right,
-            } => {
-                go(left, out);
-                go(right, out);
-            }
-            other => out.push(other.clone()),
-        }
-    }
-    go(expr, &mut out);
-    out
-}
 
 fn normalize_expr(expr: &Expr, strip_alias: Option<&str>) -> Expr {
     let empty = BTreeMap::new();

@@ -13,6 +13,8 @@
 //! as complete as the job history of the other projects, and the answer names each project it
 //! knows of whose history is missing.
 
+use kumosql_core::num::median;
+use kumosql_core::num::round_half_away;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -71,10 +73,6 @@ pub fn parse_since(
 
 fn best(a: &str, b: &str) -> String {
     super::store::best_confidence(a, b)
-}
-
-fn round1(value: f64) -> f64 {
-    (value * 10.0).round() / 10.0
 }
 
 fn hours(delta: Duration) -> f64 {
@@ -193,7 +191,7 @@ impl<'a> Asker<'a> {
         }
         if self.index.is_empty() {
             return Err(ToolError::new("the asset index is empty")
-                .with_next("Load a source through the asset_index::ingest APIs first."));
+                .with_next("Add a source first: kumosql asset-index add --dataform DIR."));
         }
         if let Some(first) = close.first() {
             return Err(ToolError::new(format!(
@@ -314,7 +312,7 @@ impl<'a> Asker<'a> {
         if history.sources == 0 && covered.is_empty() {
             answer.unknown(
                 format!("observed {what}"),
-                "no job history in the index, so only code is listed; pass an INFORMATION_SCHEMA.JOBS export to asset_index::ingest::ingest_jobs",
+                "no job history in the index, so only code is listed; add an INFORMATION_SCHEMA.JOBS export with kumosql asset-index add --job-history FILE",
             );
             return Ok(());
         }
@@ -1060,13 +1058,14 @@ impl<'a> Asker<'a> {
             .filter(|w| w[1] > w[0])
             .map(|w| hours(w[1] - w[0]))
             .collect();
-        let typical = (gaps.len() >= 2).then(|| round1(median(&gaps)));
+        let typical =
+            (gaps.len() >= 2).then(|| round_half_away(median(&gaps).unwrap_or_default(), 1));
         let newest = history
             .projects
             .values()
             .filter_map(|v| v.2.as_deref().and_then(parse_time_text))
             .max();
-        let age = round1(hours(self.now - last));
+        let age = round_half_away(hours(self.now - last), 1);
         let (mut status, mut why) = match typical {
             None => ("unknown".to_string(), "fewer than three loads were seen, so no schedule can be told".to_string()),
             Some(typical) if newest.is_some_and(|n| hours(n - last) > 2.0 * typical) => (
@@ -1747,7 +1746,7 @@ impl<'a> Asker<'a> {
             ),
         );
         answer.next("exact=true adds each reference's character offsets, name parts and file hash (what a rename needs); kind=framework_ref (or qualified_name, yaml_name, markdown_link, ...) narrows the list.");
-        answer.next("To rename the table everywhere: kumosql rename-asset OLD NEW --plan (then --apply and --check).");
+        answer.next("To rename the table everywhere: kumosql rename-asset OLD NEW shows the plan, and --apply writes it.");
         Ok(answer)
     }
 
@@ -1859,17 +1858,6 @@ pub fn absolute_file(location: &str, path: &str) -> PathBuf {
         base.parent()
             .map(|p| p.join(path))
             .unwrap_or_else(|| candidate.to_path_buf())
-    }
-}
-
-fn median(values: &[f64]) -> f64 {
-    let mut sorted = values.to_vec();
-    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let n = sorted.len();
-    if n % 2 == 1 {
-        sorted[n / 2]
-    } else {
-        (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0
     }
 }
 

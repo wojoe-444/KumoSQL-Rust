@@ -1258,7 +1258,14 @@ fn read_join(entry: &mut Raw, keyword: &str, name: Option<&str>, rhs: &[Token]) 
     }
     join.columns = joined.into_iter().collect();
     join.on_columns = condition_paths(condition);
-    join.condition.tokens = condition.iter().map(|t| t.text.clone()).collect();
+    // a string keeps its quotes, so that no reader takes it for a column
+    join.condition.tokens = condition
+        .iter()
+        .map(|t| match t.kind {
+            "string" => format!("'{}'", t.text),
+            _ => t.text.clone(),
+        })
+        .collect();
     join.condition.with_key = cut < rhs.len() && rhs[cut].is("with");
     for w in references(condition) {
         if Some(w.as_str()) != name {

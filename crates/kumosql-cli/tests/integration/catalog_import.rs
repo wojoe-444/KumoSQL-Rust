@@ -1,4 +1,5 @@
-//! `kumosql catalog import`: OpenMetadata entity files into a `kumosql/catalog/v1` catalog.
+//! `kumosql catalog import`, `check` and `export`: OpenMetadata entity files into a
+//! `kumosql/catalog/v1` catalog, and catalogs checked and written as OpenMetadata.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Stdio};
@@ -197,4 +198,63 @@ fn catalog_request_schema_accepts_new_fields_and_existing_documents() {
     ] {
         assert!(!validator.is_valid(&bad), "{bad}");
     }
+}
+
+#[test]
+fn a_catalog_is_checked_as_a_whole_then_exported() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("kumosql-catalog-files")
+        .join(std::process::id().to_string());
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("parts")).unwrap();
+    let file = |name: &str, text: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        path.to_str().unwrap().to_string()
+    };
+    // the domain is in one file and its reader in another
+    let tables = file(
+        "parts/tables.yaml",
+        "schema: kumosql/catalog/v1\ntables:\n  - name: shop.orders\n    domain: Sales\n",
+    );
+    let domains = file(
+        "domains.json",
+        r#"{"schema": "kumosql/catalog/v1", "domains": [{"name": "Sales"}]}"#,
+    );
+    let parts = dir.join("parts").to_str().unwrap().to_string();
+
+    let (whole, output, code) = cli(&["catalog", "check", &parts, &domains]);
+    assert_eq!(code, 0, "{output}");
+    let check: Value = serde_json::from_str(Command::CatalogCheck.json_schema()).unwrap();
+    assert_valid(&check, &whole);
+    assert_eq!(whole["valid"], true);
+    assert_eq!(whole["counts"]["tables"], 1);
+    assert_eq!(whole["counts"]["domains"], 1);
+
+    let (part, output, code) = cli(&["catalog", "check", &tables, "--fail-on", "findings"]);
+    assert_eq!(code, 3, "{output}");
+    assert_valid(&check, &part);
+    assert_eq!(part["valid"], false);
+    assert_eq!(part["findings"][0]["kind"], "dangling_domain");
+    assert_eq!(part["gates"][0]["passed"], false);
+
+    let (exported, output, code) = cli(&["catalog", "export", &parts, &domains]);
+    assert_eq!(code, 0, "{output}");
+    let export: Value = serde_json::from_str(Command::CatalogExport.json_schema()).unwrap();
+    assert_valid(&export, &exported);
+    assert_eq!(exported["target"], "openmetadata");
+    assert_eq!(exported["export"]["domains"].as_array().unwrap().len(), 1);
+    assert_eq!(exported["export"]["tables"].as_array().unwrap().len(), 1);
+
+    // an invalid catalog is not exported, and an error quotes no value of the file
+    let (_, output, code) = cli(&["catalog", "export", &tables]);
+    assert_eq!(code, 2, "{output}");
+    let broken = file(
+        "broken.yaml",
+        "schema: kumosql/catalog/v1\ntables: {private_name: 1}\n",
+    );
+    let (_, output, code) = cli(&["catalog", "check", &broken]);
+    assert_eq!(code, 2, "{output}");
+    assert!(!output.contains("private_name"), "{output}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

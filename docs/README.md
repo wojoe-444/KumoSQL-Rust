@@ -39,6 +39,7 @@ Start with the [application embedding guide](embedding-guide.md) for Rust, Pytho
 | [Proof records, replay, work budgets and the proof cache](proof-records.md) | Audit a proof, check it again offline, stop a reduction at a deterministic point and reuse proofs across runs |
 | [Project refactoring](refactor.md) | Prove table equivalence, reduce a project, and review patches |
 | [Finding shared cores](shared-core.md) | Find models that repeat the same joins and derived columns, and the one base they could read instead |
+| [Mapping a SQL report onto a Malloy model](report-map.md) | Which fields of the model mean the same as a report's columns, with a draft `.malloy` file and a comparison query |
 | [Suggesting checks to unlock refactors](suggest-tests.md) | Rank read-only BigQuery checks and stand-in hypotheses by how many conditional refactors they would unlock |
 | [Stacking transformations and re-verifying](stacked-transformations.md) | Exclude or pin moves of a reduction, re-prove an edited project or git revision against its base, and prove a plan of several steps against the original in one step |
 | [Running one query](query-runner.md) | Use the local evaluator, DuckDB, or a BigQuery project |

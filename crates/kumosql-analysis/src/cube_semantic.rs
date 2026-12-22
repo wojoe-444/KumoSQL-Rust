@@ -41,10 +41,12 @@
 //! Nothing here reads a warehouse. Reasons and details name sources, aliases, columns and
 //! measures, never filter values.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Read;
 use std::path::{Component as PathComponent, Path};
+use std::rc::Rc;
 
 use kumosql_pipeline::malloy_model::{MalloyJoinRecord, MalloyModel, MalloySourceRecord};
 use kumosql_pipeline::schema_file::SchemaFile;
@@ -54,9 +56,11 @@ use kumosql_sql::validation::validate_readonly_query;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::cube_plan::{cube_col, filter_sql};
 use crate::cube_plan::{
     Agg, CubeSpec, Filter, FilterOp, JoinKey, JoinKind, JoinSpec, Measure, TableDecl,
 };
+use crate::malloy_serving::{CubeFilter, CubeQuery, CubeTranslator};
 
 mod flat;
 
@@ -921,6 +925,11 @@ pub struct SemanticReport {
     pub spec: String,
     pub measures_total: usize,
     pub measures_covered: usize,
+    /// Covered measures that a planned cube holds.
+    pub measures_rolled_up: usize,
+    /// Covered measures whose query reads the base tables instead (`measures[].base_table`);
+    /// with `measures_rolled_up` they add up to `measures_covered`.
+    pub measures_from_base_table: usize,
     /// `measures_covered / measures_total`, rounded to four decimals.
     pub share_covered: f64,
     /// Every measure of the spec, in spec order.
@@ -982,6 +991,28 @@ pub struct MeasureCoverage {
     /// For a ratio: the components of the denominator.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub denominator: Vec<String>,
+    /// Set for a covered measure that no cube holds: it has no components.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_table: Option<BaseTableMeasure>,
+    /// For an uncovered measure, why the `kumosql serve` translator cannot read it
+    /// either; absent when it was not asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub serve_refusal: Option<String>,
+    /// For an uncovered measure, what to change or check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<String>,
+}
+
+/// A measure read from the base tables at its output's grain.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BaseTableMeasure {
+    /// The output's group-by columns and the measure.
+    pub sql: String,
+    /// Why the measure is not rolled up from a cube.
+    pub reason: Reason,
+    /// What the query takes as given, as `kumosql serve` states it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub assumptions: Vec<String>,
 }
 
 /// One aggregate computed by a cube.
@@ -992,9 +1023,12 @@ pub struct Component {
     /// The id of the cube-plan output holding it.
     pub cube: String,
     pub agg: Agg,
-    /// `TABLE.COLUMN`; absent for `COUNT(*)`.
+    /// `TABLE.COLUMN`; absent for `COUNT(*)` and for an aggregate of `expr`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub column: Option<String>,
+    /// The SQL aggregated, over the fact table as `f`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expr: Option<String>,
 }
 
 /// The joins of one planned cube.
@@ -1788,14 +1822,18 @@ fn linear(node: &Node, atoms: &[AtomDef]) -> bool {
     }
 }
 
+fn atom_additivity(agg: Agg) -> Additivity {
+    match agg {
+        Agg::Sum | Agg::Count => Additivity::Additive,
+        Agg::Min | Agg::Max => Additivity::MinMax,
+        Agg::Avg => Additivity::Decomposable,
+        Agg::CountDistinct => Additivity::Distinct,
+    }
+}
+
 fn additivity(node: &Node, atoms: &[AtomDef]) -> Additivity {
     match node {
-        Node::Atom(i) => match atoms[*i].agg {
-            Agg::Sum | Agg::Count => Additivity::Additive,
-            Agg::Min | Agg::Max => Additivity::MinMax,
-            Agg::Avg => Additivity::Decomposable,
-            Agg::CountDistinct => Additivity::Distinct,
-        },
+        Node::Atom(i) => atom_additivity(atoms[*i].agg),
         Node::Pick { .. } => Additivity::Conditional,
         n if is_ratio(n) => Additivity::Ratio,
         n if linear(n, atoms) => Additivity::Additive,
@@ -1830,6 +1868,8 @@ struct Engine<'a> {
     model: &'a MalloyModel,
     tables: &'a [SpecTable],
     schema: Option<&'a SchemaFile>,
+    /// The `serve` translator of each model file asked about.
+    translators: RefCell<BTreeMap<String, Rc<CubeTranslator>>>,
 }
 
 impl<'a> Engine<'a> {
@@ -2521,6 +2561,13 @@ fn is_scalar_literal(toks: &[Tok]) -> bool {
 }
 
 fn to_tok(text: &str) -> Tok {
+    // a literal word compares with a value, so it is no column to join on
+    if ["true", "false", "null"]
+        .iter()
+        .any(|w| text.eq_ignore_ascii_case(w))
+    {
+        return Tok::Str(text.to_string());
+    }
     let mut chars = text.chars();
     match (chars.next(), chars.next()) {
         (Some(c), None) if !c.is_ascii_alphanumeric() && c != '_' => Tok::P(c),
@@ -3502,27 +3549,20 @@ impl Engine<'_> {
         }
         let single = matches!(node, Node::Atom(_));
         let mut names = vec![String::new(); atoms.len()];
-        let mut counters: BTreeMap<String, usize> = BTreeMap::new();
-        let mut totals: BTreeMap<String, usize> = BTreeMap::new();
-        for (_, r) in &roles {
-            *totals.entry(r.clone()).or_default() += 1;
-        }
+        // the names as the formula reads them
+        let mut read = vec![String::new(); atoms.len()];
+        // whether an atom gives 0, not NULL, where it has no value
+        let mut zeroed = vec![false; atoms.len()];
+        let wanted = wanted_names(
+            name,
+            single,
+            &roles.iter().map(|(_, r)| r.as_str()).collect::<Vec<_>>(),
+        );
         let mut components = Vec::new();
         let (mut numerator, mut denominator) = (Vec::new(), Vec::new());
         let mut facts: Vec<String> = Vec::new();
-        for (i, role) in &roles {
+        for ((i, role), want) in roles.iter().zip(wanted) {
             let atom = &atoms[*i];
-            let want = if single {
-                name.to_string()
-            } else {
-                let n = counters.entry(role.clone()).or_default();
-                *n += 1;
-                if totals[role] == 1 {
-                    format!("{name}__{role}")
-                } else {
-                    format!("{name}__{role}_{n}")
-                }
-            };
             let key = atom.route.clone();
             if !fams.contains_key(&key) {
                 fams.insert(key.clone(), self.family(blk, atom.route.as_deref())?);
@@ -3540,30 +3580,30 @@ impl Engine<'_> {
                     }
                 }
             }
-            let sig = format!("{:?}|{:?}|{:?}", atom.agg, column, filters);
-            let cube_name = match fam.atoms.iter().find(|(s, _)| *s == sig) {
-                Some((_, n)) => n.clone(),
-                None => {
-                    let mut n = want.clone();
-                    let mut k = 1;
-                    while fam.measures.iter().any(|m| m.name == n) {
-                        k += 1;
-                        n = format!("{want}_{k}");
-                    }
-                    fam.measures.push(Measure {
-                        name: n.clone(),
-                        agg: atom.agg,
-                        column: column.clone(),
-                        filters,
-                    });
-                    fam.atoms.push((sig, n.clone()));
-                    n
-                }
-            };
+            let cube_name = column_of(
+                fam,
+                &want,
+                Measure {
+                    name: String::new(),
+                    agg: atom.agg,
+                    column,
+                    expr: None,
+                    filters,
+                    empty_as_zero: matches!(atom.agg, Agg::Sum | Agg::Count),
+                },
+            );
             if !facts.contains(&fam.fact_label) {
                 facts.push(fam.fact_label.clone());
             }
             names[*i] = cube_name.clone();
+            let counts = matches!(atom.agg, Agg::Count | Agg::CountDistinct);
+            // a joined family has no row for a group without matches
+            read[*i] = if key.is_some() && (counts || atom.agg == Agg::Sum) {
+                format!("COALESCE({cube_name}, 0)")
+            } else {
+                cube_name.clone()
+            };
+            zeroed[*i] = atom.agg == Agg::Sum || (key.is_some() && counts);
             match role.as_str() {
                 "numerator" => numerator.push(cube_name.clone()),
                 "denominator" => denominator.push(cube_name.clone()),
@@ -3571,11 +3611,12 @@ impl Engine<'_> {
             }
             components.push((key, cube_name));
         }
+        let guarded = guard_divisors(&node, &zeroed);
         let mut formula = String::new();
-        render(&node, &names, &mut formula);
-        if let Node::Bin(_, a, b) = &node {
-            if is_ratio(&node) {
-                formula = format!("{} / {}", unparen(a, &names), unparen(b, &names));
+        render(&guarded, &read, &mut formula);
+        if let Node::Bin(_, a, b) = &guarded {
+            if is_ratio(&guarded) {
+                formula = format!("{} / {}", unparen(a, &read), unparen(b, &read));
             }
         }
         Ok(Compiled {
@@ -3758,6 +3799,177 @@ struct BlockResult {
 }
 
 impl Engine<'_> {
+    /// The `serve` translator over the file that defines `source` and what it imports.
+    fn translator(&self, source: usize) -> Result<Rc<CubeTranslator>, String> {
+        let file = &self.src(source).file;
+        if let Some(known) = self.translators.borrow().get(file) {
+            return Ok(known.clone());
+        }
+        let text = self
+            .model
+            .import("", file)
+            .ok_or_else(|| format!("the text of {file} is not at hand"))?;
+        let load = |from: &str, spec: &str| self.model.import(from, spec);
+        let read = Rc::new(CubeTranslator::read(text, &load));
+        self.translators
+            .borrow_mut()
+            .insert(file.clone(), read.clone());
+        Ok(read)
+    }
+
+    /// A measure the native reading refuses, as aggregates the base cube can hold.
+    fn compile_translated(
+        &self,
+        blk: &Block<'_>,
+        fams: &mut BTreeMap<Option<String>, Family>,
+        name: &str,
+        text: &str,
+    ) -> Result<Compiled, String> {
+        let rolled =
+            self.translator(blk.base)?
+                .rolled(self.schema, &self.src(blk.base).name, text)?;
+        let fam = fams.get_mut(&None).expect("base family");
+        let roles: Vec<&str> = rolled.atoms.iter().map(|a| a.role).collect();
+        let wanted = wanted_names(name, rolled.single(), &roles);
+        let mut names = Vec::new();
+        for (atom, want) in rolled.atoms.iter().zip(wanted) {
+            names.push(column_of(
+                fam,
+                &want,
+                Measure {
+                    name: String::new(),
+                    agg: atom.agg,
+                    column: atom
+                        .column
+                        .as_ref()
+                        .map(|c| format!("{}.{c}", fam.fact_label)),
+                    expr: atom.expr.clone(),
+                    filters: Vec::new(),
+                    empty_as_zero: matches!(atom.agg, Agg::Sum | Agg::Count),
+                },
+            ));
+        }
+        let of_role = |role: &str| -> Vec<String> {
+            rolled
+                .atoms
+                .iter()
+                .zip(&names)
+                .filter(|(a, _)| a.role == role)
+                .map(|(_, n)| n.clone())
+                .collect()
+        };
+        let additivity = if rolled.single() {
+            atom_additivity(rolled.atoms[0].agg)
+        } else if rolled.is_ratio() {
+            Additivity::Ratio
+        } else if rolled.is_case() {
+            Additivity::Conditional
+        } else if rolled.is_additive() {
+            Additivity::Additive
+        } else {
+            Additivity::Derived
+        };
+        Ok(Compiled {
+            additivity,
+            formula: rolled.formula(&names),
+            numerator: of_role("numerator"),
+            denominator: of_role("denominator"),
+            components: names.into_iter().map(|n| (None, n)).collect(),
+            facts: vec![fam.fact_label.clone()],
+        })
+    }
+
+    /// The `serve` translator's query for a measure at its output's grain, over the base tables.
+    fn base_query(
+        &self,
+        blk: &Block<'_>,
+        group_by: &[String],
+        path_cols: &[String],
+        name: &str,
+        text: &str,
+    ) -> Result<(String, Vec<String>), String> {
+        let mut columns: Vec<(String, String)> = Vec::new();
+        for (i, path) in group_by.iter().enumerate() {
+            // the cube's name for the column, so the results join
+            let column = path_cols
+                .get(i)
+                .map(|c| cube_col(c))
+                .filter(|c| columns.iter().all(|(_, taken)| taken != c))
+                .unwrap_or_else(|| blk.group[i].join("__"));
+            columns.push((path.clone(), column));
+        }
+        let mut filters = Vec::new();
+        for f in blk.filters {
+            let path = lex(&f.column)
+                .ok()
+                .and_then(|t| dotted(&t))
+                .ok_or_else(|| "a filter column that is not a path".to_string())?;
+            filters.push(CubeFilter {
+                path,
+                condition: Box::new(move |sql: &str| filter_sql(sql, f)),
+            });
+        }
+        self.translator(blk.base)?.base_query(
+            self.schema,
+            &CubeQuery {
+                source: &self.src(blk.base).name,
+                group_by: &columns,
+                measure: (name, text),
+                wheres: blk.wheres,
+                filters: &filters,
+            },
+        )
+    }
+
+    /// The coverage of a measure the cubes cannot hold: read from the base tables when `serve`
+    /// can, else uncovered with both reasons.
+    #[allow(clippy::too_many_arguments)]
+    fn outside_cubes(
+        &self,
+        blk: &Block<'_>,
+        group_by: &[String],
+        path_cols: &[String],
+        output: &str,
+        family: Option<&str>,
+        name: &str,
+        text: &str,
+        nullable: bool,
+        reason: Reason,
+        grain: Vec<String>,
+    ) -> MeasureCoverage {
+        // grouping by a join or a measure is a mistake in the spec, though `serve`, without a
+        // schema, would take the name for a column
+        if reason.code == ReasonCode::NotADimension {
+            return uncovered(output, family, name, nullable, reason, grain);
+        }
+        match self.base_query(blk, group_by, path_cols, name, text) {
+            Ok((sql, assumptions)) => MeasureCoverage {
+                covered: true,
+                reason: None,
+                next_step: None,
+                base_fact: self.table_of(blk.base).into_iter().collect(),
+                base_table: Some(BaseTableMeasure {
+                    sql,
+                    reason,
+                    assumptions,
+                }),
+                ..uncovered(
+                    output,
+                    family,
+                    name,
+                    nullable,
+                    ReasonCode::UnsupportedExpression.at(""),
+                    grain,
+                )
+            },
+            Err(serve) => MeasureCoverage {
+                next_step: Some(next_step(reason.code, Some(&serve))),
+                serve_refusal: Some(serve),
+                ..uncovered(output, family, name, nullable, reason, grain)
+            },
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn block(
         &self,
@@ -3772,32 +3984,25 @@ impl Engine<'_> {
         taken: &mut BTreeSet<String>,
         wheres: &[String],
     ) -> BlockResult {
-        let fail_all = |acc: &mut Accumulator, reason: Reason, grain: Vec<String>| {
+        let fail_all = |acc: &mut Accumulator, reason: Reason| {
             for m in measures {
                 let (name, nullable) = measure_text(m)
                     .map(|(n, _, null)| (n, null))
                     .unwrap_or_else(|_| ("(unreadable)".to_string(), false));
-                acc.measures.push(MeasureCoverage {
-                    output: output.to_string(),
-                    family: family.map(str::to_string),
-                    name,
-                    covered: false,
+                acc.measures.push(uncovered(
+                    output,
+                    family,
+                    &name,
                     nullable,
-                    reason: Some(reason.clone()),
-                    base_fact: Vec::new(),
-                    grain: grain.clone(),
-                    additivity: None,
-                    formula: None,
-                    components: Vec::new(),
-                    numerator: Vec::new(),
-                    denominator: Vec::new(),
-                });
+                    reason.clone(),
+                    Vec::new(),
+                ));
             }
         };
         let base = match self.find_source(source) {
             Ok(b) => b,
             Err(r) => {
-                fail_all(acc, r, Vec::new());
+                fail_all(acc, r);
                 return BlockResult {
                     cubes: Vec::new(),
                     path_cols: Vec::new(),
@@ -3810,7 +4015,7 @@ impl Engine<'_> {
                 Some(parts) => group.push(parts),
                 None => {
                     let r = unreadable(&format!("group_by[{i}] is not a path"));
-                    fail_all(acc, r, Vec::new());
+                    fail_all(acc, r);
                     return BlockResult {
                         cubes: Vec::new(),
                         path_cols: Vec::new(),
@@ -3829,11 +4034,36 @@ impl Engine<'_> {
         let base_family = match self.family(&blk, None) {
             Ok(f) => f,
             Err(r) => {
-                let detail = Reason {
-                    code: r.code,
-                    detail: r.detail,
-                };
-                fail_all(acc, detail, Vec::new());
+                for m in measures {
+                    let Ok((name, text, nullable)) = measure_text(m) else {
+                        acc.measures.push(uncovered(
+                            output,
+                            family,
+                            "(unreadable)",
+                            false,
+                            r.clone(),
+                            Vec::new(),
+                        ));
+                        continue;
+                    };
+                    let coverage = if taken.insert(name.clone()) {
+                        self.outside_cubes(
+                            &blk,
+                            group_by,
+                            &[],
+                            output,
+                            family,
+                            &name,
+                            &text,
+                            nullable,
+                            r.clone(),
+                            Vec::new(),
+                        )
+                    } else {
+                        duplicate(output, family, &name, nullable, Vec::new())
+                    };
+                    acc.measures.push(coverage);
+                }
                 return BlockResult {
                     cubes: Vec::new(),
                     path_cols: Vec::new(),
@@ -3859,19 +4089,19 @@ impl Engine<'_> {
                 }
             };
             if !taken.insert(name.clone()) {
-                acc.measures.push(uncovered(
-                    output,
-                    family,
-                    &name,
-                    nullable,
-                    ReasonCode::DuplicateMeasureName
-                        .at(format!("{name} is already a measure of the output")),
-                    grain.clone(),
-                ));
+                acc.measures
+                    .push(duplicate(output, family, &name, nullable, grain.clone()));
                 continue;
             }
             let mut scratch = fams.clone();
-            match self.compile(&blk, &grain_paths, &mut scratch, &name, &text) {
+            let compiled = self
+                .compile(&blk, &grain_paths, &mut scratch, &name, &text)
+                .or_else(|refusal| {
+                    scratch = fams.clone();
+                    self.compile_translated(&blk, &mut scratch, &name, &text)
+                        .map_err(|_| refusal)
+                });
+            match compiled {
                 Ok(c) => {
                     fams = scratch;
                     let id_of = |key: &Option<String>| match key {
@@ -3889,6 +4119,7 @@ impl Engine<'_> {
                                 cube: id_of(key),
                                 agg: measure.agg,
                                 column: measure.column.clone(),
+                                expr: measure.expr.clone(),
                             }
                         })
                         .collect();
@@ -3906,11 +4137,24 @@ impl Engine<'_> {
                         components,
                         numerator: c.numerator,
                         denominator: c.denominator,
+                        base_table: None,
+                        serve_refusal: None,
+                        next_step: None,
                     });
                 }
                 Err(r) => {
-                    acc.measures
-                        .push(uncovered(output, family, &name, nullable, r, grain.clone()));
+                    acc.measures.push(self.outside_cubes(
+                        &blk,
+                        group_by,
+                        &path_cols,
+                        output,
+                        family,
+                        &name,
+                        &text,
+                        nullable,
+                        r,
+                        grain.clone(),
+                    ));
                 }
             }
         }
@@ -3923,7 +4167,9 @@ impl Engine<'_> {
                     name: "row_count".to_string(),
                     agg: Agg::Count,
                     column: None,
+                    expr: None,
                     filters: Vec::new(),
+                    empty_as_zero: false,
                 });
             }
         }
@@ -3996,7 +4242,7 @@ impl Engine<'_> {
                         cube: c.clone(),
                     })
                     .collect(),
-                note: "the base source's groups are the rows; each joined family is left-joined on the keys, NULL where it has no row",
+                note: "the base source's groups are the rows; each joined family is left-joined on the keys; where it has no row a sum or count is 0 (the formula says so) and a minimum, maximum or average NULL",
             });
         }
         BlockResult { cubes, path_cols }
@@ -4017,6 +4263,7 @@ fn uncovered(
         name: name.to_string(),
         covered: false,
         nullable,
+        next_step: Some(next_step(reason.code, None)),
         reason: Some(reason),
         base_fact: Vec::new(),
         grain,
@@ -4025,6 +4272,109 @@ fn uncovered(
         components: Vec::new(),
         numerator: Vec::new(),
         denominator: Vec::new(),
+        base_table: None,
+        serve_refusal: None,
+    }
+}
+
+fn duplicate(
+    output: &str,
+    family: Option<&str>,
+    name: &str,
+    nullable: bool,
+    grain: Vec<String>,
+) -> MeasureCoverage {
+    let reason =
+        ReasonCode::DuplicateMeasureName.at(format!("{name} is already a measure of the output"));
+    uncovered(output, family, name, nullable, reason, grain)
+}
+
+/// What to change or check for a measure that stays uncovered.
+pub(crate) fn next_step(code: ReasonCode, serve: Option<&str>) -> String {
+    let step = match code {
+        ReasonCode::UnknownSource => "name a source that the model files given define",
+        ReasonCode::NotADimension => "group by a column or a dimension",
+        ReasonCode::AmbiguousSource => {
+            "rename one of the sources, or give only the files of the one meant"
+        }
+        ReasonCode::SourceNotATable => "plan a source declared over table(...)",
+        ReasonCode::DuplicateMeasureName => "give each measure of the output its own name",
+        ReasonCode::MergeKeysMismatch => "make `keys` match the output's group_by",
+        _ if serve.is_some_and(|s| s.contains("primary_key")) => {
+            "declare `primary_key:` on the source the refusal names, after checking the column is unique (GROUP BY it HAVING COUNT(*) > 1 returns no row)"
+        }
+        _ => "check the names in the measure, and write it with what `kumosql serve` compiles; a `run:` of it there shows each refusal",
+    };
+    step.to_string()
+}
+
+/// The cube column of `fam` holding `measure`, added under `want` when no column holds it yet.
+fn column_of(fam: &mut Family, want: &str, measure: Measure) -> String {
+    let sig = format!(
+        "{:?}|{:?}|{:?}|{:?}|{}",
+        measure.agg, measure.column, measure.filters, measure.expr, measure.empty_as_zero
+    );
+    if let Some((_, name)) = fam.atoms.iter().find(|(s, _)| *s == sig) {
+        return name.clone();
+    }
+    let mut name = want.to_string();
+    let mut k = 1;
+    while fam.measures.iter().any(|m| m.name == name) {
+        k += 1;
+        name = format!("{want}_{k}");
+    }
+    fam.measures.push(Measure {
+        name: name.clone(),
+        ..measure
+    });
+    fam.atoms.push((sig, name.clone()));
+    name
+}
+
+/// The column name each aggregate of the measure `name` asks for, by its role.
+fn wanted_names(name: &str, single: bool, roles: &[&str]) -> Vec<String> {
+    let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
+    roles
+        .iter()
+        .map(|role| {
+            if single {
+                return name.to_string();
+            }
+            let n = seen.entry(role).or_default();
+            *n += 1;
+            if roles.iter().filter(|r| *r == role).count() == 1 {
+                format!("{name}__{role}")
+            } else {
+                format!("{name}__{role}_{n}")
+            }
+        })
+        .collect()
+}
+
+/// `node` with NULL for a divisor whose aggregates give 0 where they have no value.
+fn guard_divisors(node: &Node, zeroed: &[bool]) -> Node {
+    let go = |n: &Node| Box::new(guard_divisors(n, zeroed));
+    match node {
+        Node::Atom(_) | Node::Num(_) => node.clone(),
+        Node::Neg(n) => Node::Neg(go(n)),
+        Node::NullIfZero(n) => Node::NullIfZero(go(n)),
+        Node::Bin(op, a, b) => {
+            let mut right = go(b);
+            let mut atoms = Vec::new();
+            atoms_of(b, &mut atoms);
+            if *op == '/' && !matches!(**b, Node::NullIfZero(_)) && atoms.iter().any(|i| zeroed[*i])
+            {
+                right = Box::new(Node::NullIfZero(right));
+            }
+            Node::Bin(*op, go(a), right)
+        }
+        Node::Pick { arms, other } => Node::Pick {
+            arms: arms
+                .iter()
+                .map(|(n, c)| (guard_divisors(n, zeroed), c.clone()))
+                .collect(),
+            other: other.as_deref().map(go),
+        },
     }
 }
 
@@ -4051,6 +4401,7 @@ pub fn translate_output_spec_with_schema(
         model,
         tables: &spec.tables,
         schema,
+        translators: RefCell::default(),
     };
     let mut acc = Accumulator {
         outputs: Vec::new(),
@@ -4175,6 +4526,11 @@ pub fn translate_output_spec_with_schema(
     }
     let total = acc.measures.len();
     let covered = acc.measures.iter().filter(|m| m.covered).count();
+    let from_base = acc
+        .measures
+        .iter()
+        .filter(|m| m.covered && m.base_table.is_some())
+        .count();
     let share = if total == 0 {
         1.0
     } else {
@@ -4193,6 +4549,8 @@ pub fn translate_output_spec_with_schema(
             spec: OUTPUT_SPEC.to_string(),
             measures_total: total,
             measures_covered: covered,
+            measures_rolled_up: covered - from_base,
+            measures_from_base_table: from_base,
             share_covered: share,
             measures: acc.measures,
             join_plans: acc.join_plans,

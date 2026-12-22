@@ -36,6 +36,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::OnceLock;
 
+use kumosql_pipeline::loader::{collect_folder, wanted_file, CONFIG_FILES};
 use kumosql_pipeline::{load_from_files, Pipeline};
 use kumosql_prover::{
     prove_equivalent, EquivalenceResult, EquivalenceStatus, ProveOptions, VerdictReason,
@@ -67,12 +68,6 @@ pub const PROVEN_WITH_ASSUMPTIONS: &str = "proven_with_assumptions";
 pub const UNKNOWN: &str = "unknown";
 pub const DIFFERS: &str = "differs";
 pub const UNCHANGED: &str = "unchanged";
-const PROJECT_SUFFIXES: &[&str] = &[".sqlx", ".sql", ".js"];
-const CONFIG_FILES: &[&str] = &[
-    "workflow_settings.yaml",
-    "workflow_settings.yml",
-    "dataform.json",
-];
 
 fn rank(label: &str) -> u8 {
     match label {
@@ -1101,53 +1096,23 @@ fn free_name(
 /// Whether a path of a project is one the reduction reads: SQLX, SQL and JavaScript files and
 /// the Dataform settings files, outside hidden folders and `node_modules`.
 pub fn is_project_file(path: &str) -> bool {
-    let lower = path.to_lowercase();
-    let name = lower.rsplit('/').next().unwrap_or("");
     !path
         .split('/')
         .any(|part| part.starts_with('.') || part == "node_modules")
-        && (PROJECT_SUFFIXES.iter().any(|s| name.ends_with(s)) || CONFIG_FILES.contains(&name))
+        && wanted_file(path)
 }
 
 /// The Dataform files of a project folder as `{relative posix path: text}` (read only).
 pub fn read_project_files(root: &Path) -> BTreeMap<String, String> {
-    let mut files = BTreeMap::new();
-    fn visit(dir: &Path, root: &Path, files: &mut BTreeMap<String, String>) {
-        let Ok(entries) = kumosql_core::fs_paths::read_dir(dir) else {
-            return;
-        };
-        let mut entries: Vec<_> = entries.flatten().collect();
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
-            let path = entry.path();
-            let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with('.') || name == "node_modules" {
-                continue;
-            }
-            if path.is_dir() {
-                visit(&path, root, files);
-                continue;
-            }
-            let lower = name.to_lowercase();
-            if PROJECT_SUFFIXES.iter().any(|s| lower.ends_with(s))
-                || CONFIG_FILES.contains(&lower.as_str())
-            {
-                if let (Ok(text), Ok(relative)) = (
-                    kumosql_core::fs_paths::read_to_string(&path),
-                    path.strip_prefix(root),
-                ) {
-                    let key = relative
-                        .components()
-                        .map(|c| c.as_os_str().to_string_lossy().to_string())
-                        .collect::<Vec<_>>()
-                        .join("/");
-                    files.insert(key, text);
-                }
-            }
-        }
-    }
-    visit(root, root, &mut files);
+    // the loader's walk: links are not followed, so nothing outside the folder is read
+    let Ok((files, _)) = collect_folder(root) else {
+        return BTreeMap::new();
+    };
     files
+        .into_iter()
+        .filter(|(path, _)| is_project_file(path))
+        .filter_map(|(path, bytes)| Some((path, String::from_utf8(bytes).ok()?)))
+        .collect()
 }
 
 /// `after_sql` with every read of the shared model replaced by its query, or why not.
@@ -2895,8 +2860,9 @@ fn superset_for(
         Ok(plans) => plans,
         Err(refusal) => return Some(unsupported(refusal.code(), refusal.reason())),
     };
-    // the most narrowed plan whose callers are all proved; else the one proving the most
-    let mut best: Option<(usize, SupersetPlan, Vec<SupersetCaller>)> = None;
+    // the most narrowed plan whose callers are all proved; else the one proving the most, then
+    // the one proving the most under premises
+    let mut best: Option<((usize, usize), SupersetPlan, Vec<SupersetCaller>)> = None;
     let mut proof_cache: BTreeMap<(usize, String), SupersetCaller> = BTreeMap::new();
     for plan in plans {
         if kumosql_prover::deadline::expired() {
@@ -2913,8 +2879,13 @@ fn superset_for(
         )?;
         let proved = callers.iter().filter(|c| c.status == PROVEN).count();
         let done = proved == callers.len();
-        if best.as_ref().is_none_or(|(p, _, _)| proved > *p) {
-            best = Some((proved, plan, callers));
+        let under_premises = callers
+            .iter()
+            .filter(|c| c.status == PROVEN_WITH_ASSUMPTIONS)
+            .count();
+        let score = (proved, under_premises);
+        if best.as_ref().is_none_or(|(p, _, _)| score > *p) {
+            best = Some((score, plan, callers));
         }
         if done {
             break;
@@ -3030,6 +3001,9 @@ fn prove_callers(
                 assumptions.extend(decision.admission.reasons.iter().map(|r| r.detail.clone()));
             }
             assumptions = crate::util::dedup_keep_order(assumptions);
+        }
+        if status != PROVEN {
+            assumptions.extend(plan.notes[index].iter().cloned());
         }
         let unlockers = if status == PROVEN || status == DIFFERS {
             Vec::new()

@@ -195,10 +195,7 @@ fn reduce(query_sql: &str, model_sql: &str, options: &ReuseOptions) -> Option<Re
             .iter()
             .enumerate()
             .flat_map(|(t, f)| (0..f.joins.len()).map(move |j| (t, j)))
-            .find_map(|(t, j)| {
-                without_lookup(&reduced, t, j, &query_tables, options)
-                    .map(|(next, lookup)| (next, lookup))
-            });
+            .find_map(|(t, j)| without_lookup(&reduced, t, j, &query_tables, options));
         let Some((next, lookup)) = found else {
             break;
         };
@@ -391,7 +388,7 @@ fn drop_unread_ctes(q: &mut Query) {
         if kept.len() == with.ctes.len() {
             return;
         }
-        q.with = (!kept.is_empty()).then(|| With { ctes: kept, ..with });
+        q.with = (!kept.is_empty()).then_some(With { ctes: kept, ..with });
     }
 }
 

@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use kumosql_analysis::expression_search::{self, Group, Ladder};
-use kumosql_analysis::report_map::{map_report, ReportMap, ReportMapError, ReportMapOptions};
+use kumosql_analysis::report_map::ReportMapError;
 use kumosql_analysis::shared_logic::{
     propose_shared_logic, SharedLogicOptions, SharedLogicProposal,
 };
@@ -17,8 +17,10 @@ use kumosql_pipeline::actions::{read_gaps, ActionUnknown};
 use kumosql_pipeline::boundary::{build_boundary, read_boundary_file};
 use kumosql_pipeline::definition_conflicts::{self, read_malloy_folders, PipelineProfiles};
 use kumosql_pipeline::impact::ChangeKind;
-use kumosql_pipeline::malloy_model::read_malloy_dir_ignoring;
 use kumosql_pipeline::{InputResolution, ObservedRead, Pipeline, SchemaFile};
+use kumosql_refactor::report_mapping::{
+    report_mapping, ReportMapping, ReportMappingError, ReportMappingOptions, DEFAULT_PROOF_TIMEOUT,
+};
 use kumosql_rewrite::filter_pushdown::find_upstream_filter_proposals;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -560,14 +562,16 @@ pub fn filter_pushdown(
 
 // ------------------------------------------------------------------------ report-map
 
-/// Map each output column of the SQL report `report` onto the fields of a Malloy model, and draft
-/// the Malloy query. `models` defaults to `semantic.models` of `kumosql.yaml`.
+/// Map each output column of the SQL report `report` onto the fields of a Malloy model, and say
+/// what to do with the answer: the draft query compiled as `serve` does, one read-only query that
+/// compares the report with it, and next steps ([`kumosql_refactor::report_mapping`]). `models`
+/// defaults to `semantic.models` of `kumosql.yaml`. Nothing is run or written.
 pub fn report_map(
     project: &ProjectSource<'_>,
     report: &str,
     models: Option<&Path>,
     top: usize,
-) -> ProjectResult<ReportMap> {
+) -> ProjectResult<ReportMapping> {
     let configured;
     let models = match models {
         Some(dir) => dir,
@@ -582,20 +586,21 @@ pub fn report_map(
     };
     require_dir(models, "models folder")?;
     let pipeline = project.load()?;
-    let malloy = read_malloy_dir_ignoring(models, &crate::project_scan::configured_malloy_ignore());
-    let mapped = map_report(
-        &pipeline,
-        report,
-        &malloy,
-        &ReportMapOptions {
-            top,
-            schema: project.schema,
-        },
-    )
-    .map_err(|e| match e {
-        ReportMapError::ZeroTop => bad_args("--top must be at least 1"),
-        ReportMapError::NoColumns(_) => bad_input(e.to_string()),
-        ReportMapError::UnknownModel(_) | ReportMapError::NotAQuery(_) => bad_args(e.to_string()),
+    let ignore = crate::project_scan::configured_malloy_ignore();
+    let options = ReportMappingOptions {
+        top,
+        schema: project.schema,
+        malloy_ignore: &ignore,
+        proof_timeout: DEFAULT_PROOF_TIMEOUT,
+    };
+    let mapped = report_mapping(&pipeline, report, models, &options).map_err(|e| match e {
+        ReportMappingError::Map(ReportMapError::ZeroTop) => bad_args("--top must be at least 1"),
+        ReportMappingError::Map(ReportMapError::NoColumns(_)) | ReportMappingError::NoSources => {
+            bad_input(e.to_string())
+        }
+        ReportMappingError::Map(ReportMapError::UnknownModel(_) | ReportMapError::NotAQuery(_)) => {
+            bad_args(e.to_string())
+        }
     })?;
     document(Command::ReportMap, &pipeline, mapped)
 }

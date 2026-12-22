@@ -33,7 +33,7 @@ Most clients take the command in a configuration file:
 | `--malloy DIR` | Malloy models for `find_existing` and `check_malloy`; repeatable |
 | `--boundary FILE` | Producers and consumers outside the project |
 | `--job-sql PATH` | Scheduled job SQL or a job-history export, loaded as models; repeatable |
-| `--asset-index FILE`, `--principals show\|redact\|hide` | A saved asset index for `writers`, `readers`, `freshness`, `owner`, `where_defined` and `references`, and how it shows people (default `redact`) |
+| `--asset-index FILE`, `--principals show\|redact\|hide` | A saved asset index ([`kumosql asset-index add`](cli.md#the-asset-index-and-renames) makes one) for `writers`, `readers`, `freshness`, `owner`, `where_defined` and `references`, and how it shows people (default `redact`) |
 | `--rules PATH`, `--reconcile-results PATH` | Known-difference rules and saved results for `rules_list` and `reconcile_summary`; repeatable |
 | `--data-dir DIR`, `--profiles DIR` | The KumoSQL data folder and the folder of saved data profiles |
 | `--profiles-only` | Only the saved data profiles, as resources, with no tools |
@@ -85,6 +85,8 @@ Cleanup and rewriting offer changes only after verification. Omit `rules` to use
 
 `convert_to_sqlx` converts a workbook, a scheduled job's script or ordered DDL and DML into Dataform SQLX with `kumosql_pipeline::to_sqlx::convert`, the same conversion as `kumosql to-sqlx`. It runs locally, executes no SQL and writes no files. Each proposed file appears in `files` with its project-relative `path`, its size in `bytes` and its `contents`, and `warnings` lists what the conversion could not carry over exactly. Review the warnings before writing the files yourself. A file is never shortened: use `offset` or `max_bytes` to get files left off a page. A file too large for any answer comes with its size and no `contents`. When the conversion fails, the answer has `verdict: "cannot_convert"`, the reason under `unknown`, and no files.
 
+`report_map` takes a `report` model of the loaded project and answers as [`kumosql report-map`](report-map.md) does: a label and ranked fields per column, the draft `.malloy` file, the result of compiling it and the next steps. The compiled SQL and the comparison query are left out unless `include_sql` is true; ask for them with `max_bytes` 20000. It runs no query and writes no file.
+
 `metric_consistency` takes a `table` and a `column` of the loaded project and answers with the cluster of look-alike metrics the column belongs to: its members and readers, the suggested canonical member and the rule that chose it, the ranking inputs, and the differences of every other member against the canonical one. Differences a crosswalk `differs` entry acknowledges are marked `acknowledged` with their explanation; a stale entry is flagged and does not suppress (see [report, acknowledgements and CI](metric-consistency.md#report-acknowledgements-and-ci)). A column that is in no cluster gets an answer that says so; an unknown table or column is an error. The answer is bounded by `max_bytes` like every tool: `pairs_shown` and `more` say what was left out. It reads the project and the saved crosswalk and runs no query.
 
 ## Bounded answers
@@ -109,8 +111,8 @@ Set `Options::no_cache` to disable the saved index, or provide a local cache dir
 
 ## Semantic tools and kumosql.yaml
 
-`check_fd_contracts`, `check_stand_ins`, `semantic_coverage` and `cube_plan` read the semantic
-layer. Each input comes, in this order, from inline text (where the tool takes it), from a path
+`check_fd_contracts`, `check_stand_ins`, `semantic_coverage`, `cube_plan` and `report_map` read the
+semantic layer. Each input comes, in this order, from inline text (where the tool takes it), from a path
 argument, or from the configured default in `Inputs::semantic` (`kumosql::mcp::SemanticInputs`):
 
 | Tool | Inline | Path arguments | Configured default |
@@ -119,6 +121,7 @@ argument, or from the configured default in `Inputs::semantic` (`kumosql::mcp::S
 | `check_stand_ins` | `text`, `logical_tables_text` | `paths`, `project_dir`, `logical_tables` | `semantic.contracts`, `semantic.logical_tables` |
 | `semantic_coverage` | `malloy_text`, `catalog_text`, `bi_dashboards_text`, `profile_text` | `models`, `output_specs`, `catalog`, `bi_dashboards`, `project_dir` | `semantic.models`, `semantic.output_specs`, `semantic.catalog` |
 | `cube_plan` | | `outputs`, `model`, `request`, `contracts`, `schema` | `semantic.output_specs`, `semantic.models` |
+| `report_map` | | `models`, `schema` | the `--malloy` folder, else `semantic.models` |
 
 Passing `text` and `paths` together is an error. A folder's `.json`, `.yaml` and `.yml` files are
 read, sorted by name and not recursively. Contract documents that declare another `schema` are
@@ -157,7 +160,7 @@ refused. Answers name files by their last path part. Nothing is written.
 
 **`cube_plan`** plans shared cubes for the outputs of the output specs over the Malloy models, as
 `kumosql cube-plan --outputs` does, and answers with the cubes, outputs, costs, the share of spec
-measures covered, the uncovered measures with their typed reasons and refused roll-ups (no SQL
+measures covered (and how many are read from the base tables rather than a cube), the uncovered measures with their typed reasons and next steps, and refused roll-ups (no SQL
 sketches; the CLI document has them). `policy` is `strict`, `analysis`, `contractual` (default) or
 `exploratory`. The planner lives in `kumosql_api`: set `Inputs::cube_planner` to
 `kumosql_api::mcp_cube_planner` (or build the inputs with `kumosql_api::mcp_semantic_inputs`);
@@ -165,7 +168,7 @@ without a planner the tool answers that planning is not available.
 
 `kumosql mcp call DIR TOOL` and the Python `mcp_call` do this for you: they give the tools the
 `semantic:` paths of `kumosql.yaml` (discovered, or `--config FILE`; Python takes `config=`), allow
-path arguments inside `DIR`, and install the planner.
+path arguments inside `DIR`, and install the planner. They do not offer `report_map`: use `kumosql report-map` or Python `report_map`.
 
 ```sh
 kumosql mcp call dataform check_fd_contracts               # semantic.contracts of kumosql.yaml

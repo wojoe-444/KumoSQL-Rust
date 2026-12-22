@@ -18,6 +18,7 @@
 //! as stand-in candidates are excluded. Every emitted `check_sql` passes
 //! [`kumosql_sql::validate_generated_readonly_query`]. Offline, zero telemetry, deterministic.
 
+use kumosql_core::num::round_half_away;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Instant;
 
@@ -33,7 +34,7 @@ use crate::duplicates::{
 };
 use crate::stand_in_discovery::{
     core_tokens, detect_thin_wrappers, last_part, name_similarity, ordered, quote_column,
-    quote_path, round3, singular, WrapperInfo,
+    quote_path, singular, WrapperInfo,
 };
 
 const MODEL_CHUNK: usize = 64;
@@ -426,7 +427,7 @@ fn weighted_jaccard(a: &[String], b: &[String], weights: &IdfWeights) -> (f64, V
         ib += 1;
     }
     let score = if union_w > 0.0 {
-        round3((shared_w / union_w).min(1.0))
+        round_half_away((shared_w / union_w).min(1.0), 3)
     } else {
         0.0
     };
@@ -602,7 +603,7 @@ fn structural_similarity(
             }
         }
     }
-    round3(best)
+    round_half_away(best, 3)
 }
 
 // --------------------------------------------------------------------------- keys & check_sql
@@ -880,7 +881,7 @@ pub fn discover_model_overlaps(
             weighted_jaccard(&a.base_sources, &b.base_sources, &src_weights);
         let has_rare_shared_source = shared_sources.iter().any(|s| !src_weights.common(s));
         let (s_cols, matched_cols) = weighted_jaccard(&a.columns, &b.columns, &col_weights);
-        let priority = round3(s_name + s_sources + s_cols);
+        let priority = round_half_away(s_name + s_sources + s_cols, 3);
         ScoredPair {
             i,
             j,
@@ -966,11 +967,12 @@ pub fn discover_model_overlaps(
             if active_signals < 2 {
                 return PairOutcome::Skipped("weak_evidence");
             }
-            let confidence = round3(
+            let confidence = round_half_away(
                 1.0 - (1.0 - 0.35 * sp.s_name)
                     * (1.0 - 0.35 * sp.s_sources)
                     * (1.0 - 0.35 * sp.s_cols)
                     * (1.0 - 0.45 * s_struct),
+                3,
             );
             if confidence < options.min_confidence {
                 return PairOutcome::Skipped("below_min_confidence");
@@ -1190,5 +1192,37 @@ mod tests {
             "unrelated models sharing only `id` should not match: {:?}",
             parsed.candidates
         );
+    }
+
+    #[test]
+    fn a_model_over_a_self_joining_mirror_reads_the_mirrored_source() {
+        use kumosql_pipeline::{Model, Target};
+        let model = |dataset: &str, name: &str, sql: &str| {
+            Model::new(
+                Target::new("p", dataset, name),
+                ModelKind::Table,
+                sql.to_string(),
+            )
+        };
+        let pipeline = Pipeline::new(
+            [
+                model(
+                    "stg",
+                    "routes",
+                    "SELECT r.*, p.seen FROM p.raw.routes AS r LEFT JOIN p.stg.routes AS p ON r.id = p.id",
+                ),
+                model("mart", "copy", "SELECT id, name FROM p.stg.routes"),
+                model("mart", "direct", "SELECT id, name FROM p.raw.routes"),
+            ],
+            vec![Target::new("p", "raw", "routes")],
+            Default::default(),
+        );
+        let wrappers = detect_thin_wrappers(&pipeline);
+        let eq = EquivalenceMap::new(&[], &pipeline);
+        let models = gather_models(&pipeline, None, &wrappers, &eq);
+        assert_eq!(models.len(), 3);
+        for model in models {
+            assert_eq!(model.base_sources, ["p.raw.routes"], "{}", model.key);
+        }
     }
 }

@@ -69,7 +69,7 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql boundary <project-dir> --file FILE [--table T [--column C]]` | Who builds the project's sources and who reads its tables outside the repository, from a boundary file |
 | `kumosql shared-logic <project-dir> [--jobs FILE]...` | SELECTs repeated, exactly or nearly, across models, each as a proposed shared model with its proof |
 | `kumosql filter-pushdown <project-dir> [--jobs FILE]...` | Filters every reader of a model applies, so the model could apply them once |
-| `kumosql report-map <project-dir> --report MODEL [--models DIR]` | The columns of a SQL report mapped onto the fields of a Malloy model, with a draft Malloy query |
+| `kumosql report-map <project-dir> --report MODEL [--models DIR]` | The columns of a SQL report mapped onto the fields of a Malloy model, with a draft Malloy query and one query comparing it with the report. See [report-map](report-map.md) |
 | `kumosql equivalence list [--table T] [--column C] [--status S]` | The saved crosswalk: tables and columns that are equal, differ on purpose or have no counterpart |
 | `kumosql equivalence add LEFT RIGHT [LEFTCOL=RIGHTCOL]... [--whole] [--status S]` | Save an entry. Writes to the KumoSQL data folder or `--data-dir` |
 | `kumosql equivalence remove RIGHT [--left T] [--status S]` | Delete entries of the saved crosswalk |
@@ -78,6 +78,13 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql capabilities` | The commands, schemas, input formats and optional features of this binary, as `kumosql/capabilities/v1` |
 | `kumosql cache clear [--cache-dir DIR]` | Empty the local [analysis cache](analysis-cache.md) folder created by `--cache` (`kumosql/cache-clear/v1`) |
 | `kumosql catalog import <path>...` | A [`kumosql/catalog/v1` catalog](semantic-catalog.md#importing-openmetadata) imported from local OpenMetadata entity files or folders (JSON or YAML), with validation `findings`, `skipped` entities and the server-managed `ignored_fields` (`kumosql/catalog-import/v1`). Reads local files only |
+| `kumosql catalog check <path>... [--fail-on findings]` | Whether catalog files, taken together, are a valid [`kumosql/catalog/v1` catalog](semantic-catalog.md) |
+| `kumosql catalog export <path>...` | A valid catalog as [OpenMetadata entities](semantic-catalog.md#deterministic-openmetadata-export). Printed, never sent |
+| `kumosql workbook view\|find\|tables <workbook>` | The data sources, fields, formulas, custom SQL and sheets of a Tableau workbook, what uses a field, and the warehouse tables it reads; see [workbooks and notebooks](#workbooks-and-notebooks) |
+| `kumosql workbook patch <workbook> CHANGE` | Rename a field, move a data source to other tables, or set a color or number format. Shows the change; writes only with `--apply` or `--output FILE` |
+| `kumosql notebook timeline <notebook>` | The cells of a Jupyter notebook in order, with their outputs and errors, cut to a few lines each |
+| `kumosql asset-index add\|refresh\|show\|ask` | A saved index of who reads, writes, owns and names each table, across code, scheduled SQL, job history, workbooks, notebooks and docs; see [the asset index](#the-asset-index-and-renames) |
+| `kumosql rename-asset OLD NEW` | A plan that renames a table everywhere it is named. Writes only with `--apply`; `--check` finds the names that are left |
 
 ### Analysis, verification and refactor commands
 
@@ -111,8 +118,14 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql join-order <sql> --stats FILE` | An offline join order from a query and a JSON or gzip-JSON statistics file |
 | `kumosql incremental [project-dir]` | Incremental models in a project, or one SQLX model, analyzed offline |
 | `kumosql reconcile-sql --left LEFT --right RIGHT --key KEYS` | Read-only keyed `FULL OUTER JOIN` reconciliation SQL (never run) |
-| `kumosql fingerprint-sql` | Read-only before and after output fingerprint SQL (never run) |
+| `kumosql fingerprint-sql` | Read-only before and after output fingerprint SQL (never run); `--model` and `--ignore-column` narrow it |
 | `kumosql key-check-sql <table> --key KEYS` | Read-only key uniqueness and optional join fan-out check SQL (never run) |
+| `kumosql data-profile FILE...` | Rows and, per column, nulls, distinct values, range and most common values of local data files; see [checks on local rows](#checks-on-local-rows) |
+| `kumosql key-check FILE --key KEYS [--join FILE]` | Whether a key is unique and never NULL in local rows, and how far a join on it fans out |
+| `kumosql reconcile --left FILE --right FILE --key KEYS` | Two local tables matched row by row: matched, explained by a known difference, or unexplained |
+| `kumosql rules-check RULES --left FILE --right FILE --key KEYS` | Whether each known-difference rule still explains rows, and not far more than when it was verified |
+| `kumosql compare-outputs RESULTS` | Which tables match, from the results of the queries `fingerprint-sql` wrote |
+| `kumosql audit-columns SNAPSHOT SNAPSHOT... --key KEYS` | Load-time columns: those that changed on every row between snapshots while the rest stayed the same |
 | `kumosql untangle <project-dir>` | Pipeline complexity, duplication, reshape wrappers and DAG tangle, with `--format markdown\|sarif`; see [untangle](#untangle-groups-axes-and-noise-control). `--baseline FILE` with `--fail-on-regression`, `--tolerance X`, `--max-score-delta N` and `--fail-on new-findings[:KIND]` gate a run against a stored baseline (see [CI gates](baseline-gates.md)) |
 | `kumosql baseline write <project-dir> [--out FILE] [--force]` | Store the project's [quality baseline](baseline-gates.md#what-the-baseline-holds) (scores per axis and group, finding fingerprints) in a file to commit. Writes that one file, only where you say (default `kumosql-baseline.json` in the project folder) |
 | `kumosql baseline update <project-dir> --baseline FILE [--accept-regressions]` | Refresh the baseline file and print what improved. A regression refuses the update (exit status 3) unless `--accept-regressions` |
@@ -204,7 +217,7 @@ The `prove` and `query-containment` responses include `proof_outcome` and `admis
 
 ## Offline guarantee
 
-kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files unless you ask: `prove --record FILE` writes one [proof record](proof-records.md), `reduce --proof-cache DIR` and `minimize --proof-cache DIR` keep a cache folder, `--cache` (or `--cache-dir DIR`, or `cache: true` in `kumosql.yaml`) keeps an [analysis cache](analysis-cache.md) folder that `kumosql cache clear` empties, `reduce --resume FILE` writes a search state file, and `apply-plan --write` writes a proven final state into the project folder (`plan-refactor` never writes). It reads local inputs, including scripts referenced by a job manifest. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
+kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files unless you ask: `prove --record FILE` writes one [proof record](proof-records.md), `reduce --proof-cache DIR` and `minimize --proof-cache DIR` keep a cache folder, `--cache` (or `--cache-dir DIR`, or `cache: true` in `kumosql.yaml`) keeps an [analysis cache](analysis-cache.md) folder that `kumosql cache clear` empties, `reduce --resume FILE` writes a search state file, `apply-plan --write` writes a proven final state into the project folder (`plan-refactor` never writes), `data-profile --save` writes profiles in the profile folder, `asset-index add` and `refresh` write the index file, `workbook patch` writes a workbook with `--apply` or `--output FILE`, and `rename-asset` writes its plan with `--output FILE` and edits the files that name a table with `--apply`. It reads local inputs, including scripts referenced by a job manifest. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
 
 ## Common flags
 
@@ -677,9 +690,44 @@ kumosql serve models/runs.malloy --target proj.core.summary --schema schema.json
 {"schema":"kumosql/serve/v1","kumosql_version":"0.4.4","target":"proj.core.summary","target_model":null,"runs":[{"index":0,"source":"orders","line":3,"status":"compiled","reason":null,"compiled_sql":"SELECT ...","output_columns":[{"name":"region_name","type":"STRING","kind":"dimension","additivity":null},{"name":"revenue","type":"FLOAT64","kind":"measure","additivity":"additive"}],"outputs_complete":true,"group_by":["region_name"]}],"stacked_sql":"(...)","columns":{"target_columns":["region_name","revenue","order_count"],"missing_in_target":[],"missing_in_runs":[],"type_mismatches":[],"per_column":[...]},"grain":{"runs":[{"index":0,"keys":["region_name"]}],"union_keys":["region_name"],"target":null,"target_status":"unknown","target_reason":"no target SQL to read a grain from"},"layout":[],"equivalence":null,"assumptions":["join_one `regions` matches at most one row of proj.raw.regions per row, as Malloy assumes"],"unknown":[],"unread":[]}
 ```
 
+### Checks on local rows
+
+`data-profile`, `key-check`, `reconcile` and `rules-check` read rows, not only SQL. Each generates one read-only query, the same one the library sends to a warehouse, and runs it on your machine: in memory for data files, or on a DuckDB database.
+
+```sh
+kumosql data-profile orders.csv customers.json
+kumosql key-check orders.csv --key order_id --join lines.csv
+kumosql reconcile --left old.csv --right new.csv --key order_id --ignore loaded_at
+kumosql reconcile --table o=orders.csv --left "SELECT id, SUM(qty) AS qty FROM o GROUP BY id" --right totals.csv --key id
+kumosql reconcile --duckdb warehouse.duckdb --left main.orders_v1 --right main.orders_v2 --key order_id
+```
+
+- **Data files** are `.csv`, `.tsv` and `.txt` (comma separated) with a header line, `.json` (an array of objects) and `.jsonl` or `.ndjson`. Types are inferred from the rows and an empty field is NULL. A file is read whole into memory, up to 256 MB. Its table is named after the file (`orders`); `NAME=FILE` in `data-profile` and `--table NAME=FILE` elsewhere choose the name.
+- **A side** of `key-check`, `reconcile` and `rules-check` is a data file, a table, a `.sql` file or a `SELECT` over the tables of `--table`.
+- **`--duckdb FILE`** reads tables of a local DuckDB database instead. It runs the `duckdb` program you installed (`--duckdb-cli`, `KUMOSQL_DUCKDB_CLI`, else `duckdb` on `PATH`) with the database opened read-only and external access off.
+
+**What is printed.** A profile holds values of your data. `--no-values` leaves out the minimum and maximum of text columns and the most common values. The other checks print counts and column names; `--include-samples` adds key values. An error message never quotes a value.
+
+**Profiles.** The document can be given to `kumosql containment` as it is: `kumosql data-profile orders.csv customers.csv > profiles.json`, then `kumosql containment profiles.json orders.customer_id customers.id`. `--save` writes each profile as `TABLE.json` in `data-profiles` of the KumoSQL data folder, or in `--profiles DIR`, where [`kumosql mcp serve`](mcp-server.md) finds it.
+
+**Differences you expect.** `--known-differences` takes the [same file](known-differences.md) as `reconcile-sql`. `--rules` takes named rules, and the first one that holds explains a row:
+
+```yaml
+- name: repriced
+  predicate: l.region = 'US' AND l.amount IS DISTINCT FROM r.amount
+  verified_at: 2026-01-31
+  verified_count: 120
+```
+
+`rules-check` flags a rule that no longer explains any row, or that explains more than both `--growth-factor` times its `verified_count` and `--min-growth` rows over it. `--map` says which left column is which right column: a crosswalk file, or `saved` for the entries of `kumosql equivalence`.
+
+**Gates.** `--fail-on` exits with status 3: `unexplained` for `reconcile`, `flagged` for `rules-check`, `problems` for `key-check` and `difference` for `compare-outputs`.
+
+**Tables in a warehouse.** `fingerprint-sql` writes checksum queries that you run yourself. Save the rows as CSV or JSON and `compare-outputs` reads them: those of `compare_sql`, or those of `before_sql` and `after_sql` as `--before` and `--after`. A column that looks like a load time is listed in `audit_columns` with the flag that leaves it out (`fingerprint-sql --ignore-column loaded_at`). It is never left out for you. `--previous` gives an earlier run, which raises the confidence when both propose the column. `audit-columns` finds such columns from two or more exports of one table.
+
 ### `kumosql containment <profiles> <TABLE.COLUMN_A> <TABLE.COLUMN_B>`
 
-Answers from saved data profiles: either one JSON file (a single profile, a list, or `{"profiles": [...]}`) or a folder of them. The result is `contained`, `not_contained`, or `unknown`, with a reason. Only a complete value set can prove containment, and only a complete value set for B can disprove it.
+Answers from saved data profiles, which `kumosql data-profile` makes from local files: either one JSON file (a single profile, a list, or `{"profiles": [...]}`) or a folder of them. The result is `contained`, `not_contained`, or `unknown`, with a reason. Only a complete value set can prove containment, and only a complete value set for B can disprove it.
 
 ```json
 {"schema":"kumosql/containment/v1","kumosql_version":"0.4.4","a":"sales.country","b":"regions.code","status":"not_contained","reason":"2 value(s) known to occur in A are not in B's complete value set","missing_examples":["DE","FR"],"nulls_in_a":0,"comparison":"text","a_values":2,"b_values":3}
@@ -800,6 +848,57 @@ Empties the [analysis cache](analysis-cache.md) folder (`--cache-dir`, else the 
 
 Reads OpenMetadata entity documents (`.json`, `.yaml`, `.yml` files; folders are read recursively in sorted order) and prints one `kumosql/catalog-import/v1` document whose `catalog` member is a `kumosql/catalog/v1` catalog. Nothing is fetched over the network and nothing is written; save the catalog with, for example, `kumosql catalog import om/ | jq .catalog > catalog.json`. See [importing OpenMetadata](semantic-catalog.md#importing-openmetadata) for what is mapped.
 
+### `kumosql catalog check <path>...` and `kumosql catalog export <path>...`
+
+Both read [`kumosql/catalog/v1`](semantic-catalog.md) files (`.yaml`, `.yml`, `.json`) and folders of them, and merge all of them into one catalog first, so a table in one file may name a domain in another. `check` prints the `findings` (names used twice, references to entries that are not there) and how many entries of each kind there are; `--fail-on findings` exits with status 3. `export` prints the catalog as OpenMetadata entities and refuses an invalid one. Nothing is sent to a server.
+
+### Workbooks and notebooks
+
+```sh
+kumosql workbook view sales.twbx --format text
+kumosql workbook find sales.twbx "Net revenue"
+kumosql workbook tables sales.twbx --table mart.orders
+kumosql workbook patch sales.twbx rename-field "Net revenue" "Revenue (net)"
+kumosql workbook patch sales.twbx swap-datasource Orders --table mart.orders=mart.orders_v2 --output new.twbx
+kumosql notebook timeline analysis.ipynb --errors-only --format text
+```
+
+`view` lists data sources, fields with their formulas, custom SQL, parameters, sheets and dashboards; `--sheet` or `--datasource` shows one with what belongs to it. `find` says which sheets, filters and dashboards use a field, directly or through other calculated fields. `tables` lists the warehouse tables each data source reads, custom SQL included. `--format text` prints a short text form for a terminal or an agent.
+
+`patch` has four changes: `rename-field`, `swap-datasource` (BigQuery connections), `set-color` and `set-format`. Each edits only the XML it must, parses the result again and compares it with the original. The document shows the diff. Nothing is written without `--apply` (change the workbook itself) or `--output FILE` (a new file; an existing one is never replaced). A change that cannot be made safely is `refused` with the reason, and the exit status is 3.
+
+These reports hold what the file holds: custom SQL, formulas, filter values, cell sources and cell outputs.
+
+### The asset index and renames
+
+An asset index is one local JSON file that knows who writes, reads, owns and names each table.
+
+```sh
+kumosql asset-index add --dataform shop --sql-jobs jobs --workbooks reports --docs docs
+kumosql asset-index add --job-history jobs.json --covers my-project
+kumosql asset-index ask readers mart.orders --since 90d --outside-project
+kumosql asset-index ask where-defined net_revenue
+kumosql asset-index refresh
+```
+
+- **`add`** reads sources into the index: Dataform projects or compiled graphs, folders of scheduled SQL, job history exports, Tableau workbooks, notebooks, [boundary files](external-consumers.md), folders of docs and [report dependency files](report-dependencies.md). A source that is there already is replaced. All sources are read first and the file is written once, so a source that fails leaves the index as it was.
+- **`refresh`** reads every source again. A source that is gone keeps what it said before and is counted in `kept`.
+- **`show`** lists the sources and the `gaps`: what could not be read, and why.
+- **`ask`** answers one of `writers`, `readers`, `freshness`, `owner`, `where-defined` and `references`. An answer is limited to `--max-bytes` and names what the index cannot see as `unknown`, for example a project without job history. `--strict-freshness` refuses to answer from job history that ended more than two days ago.
+
+The file is `asset-index/assets.json` in the KumoSQL data folder, or `--index FILE`. It holds file paths, table and column names, and the identities in job history. It never holds query text. Answers show people as pseudonyms unless you pass `--principals show`; `--hash-principals`, for a new index, stores them hashed. `add` asks `git` in the source folders when each file last changed and by whom, unless you pass `--no-git`. [`kumosql mcp serve --asset-index FILE`](mcp-server.md) answers agents from the same file.
+
+**Renaming a table.** `rename-asset` finds every reference to a table with the index, reading the folders again so that recent edits count.
+
+```sh
+kumosql rename-asset mart.orders orders_v2 --format text
+kumosql rename-asset mart.orders orders_v2 --output plan.json
+kumosql rename-asset --plan plan.json --apply
+kumosql rename-asset --plan plan.json --check
+```
+
+Without `--apply` it only prints the plan: the edits by file, the references it leaves for you with the reason, and the workbooks that read the table. `--apply` writes all edits, or none when a file changed since the plan was made, and then searches again. It exits with status 3 while an old name is left; `--check` runs that search alone. Generated files are listed to regenerate (`--edit-generated` edits them), and workbooks change only with `--edit-workbooks`. The tables in the warehouse are not renamed.
+
 ### `kumosql config [--explain]`
 
 The resolved settings of `kumosql.yaml` after flags are applied, as `kumosql/config/v1`; `--explain` adds each setting's origin (`file`, `flag` or `default`). See [config.md](config.md).
@@ -858,6 +957,8 @@ Finds filters that every reader of a model applies, so the model could apply the
 
 Maps each output column of a SQL report onto the measures and dimensions of a Malloy model. A column is `proven` when the field has the same table, aggregate, columns and filters, `likely` when part of that evidence is missing, and `no_measure_yet` otherwise; a similar name alone never proves anything. The report also has Malloy to add for what the model lacks and `draft_malloy`, a query that keeps the report's filters and grain. `--models` defaults to `semantic.models` of `kumosql.yaml`. Give `--schema` when the report reads undeclared columns.
 
+The answer also compiles the draft as `serve` does (`draft`), writes one read-only query comparing the report's rows with the draft's (`reconciliation`; it needs `--schema`) and lists `next_steps`. Nothing is run or written. [Mapping a SQL report onto a Malloy model](report-map.md) has a worked example, the labels and the limits.
+
 ### `kumosql equivalence list|add|remove|suggest`
 
 ```sh
@@ -897,7 +998,7 @@ Lists the CTEs repeated across models and, with `--group-id`, a dry-run patch th
 
 Every patch and every `--group-id` check names the route that proved it (`proved_by`: `by_construction`, `congruence` or `prover`) and, when it is not proved, a typed `unknown_reason` and the `unlockers` that would settle it. `--tiers` also proves each extractable group (up to 25) and returns the groups proved first, then conditional ones ranked by their unlockers, then unknown and refuted, with a `tiers` summary. `consolidate` adds the same `tier`, `proved_by`, `unknown_reason` and `unlockers` to its result. See [proof routes, tiers and unlockers](refactor.md#proof-routes-tiers-and-unlockers).
 
-`--near-duplicates` adds `near_duplicate_groups`: a shared superset model for each near-duplicate cluster that `duplicates` finds, with a thin caller per variant. A cluster's `kind` says how its variants differ (`extra_columns`, `extra_filters`, `extra_columns_and_filters`, `literal_parameters`, `conflicting_columns`, `distinct_rows`, `grouped_filters`, `unabsorbable_filters`, or `mixed` when the FROM source, joins, GROUP BY keys or other clauses differ), and `reason` says what stops it. The superset is planned again from the variants themselves (the cluster's suggested SQL is never used): it keeps the FROM clause and the filters every variant has, returns the union of their columns plus every column a variant's own filters read, and, when every variant has its own filter (`status = 'paid'` against `status = 'refunded'`), keeps their disjunction (`widened_filter`). Each caller is `SELECT <its columns> FROM <superset> WHERE <its own filters>`, and each is proved equal to its variant with the superset inlined. When two variants define one column name differently (`conflicting_columns`), the superset keeps each definition under a generated name (`label_1`, `label_2`) that no variant already uses, and each caller selects its own back under the original name. A group is `proven` only when every caller is proved and admitted, and only a proven group carries `shared_sql` and the callers' `sql`; any other group keeps its `status` (`proven_with_assumptions`, `unproven` or `unsupported`), a `reason_code` and a reason that names no SQL. A `proven_with_assumptions` or `unproven` group in which no caller differs also carries `candidate_shared_sql` and per caller `candidate_sql`, which are **not** proved safe, and `check_sql`: one row, `violations`, counting the rows the variant and the candidate do not return equally often (0 means they agree on the data it ran on). A definition that can raise a runtime error (arithmetic, a cast) is `proven_with_assumptions`, because the shared model computes it on rows where one caller alone did not. Variants that differ in DISTINCT, or are DISTINCT over different columns or filters (`distinct_rows`), share the rows before deduplication and each DISTINCT caller keeps its `DISTINCT`. Windows, QUALIFY, HAVING, ORDER BY or LIMIT, grouped variants whose filters differ, and nondeterministic variants are never planned. Without the flag the output is as before. Each absorbable cluster costs a proof per variant.
+`--near-duplicates` adds `near_duplicate_groups`: a shared superset model for each near-duplicate cluster that `duplicates` finds, with a thin caller per variant. A cluster's `kind` says how its variants differ (`extra_columns`, `extra_filters`, `extra_columns_and_filters`, `literal_parameters`, `conflicting_columns`, `distinct_rows`, `grouped_filters`, `unabsorbable_filters`, or `mixed` when the FROM source, joins, GROUP BY keys or other clauses differ), and `reason` says what stops it. The superset is planned again from the variants themselves (the cluster's suggested SQL is never used): it keeps the FROM clause and the filters every variant has, returns the union of their columns plus every column a variant's own filters read, and, when every variant has its own filter (`status = 'paid'` against `status = 'refunded'`), keeps their disjunction (`widened_filter`). Each caller is `SELECT <its columns> FROM <superset> WHERE <its own filters>`, and each is proved equal to its variant with the superset inlined. When two variants define one column name differently (`conflicting_columns`), the superset keeps each definition under a generated name (`label_1`, `label_2`) that no variant already uses, and each caller selects its own back under the original name. A group is `proven` only when every caller is proved and admitted, and only a proven group carries `shared_sql` and the callers' `sql`; any other group keeps its `status` (`proven_with_assumptions`, `unproven` or `unsupported`), a `reason_code` and a reason that names no SQL. A `proven_with_assumptions` or `unproven` group in which no caller differs also carries `candidate_shared_sql` and per caller `candidate_sql`, which are **not** proved safe, and `check_sql`: one row, `violations`, counting the rows the variant and the candidate do not return equally often (0 means they agree on the data it ran on). A definition that can raise a runtime error (arithmetic, a cast) is `proven_with_assumptions`, because the shared model computes it on rows where one caller alone did not. Variants that differ in DISTINCT, or are DISTINCT over different columns or filters (`distinct_rows`), share the rows before deduplication and each DISTINCT caller keeps its `DISTINCT`. Aggregated variants that differ in their filters or HAVING (`grouped_filters`, `literal_parameters`) share a model that groups by their keys and also by every column their own filters read. A caller whose filters fix each extra column to one value only filters; any other filters and combines the finer groups: SUM of SUM and of COUNT, MIN of MIN, MAX of MAX, `SAFE_DIVIDE` of a summed sum and count for AVG, `COALESCE(..., 0)` for a count in a variant without GROUP BY. HAVING moves to the callers. Combining with SUM rests on premises (the finer sums can overflow; a FLOAT64 sum or an AVG added again can differ in its last digits), and grouping by a column whose values may not compare exactly (a string without a known collation, an unknown type) rests on that too, so such groups are `proven_with_assumptions` or `unproven`. COUNT or SUM of DISTINCT values, STRING_AGG and ROLLUP cannot be combined again (`not_reaggregable`) unless every extra column is fixed. Windows, QUALIFY, ORDER BY or LIMIT, and nondeterministic variants are never planned. Without the flag the output is as before. Each absorbable cluster costs a proof per variant.
 
 ### `kumosql model-reuse [<query>] [<model>] [--query-file FILE] [--model-file FILE] [--schema FILE] [--unique-keys JSON] [--not-null JSON]`
 

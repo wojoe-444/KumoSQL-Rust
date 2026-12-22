@@ -97,6 +97,14 @@ fn reason(t: &Translation, output: &str, name: &str) -> ReasonCode {
     m.reason.as_ref().expect("a reason").code
 }
 
+/// A covered measure no cube holds: why, and the query over the base tables.
+fn from_base<'a>(t: &'a Translation, output: &str, name: &str) -> (ReasonCode, &'a str) {
+    let m = find(t, output, name);
+    assert!(m.covered && m.components.is_empty(), "{m:#?}");
+    let base = m.base_table.as_ref().expect("a base table query");
+    (base.reason.code, &base.sql)
+}
+
 fn request(t: &Translation) -> CubePlanRequest {
     serde_json::from_value(serde_json::json!({
         "request": CUBE_PLAN_REQUEST,
@@ -144,7 +152,7 @@ outputs:
 }
 
 #[test]
-fn a_join_that_can_fan_out_is_refused_not_treated_as_many_to_one() {
+fn a_join_that_can_fan_out_is_never_rolled_up_as_many_to_one() {
     let t = translate(
         r#"
 spec: kumosql/output-spec/v1
@@ -163,17 +171,26 @@ outputs:
     measures: [revenue, order_count]
 "#,
     );
-    assert_eq!(reason(&t, "by_item", "revenue"), ReasonCode::JoinFansOut);
-    assert_eq!(
-        reason(&t, "by_item", "order_count"),
-        ReasonCode::JoinFansOut
+    // read from the base tables, each order counted once by its primary key
+    let (code, sql) = from_base(&t, "by_item", "revenue");
+    assert_eq!(code, ReasonCode::JoinFansOut);
+    assert!(
+        sql.contains("SUM(DISTINCT") && sql.contains("base.order_id"),
+        "{sql}"
     );
+    let (code, sql) = from_base(&t, "by_item", "order_count");
+    assert_eq!(code, ReasonCode::JoinFansOut);
+    assert!(sql.contains("COUNT(DISTINCT base.order_id)"), "{sql}");
+    // `.day` is a timeframe to Malloy, so `serve` cannot read the group-by either
     assert_eq!(reason(&t, "by_calendar", "revenue"), ReasonCode::CrossJoin);
+    assert!(find(&t, "by_calendar", "revenue").serve_refusal.is_some());
     assert!(find(&t, "by_customer", "revenue").covered);
     assert_eq!(t.report.measures_total, 5);
-    assert_eq!(t.report.measures_covered, 2);
-    assert_eq!(t.report.share_covered, 0.4);
-    // no cube was built for the refused outputs
+    assert_eq!(t.report.measures_covered, 4);
+    assert_eq!(t.report.measures_rolled_up, 2);
+    assert_eq!(t.report.measures_from_base_table, 2);
+    assert_eq!(t.report.share_covered, 0.8);
+    // no cube was built for the fanned-out output
     assert_eq!(t.outputs.len(), 1);
     assert_eq!(t.outputs[0].id, "by_customer");
 }
@@ -324,30 +341,38 @@ outputs:
     measures: [revenue]
 "#,
     );
-    assert_eq!(reason(&t, "o", "revenue"), ReasonCode::ComputedDimension);
     assert_eq!(
-        reason(&t, "p", "dim_sum"),
+        from_base(&t, "o", "revenue").0,
+        ReasonCode::ComputedDimension
+    );
+    assert_eq!(
+        from_base(&t, "p", "dim_sum").0,
         ReasonCode::AggregateAcrossOneJoin
     );
     assert_eq!(reason(&t, "p", "weird"), ReasonCode::AggregateOfMeasure);
-    assert_eq!(reason(&t, "p", "with_fn"), ReasonCode::UnsupportedFunction);
+    assert_eq!(
+        find(&t, "p", "with_fn").formula.as_deref(),
+        Some("ROUND(with_fn__part)")
+    );
     assert_eq!(reason(&t, "p", "bare"), ReasonCode::UnknownMeasure);
     assert_eq!(reason(&t, "p", "self_ref"), ReasonCode::CyclicMeasure);
     assert_eq!(
         reason(&t, "p", "missing_measure"),
         ReasonCode::UnknownMeasure
     );
-    assert_eq!(reason(&t, "p", "gold"), ReasonCode::FilterNotRepresentable);
+    assert_eq!(
+        find(&t, "p", "gold").components[0].expr.as_deref(),
+        Some("CASE WHEN (f.tier = 'gold') OR (f.amount > 100) THEN f.amount END")
+    );
     assert_eq!(reason(&t, "p", "poly"), ReasonCode::NestedAggregatePath);
     assert_eq!(reason(&t, "q", "revenue"), ReasonCode::UnknownSource);
     assert_eq!(reason(&t, "r", "n"), ReasonCode::SourceNotATable);
     assert_eq!(reason(&t, "s", "revenue"), ReasonCode::NotADimension);
-    // none of them is a covered measure
-    assert_eq!(t.report.measures_covered, 0);
-    assert_eq!(t.report.share_covered, 0.0);
-    assert!(t.outputs.is_empty());
-    for m in &t.report.measures {
-        assert!(m.reason.is_some() && m.components.is_empty());
+    assert_eq!(t.report.measures_covered, 4);
+    assert_eq!(t.report.measures_rolled_up, 2);
+    assert_eq!(t.outputs.len(), 1);
+    for m in t.report.measures.iter().filter(|m| !m.covered) {
+        assert!(m.reason.is_some() && m.next_step.is_some() && m.components.is_empty());
     }
 }
 
@@ -604,15 +629,17 @@ outputs:
     let cube = &t.outputs[0];
     assert_eq!(cube.filters[0].column, "shop.customers>shop.regions.name");
     assert_eq!(cube.joins.len(), 2);
-    let bad = find(&t, "bad", "revenue");
-    assert_eq!(bad.reason.as_ref().unwrap().code, ReasonCode::JoinFansOut);
-    let text = serde_json::to_string(&t.report).unwrap();
-    assert!(!text.contains("private_marker"));
-    for m in &t.report.measures {
-        if let Some(r) = &m.reason {
-            assert!(!r.detail.contains("private_marker"), "{r:?}");
-        }
+    // the fanned-out filter is read from the base tables; only its query holds the literal
+    let (code, sql) = from_base(&t, "bad", "revenue");
+    assert_eq!(code, ReasonCode::JoinFansOut);
+    assert!(sql.contains("private_marker"), "{sql}");
+    let mut report = t.report.clone();
+    for m in &mut report.measures {
+        m.base_table.iter_mut().for_each(|b| b.sql.clear());
     }
+    assert!(!serde_json::to_string(&report)
+        .unwrap()
+        .contains("private_marker"));
 }
 
 #[test]
@@ -689,9 +716,16 @@ outputs:
     measures: [revenue]
 "#,
     );
+    // `serve` takes a join_one at its word, and says so
+    let m = find(&t, "range_join", "revenue");
     assert_eq!(
-        reason(&t, "range_join", "revenue"),
+        from_base(&t, "range_join", "revenue").0,
         ReasonCode::JoinConditionUnreadable
+    );
+    let assumptions = &m.base_table.as_ref().unwrap().assumptions;
+    assert!(
+        assumptions.iter().any(|a| a.contains("at most one row")),
+        "{assumptions:?}"
     );
     assert_eq!(
         reason(&t, "filtered_dim", "revenue"),
@@ -858,20 +892,16 @@ outputs:
         reason(&t, "by_day", "avg_of_safe"),
         ReasonCode::AverageOfRatio
     );
-    assert_eq!(
-        reason(&t, "by_day", "bad_nonzero"),
-        ReasonCode::UnsupportedExpression
-    );
-    assert_eq!(
-        reason(&t, "by_day", "bad_neg"),
-        ReasonCode::UnsupportedExpression
-    );
+    // `nullif` with another value, or around one aggregate, is read as `serve` reads it
+    for read in ["bad_nonzero", "bad_neg", "bad_standalone"] {
+        let m = find(&t, "by_day", read);
+        assert!(
+            m.covered && m.formula.as_deref().unwrap().contains("NULLIF("),
+            "{m:#?}"
+        );
+    }
     assert_eq!(
         reason(&t, "by_day", "bad_arity"),
-        ReasonCode::UnsupportedExpression
-    );
-    assert_eq!(
-        reason(&t, "by_day", "bad_standalone"),
         ReasonCode::UnsupportedExpression
     );
 
@@ -1165,13 +1195,12 @@ outputs:
     assert_eq!(raw_mf(&rf.denominator[0]).len(), 1);
 
     // Negative checks
-    for bad in [
-        "bad_cross_or",
-        "bad_null_or",
-        "bad_cyc_dim",
-        "bad_expr_dim",
-        "bad_empty_where",
-    ] {
+    for read in ["bad_cross_or", "bad_null_or"] {
+        let m = find(&t, "o", read);
+        let expr = m.components[0].expr.as_deref().unwrap();
+        assert!(expr.contains(" OR "), "{expr}");
+    }
+    for bad in ["bad_cyc_dim", "bad_expr_dim", "bad_empty_where"] {
         assert_eq!(
             reason(&t, "o", bad),
             ReasonCode::FilterNotRepresentable,
@@ -1324,7 +1353,10 @@ outputs:
         .find(|p| p.cube == "ref_declared")
         .unwrap();
     assert_eq!(ref_plan.joins[0].steps[0].evidence, "declared_key");
-    assert_eq!(reason(&t, "ref_bad_with", "n"), ReasonCode::JoinKeyComputed);
+    assert_eq!(
+        from_base(&t, "ref_bad_with", "n").0,
+        ReasonCode::JoinKeyComputed
+    );
 
     // Negative checks
     for bad in [

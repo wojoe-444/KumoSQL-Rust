@@ -22,13 +22,14 @@
 //! [`apply_saved_plan`] write atomically, re-reading each file to check that only the intended keys
 //! changed, and refuse a file that changed since it was planned.
 
+use kumosql_core::sha256_bytes_hex;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use kumosql_core::{write_atomic_with, AtomicWriteOptions};
 use regex::Regex;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 use crate::js_tokens::{tokens, Token, TokenKind};
 
@@ -2614,10 +2615,6 @@ impl FileResult {
     }
 }
 
-fn sha(data: &[u8]) -> String {
-    hex::encode(Sha256::digest(data))
-}
-
 fn diff(path: &str, before: &str, after: &str, context: usize) -> String {
     let clean = |t: &str| {
         t.split('\n')
@@ -2644,7 +2641,7 @@ pub fn edit_file(data: &[u8], path: &str, command: &Command, context: usize) -> 
     let mut result = FileResult {
         path: path.to_string(),
         status: "refused".into(),
-        sha256: sha(data),
+        sha256: sha256_bytes_hex(data),
         before: data.to_vec(),
         bom: data.starts_with(BOM),
         ..FileResult::default()
@@ -2759,7 +2756,7 @@ pub fn edit_file(data: &[u8], path: &str, command: &Command, context: usize) -> 
     result.notes = notes;
     let mut after = if result.bom { BOM.to_vec() } else { Vec::new() };
     after.extend_from_slice(new_text.as_bytes());
-    result.sha256_after = sha(&after);
+    result.sha256_after = sha256_bytes_hex(&after);
     result.after = after;
     result.diff = diff(path, text, &new_text, context);
     result
@@ -2938,30 +2935,6 @@ pub fn plan_edit(root: &Path, command: &Command, files: &[String], context: usiz
     }
 }
 
-fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let temporary = parent.join(format!(".{name}.{}.{stamp}.tmp", std::process::id()));
-    let result = (|| {
-        kumosql_core::fs_paths::write(&temporary, data)?;
-        if let Ok(meta) = kumosql_core::fs_paths::metadata(path) {
-            let _ = kumosql_core::fs_paths::set_permissions(&temporary, meta.permissions());
-        }
-        kumosql_core::fs_paths::rename(&temporary, path)
-    })();
-    if result.is_err() {
-        let _ = kumosql_core::fs_paths::remove_file(&temporary);
-    }
-    result
-}
-
 /// The outcome of writing one planned file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Written {
@@ -2985,14 +2958,19 @@ fn write_checked(path: &Path, result: &FileResult) -> Written {
         Ok(c) => c,
         Err(e) => return written(&result.path, false, format!("could not be read ({e})")),
     };
-    if sha(&current) != result.sha256 {
+    if sha256_bytes_hex(&current) != result.sha256 {
         return written(
             &result.path,
             false,
             "changed since it was planned; nothing was written (plan again)",
         );
     }
-    if let Err(e) = write_atomic(path, &result.after) {
+    let options = AtomicWriteOptions {
+        create_parents: false,
+        preserve_permissions: true,
+        ..AtomicWriteOptions::default()
+    };
+    if let Err(e) = write_atomic_with(path, &result.after, options) {
         return written(&result.path, false, format!("could not be written ({e})"));
     }
     let Ok(back) = kumosql_core::fs_paths::read(path) else {
@@ -3111,7 +3089,7 @@ pub fn apply_saved_plan(
                 continue;
             }
         };
-        if Some(sha(&data).as_str()) != entry.get("sha256").and_then(Value::as_str) {
+        if Some(sha256_bytes_hex(&data).as_str()) != entry.get("sha256").and_then(Value::as_str) {
             out.push(written(
                 relative,
                 false,

@@ -133,7 +133,9 @@ pub enum ProjectReports {
     /// Map the columns of a SQL report onto the fields of a Malloy model and draft the query.
     ///
     /// Each column gets ranked fields with the evidence for them, a label (proven, likely or
-    /// no_measure_yet), and Malloy to add when the model lacks the field.
+    /// no_measure_yet), and Malloy to add when the model lacks the field. The draft is compiled
+    /// and compared with the report, and one read-only query compares their rows (with --schema).
+    /// Nothing is run or written.
     ReportMap {
         #[command(flatten)]
         project: Project,

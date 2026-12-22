@@ -553,7 +553,13 @@ impl Runner<'_> {
                 report.step_verdict = Some(reduction.verdict().to_string());
                 let json = reduction.to_json();
                 let mut detail = json!({"moves": reduction.moves});
-                for key in ["move_details", "excluded_moves", "pinned", "removed"] {
+                for key in [
+                    "move_details",
+                    "excluded_moves",
+                    "pinned",
+                    "removed",
+                    "unproven",
+                ] {
                     if !json[key].is_null() {
                         detail[key] = json[key].clone();
                     }

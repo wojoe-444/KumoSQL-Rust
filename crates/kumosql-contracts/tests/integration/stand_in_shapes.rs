@@ -480,6 +480,8 @@ fn invalid_shapes_are_refused_by_field_without_echoing_sql() {
         ("ROW_NUMBER() OVER ()", "column_map[0].stand_in"),
         ("o.amount", "column_map[0].stand_in"),
         ("RAND()", "column_map[0].stand_in"),
+        ("CURRENT_USER()", "column_map[0].stand_in"),
+        ("NEWID()", "column_map[0].stand_in"),
         ("amount; DROP TABLE secret_table", "column_map[0].stand_in"),
     ] {
         let yaml = SCOPED.replace(

@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 use kumosql_eval::{evaluate, group_key, Database, EvalOptions, EvalType, Key, Table, Value};
 use kumosql_pipeline::templates::{split_args, string_literal};
 use kumosql_sql::ast::*;
+use kumosql_sql::catalog::{is_volatile_function, volatility, Volatility};
 use kumosql_sql::js::skip_js_braces;
 use kumosql_sql::printer::{expr_to_sql, query_to_sql_compact};
 use kumosql_sql::sqlx::{parse_sqlx_config, split_sqlx_sections, SqlxSectionKind};
@@ -1745,13 +1746,6 @@ fn watermark_predicate(
     Some(if !strict || lookback { ">=" } else { ">" })
 }
 
-fn is_clock(f: &Function) -> bool {
-    matches!(
-        f.upper_name().as_str(),
-        "CURRENT_TIMESTAMP" | "CURRENT_DATE" | "CURRENT_DATETIME" | "CURRENT_TIME"
-    )
-}
-
 /// A single-table select-project-filter with no state across rows; the clock only as an
 /// ignored audit column.
 fn row_wise(q: &Query, ignore: &BTreeSet<String>) -> bool {
@@ -1779,9 +1773,8 @@ fn row_wise(q: &Query, ignore: &BTreeSet<String>) -> bool {
             sqlutil::has_aggregate(e) || sqlutil::has_window(e) || sqlutil::has_subquery(e);
         sqlutil::walk(e, &mut |n| {
             if let Expr::Function(f) = n {
-                if matches!(f.upper_name().as_str(), "RAND" | "GENERATE_UUID" | "UNNEST")
-                    || is_clock(f)
-                {
+                let name = f.upper_name();
+                if name == "UNNEST" || is_volatile_function(&name) {
                     bad = true;
                 }
             }
@@ -1791,10 +1784,13 @@ fn row_wise(q: &Query, ignore: &BTreeSet<String>) -> bool {
     for item in &s.projection {
         match item {
             SelectItem::Expr { expr, alias } => {
-                let audit = matches!(expr.unnested(), Expr::Function(f) if is_clock(f))
-                    && alias
-                        .as_ref()
-                        .is_some_and(|a| ignore.contains(&a.value.to_lowercase()));
+                // the run's clock or user
+                let audit = matches!(expr.unnested(), Expr::Function(f) if matches!(
+                    volatility(&f.upper_name()),
+                    Some(Volatility::Clock | Volatility::User)
+                )) && alias
+                    .as_ref()
+                    .is_some_and(|a| ignore.contains(&a.value.to_lowercase()));
                 if !audit && banned(expr) {
                     return false;
                 }
@@ -2172,11 +2168,7 @@ pub fn prove_full_rerun_merge(
             let mut volatile = sqlutil::has_window(expr);
             sqlutil::walk(expr, &mut |n| {
                 if let Expr::Function(f) = n {
-                    if matches!(
-                        f.upper_name().as_str(),
-                        "RAND" | "GENERATE_UUID" | "ANY_VALUE" | "ARRAY_AGG" | "STRING_AGG"
-                    ) || is_clock(f)
-                    {
+                    if volatility(&f.upper_name()).is_some() {
                         volatile = true;
                     }
                 }

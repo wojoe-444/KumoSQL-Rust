@@ -30,6 +30,7 @@
 //! Slot time is `bytes / 2^30 * slot_ms_per_gb`. Money is `bytes / 2^40 * usd_per_tb`, or when no
 //! `usd_per_tb` is set, `slot_ms / 3 600 000 * usd_per_slot_hour`.
 
+use kumosql_core::num::round_half_away;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::Path;
@@ -1234,7 +1235,7 @@ impl CostContext {
         };
         let money = if let (Field::Value { value, .. }, Some(rate)) = (&bytes, rates.usd_per_tb) {
             Field::Value {
-                value: round6(*value as f64 / TIB * rate),
+                value: round_half_away(*value as f64 / TIB * rate, 6),
                 source: Source::Estimate,
                 basis: format!("bytes / 2^40 * usd_per_tb ({rate})"),
             }
@@ -1242,7 +1243,7 @@ impl CostContext {
             (&slot_ms, rates.usd_per_slot_hour, slot_basis)
         {
             Field::Value {
-                value: round6(*value as f64 / MS_PER_HOUR * rate),
+                value: round_half_away(*value as f64 / MS_PER_HOUR * rate, 6),
                 source: Source::Estimate,
                 basis: format!("slot_ms / 3600000 * usd_per_slot_hour ({rate})"),
             }
@@ -1427,10 +1428,6 @@ fn missing_both(bytes: &Field<u64>, rate_missing: bool, rate: &str) -> String {
         parts.push(rate_hint(rate));
     }
     parts.join("; ")
-}
-
-fn round6(value: f64) -> f64 {
-    (value * 1e6).round() / 1e6
 }
 
 /// Fill in `Default` for a context built only from rates.

@@ -136,10 +136,16 @@ pub fn answer_of(plan: &Value, spec_paths: usize) -> Answer {
     let count = |v: &Value, key: &str| v.get(key).and_then(Value::as_u64).unwrap_or(0) as usize;
     let measures_total = count(&semantic, "measures_total");
     let measures_covered = count(&semantic, "measures_covered");
+    // covered, but by a query over the base tables: no cube holds them
+    let from_base = count(&semantic, "measures_from_base_table");
+    let from_base_note = match from_base {
+        0 => String::new(),
+        n => format!(" {n} of those read from the base tables, not from a cube."),
+    };
     let cubes = items(plan, "intermediates");
     let outputs = items(plan, "outputs");
     let mut answer = Answer::new(format!(
-        "Planned {} shared cube{} for {} output{}; {measures_covered} of {measures_total} spec measure{} covered.",
+        "Planned {} shared cube{} for {} output{}; {measures_covered} of {measures_total} spec measure{} covered.{from_base_note}",
         cubes.len(),
         plural(cubes.len()),
         outputs.len(),
@@ -150,6 +156,9 @@ pub fn answer_of(plan: &Value, spec_paths: usize) -> Answer {
     answer.count("outputs", outputs.len());
     answer.count("measures_total", measures_total);
     answer.count("measures_covered", measures_covered);
+    if from_base > 0 {
+        answer.count("measures_from_base_table", from_base);
+    }
     if let Some(share) = semantic.get("share_covered") {
         answer.field("share_covered", share.clone());
     }

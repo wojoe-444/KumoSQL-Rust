@@ -1020,6 +1020,32 @@ pub fn load_catalog_file(path: &Path) -> Result<SemanticCatalog, CatalogError> {
     Ok(catalog)
 }
 
+/// Read catalog files, and folders of them, into one catalog without validating the result.
+///
+/// Files are merged in the order given, those of a folder by their POSIX relative path. Use
+/// [`SemanticCatalog::validate`] for the findings of the whole.
+pub fn read_catalog_paths(paths: &[PathBuf]) -> Result<SemanticCatalog, CatalogError> {
+    let mut merged = SemanticCatalog::new();
+    for path in paths {
+        if path.is_dir() {
+            merge_catalog_dir(path, &mut merged)?;
+        } else {
+            merged.merge(read_catalog_file_unchecked(path)?)?;
+        }
+    }
+    Ok(merged)
+}
+
+fn merge_catalog_dir(dir: &Path, merged: &mut SemanticCatalog) -> Result<(), CatalogError> {
+    let mut files = Vec::new();
+    collect_catalog_files(dir, dir, &mut files)?;
+    files.sort_by(|(a, _), (b, _)| a.cmp(b));
+    for (_, path) in files {
+        merged.merge(read_catalog_file_unchecked(&path)?)?;
+    }
+    Ok(())
+}
+
 /// Load, deterministically merge (sorted by POSIX relative path), and validate all `.yaml`,
 /// `.yml`, and `.json` `kumosql/catalog/v1` files under `dir`.
 pub fn load_catalog_dir(dir: &Path) -> Result<SemanticCatalog, CatalogError> {
@@ -1028,15 +1054,8 @@ pub fn load_catalog_dir(dir: &Path) -> Result<SemanticCatalog, CatalogError> {
             path: crate::fsutil::posix(dir),
         });
     }
-    let mut files = Vec::new();
-    collect_catalog_files(dir, dir, &mut files)?;
-    files.sort_by(|(a, _), (b, _)| a.cmp(b));
-
     let mut merged = SemanticCatalog::new();
-    for (_, path) in files {
-        let part = read_catalog_file_unchecked(&path)?;
-        merged.merge(part)?;
-    }
+    merge_catalog_dir(dir, &mut merged)?;
 
     let findings = merged.validate();
     if !findings.is_empty() {

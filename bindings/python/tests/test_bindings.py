@@ -52,6 +52,7 @@ DUPLICATE_DRIFT = FIXTURES / "duplicate_drift"
 JOB_LINEAGE = FIXTURES / "job_lineage"
 PARITY_PROJECT = PARITY / "project"
 PARITY_SCHEMA = PARITY / "schema.json"
+REPORT_MAP = REPO / "crates" / "kumosql-analysis" / "tests" / "fixtures" / "report_map"
 PARITY_KNOWN = PARITY / "known_differences.yaml"
 PARITY_WORKLOAD = PARITY / "workload.json"
 PARITY_STATS = PARITY / "stats.json"
@@ -610,6 +611,16 @@ CASES: list[tuple[str, Call, list[Any]]] = [
     ),
     ("mcp-tools", kumosql.mcp_tools, ["mcp", "tools"]),
     ("capabilities", kumosql.capabilities, ["capabilities"]),
+    (
+        "report-map",
+        lambda: kumosql.report_map(
+            REPORT_MAP, "daily_sales", REPORT_MAP / "malloy", schema=REPORT_MAP / "schema.json"
+        ),
+        [
+            "report-map", REPORT_MAP, "--report", "daily_sales",
+            "--models", REPORT_MAP / "malloy", "--schema", REPORT_MAP / "schema.json",
+        ],
+    ),
     ("repeated-work", lambda: kumosql.repeated_work(DATAFORM), ["repeated-work", DATAFORM]),
     ("infer-schema", lambda: kumosql.infer_schema(DATAFORM), ["infer-schema", DATAFORM]),
     (
@@ -1569,10 +1580,23 @@ def test_json_schema_returns_dicts() -> None:
         "verify",
         "apply-plan",
         "plan-refactor",
+        "suggest-tests",
+        "shared-core",
         "config",
         "assertions",
         "usage",
         "repeated-work",
+        "find-expression",
+        "definition-conflicts",
+        "policy-tags",
+        "boundary",
+        "shared-logic",
+        "filter-pushdown",
+        "report-map",
+        "equivalence-list",
+        "equivalence-add",
+        "equivalence-remove",
+        "equivalence-suggest",
         "replay",
         "cache-clear",
         "catalog-import",

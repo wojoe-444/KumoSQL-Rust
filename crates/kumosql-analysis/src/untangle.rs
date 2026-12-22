@@ -27,6 +27,7 @@
 //! All outputs are deterministic (`BTreeMap`/`BTreeSet` ordering, floats rounded to 4 decimal
 //! places) and no network calls, telemetry, or file writes occur.
 
+use kumosql_core::num::round_finite;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::Read;
 use std::path::Path;
@@ -76,18 +77,6 @@ const DELTA_EPSILON: f64 = 1e-6;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
 pub struct UsageError(pub String);
-
-fn round4(x: f64) -> f64 {
-    if !x.is_finite() {
-        return 0.0;
-    }
-    let v = (x * 10_000.0).round() / 10_000.0;
-    if v == 0.0 {
-        0.0
-    } else {
-        v
-    }
-}
 
 fn strip_ticks(name: &str) -> String {
     name.trim().replace('`', "")
@@ -289,7 +278,8 @@ impl UsageTable {
                         if !trimmed.is_empty() {
                             if let Ok(num) = trimmed.parse::<f64>() {
                                 if num.is_finite() {
-                                    row.extra.insert(name.to_ascii_lowercase(), round4(num));
+                                    row.extra
+                                        .insert(name.to_ascii_lowercase(), round_finite(num, 4));
                                 }
                             }
                         }
@@ -419,7 +409,8 @@ impl UsageTable {
                     UsageField::Extra(name) => {
                         if let Some(num) = val.as_f64() {
                             if num.is_finite() {
-                                row.extra.insert(name.to_ascii_lowercase(), round4(num));
+                                row.extra
+                                    .insert(name.to_ascii_lowercase(), round_finite(num, 4));
                             }
                         }
                     }
@@ -456,7 +447,7 @@ impl UsageMetrics {
         for (k, v) in &row.extra {
             if v.is_finite() {
                 let entry = self.extra.entry(k.clone()).or_insert(0.0);
-                *entry = round4(*entry + *v);
+                *entry = round_finite(*entry + *v, 4);
             }
         }
     }
@@ -468,7 +459,7 @@ impl UsageMetrics {
         for (k, v) in &other.extra {
             if v.is_finite() {
                 let entry = self.extra.entry(k.clone()).or_insert(0.0);
-                *entry = round4(*entry + *v);
+                *entry = round_finite(*entry + *v, 4);
             }
         }
     }
@@ -729,24 +720,32 @@ pub struct DuplicationBreakdown {
 
 impl DuplicationBreakdown {
     fn total(&self) -> f64 {
-        round4(
+        round_finite(
             self.exact_duplicates
                 + self.near_duplicates
                 + self.repeated_expressions
                 + self.repeated_case_ladders
                 + self.shared_join_shapes,
+            4,
         )
     }
 
     fn delta(&self, before: &Self) -> Self {
         DuplicationBreakdown {
-            exact_duplicates: round4(self.exact_duplicates - before.exact_duplicates),
-            near_duplicates: round4(self.near_duplicates - before.near_duplicates),
-            repeated_expressions: round4(self.repeated_expressions - before.repeated_expressions),
-            repeated_case_ladders: round4(
-                self.repeated_case_ladders - before.repeated_case_ladders,
+            exact_duplicates: round_finite(self.exact_duplicates - before.exact_duplicates, 4),
+            near_duplicates: round_finite(self.near_duplicates - before.near_duplicates, 4),
+            repeated_expressions: round_finite(
+                self.repeated_expressions - before.repeated_expressions,
+                4,
             ),
-            shared_join_shapes: round4(self.shared_join_shapes - before.shared_join_shapes),
+            repeated_case_ladders: round_finite(
+                self.repeated_case_ladders - before.repeated_case_ladders,
+                4,
+            ),
+            shared_join_shapes: round_finite(
+                self.shared_join_shapes - before.shared_join_shapes,
+                4,
+            ),
         }
     }
 }
@@ -762,15 +761,18 @@ pub struct DagTangleBreakdown {
 
 impl DagTangleBreakdown {
     fn total(&self) -> f64 {
-        round4(self.report_chains + self.diamond_drift + self.excess_depth + self.orphans)
+        round_finite(
+            self.report_chains + self.diamond_drift + self.excess_depth + self.orphans,
+            4,
+        )
     }
 
     fn delta(&self, before: &Self) -> Self {
         DagTangleBreakdown {
-            report_chains: round4(self.report_chains - before.report_chains),
-            diamond_drift: round4(self.diamond_drift - before.diamond_drift),
-            excess_depth: round4(self.excess_depth - before.excess_depth),
-            orphans: round4(self.orphans - before.orphans),
+            report_chains: round_finite(self.report_chains - before.report_chains, 4),
+            diamond_drift: round_finite(self.diamond_drift - before.diamond_drift, 4),
+            excess_depth: round_finite(self.excess_depth - before.excess_depth, 4),
+            orphans: round_finite(self.orphans - before.orphans, 4),
         }
     }
 }
@@ -1226,20 +1228,6 @@ fn query_source_aliases(query: &Query) -> BTreeSet<String> {
     out
 }
 
-fn split_conjuncts(expr: &Expr, out: &mut Vec<String>) {
-    match expr.unnested() {
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::And,
-            right,
-        } => {
-            split_conjuncts(left, out);
-            split_conjuncts(right, out);
-        }
-        other => out.push(expr_to_sql(other)),
-    }
-}
-
 fn normalize_filter_conjuncts(
     condition: &str,
     aliases: &BTreeSet<String>,
@@ -1252,9 +1240,11 @@ fn normalize_filter_conjuncts(
                 Some(expr) => {
                     let canon =
                         canonical_root(&expr, &|name, parts| aliases.contains(name) || parts == 1);
-                    let mut parts = Vec::new();
-                    split_conjuncts(&canon, &mut parts);
-                    parts
+                    canon
+                        .split_conjuncts()
+                        .into_iter()
+                        .map(expr_to_sql)
+                        .collect()
                 }
                 None => vec![fallback_normalize_sql(condition)],
             },
@@ -1651,9 +1641,9 @@ pub fn score_pipeline(
             )
         } else {
             match kumosql_sql::complexity(&model.sql) {
-                Ok(c) => (round4(c.score), false, None),
+                Ok(c) => (round_finite(c.score, 4), false, None),
                 Err(_) => (
-                    round4((model.sql.chars().count() as f64 / 80.0).max(1.0)),
+                    round_finite((model.sql.chars().count() as f64 / 80.0).max(1.0), 4),
                     true,
                     Some(UntangleUnknown {
                         model: key.clone(),
@@ -1672,13 +1662,14 @@ pub fn score_pipeline(
             unknown.push(u);
         }
         let mult = role_multiplier(generated_map[key], weights);
-        let score = round4(
+        let score = round_finite(
             (weights.fixed_model_cost + weights.complexity_weight * raw.powf(weights.alpha)) * mult,
+            4,
         );
         complexity_total += score;
         complexity_by_model.insert(key.clone(), (raw, estimated, score));
     }
-    complexity_total = round4(complexity_total);
+    complexity_total = round_finite(complexity_total, 4);
 
     // -------------------------------------------------------------- 2. duplication
     let mut dup_breakdown = DuplicationBreakdown::default();
@@ -1717,7 +1708,7 @@ pub fn score_pipeline(
             continue;
         }
         let size_factor = 1.0 + (group.node_count as f64 / 20.0).min(3.0);
-        let penalty = round4(weights.duplication_weight * extra * size_factor);
+        let penalty = round_finite(weights.duplication_weight * extra * size_factor, 4);
         dup_breakdown.exact_duplicates += penalty;
         let mut finding = UntangleFinding::new(
             "exact_duplicate",
@@ -1736,7 +1727,7 @@ pub fn score_pipeline(
         );
         findings.push(finding);
     }
-    dup_breakdown.exact_duplicates = round4(dup_breakdown.exact_duplicates);
+    dup_breakdown.exact_duplicates = round_finite(dup_breakdown.exact_duplicates, 4);
     let exact_index_ref: HashMap<&str, Vec<usize>> = exact_group_index
         .iter()
         .map(|(k, v)| (k.as_str(), v.clone()))
@@ -1766,7 +1757,7 @@ pub fn score_pipeline(
         }
         let min_sim = cluster.min_similarity();
         let sim_factor = 1.0 + (min_sim * 0.5);
-        let penalty = round4(weights.duplication_weight * 0.75 * extra * sim_factor);
+        let penalty = round_finite(weights.duplication_weight * 0.75 * extra * sim_factor, 4);
         dup_breakdown.near_duplicates += penalty;
         // The key is the cluster kind only: a near-duplicate pair stays the same finding while
         // its copies drift, so a suppression of it keeps matching.
@@ -1783,7 +1774,7 @@ pub fn score_pipeline(
         finding.nodes = Some(cluster.representative.node_count);
         findings.push(finding);
     }
-    dup_breakdown.near_duplicates = round4(dup_breakdown.near_duplicates);
+    dup_breakdown.near_duplicates = round_finite(dup_breakdown.near_duplicates, 4);
 
     let (expr_exact, expr_ladders) = build_untangle_index(pipeline);
     let mut ladder_exact_hashes: BTreeSet<String> = BTreeSet::new();
@@ -1819,7 +1810,7 @@ pub fn score_pipeline(
             continue;
         }
         let branch_factor = 1.0 + (branches as f64 * 0.1).min(2.0);
-        let penalty = round4(weights.duplication_weight * 0.6 * extra * branch_factor);
+        let penalty = round_finite(weights.duplication_weight * 0.6 * extra * branch_factor, 4);
         dup_breakdown.repeated_case_ladders += penalty;
         let mut finding = UntangleFinding::new(
             "repeated_case_ladder",
@@ -1835,7 +1826,7 @@ pub fn score_pipeline(
         finding.sites = sites_of(places.into_iter());
         findings.push(finding);
     }
-    dup_breakdown.repeated_case_ladders = round4(dup_breakdown.repeated_case_ladders);
+    dup_breakdown.repeated_case_ladders = round_finite(dup_breakdown.repeated_case_ladders, 4);
 
     let mut expr_candidates: Vec<(UntangleFinding, String)> = Vec::new();
     for (hash, occs) in &expr_exact {
@@ -1864,7 +1855,7 @@ pub fn score_pipeline(
         if extra <= 0.0 {
             continue;
         }
-        let penalty = round4(weights.duplication_weight * 0.25 * extra);
+        let penalty = round_finite(weights.duplication_weight * 0.25 * extra, 4);
         // One finding per expression: its sites list every model and place it occurs at.
         let shown = shown_expression(text);
         let mut finding = UntangleFinding::new(
@@ -1924,7 +1915,7 @@ pub fn score_pipeline(
         dup_breakdown.repeated_expressions += finding.penalty;
         findings.push(finding);
     }
-    dup_breakdown.repeated_expressions = round4(dup_breakdown.repeated_expressions);
+    dup_breakdown.repeated_expressions = round_finite(dup_breakdown.repeated_expressions, 4);
 
     let view_queries_sql: Vec<(&String, &String)> = scored_keys
         .iter()
@@ -1978,7 +1969,10 @@ pub fn score_pipeline(
         if extra <= 0.0 {
             continue;
         }
-        let penalty = round4(weights.duplication_weight * 0.5 * extra * (size - 1) as f64);
+        let penalty = round_finite(
+            weights.duplication_weight * 0.5 * extra * (size - 1) as f64,
+            4,
+        );
         dup_breakdown.shared_join_shapes += penalty;
         findings.push(UntangleFinding::new(
             "shared_join_shape",
@@ -1988,7 +1982,7 @@ pub fn score_pipeline(
             &shape_key,
         ));
     }
-    dup_breakdown.shared_join_shapes = round4(dup_breakdown.shared_join_shapes);
+    dup_breakdown.shared_join_shapes = round_finite(dup_breakdown.shared_join_shapes, 4);
 
     let duplication_total = dup_breakdown.total();
 
@@ -2005,7 +1999,7 @@ pub fn score_pipeline(
         wrapper_flags.insert(table.table.clone(), is_wrapper);
         let exempt = generated_map[&table.table] || endpoint_map[&table.table];
         if is_wrapper && !exempt {
-            let penalty = round4(weights.wrapper_weight);
+            let penalty = round_finite(weights.wrapper_weight, 4);
             wrappers_total += penalty;
             wrapper_penalties.insert(table.table.clone(), penalty);
             let input_count = table.inputs.data_inputs.len() + table.inputs.label_lookups.len();
@@ -2022,7 +2016,7 @@ pub fn score_pipeline(
             ));
         }
     }
-    wrappers_total = round4(wrappers_total);
+    wrappers_total = round_finite(wrappers_total, 4);
 
     // -------------------------------------------------------------- 4. DAG tangle
     let mut tangle_breakdown = DagTangleBreakdown::default();
@@ -2053,7 +2047,7 @@ pub fn score_pipeline(
             }
             if report_like.get(parent).copied().unwrap_or(false) {
                 let mult = role_multiplier(generated_map[key], weights);
-                let penalty = round4(weights.chain_weight * mult);
+                let penalty = round_finite(weights.chain_weight * mult, 4);
                 tangle_breakdown.report_chains += penalty;
                 findings.push(UntangleFinding::new(
                     "report_chain",
@@ -2065,7 +2059,7 @@ pub fn score_pipeline(
             }
         }
     }
-    tangle_breakdown.report_chains = round4(tangle_breakdown.report_chains);
+    tangle_breakdown.report_chains = round_finite(tangle_breakdown.report_chains, 4);
 
     // 4b. Excess DAG depth.
     for key in &scored_keys {
@@ -2073,7 +2067,7 @@ pub fn score_pipeline(
         if depth > weights.depth_threshold {
             let excess = (depth - weights.depth_threshold) as f64;
             let mult = role_multiplier(generated_map[key], weights);
-            let penalty = round4(weights.depth_weight * excess * mult);
+            let penalty = round_finite(weights.depth_weight * excess * mult, 4);
             tangle_breakdown.excess_depth += penalty;
             findings.push(UntangleFinding::new(
                 "excess_depth",
@@ -2087,7 +2081,7 @@ pub fn score_pipeline(
             ));
         }
     }
-    tangle_breakdown.excess_depth = round4(tangle_breakdown.excess_depth);
+    tangle_breakdown.excess_depth = round_finite(tangle_breakdown.excess_depth, 4);
 
     // 4c. Diamond re-joins with drifted filters.
     let read_graph = ReadGraph::build(pipeline);
@@ -2310,7 +2304,7 @@ pub fn score_pipeline(
             continue;
         }
         let mult = role_multiplier(generated_map[&key], weights);
-        let penalty = round4(weights.diamond_drift_weight * mult);
+        let penalty = round_finite(weights.diamond_drift_weight * mult, 4);
         tangle_breakdown.diamond_drift += penalty;
         let summary: Vec<String> = acc
             .pairs
@@ -2342,7 +2336,7 @@ pub fn score_pipeline(
         });
         findings.push(finding);
     }
-    tangle_breakdown.diamond_drift = round4(tangle_breakdown.diamond_drift);
+    tangle_breakdown.diamond_drift = round_finite(tangle_breakdown.diamond_drift, 4);
 
     // 4d. Orphan query models (only when usage data is provided).
     let mut orphan_flags: BTreeMap<String, bool> = BTreeMap::new();
@@ -2356,7 +2350,7 @@ pub fn score_pipeline(
             orphan_flags.insert(key.clone(), is_orphan);
             if is_orphan {
                 let mult = role_multiplier(generated_map[key], weights);
-                let penalty = round4(weights.orphan_weight * mult);
+                let penalty = round_finite(weights.orphan_weight * mult, 4);
                 tangle_breakdown.orphans += penalty;
                 findings.push(UntangleFinding::new(
                     "orphan_model",
@@ -2368,7 +2362,7 @@ pub fn score_pipeline(
             }
         }
     }
-    tangle_breakdown.orphans = round4(tangle_breakdown.orphans);
+    tangle_breakdown.orphans = round_finite(tangle_breakdown.orphans, 4);
 
     let dag_tangle_total = tangle_breakdown.total();
 
@@ -2425,11 +2419,12 @@ pub fn score_pipeline(
             ),
             None => (f.nodes.unwrap_or(1), 0),
         };
-        f.impact = round4(
+        f.impact = round_finite(
             size as f64
                 * f.models.len().max(1) as f64
                 * (1 + readers.len()) as f64
                 * (1.0 + exposure as f64),
+            4,
         );
     }
     findings.sort_by(|a, b| {
@@ -2466,11 +2461,12 @@ pub fn score_pipeline(
         ),
         ("orphans", components.dag_tangle_breakdown.orphans),
     ]);
-    let total_score = round4(
+    let total_score = round_finite(
         axis_totals
             .iter()
             .map(|(axis, total)| total * axis_weight(&config.score_weights, axis))
             .sum(),
+        4,
     );
     let per_model = model_axis_scores(&models, &findings);
     let axes = axis_reports(&per_model, &axis_totals, &config.score_weights);
@@ -2521,16 +2517,25 @@ pub fn score_pipeline(
 
 /// Compare two [`UntangleReport`] snapshots (`after - before`).
 pub fn diff_untangle(before: &UntangleReport, after: &UntangleReport) -> UntangleDiff {
-    let total_delta = round4(after.total_score - before.total_score);
+    let total_delta = round_finite(after.total_score - before.total_score, 4);
     let component_deltas = ComponentDeltas {
-        complexity: round4(after.components.complexity - before.components.complexity),
-        duplication: round4(after.components.duplication - before.components.duplication),
+        complexity: round_finite(
+            after.components.complexity - before.components.complexity,
+            4,
+        ),
+        duplication: round_finite(
+            after.components.duplication - before.components.duplication,
+            4,
+        ),
         duplication_breakdown: after
             .components
             .duplication_breakdown
             .delta(&before.components.duplication_breakdown),
-        wrappers: round4(after.components.wrappers - before.components.wrappers),
-        dag_tangle: round4(after.components.dag_tangle - before.components.dag_tangle),
+        wrappers: round_finite(after.components.wrappers - before.components.wrappers, 4),
+        dag_tangle: round_finite(
+            after.components.dag_tangle - before.components.dag_tangle,
+            4,
+        ),
         dag_tangle_breakdown: after
             .components
             .dag_tangle_breakdown
@@ -2543,7 +2548,7 @@ pub fn diff_untangle(before: &UntangleReport, after: &UntangleReport) -> Untangl
         .map(|m| {
             (
                 m.model.as_str(),
-                round4(m.complexity_score + m.wrapper_penalty),
+                round_finite(m.complexity_score + m.wrapper_penalty, 4),
             )
         })
         .collect();
@@ -2553,7 +2558,7 @@ pub fn diff_untangle(before: &UntangleReport, after: &UntangleReport) -> Untangl
         .map(|m| {
             (
                 m.model.as_str(),
-                round4(m.complexity_score + m.wrapper_penalty),
+                round_finite(m.complexity_score + m.wrapper_penalty, 4),
             )
         })
         .collect();
@@ -2567,7 +2572,7 @@ pub fn diff_untangle(before: &UntangleReport, after: &UntangleReport) -> Untangl
         match after_map.get(model) {
             None => removed_models.push((*model).to_string()),
             Some(&a_score) => {
-                let delta = round4(a_score - b_score);
+                let delta = round_finite(a_score - b_score, 4);
                 if delta < -DELTA_EPSILON {
                     improved_models.push(ModelDelta {
                         model: (*model).to_string(),
@@ -3375,7 +3380,7 @@ SELECT order_date, SUM(amount) AS revenue FROM ${ref("orders")} GROUP BY order_d
         assert_eq!(d1, d2);
         assert_eq!(
             d1.total_delta,
-            round4(after.total_score - before.total_score)
+            round_finite(after.total_score - before.total_score, 4)
         );
         assert_eq!(d1.added_models, vec!["p.d.new_model"]);
         assert_eq!(d1.removed_models, vec!["p.d.old_model", "p.d.wrapper"]);
@@ -3524,7 +3529,10 @@ FROM ${ref("orders")}"#,
             .iter()
             .find(|f| f.kind == "exact_duplicate")
             .unwrap();
-        assert_eq!(f.impact, round4(f.nodes.unwrap() as f64 * 2.0 * 2.0));
+        assert_eq!(
+            f.impact,
+            round_finite(f.nodes.unwrap() as f64 * 2.0 * 2.0, 4)
+        );
     }
 
     #[test]
@@ -3559,7 +3567,7 @@ FROM ${ref("orders")}"#,
                 .map(|a| per[a].get("p.d.sales_a").copied().unwrap_or(0.0))
                 .sum::<f64>()
         };
-        assert!(by_name["daily"].score >= round4(a_score) - 0.001);
+        assert!(by_name["daily"].score >= round_finite(a_score, 4) - 0.001);
         assert!(by_name["daily"].score > 0.0);
         // Every finding is attributed to its groups, for every grouping.
         for f in &report.findings {
@@ -3637,7 +3645,7 @@ FROM ${ref("orders")}"#,
             },
             None,
         );
-        let expect = round4(dup.total * 3.0 + report.components.wrappers);
+        let expect = round_finite(dup.total * 3.0 + report.components.wrappers, 4);
         assert_eq!(weighted.total_score, expect);
         assert_eq!(weighted.components, report.components);
         let w = weighted
@@ -3646,7 +3654,7 @@ FROM ${ref("orders")}"#,
             .find(|a| a.axis == "duplication")
             .unwrap();
         assert_eq!(w.weight, 3.0);
-        assert_eq!(w.weighted_total, round4(dup.total * 3.0));
+        assert_eq!(w.weighted_total, round_finite(dup.total * 3.0, 4));
     }
 
     #[test]

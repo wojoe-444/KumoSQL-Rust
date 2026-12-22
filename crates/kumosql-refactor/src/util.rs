@@ -11,14 +11,7 @@ pub fn fold(text: &str) -> String {
     kumosql_core::names::fold(text)
 }
 
-/// `'text'`: how the Python reference quotes a name in a message (`repr` of a string).
-pub fn quoted(text: &str) -> String {
-    if text.contains('\'') && !text.contains('"') {
-        format!("\"{text}\"")
-    } else {
-        format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
-    }
-}
+pub use kumosql_core::text::py_repr as quoted;
 
 /// Keep the first occurrence of every item, in order.
 pub fn dedup_keep_order<T: Clone + Ord>(items: impl IntoIterator<Item = T>) -> Vec<T> {
@@ -46,44 +39,7 @@ pub use kumosql_core::glob_match;
 
 // ------------------------------------------------------------------ close matches
 
-/// `difflib.SequenceMatcher(None, a, b).ratio()` (no junk heuristics: names are short).
-pub fn similarity(a: &str, b: &str) -> f64 {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
-    let total = a.len() + b.len();
-    if total == 0 {
-        return 1.0;
-    }
-    2.0 * matching_chars(&a, &b) as f64 / total as f64
-}
-
-fn matching_chars(a: &[char], b: &[char]) -> usize {
-    if a.is_empty() || b.is_empty() {
-        return 0;
-    }
-    // longest common substring, earliest in a, then earliest in b
-    let mut best = (0usize, 0usize, 0usize);
-    let mut previous = vec![0usize; b.len() + 1];
-    for (i, ai) in a.iter().enumerate() {
-        let mut current = vec![0usize; b.len() + 1];
-        for (j, bj) in b.iter().enumerate() {
-            if ai == bj {
-                current[j + 1] = previous[j] + 1;
-                let k = current[j + 1];
-                let (si, sj) = (i + 1 - k, j + 1 - k);
-                if k > best.2 || (k == best.2 && (si, sj) < (best.0, best.1)) {
-                    best = (si, sj, k);
-                }
-            }
-        }
-        previous = current;
-    }
-    let (i, j, k) = best;
-    if k == 0 {
-        return 0;
-    }
-    k + matching_chars(&a[..i], &b[..j]) + matching_chars(&a[i + k..], &b[j + k..])
-}
+pub use kumosql_core::text::similarity;
 
 /// `difflib.get_close_matches(word, candidates, n=1, cutoff=0.6)`.
 pub fn close_match<'a>(word: &str, candidates: &'a [String]) -> Option<&'a String> {
@@ -182,20 +138,7 @@ pub fn round_to(value: f64, digits: i32) -> f64 {
         .unwrap_or(value)
 }
 
-/// The median of non-empty values (mean of the middle two for an even count).
-pub fn median(values: &[f64]) -> Option<f64> {
-    if values.is_empty() {
-        return None;
-    }
-    let mut sorted = values.to_vec();
-    sorted.sort_by(|a, b| a.total_cmp(b));
-    let n = sorted.len();
-    Some(if n % 2 == 1 {
-        sorted[n / 2]
-    } else {
-        (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0
-    })
-}
+pub use kumosql_core::num::median;
 
 // ------------------------------------------------------------------ times
 
@@ -363,10 +306,7 @@ pub fn opt_num(value: Option<f64>) -> Value {
     value.map(num).unwrap_or(Value::Null)
 }
 
-/// SHA-256 of text, lowercase hex.
-pub fn sha256_hex(text: &str) -> String {
-    kumosql_core::sha256_hex(text)
-}
+pub use kumosql_core::sha256_hex;
 
 /// SHA-1 style short digests are not used: every fingerprint here is a SHA-256 prefix.
 pub fn short_digest(text: &str, len: usize) -> String {

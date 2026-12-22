@@ -17,6 +17,7 @@
 //! unverified, and nothing here admits it into a proof or a plan. Nothing reads a file, runs a
 //! query or opens a connection; equal inputs give equal output.
 
+use kumosql_core::num::round_half_away;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Instant;
 
@@ -24,8 +25,13 @@ use kumosql_contracts::stand_in::{
     ColumnMapping, KeyColumn, KeyCoverage, StandInContract, StandInMode, STAND_IN_SCHEMA,
 };
 use kumosql_core::parallel::{par_map_balanced, par_map_ordered};
+use kumosql_pipeline::sqlutil::{has_aggregate, split_and};
 use kumosql_pipeline::{ModelKind, Pipeline, SchemaFile};
-use kumosql_sql::ast::{Expr, Ident, ObjectName, Query, Select, SelectItem, SetExpr, TableFactor};
+use kumosql_sql::ast::{
+    BinaryOperator, Expr, GroupBy, GroupByItem, Ident, Join, JoinConstraint, JoinKind, ObjectName,
+    Query, Select, SelectItem, SetExpr, TableFactor, TableWithJoins,
+};
+use kumosql_sql::expr_to_sql;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -335,14 +341,37 @@ pub fn root_tables(pipeline: &Pipeline, schema: Option<&SchemaFile>) -> Vec<Root
 
 // ---------------------------------------------------------------------------------- wrappers
 
-#[derive(Debug, Default)]
-struct WrapperAnalysis {
+/// What the whole of one model's query says about wrapping.
+#[derive(Debug)]
+struct WrapperAnalysis<'a> {
+    /// The model's own key: reads of it are its previous rows, not a second source.
+    own: &'a str,
     source_key: Option<String>,
     invalid: bool,
+    /// It joins relations of its source, or reads itself.
+    wide: bool,
+}
+
+/// What one query, CTE or subquery of a wrapper candidate reads and keeps.
+#[derive(Debug, Clone, Default)]
+struct Reading {
+    /// Only the model's own previous rows.
+    only_self: bool,
     has_filter: bool,
     has_dedup: bool,
     has_projection_changes: bool,
+    /// The grouping columns of a `GROUP BY` or `HAVING` query (`?`: one is no column).
+    grouped: Option<BTreeSet<String>>,
+    /// One row of aggregates, without `GROUP BY`.
+    aggregated: bool,
+    /// The driving table's columns pass through every join.
+    passes: bool,
+    /// Output names that are not the source's column of that name.
+    renamed: BTreeSet<String>,
 }
+
+/// CTEs in scope, by lower-case name.
+type Ctes = BTreeMap<String, Reading>;
 
 fn is_plain_col_expr(expr: &Expr) -> bool {
     match expr {
@@ -385,55 +414,70 @@ fn inspect_projection_changes(items: &[SelectItem]) -> bool {
 fn analyze_wrapper_table_factor(
     factor: &TableFactor,
     pipeline: &Pipeline,
-    ctes: &[BTreeSet<String>],
-    out: &mut WrapperAnalysis,
-) {
-    if out.invalid {
-        return;
-    }
+    ctes: &Ctes,
+    out: &mut WrapperAnalysis<'_>,
+) -> Reading {
     match factor {
-        TableFactor::Table { name, sample, .. } => {
-            if sample.is_some() {
-                out.invalid = true;
-                return;
-            }
+        TableFactor::Table {
+            name, sample: None, ..
+        } => {
             let parts = name.parts();
-            if parts.len() == 1 {
-                let lower = parts[0].to_lowercase();
-                if ctes.iter().rev().any(|scope| scope.contains(&lower)) {
-                    return;
+            if let [only] = parts.as_slice() {
+                if let Some(reading) = ctes.get(&only.to_lowercase()) {
+                    return reading.clone();
                 }
             }
             let written = parts.join(".");
             let key = pipeline
                 .resolve(&written)
                 .unwrap_or_else(|| written.to_lowercase());
+            if key.eq_ignore_ascii_case(out.own) {
+                out.wide = true;
+                return Reading {
+                    only_self: true,
+                    ..Reading::default()
+                };
+            }
             match &out.source_key {
                 None => out.source_key = Some(key),
                 Some(existing) if existing == &key => {}
                 Some(_) => out.invalid = true,
             }
+            Reading {
+                passes: true,
+                ..Reading::default()
+            }
         }
         TableFactor::Derived {
-            subquery, sample, ..
-        } => {
-            if sample.is_some() {
-                out.invalid = true;
-                return;
-            }
-            analyze_wrapper_query(subquery, pipeline, ctes, out);
-        }
+            subquery,
+            sample: None,
+            ..
+        } => analyze_wrapper_query(subquery, pipeline, ctes, out),
         _ => {
             out.invalid = true;
+            Reading::default()
         }
+    }
+}
+
+/// A subquery inside an expression: it may read only the source or the model itself.
+fn analyze_wrapper_subquery(
+    query: &Query,
+    pipeline: &Pipeline,
+    ctes: &Ctes,
+    out: &mut WrapperAnalysis<'_>,
+) {
+    let reading = analyze_wrapper_query(query, pipeline, ctes, out);
+    if reading.grouped.is_some() {
+        out.invalid = true;
     }
 }
 
 fn analyze_wrapper_expr(
     expr: &Expr,
     pipeline: &Pipeline,
-    ctes: &[BTreeSet<String>],
-    out: &mut WrapperAnalysis,
+    ctes: &Ctes,
+    out: &mut WrapperAnalysis<'_>,
 ) {
     if out.invalid {
         return;
@@ -442,11 +486,11 @@ fn analyze_wrapper_expr(
     // or use set ops / joins / aggregations.
     match expr {
         Expr::Subquery(q) | Expr::ArraySubquery(q) | Expr::Exists(q) => {
-            analyze_wrapper_query(q, pipeline, ctes, out);
+            analyze_wrapper_subquery(q, pipeline, ctes, out);
         }
         Expr::InSubquery { expr, subquery, .. } => {
             analyze_wrapper_expr(expr, pipeline, ctes, out);
-            analyze_wrapper_query(subquery, pipeline, ctes, out);
+            analyze_wrapper_subquery(subquery, pipeline, ctes, out);
         }
         Expr::BinaryOp { left, right, .. } => {
             analyze_wrapper_expr(left, pipeline, ctes, out);
@@ -497,96 +541,348 @@ fn analyze_wrapper_expr(
     }
 }
 
+/// The name a factor's columns are qualified by.
+fn factor_alias(factor: &TableFactor) -> String {
+    if let Some(alias) = factor.alias() {
+        return alias.value.to_lowercase();
+    }
+    match factor {
+        TableFactor::Table { name, .. } => name
+            .parts()
+            .last()
+            .map(|p| last_part(p).to_lowercase())
+            .unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+/// `(qualifier, column)` of a qualified column reference.
+fn qualified_column(e: &Expr) -> Option<(String, String)> {
+    match e.unnested() {
+        Expr::CompoundIdentifier(parts) => match parts.as_slice() {
+            [.., qualifier, column] => {
+                Some((qualifier.value.to_lowercase(), column.value.to_lowercase()))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether joining `right` on `columns` cannot repeat a row: they cover its grouping, or a
+/// declared key of the source, or (none declared) name the source's own id.
+fn joins_on_key(
+    columns: &BTreeSet<String>,
+    right: &Reading,
+    pipeline: &Pipeline,
+    out: &WrapperAnalysis<'_>,
+) -> bool {
+    if let Some(keys) = &right.grouped {
+        return keys.is_subset(columns);
+    }
+    if right.aggregated {
+        return true;
+    }
+    let source = out.source_key.as_deref().unwrap_or(out.own);
+    let mut declared = [source, out.own]
+        .into_iter()
+        .filter_map(|table| pipeline.source_unique_keys.get(table))
+        .flatten()
+        .filter(|key| !key.is_empty())
+        .peekable();
+    if declared.peek().is_some() {
+        return declared.any(|key| key.iter().all(|c| columns.contains(&c.to_lowercase())));
+    }
+    let generic = [
+        "id",
+        "key",
+        "uuid",
+        "row_id",
+        "row_key",
+        "record_id",
+        "unique_id",
+        "unique_key",
+        "surrogate_key",
+    ];
+    columns
+        .iter()
+        .any(|c| generic.contains(&c.as_str()) || crate::shared_core::is_own_id(source, c))
+}
+
+/// Join a relation of the source (or the model's previous rows) onto the driving one, on its key.
+fn analyze_wrapper_join(
+    driving: &mut Reading,
+    join: &Join,
+    earlier: &[String],
+    pipeline: &Pipeline,
+    ctes: &Ctes,
+    out: &mut WrapperAnalysis<'_>,
+) {
+    let right = analyze_wrapper_table_factor(&join.relation, pipeline, ctes, out);
+    // an inner join to the previous rows filters the source
+    let inner = join.kind == JoinKind::Inner;
+    if join.natural || !(join.kind == JoinKind::Left || (inner && !right.only_self)) {
+        out.invalid = true;
+        return;
+    }
+    let alias = factor_alias(&join.relation);
+    let mut columns = BTreeSet::new();
+    let mut extra = false;
+    match &join.constraint {
+        JoinConstraint::On(on) => {
+            for condition in split_and(on) {
+                let same = match condition.unnested() {
+                    Expr::BinaryOp {
+                        left,
+                        op: BinaryOperator::Eq,
+                        right,
+                    } => qualified_column(left)
+                        .zip(qualified_column(right))
+                        .filter(|((qa, a), (qb, b))| {
+                            a == b
+                                && ((*qa == alias && earlier.contains(qb))
+                                    || (*qb == alias && earlier.contains(qa)))
+                        })
+                        .map(|((_, column), _)| column),
+                    _ => None,
+                };
+                match same {
+                    Some(column) => {
+                        columns.insert(column);
+                    }
+                    None => {
+                        extra = true;
+                        analyze_wrapper_expr(condition, pipeline, ctes, out);
+                    }
+                }
+            }
+        }
+        JoinConstraint::Using(names) => {
+            columns.extend(names.iter().map(|n| n.value.to_lowercase()));
+        }
+        JoinConstraint::None => {}
+    }
+    // a renamed column is another column; the previous rows name theirs as the output does
+    let renamed = !right.only_self
+        && columns
+            .iter()
+            .any(|c| driving.renamed.contains(c) || right.renamed.contains(c));
+    if columns.is_empty() || renamed || !joins_on_key(&columns, &right, pipeline, out) {
+        out.invalid = true;
+        return;
+    }
+    out.wide = true;
+    if inner {
+        driving.has_filter |= right.has_filter || extra;
+    }
+    driving.has_projection_changes |= right.has_projection_changes;
+    driving.renamed.extend(right.renamed);
+}
+
+/// The columns a `GROUP BY` groups on.
+fn grouping_columns(group_by: &GroupBy, items: &[SelectItem]) -> BTreeSet<String> {
+    let name = |item: &SelectItem| {
+        item.output_name()
+            .map_or_else(|| "?".to_string(), |n| n.to_lowercase())
+    };
+    match group_by {
+        GroupBy::All => items
+            .iter()
+            .filter(|i| !matches!(i, SelectItem::Expr { expr, .. } if has_aggregate(expr)))
+            .map(name)
+            .collect(),
+        GroupBy::Items(keys) => keys
+            .iter()
+            .map(|key| match key {
+                GroupByItem::Expr(e) => match e.unnested() {
+                    Expr::Identifier(i) => i.value.to_lowercase(),
+                    Expr::CompoundIdentifier(parts) => parts
+                        .last()
+                        .map_or_else(|| "?".into(), |p| p.value.to_lowercase()),
+                    literal @ Expr::Literal(_) => expr_to_sql(literal)
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|n| items.get(n.wrapping_sub(1)))
+                        .map_or_else(|| "?".into(), name),
+                    _ => "?".into(),
+                },
+                _ => "?".into(),
+            })
+            .collect(),
+    }
+}
+
+/// Which output names of a `SELECT` over `reading` are not the source's columns.
+fn renamed_outputs(items: &[SelectItem], reading: &Reading) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for item in items {
+        match item {
+            SelectItem::Expr { expr, .. } => {
+                let Some(name) = item.output_name().map(|n| n.to_lowercase()) else {
+                    continue;
+                };
+                let source = match expr.unnested() {
+                    Expr::Identifier(i) => Some(i.value.to_lowercase()),
+                    Expr::CompoundIdentifier(parts) => parts.last().map(|p| p.value.to_lowercase()),
+                    _ => None,
+                };
+                if source.as_ref() != Some(&name) || reading.renamed.contains(&name) {
+                    out.insert(name);
+                }
+            }
+            SelectItem::Wildcard(options) | SelectItem::QualifiedWildcard { options, .. } => {
+                let except = |c: &String| {
+                    options
+                        .except
+                        .iter()
+                        .any(|e| e.value.eq_ignore_ascii_case(c))
+                };
+                out.extend(reading.renamed.iter().filter(|c| !except(c)).cloned());
+                out.extend(
+                    options
+                        .replace
+                        .iter()
+                        .filter_map(|r| r.alias.as_ref())
+                        .map(|a| a.value.to_lowercase()),
+                );
+            }
+        }
+    }
+    out
+}
+
+/// Whether a `SELECT` with joins keeps the driving relation's columns: a star over it, or one of
+/// its columns as it is.
+fn keeps_driving(items: &[SelectItem], driving: &str) -> bool {
+    items.iter().any(|item| match item {
+        SelectItem::Wildcard(_) => true,
+        SelectItem::QualifiedWildcard { qualifier, .. } => matches!(
+            qualifier.unnested(),
+            Expr::Identifier(i) if i.value.eq_ignore_ascii_case(driving)
+        ),
+        SelectItem::Expr { expr, .. } => {
+            matches!(expr.unnested(), Expr::Identifier(_))
+                || qualified_column(expr).is_some_and(|(q, _)| q == driving)
+        }
+    })
+}
+
 fn analyze_wrapper_select(
     select: &Select,
     pipeline: &Pipeline,
-    ctes: &[BTreeSet<String>],
-    out: &mut WrapperAnalysis,
-) {
-    if out.invalid {
-        return;
-    }
-    if select.group_by.is_some() || select.having.is_some() {
+    ctes: &Ctes,
+    out: &mut WrapperAnalysis<'_>,
+) -> Reading {
+    // a comma join, or no table at all
+    let [TableWithJoins { relation, joins }] = select.from.as_slice() else {
         out.invalid = true;
-        return;
-    }
-    if select.from.len() != 1 || !select.from[0].joins.is_empty() {
-        out.invalid = true;
-        return;
+        return Reading::default();
+    };
+    let mut reading = analyze_wrapper_table_factor(relation, pipeline, ctes, out);
+    let driving = factor_alias(relation);
+    let mut aliases = vec![driving.clone()];
+    for join in joins {
+        if out.invalid {
+            return reading;
+        }
+        analyze_wrapper_join(&mut reading, join, &aliases, pipeline, ctes, out);
+        aliases.push(factor_alias(&join.relation));
     }
     if select.distinct {
-        out.has_filter = true;
-        out.has_dedup = true;
+        reading.has_filter = true;
+        reading.has_dedup = true;
     }
     if let Some(where_clause) = &select.where_clause {
-        out.has_filter = true;
+        reading.has_filter = true;
         analyze_wrapper_expr(where_clause, pipeline, ctes, out);
     }
     if let Some(qualify) = &select.qualify {
-        out.has_filter = true;
+        reading.has_filter = true;
         let q_sql = kumosql_sql::printer::expr_to_sql(qualify).to_uppercase();
         if q_sql.contains("ROW_NUMBER") {
-            out.has_dedup = true;
+            reading.has_dedup = true;
         }
         analyze_wrapper_expr(qualify, pipeline, ctes, out);
     }
     if inspect_projection_changes(&select.projection) {
-        out.has_projection_changes = true;
+        reading.has_projection_changes = true;
     }
+    let mut aggregates = false;
     for item in &select.projection {
         if let SelectItem::Expr { expr, .. } = item {
+            aggregates |= has_aggregate(expr);
             analyze_wrapper_expr(expr, pipeline, ctes, out);
         }
     }
-    analyze_wrapper_table_factor(&select.from[0].relation, pipeline, ctes, out);
+    if !joins.is_empty() {
+        reading.passes &= keeps_driving(&select.projection, &driving);
+    }
+    reading.renamed = renamed_outputs(&select.projection, &reading);
+    if let Some(group_by) = &select.group_by {
+        reading.grouped = Some(grouping_columns(group_by, &select.projection));
+    } else if select.having.is_some() {
+        reading.grouped = Some(BTreeSet::from(["?".to_string()]));
+    } else {
+        reading.aggregated |= aggregates;
+    }
+    reading.has_filter |= select.having.is_some();
+    reading
 }
 
 fn analyze_wrapper_query(
     query: &Query,
     pipeline: &Pipeline,
-    outer_ctes: &[BTreeSet<String>],
-    out: &mut WrapperAnalysis,
-) {
+    outer_ctes: &Ctes,
+    out: &mut WrapperAnalysis<'_>,
+) -> Reading {
     if out.invalid {
-        return;
+        return Reading::default();
     }
-    let mut scopes = outer_ctes.to_vec();
+    let mut scope = outer_ctes.clone();
     if let Some(with) = &query.with {
-        let mut local = BTreeSet::new();
-        for cte in &with.ctes {
-            let name = cte.name.value.to_lowercase();
-            if with.recursive {
-                local.insert(name.clone());
-            }
-            scopes.push(local.clone());
-            analyze_wrapper_query(&cte.query, pipeline, &scopes, out);
-            scopes.pop();
-            if out.invalid {
-                return;
-            }
-            if !with.recursive {
-                local.insert(name);
-            }
+        if with.recursive {
+            out.invalid = true;
+            return Reading::default();
         }
-        scopes.push(local);
+        for cte in &with.ctes {
+            let reading = analyze_wrapper_query(&cte.query, pipeline, &scope, out);
+            if out.invalid {
+                return reading;
+            }
+            scope.insert(cte.name.value.to_lowercase(), reading);
+        }
     }
-    match &query.body {
-        SetExpr::Select(select) => analyze_wrapper_select(select, pipeline, &scopes, out),
-        SetExpr::Query(inner) => analyze_wrapper_query(inner, pipeline, &scopes, out),
+    let mut reading = match &query.body {
+        SetExpr::Select(select) => analyze_wrapper_select(select, pipeline, &scope, out),
+        SetExpr::Query(inner) => analyze_wrapper_query(inner, pipeline, &scope, out),
         SetExpr::SetOperation { .. } | SetExpr::From(_) => {
             out.invalid = true;
+            Reading::default()
         }
-    }
+    };
+    reading.has_filter |= query.limit.is_some();
+    reading
 }
 
 /// Detect all in-repo thin/filtered wrapper models (`Table`, `View`, `Incremental`) that resolve
 /// transitively to a single external root declaration or external table.
 ///
-/// A thin wrapper has a single underlying source (no multi-table joins to unrelated sources), no
-/// grain-changing `GROUP BY` / `HAVING` / set operations (`UNION`, `INTERSECT`, `EXCEPT`), and
-/// allows simple projections, renames, casts, filters (`WHERE`), single-source CTEs, and
+/// A thin wrapper has a single underlying source, no grain-changing `GROUP BY` / `HAVING` / set
+/// operations (`UNION`, `INTERSECT`, `EXCEPT`) on the rows it keeps, and allows simple
+/// projections, renames, casts, added columns, filters (`WHERE`), single-source CTEs, and
 /// deduplication (`QUALIFY ROW_NUMBER() ...` / `DISTINCT`).
+///
+/// It may join relations of that source to each other, and `LEFT JOIN` its own previous rows
+/// (`${self()}`), when every such join equates the same column on both sides and that column is
+/// the source's key: a declared unique key, the source's own id, or the grouping of the joined
+/// relation. The source's columns must then pass through.
 pub fn detect_thin_wrappers(pipeline: &Pipeline) -> BTreeMap<String, WrapperInfo> {
+    detect_wrappers(pipeline).0
+}
+
+/// [`detect_thin_wrappers`], and the wrappers among them that join or read themselves (or wrap
+/// one that does).
+fn detect_wrappers(pipeline: &Pipeline) -> (BTreeMap<String, WrapperInfo>, BTreeSet<String>) {
     let written: BTreeSet<String> = pipeline
         .table_writes()
         .values()
@@ -604,6 +900,7 @@ pub fn detect_thin_wrappers(pipeline: &Pipeline) -> BTreeMap<String, WrapperInfo
         has_filter: bool,
         has_dedup: bool,
         has_projection_changes: bool,
+        wide: bool,
     }
     let mut direct: BTreeMap<String, DirectWrapper> = BTreeMap::new();
     for (key, model) in &pipeline.models {
@@ -616,30 +913,51 @@ pub fn detect_thin_wrappers(pipeline: &Pipeline) -> BTreeMap<String, WrapperInfo
         let Some(query) = pipeline.model_query(key) else {
             continue;
         };
-        let mut analysis = WrapperAnalysis::default();
-        analyze_wrapper_query(query, pipeline, &[], &mut analysis);
-        if analysis.invalid {
+        let mut analysis = WrapperAnalysis {
+            own: key,
+            source_key: None,
+            invalid: false,
+            wide: false,
+        };
+        let reading = analyze_wrapper_query(query, pipeline, &Ctes::new(), &mut analysis);
+        // grouped or aggregated rows are another grain; a joined wrapper must keep the columns
+        if analysis.invalid
+            || reading.only_self
+            || reading.grouped.is_some()
+            || reading.aggregated
+            || (analysis.wide && !reading.passes)
+        {
             continue;
         }
         let Some(source) = analysis.source_key else {
             continue;
         };
-        if source == *key {
+        // a read the walk did not reach, inside some expression
+        let elsewhere = query.referenced_tables().iter().any(|t| {
+            let written = t.dotted();
+            let read = pipeline
+                .resolve(&written)
+                .unwrap_or_else(|| written.to_lowercase());
+            read != source && !read.eq_ignore_ascii_case(key)
+        });
+        if elsewhere {
             continue;
         }
         direct.insert(
             key.clone(),
             DirectWrapper {
                 source,
-                has_filter: analysis.has_filter,
-                has_dedup: analysis.has_dedup,
-                has_projection_changes: analysis.has_projection_changes,
+                has_filter: reading.has_filter,
+                has_dedup: reading.has_dedup,
+                has_projection_changes: reading.has_projection_changes,
+                wide: analysis.wide,
             },
         );
     }
 
     // Second pass: resolve chains transitively to a single external root (cycle-safe).
     let mut out = BTreeMap::new();
+    let mut wide_wrappers = BTreeSet::new();
     for (model, info) in &direct {
         let mut seen = BTreeSet::new();
         seen.insert(model.clone());
@@ -648,6 +966,7 @@ pub fn detect_thin_wrappers(pipeline: &Pipeline) -> BTreeMap<String, WrapperInfo
         let mut has_filter = info.has_filter;
         let mut has_dedup = info.has_dedup;
         let mut has_projection_changes = info.has_projection_changes;
+        let mut wide = info.wide;
         let root = loop {
             if is_root(&cur) {
                 break Some(cur);
@@ -662,9 +981,13 @@ pub fn detect_thin_wrappers(pipeline: &Pipeline) -> BTreeMap<String, WrapperInfo
             has_filter |= next.has_filter;
             has_dedup |= next.has_dedup;
             has_projection_changes |= next.has_projection_changes;
+            wide |= next.wide;
             cur = next.source.clone();
         };
         if let Some(root) = root {
+            if wide {
+                wide_wrappers.insert(model.clone());
+            }
             out.insert(
                 model.clone(),
                 WrapperInfo {
@@ -679,7 +1002,7 @@ pub fn detect_thin_wrappers(pipeline: &Pipeline) -> BTreeMap<String, WrapperInfo
             );
         }
     }
-    out
+    (out, wide_wrappers)
 }
 
 const WRAPPER_TOKENS: &[&str] = &[
@@ -709,7 +1032,10 @@ const WRAPPER_TOKENS: &[&str] = &[
 /// Return true when a verified AST thin wrapper is shaped like a staging/alias wrapper rather
 /// than a downstream business-filtered table (e.g. `stg_src.routes` wrapping `raw_ops.routes`,
 /// not `mart.long_routes` filtering `distance_km > 500`).
-fn is_promotable_wrapper(info: &WrapperInfo) -> bool {
+///
+/// `wide`: it joins or reads itself, as business models also do, so only its table name can make
+/// it a copy; a `stg` dataset or a `_wrapper` suffix is not enough.
+fn is_promotable_wrapper(info: &WrapperInfo, wide: bool) -> bool {
     if last_part(&info.model).eq_ignore_ascii_case(last_part(&info.root)) {
         return true;
     }
@@ -717,6 +1043,9 @@ fn is_promotable_wrapper(info: &WrapperInfo) -> bool {
     let rc = core_tokens(&info.root);
     if !mc.is_empty() && mc == rc {
         return true;
+    }
+    if wide {
+        return false;
     }
     let parts: Vec<&str> = info.model.split('.').collect();
     let dataset_has_wrapper = if parts.len() >= 2 {
@@ -741,6 +1070,7 @@ fn discoverable_entries(
     pipeline: &Pipeline,
     schema: Option<&SchemaFile>,
     wrappers: &BTreeMap<String, WrapperInfo>,
+    wide: &BTreeSet<String>,
 ) -> (Vec<RootTable>, usize) {
     let mut entries = root_tables(pipeline, schema);
     let root_count = entries.len();
@@ -765,7 +1095,7 @@ fn discoverable_entries(
     let consumed = pipeline.consumed_columns();
     let existing: BTreeSet<String> = entries.iter().map(|r| r.key.clone()).collect();
     for (key, info) in wrappers {
-        if existing.contains(key) || !is_promotable_wrapper(info) {
+        if existing.contains(key) || !is_promotable_wrapper(info, wide.contains(key)) {
             continue;
         }
         let mut columns: Vec<RootColumn> = Vec::new();
@@ -955,7 +1285,7 @@ pub fn name_similarity(a: &str, b: &str) -> f64 {
     }
     let j = jaccard(&ta, &tb);
     if j > 0.0 {
-        return round3(0.8 * j);
+        return round_half_away(0.8 * j, 3);
     }
     let ca: String = ta.iter().cloned().collect::<Vec<_>>().join("_");
     let cb: String = tb.iter().cloned().collect::<Vec<_>>().join("_");
@@ -965,7 +1295,7 @@ pub fn name_similarity(a: &str, b: &str) -> f64 {
     }
     let score = 0.7 * (1.0 - levenshtein(&ca, &cb) as f64 / longest as f64);
     if score >= 0.5 {
-        round3(score)
+        round_half_away(score, 3)
     } else {
         0.0
     }
@@ -996,10 +1326,6 @@ fn compatible(a: Option<&str>, b: Option<&str>) -> bool {
         (Some(a), Some(b)) => type_family(a) == type_family(b),
         _ => true,
     }
-}
-
-pub(crate) fn round3(x: f64) -> f64 {
-    (x * 1000.0).round() / 1000.0
 }
 
 /// Column weights: a smoothed inverse document frequency over the roots, so a column every root
@@ -1108,7 +1434,12 @@ fn column_similarity(
         total_union
     };
     let score = if total > 0.0 { gained / total } else { 0.0 };
-    (round3(score.min(1.0)), matched, conflicts, inferred)
+    (
+        round_half_away(score.min(1.0), 3),
+        matched,
+        conflicts,
+        inferred,
+    )
 }
 
 // ---------------------------------------------------------------------------------- twins
@@ -1245,7 +1576,7 @@ fn twins_precomputed(
             canonical_model: b_model.to_string(),
             location,
             kind,
-            similarity: round3(sim),
+            similarity: round_half_away(sim, 3),
         });
     };
 
@@ -1553,8 +1884,8 @@ struct RootSites<'a> {
 /// Propose stand-in pairs among the root tables and verified thin wrappers of `pipeline`.
 /// See the module documentation.
 pub fn discover_stand_ins(pipeline: &Pipeline, options: &DiscoveryOptions<'_>) -> DiscoveryReport {
-    let wrappers = detect_thin_wrappers(pipeline);
-    let (roots, root_count) = discoverable_entries(pipeline, options.schema, &wrappers);
+    let (wrappers, wide) = detect_wrappers(pipeline);
+    let (roots, root_count) = discoverable_entries(pipeline, options.schema, &wrappers, &wide);
     let wrapper_count = roots.len().saturating_sub(root_count);
     let mut report = DiscoveryReport {
         roots: root_count,
@@ -1801,8 +2132,10 @@ pub fn discover_stand_ins(pipeline: &Pipeline, options: &DiscoveryOptions<'_>) -
                 Some("wrapper_siblings") => 0.5,
                 _ => 0.0,
             };
-            let priority =
-                round3(s_name + s_cols + rel_boost + if has_shared_fp { 0.5 } else { 0.0 });
+            let priority = round_half_away(
+                s_name + s_cols + rel_boost + if has_shared_fp { 0.5 } else { 0.0 },
+                3,
+            );
             ScoredPair {
                 i,
                 j,
@@ -1904,8 +2237,9 @@ pub fn discover_stand_ins(pipeline: &Pipeline, options: &DiscoveryOptions<'_>) -
                 options.near_threshold,
             );
             let denominator = stand_in.readers.len().min(canonical.readers.len()).max(1);
-            let s_twin = round3(
+            let s_twin = round_half_away(
                 (twin_pairs.iter().map(twin_weight).sum::<f64>() / denominator as f64).min(1.0),
+                3,
             );
             let wrapper_evidence = match sp.relationship {
                 Some("wrapper_vs_root") => wrappers.get(&stand_in.key).map(|w| WrapperEvidence {
@@ -1943,11 +2277,12 @@ pub fn discover_stand_ins(pipeline: &Pipeline, options: &DiscoveryOptions<'_>) -
                             }
                         })
                         .unwrap_or(0.55);
-                    round3(
+                    round_half_away(
                         1.0 - (1.0 - 0.35 * sp.s_name)
                             * (1.0 - 0.5 * sp.s_cols)
                             * (1.0 - 0.7 * s_twin)
                             * (1.0 - s_wrap),
+                        3,
                     )
                 }
                 Some("wrapper_siblings") => {
@@ -1957,11 +2292,12 @@ pub fn discover_stand_ins(pipeline: &Pipeline, options: &DiscoveryOptions<'_>) -
                     if sp.inferred && sp.matched < 2 && sp.s_name <= 0.0 && s_twin <= 0.0 {
                         return PairOutcome::Skipped("weak_evidence");
                     }
-                    round3(
+                    round_half_away(
                         1.0 - (1.0 - 0.35 * sp.s_name)
                             * (1.0 - 0.5 * sp.s_cols)
                             * (1.0 - 0.7 * s_twin)
                             * (1.0 - 0.35),
+                        3,
                     )
                 }
                 _ => {
@@ -1974,10 +2310,11 @@ pub fn discover_stand_ins(pipeline: &Pipeline, options: &DiscoveryOptions<'_>) -
                     if sp.inferred && sp.matched < 2 && sp.s_name <= 0.0 && s_twin <= 0.0 {
                         return PairOutcome::Skipped("weak_evidence");
                     }
-                    round3(
+                    round_half_away(
                         1.0 - (1.0 - 0.35 * sp.s_name)
                             * (1.0 - 0.5 * sp.s_cols)
                             * (1.0 - 0.7 * s_twin),
+                        3,
                     )
                 }
             };
@@ -2362,7 +2699,7 @@ mod tests {
                 canonical_model: b.0,
                 location,
                 kind,
-                similarity: round3(sim),
+                similarity: round_half_away(sim, 3),
             });
         };
         for group in find_duplicates(&parsed, options.min_nodes, &BTreeMap::new()) {
@@ -2866,5 +3203,156 @@ mod tests {
             .find(|c| c.evidence.relationship == Some("wrapper_siblings"))
             .unwrap_or_else(|| panic!("missing wrapper_siblings in {:?}", report.candidates));
         assert!(siblings.evidence.wrapper.is_some());
+    }
+
+    /// `p.stg.routes` with `body` over the declared `p.raw.routes`, and whether it is one of the
+    /// wrappers that join or read themselves.
+    fn mirror_of_routes(raw_config: &str, body: &str) -> Option<(WrapperInfo, bool)> {
+        let declare = |name: &str, more: &str| {
+            format!("config {{ type: \"declaration\", schema: \"raw\", name: \"{name}\"{more} }}\n")
+        };
+        let files = BTreeMap::from([
+            (
+                "workflow_settings.yaml".to_string(),
+                "defaultProject: p\ndefaultDataset: d\n".to_string(),
+            ),
+            (
+                "definitions/sources/raw_routes.sqlx".to_string(),
+                declare("routes", raw_config),
+            ),
+            (
+                "definitions/sources/raw_stops.sqlx".to_string(),
+                declare("stops", ""),
+            ),
+            (
+                "definitions/stg/routes.sqlx".to_string(),
+                format!(
+                    "config {{ type: \"incremental\", schema: \"stg\", name: \"routes\" }}\n{body}\n"
+                ),
+            ),
+        ]);
+        let pipeline = kumosql_pipeline::loader::load_from_files(&files, None).unwrap();
+        let (mut wrappers, wide) = detect_wrappers(&pipeline);
+        wrappers
+            .remove("p.stg.routes")
+            .map(|w| (w, wide.contains("p.stg.routes")))
+    }
+
+    const RAW: &str = "${ref(\"raw\", \"routes\")}";
+
+    fn routes(body: &str) -> Option<(WrapperInfo, bool)> {
+        mirror_of_routes("", &body.replace("{raw}", RAW))
+    }
+
+    #[test]
+    fn a_staging_mirror_with_self_joins_is_a_wrapper() {
+        let (info, wide) = routes(
+            "WITH base AS (SELECT * EXCEPT (loaded_at) FROM {raw}),\n\
+                  ts AS (SELECT id, loaded_at FROM {raw}),\n\
+                  re_base AS (SELECT base.*, ts.loaded_at, FARM_FINGERPRINT(TO_JSON_STRING(base)) AS content_hash FROM base INNER JOIN ts ON base.id = ts.id)\n\
+             SELECT re_base.*, UPPER(re_base.region) AS region_code,\n\
+                    CASE WHEN prev.id IS NOT NULL AND prev.content_hash = re_base.content_hash THEN prev.last_modified_ts ELSE CURRENT_DATETIME('UTC') END AS last_modified_ts\n\
+             FROM re_base LEFT JOIN ${self()} AS prev ON re_base.id = prev.id",
+        )
+        .expect("a mirror");
+        assert_eq!(info.root, "p.raw.routes");
+        assert!(wide);
+        assert!(!info.has_filter && !info.has_dedup && info.has_projection_changes);
+    }
+
+    #[test]
+    fn mirror_shapes_that_keep_every_source_row() {
+        let accepted = [
+            // its own key written out
+            "SELECT r.*, p.seen FROM {raw} AS r LEFT JOIN p.stg.routes AS p ON r.id = p.id",
+            "SELECT r.*, p.seen FROM {raw} AS r LEFT JOIN ${self()} AS p USING (id)",
+            // a joined rollup on the join key, whatever it is called
+            "WITH latest AS (SELECT region, MAX(loaded_at) AS newest FROM {raw} GROUP BY region) SELECT r.*, l.newest FROM {raw} AS r LEFT JOIN latest AS l ON r.region = l.region",
+            "SELECT * REPLACE (UPPER(name) AS name) FROM {raw}",
+            // the table's own id, and more conditions on an outer join
+            "SELECT r.id, r.name, o.name AS again FROM {raw} AS r LEFT JOIN {raw} AS o ON r.route_id = o.route_id AND o.name IS NOT NULL",
+        ];
+        for body in accepted {
+            let (info, _) = routes(body).unwrap_or_else(|| panic!("rejected: {body}"));
+            assert!(!info.has_filter && !info.has_dedup, "{body}");
+        }
+        let (dedup, _) = routes(
+            "WITH one AS (SELECT * FROM {raw} QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY loaded_at DESC) = 1) SELECT o.* FROM one AS o LEFT JOIN ${self()} AS p ON o.id = p.id",
+        )
+        .unwrap();
+        assert!(dedup.has_filter && dedup.has_dedup);
+        // a narrower inner side, and a filter on the previous rows' newest value
+        for body in [
+            "WITH named AS (SELECT id FROM {raw} WHERE name IS NOT NULL) SELECT r.* FROM {raw} AS r JOIN named AS s ON r.id = s.id",
+            "SELECT * FROM {raw} WHERE loaded_at > (SELECT MAX(loaded_at) FROM ${self()})",
+        ] {
+            let (info, _) = routes(body).unwrap_or_else(|| panic!("rejected: {body}"));
+            assert!(info.has_filter, "{body}");
+        }
+    }
+
+    #[test]
+    fn shapes_that_are_no_mirror() {
+        let rejected = [
+            // a second source
+            "SELECT r.* FROM {raw} AS r LEFT JOIN ${ref(\"raw\", \"stops\")} AS s ON r.id = s.id",
+            "SELECT * FROM {raw} WHERE id IN (SELECT id FROM ${ref(\"raw\", \"stops\")})",
+            // joins that can repeat or pair unrelated rows
+            "SELECT r.* FROM {raw} AS r CROSS JOIN {raw} AS o",
+            "SELECT r.* FROM {raw} AS r, {raw} AS o WHERE r.id = o.id",
+            "SELECT r.* FROM {raw} AS r LEFT JOIN {raw} AS o ON r.id > o.id",
+            "SELECT r.* FROM {raw} AS r LEFT JOIN {raw} AS o ON r.id = o.parent_id",
+            "SELECT r.* FROM {raw} AS r LEFT JOIN {raw} AS o ON r.region = o.region",
+            "SELECT r.* FROM {raw} AS r LEFT JOIN {raw} AS o ON r.carrier_id = o.carrier_id",
+            "SELECT r.* FROM {raw} AS r RIGHT JOIN {raw} AS o ON r.id = o.id",
+            "WITH o AS (SELECT region AS id FROM {raw}) SELECT r.* FROM {raw} AS r LEFT JOIN o ON r.id = o.id",
+            "WITH g AS (SELECT id, region, COUNT(*) AS n FROM {raw} GROUP BY id, region) SELECT r.*, g.n FROM {raw} AS r LEFT JOIN g ON r.id = g.id",
+            // an inner join to itself filters
+            "SELECT r.* FROM {raw} AS r JOIN ${self()} AS p ON r.id = p.id",
+            // another grain
+            "SELECT region, COUNT(*) AS n FROM {raw} GROUP BY region",
+            "SELECT MAX(id) AS id FROM {raw}",
+            "WITH g AS (SELECT id FROM {raw} GROUP BY id) SELECT * FROM g",
+            "SELECT id FROM {raw} UNION ALL SELECT id FROM {raw}",
+            "SELECT r.*, x FROM {raw} AS r, UNNEST(r.tags) AS x",
+            "SELECT r.*, x FROM {raw} AS r LEFT JOIN UNNEST(r.tags) AS x",
+            // only its own rows, or none of the source's columns after a join
+            "SELECT * FROM ${self()}",
+            "SELECT UPPER(p.name) AS name FROM {raw} AS r LEFT JOIN ${self()} AS p ON r.id = p.id",
+        ];
+        for body in rejected {
+            assert!(routes(body).is_none(), "accepted: {body}");
+        }
+    }
+
+    #[test]
+    fn a_declared_key_decides_which_self_join_keeps_the_rows() {
+        let keyed = ", uniqueKey: [\"route_no\"]";
+        let join = |column: &str| {
+            mirror_of_routes(
+                keyed,
+                &format!(
+                    "SELECT r.* FROM {RAW} AS r LEFT JOIN {RAW} AS o ON r.{column} = o.{column}"
+                ),
+            )
+        };
+        assert!(join("route_no").is_some());
+        assert!(join("id").is_none());
+    }
+
+    #[test]
+    fn a_self_joining_model_is_a_stand_in_only_by_its_name() {
+        let info = |model: &str| WrapperInfo {
+            model: model.into(),
+            direct_source: "p.raw.routes".into(),
+            root: "p.raw.routes".into(),
+            via: Vec::new(),
+            has_filter: false,
+            has_dedup: false,
+            has_projection_changes: true,
+        };
+        assert!(is_promotable_wrapper(&info("p.stg.routes"), true));
+        assert!(is_promotable_wrapper(&info("p.stg.route_history"), false));
+        assert!(!is_promotable_wrapper(&info("p.stg.route_history"), true));
     }
 }

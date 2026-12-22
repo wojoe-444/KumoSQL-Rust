@@ -613,7 +613,7 @@ impl<'a> ShortcutEnv<'a> {
         let mut ref_on_filters: Vec<Predicate> = Vec::new();
         let mut src_on_filters: Vec<Predicate> = Vec::new();
 
-        for conjunct in split_and(on_expr) {
+        for conjunct in on_expr.split_conjuncts() {
             if let Some((sk, rk, m)) = parse_join_key_pair(conjunct, &src_lower, &ref_lower) {
                 key_pairs.push((sk, rk));
                 matchings.push(m);
@@ -652,7 +652,7 @@ impl<'a> ShortcutEnv<'a> {
         let mut src_conjuncts = src_on_filters;
         let mut ref_conjuncts = ref_on_filters;
         if let Some(w) = &sel.where_clause {
-            for c in split_and(w) {
+            for c in w.split_conjuncts() {
                 if let Some(p) = translate_single_table(c, &src_lower) {
                     src_conjuncts.push(p);
                 } else if join.kind == JoinKind::Inner {
@@ -1132,21 +1132,6 @@ fn collect_from_aliases(twj: &kumosql_sql::ast::TableWithJoins) -> Vec<String> {
 fn has_duplicate_aliases(aliases: &[String]) -> bool {
     let mut seen = BTreeSet::new();
     aliases.iter().any(|a| !seen.insert(a.as_str()))
-}
-
-fn split_and(expr: &Expr) -> Vec<&Expr> {
-    match expr.unnested() {
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::And,
-            right,
-        } => {
-            let mut out = split_and(left);
-            out.extend(split_and(right));
-            out
-        }
-        other => vec![other],
-    }
 }
 
 fn qualified_col(e: &Expr) -> Option<(String, Column)> {

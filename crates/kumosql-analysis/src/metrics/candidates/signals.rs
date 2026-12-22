@@ -1,5 +1,6 @@
 //! The four signals of a pair, computed from [`Prepared`] metrics.
 
+use kumosql_core::num::round_half_away;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
@@ -7,7 +8,7 @@ use regex::Regex;
 
 use super::names::{self, description_words, name_info, weighted_jaccard, NameInfo};
 use super::{
-    round4, CandidateLabel, CandidatePair, ConsumerEvidence, DescriptionEvidence, MeaningEvidence,
+    CandidateLabel, CandidatePair, ConsumerEvidence, DescriptionEvidence, MeaningEvidence,
     MetricCandidateInput, MetricCandidateOptions, MetricId, NameEvidence, Signal, SignalBreakdown,
 };
 use crate::metrics::{AggregateFunction, MetricDefinition, MetricGrain};
@@ -170,11 +171,11 @@ fn name_signal(a: &Prepared, b: &Prepared, weight: f64) -> Signal<NameEvidence> 
     if kind_conflict {
         score *= 0.5;
     }
-    let score = round4(score);
+    let score = round_half_away(score, 4);
     Signal {
         score,
         weight,
-        contribution: round4(score * weight),
+        contribution: round_half_away(score * weight, 4),
         evidence: NameEvidence {
             words_a: a.name.words.iter().cloned().collect(),
             words_b: b.name.words.iter().cloned().collect(),
@@ -212,11 +213,11 @@ fn description_signal(a: &Prepared, b: &Prepared, weight: f64) -> Signal<Descrip
             (inter / smaller).min(1.0)
         }
     };
-    let score = round4(score);
+    let score = round_half_away(score, 4);
     Signal {
         score,
         weight,
-        contribution: round4(score * weight),
+        contribution: round_half_away(score * weight, 4),
         evidence: DescriptionEvidence {
             available: true,
             matched,
@@ -252,14 +253,14 @@ fn meaning_signal(a: &Prepared, b: &Prepared, weight: f64) -> Signal<MeaningEvid
         0.4 * jaccard(&a.source_tables, &b.source_tables)
     };
     let score = if base > 0.0 {
-        round4(0.75 * base + 0.25 * f64::from(u8::from(same_family)))
+        round_half_away(0.75 * base + 0.25 * f64::from(u8::from(same_family)), 4)
     } else {
         0.0
     };
     Signal {
         score,
         weight,
-        contribution: round4(score * weight),
+        contribution: round_half_away(score * weight, 4),
         evidence: MeaningEvidence {
             shared_source_columns: shared_columns,
             shared_source_tables: shared_tables,
@@ -273,11 +274,11 @@ fn meaning_signal(a: &Prepared, b: &Prepared, weight: f64) -> Signal<MeaningEvid
 }
 
 fn consumer_signal(a: &Prepared, b: &Prepared, weight: f64) -> Signal<ConsumerEvidence> {
-    let score = round4(jaccard(&a.consumers, &b.consumers));
+    let score = round_half_away(jaccard(&a.consumers, &b.consumers), 4);
     Signal {
         score,
         weight,
-        contribution: round4(score * weight),
+        contribution: round_half_away(score * weight, 4),
         evidence: ConsumerEvidence {
             shared: shared(&a.consumers, &b.consumers),
             consumers_a: a.consumers.len(),
@@ -299,11 +300,12 @@ pub(super) fn score_pair(
         meaning: meaning_signal(a, b, w.meaning),
         consumers: consumer_signal(a, b, w.consumers),
     };
-    let score = round4(
+    let score = round_half_away(
         signals.name.contribution
             + signals.description.contribution
             + signals.meaning.contribution
             + signals.consumers.contribution,
+        4,
     );
     let floor = options.evidence_floor;
     let backed = [

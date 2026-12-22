@@ -60,6 +60,7 @@ pub mod project_reduction;
 pub mod proof_tiers;
 pub mod reduction_app;
 pub mod refactor;
+pub mod report_mapping;
 pub mod shared_core_advice;
 pub mod shared_model_advice;
 pub mod shared_models;

@@ -1,6 +1,6 @@
 # Import report dependencies
 
-Use `kumosql::assets::asset_index::reports` to describe reads by dashboards, workbooks, scheduled reports, and other reporting assets when their SQL is unavailable. Convert a platform export to this JSON with a script, or write it by hand. Import and analysis run locally. The API reads only the inputs you pass it, and the optional asset index writes to the local file you select.
+Use `kumosql::assets::asset_index::reports` to describe reads by dashboards, workbooks, scheduled reports, and other reporting assets when their SQL is unavailable. Convert a platform export to this JSON with a script, or write it by hand. Import and analysis run locally. The API reads only the inputs you pass it, and the optional asset index writes to the local file you select. `kumosql asset-index add --reports FILE` adds such a file to a [saved asset index](cli.md#the-asset-index-and-renames).
 
 ## Version 1 JSON
 

@@ -59,7 +59,7 @@ pub fn load(explicit: Option<&Path>, none: bool) -> Result<Option<LoadedConfig>,
 }
 
 /// Subcommands whose `--schema` the file's `schema` key fills in.
-const SCHEMA_COMMANDS: [&str; 10] = [
+const SCHEMA_COMMANDS: [&str; 11] = [
     "actions",
     "transforms",
     "untangle",
@@ -70,6 +70,7 @@ const SCHEMA_COMMANDS: [&str; 10] = [
     "cube-plan",
     "suggest-tests",
     "shared-core",
+    "report-map",
 ];
 
 /// Subcommands whose `--strict-admission` the file's `refactor_admission: strict` turns on.
@@ -82,7 +83,7 @@ const REFACTOR_COMMANDS: [&str; 5] = [
 ];
 
 /// Subcommands whose `--known-differences` the file's `known_differences` key fills in.
-const KNOWN_DIFFERENCES_COMMANDS: [&str; 2] = ["semantic-parity", "reconcile-sql"];
+const KNOWN_DIFFERENCES_COMMANDS: [&str; 3] = ["semantic-parity", "reconcile-sql", "reconcile"];
 
 /// Subcommands whose `--slot-ms-per-gb`, `--usd-per-tb` and `--usd-per-slot-hour` the file's
 /// `cost_rates` key fills in.
