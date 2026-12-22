@@ -300,7 +300,7 @@ When more than one kind applies, the first in this list wins:
 | `missing` | The warehouse schema snapshot shows the table does not exist (`Pipeline::missing_source_tables`), or a diagnostic on it sorts as `source_missing`. |
 | `writers_untraced` | Loaded jobs write it, but none of their writes could be traced. |
 | `multiple_writers` | A diagnostic on the table sorts as `multiple_writers`. |
-| `opaque_view` | A view whose definition is not loaded. |
+| `opaque_view` | A view whose definition is not loaded (see [`--views`](cli.md#views-defined-outside-the-project)). |
 | `declared` | Declared by the project, and no loaded job history reports its writer missing. |
 | `no_writer_in_window` | Referenced, but nothing loaded writes it. For job history, no job in the loaded time window wrote it. |
 

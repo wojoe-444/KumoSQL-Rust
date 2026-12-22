@@ -15,6 +15,7 @@ use std::path::Path;
 use kumosql_pipeline::analysis_cache::AnalysisCache;
 use kumosql_pipeline::loader::{load_sqlx_project_ignoring, LoadOptions};
 use kumosql_pipeline::project_discovery::{DiscoveryError, IgnoreRules, IgnoredFolder};
+use kumosql_pipeline::view_definitions::{with_saved_views, SavedViews};
 use kumosql_pipeline::{Pipeline, SchemaFile};
 use serde::Serialize;
 
@@ -73,12 +74,17 @@ pub struct RunOptions {
     /// `INFORMATION_SCHEMA.ROUTINES` exports. Every project the run loads traces calls of them
     /// through their bodies.
     pub functions: Vec<std::path::PathBuf>,
+    /// Definitions of views that the project does not define (`--views`, `views:` of
+    /// `kumosql.yaml`): `.sql` files or folders with their `CREATE VIEW` statements, or
+    /// `INFORMATION_SCHEMA.VIEWS` exports. The commands that trace columns through a project read
+    /// them (see [`kumosql_pipeline::view_definitions::with_saved_views`]); the others do not.
+    pub views: Vec<std::path::PathBuf>,
 }
 
 impl RunOptions {
     /// The settings of `config` that reach a run: `ignore`, `malloy_ignore` and
-    /// `semantic.ignore`, `generated_marker`, `generated_header_lines`, `functions` and the
-    /// `semantic:` paths.
+    /// `semantic.ignore`, `generated_marker`, `generated_header_lines`, `functions`, `views` and
+    /// the `semantic:` paths.
     /// No cache (pass one with [`RunOptions::cache`]).
     pub fn from_config(config: &crate::LoadedConfig) -> RunOptions {
         RunOptions {
@@ -89,6 +95,7 @@ impl RunOptions {
             cache: None,
             semantic: config.semantic_paths(),
             functions: config.function_paths(),
+            views: config.view_paths(),
         }
     }
 }
@@ -101,6 +108,7 @@ struct Scan {
     cache: Option<std::sync::Arc<AnalysisCache>>,
     semantic: crate::SemanticPaths,
     functions: Vec<std::path::PathBuf>,
+    views: Vec<std::path::PathBuf>,
     loaded: Vec<ProjectLocation>,
 }
 
@@ -118,6 +126,7 @@ pub(crate) fn begin(options: &RunOptions) {
             cache: options.cache.clone(),
             semantic: options.semantic.clone(),
             functions: options.functions.clone(),
+            views: options.views.clone(),
             loaded: Vec::new(),
         });
     });
@@ -187,6 +196,29 @@ pub(crate) fn configured_functions() -> Vec<std::path::PathBuf> {
     })
 }
 
+/// The view definitions of this run ([`RunOptions::views`]).
+pub(crate) fn load_views() -> Result<SavedViews, CliError> {
+    crate::script_lineage::load_views(&configured_views())
+}
+
+/// Add the views of this run that belong to a loaded project, after its jobs.
+pub(crate) fn add_views(pipeline: &mut Pipeline) -> Result<(), CliError> {
+    let views = load_views()?;
+    if !views.is_empty() {
+        *pipeline = with_saved_views(pipeline, &views);
+    }
+    Ok(())
+}
+
+pub(crate) fn configured_views() -> Vec<std::path::PathBuf> {
+    SCAN.with(|s| {
+        s.borrow()
+            .as_ref()
+            .map(|s| s.views.clone())
+            .unwrap_or_default()
+    })
+}
+
 pub(crate) fn configured_malloy_ignore() -> Vec<String> {
     SCAN.with(|s| {
         s.borrow()
@@ -248,6 +280,17 @@ pub(crate) fn load_project_with(
     compiled: Option<&Path>,
 ) -> Result<Pipeline, CliError> {
     load_project_located(project_dir, schema, compiled).map(|(pipeline, _)| pipeline)
+}
+
+/// [`load_project_with`], with the views of this run ([`add_views`]).
+pub(crate) fn load_project_and_views(
+    project_dir: &Path,
+    schema: Option<&SchemaFile>,
+    compiled: Option<&Path>,
+) -> Result<Pipeline, CliError> {
+    let mut pipeline = load_project_with(project_dir, schema, compiled)?;
+    add_views(&mut pipeline)?;
+    Ok(pipeline)
 }
 
 /// [`load_project_with`] also returning the folder the project was found in.

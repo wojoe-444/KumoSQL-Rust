@@ -11,6 +11,8 @@ use kumosql_cli::{
     RunOptions,
 };
 
+use crate::project_definitions::Definitions;
+
 /// What `mcp serve` and `mcp call` read beside the project.
 #[derive(Debug, Args)]
 pub struct ProjectInputs {
@@ -114,9 +116,10 @@ impl Serve {
         self,
         config: Option<&LoadedConfig>,
         cache: Option<Option<PathBuf>>,
-        functions: Vec<PathBuf>,
+        definitions: Definitions,
     ) -> ExitCode {
         let run = config.map(RunOptions::from_config).unwrap_or_default();
+        let definitions = definitions.or_configured(config);
         let configured = |value: &Option<String>| {
             config
                 .zip(value.as_ref())
@@ -160,11 +163,8 @@ impl Serve {
             ignore: run.ignore,
             generated_marker: run.generated_marker,
             generated_header_lines: run.generated_header_lines,
-            functions: if functions.is_empty() {
-                run.functions
-            } else {
-                functions
-            },
+            functions: definitions.functions,
+            views: definitions.views,
             semantic: run.semantic,
         };
         let input = std::io::BufReader::new(std::io::stdin());

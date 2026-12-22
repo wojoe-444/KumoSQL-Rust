@@ -1046,6 +1046,21 @@ Lineage follows a call of a scalar SQL function [through its body](scalar-udfs.m
 
 `lineage`, `impact`, `unused-columns`, `schema-change`, `warehouse-lineage`, `job-lineage-compare`, `change-report`, `ci-check`, `metric-definition`, `metric-diff`, `metric-candidates`, `metrics consistency`, `mcp serve` and `mcp call` take the option. The `functions` key of [`kumosql.yaml`](config.md) reaches every command that loads a project. The functions are read, never run.
 
+### Views defined outside the project
+
+A trace stops at a view that the project reads and does not define, and a view that reads the project's tables is a reader the project does not show. `--views PATH` (repeatable) gives their definitions: `.sql` files or folders with `CREATE VIEW` statements, or an `INFORMATION_SCHEMA.VIEWS` export (JSON, JSON lines or CSV; a `TABLES` export with its `ddl` column works too).
+
+```sh
+bq query --format=json --max_rows=100000 'SELECT * FROM `region-us`.INFORMATION_SCHEMA.VIEWS' > views.json
+kumosql impact . --target shop.orders.amount --views views.json
+```
+
+A view is used when it reads a table that the project (or a job of `--jobs`) builds or reads, or when the project reads the view. Either can be through other views. The rest of the file is left out, so an export of the whole warehouse is fine. A model of the project wins over a view with the same name. A name without a project means the project's default. A view in legacy SQL is not read, and a trace that reaches it stops as `opaque_view`.
+
+These views appear in the answer like models. `lineage` and `impact` give their edges the source `views`, and `impact` marks them `owned: false`. `change-report` and `ci-check` list them as consumers, never as changes, and `unused-columns` counts them as readers and does not check their own columns.
+
+The commands of the last section take the option, except `job-lineage-compare`, which compares the project's own reads. The `views` key of [`kumosql.yaml`](config.md) reaches the same commands. Commands that plan changes, such as `reduce`, do not use it.
+
 ### Job history reports
 
 ```sh

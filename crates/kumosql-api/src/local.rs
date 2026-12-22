@@ -334,8 +334,10 @@ pub(crate) fn change_report_with_schema(
     let usage = crate::load_usage_opt(usage)?;
     let cost_context = cost.context()?;
     let anchors = git_input::Anchors::new(repo, &[base, head]);
-    let base_side = git_input::load_side(base, &anchors, schema, base_compiled)?;
-    let head_side = git_input::load_side(head, &anchors, schema, head_compiled)?;
+    let mut base_side = git_input::load_side(base, &anchors, schema, base_compiled)?;
+    let mut head_side = git_input::load_side(head, &anchors, schema, head_compiled)?;
+    crate::project_scan::add_views(&mut base_side.pipeline)?;
+    crate::project_scan::add_views(&mut head_side.pipeline)?;
     let snapshots = Snapshots {
         base: base_side.source.clone(),
         head: head_side.source.clone(),
@@ -963,6 +965,7 @@ fn call_project(
             .collect::<Result<Vec<_>, _>>()?;
         pipeline = kumosql_pipeline::job_sql::with_jobs(&pipeline, &jobs);
     }
+    crate::project_scan::add_views(&mut pipeline)?;
     if let Some(path) = &inputs.boundary {
         // a tool would answer with the problem only when it needs the file
         kumosql_pipeline::boundary::read_boundary_file(path)

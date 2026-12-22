@@ -25,7 +25,8 @@
 //! * [`lineage_logic`]: how each column is computed and at what grain (the `expression`,
 //!   `aggregation_keys`, `partition_keys` and `steps` of every lineage record and trace hop).
 //! * [`job_sql`] and [`view_definitions`]: scheduled-job SQL loaded beside a project, and views
-//!   the project reads (a trace stops at an `opaque_view`; definitions are read only on opt-in).
+//!   the project reads (a trace stops at an `opaque_view`; definitions are read only on opt-in,
+//!   or given by the caller as [`view_definitions::SavedViews`]).
 //! * [`writers`]: every loaded job statement that writes a table, each with its own lineage,
 //!   run count and run times, and the known writers that could not be traced.
 //! * [`lineage_status`] and [`lineage_table`]: why a column's lineage is incomplete, how each

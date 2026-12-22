@@ -13,6 +13,7 @@ use kumosql_lineage::{
     TableLineage,
 };
 use kumosql_pipeline::job_sql::{load_jobs, read_export};
+use kumosql_pipeline::view_definitions::SavedViews;
 use kumosql_pipeline::ProcedureSet;
 use kumosql_pipeline::{SchemaField, SchemaFile};
 use kumosql_sql::ast::Statement;
@@ -253,45 +254,54 @@ fn add_statements(catalog: &mut Catalog, sql: &str) -> Result<(usize, usize), ()
     Ok((found, skipped))
 }
 
+/// A row of an `INFORMATION_SCHEMA` export, by lowercase column name.
+struct ExportRow(BTreeMap<String, Value>);
+
+impl ExportRow {
+    fn new(row: serde_json::Map<String, Value>) -> ExportRow {
+        let lower = |(key, value): (String, Value)| (key.to_ascii_lowercase(), value);
+        ExportRow(row.into_iter().map(lower).collect())
+    }
+
+    fn text(&self, column: &str) -> Option<&str> {
+        let value = self.0.get(column)?.as_str()?.trim();
+        (!value.is_empty()).then_some(value)
+    }
+
+    /// The full name in `<kind>_catalog`, `<kind>_schema` and `<kind>_name`.
+    fn name(&self, kind: &str) -> Option<String> {
+        let part = |part: &str| self.text(&format!("{kind}_{part}"));
+        let name = part("name")?;
+        let parts: Vec<&str> = [part("catalog"), part("schema"), Some(name)]
+            .into_iter()
+            .flatten()
+            .collect();
+        Some(parts.join("."))
+    }
+
+    fn is_legacy_sql(&self) -> bool {
+        self.text("use_standard_sql")
+            .is_some_and(|v| v.eq_ignore_ascii_case("no"))
+    }
+}
+
 /// Add the rows of an `INFORMATION_SCHEMA.VIEWS`, `ROUTINES` or `TABLES` export.
 fn add_rows(catalog: &mut Catalog, rows: Vec<serde_json::Map<String, Value>>) -> (usize, usize) {
     let (mut found, mut skipped) = (0, 0);
     for row in rows {
-        let row: BTreeMap<String, Value> = row
-            .into_iter()
-            .map(|(key, value)| (key.to_ascii_lowercase(), value))
-            .collect();
-        let text = |key: &str| {
-            row.get(key)
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|t| !t.is_empty())
-        };
-        let name = |kind: &str| {
-            let (catalog_key, schema_key, name_key) = match kind {
-                "routine" => ("routine_catalog", "routine_schema", "routine_name"),
-                _ => ("table_catalog", "table_schema", "table_name"),
-            };
-            let parts: Vec<&str> = [catalog_key, schema_key]
-                .into_iter()
-                .filter_map(text)
-                .chain([text(name_key)?])
-                .collect();
-            Some(parts.join("."))
-        };
-        if let Some(name) = name("routine") {
+        let row = ExportRow::new(row);
+        if let Some(name) = row.name("routine") {
             found += 1;
-            match text("ddl") {
+            match row.text("ddl") {
                 Some(ddl) => {
                     let key = catalog.key_text(&name);
                     catalog.routines.insert(key, ddl.to_string());
                 }
                 None => skipped += 1,
             }
-        } else if let Some(name) = name("table") {
-            let legacy = text("use_standard_sql").is_some_and(|v| v.eq_ignore_ascii_case("no"));
-            match (text("view_definition"), text("ddl")) {
-                (Some(_), _) if legacy => {
+        } else if let Some(name) = row.name("table") {
+            match (row.text("view_definition"), row.text("ddl")) {
+                (Some(_), _) if row.is_legacy_sql() => {
                     found += 1;
                     skipped += 1;
                 }
@@ -390,6 +400,56 @@ pub(crate) fn load_functions(paths: &[PathBuf]) -> Result<Vec<String>, CliError>
             return Err(no_routine("--functions", path, "function", "FUNCTION"));
         }
         all.extend(texts);
+    }
+    Ok(all)
+}
+
+/// The view definitions that `paths` (`--views`) hold: the `CREATE VIEW` statements of `.sql` files
+/// or folders, or the rows of an `INFORMATION_SCHEMA.VIEWS` (or `TABLES`, with its `ddl`) export.
+/// The first path that defines a view wins.
+pub(crate) fn load_views(paths: &[PathBuf]) -> Result<SavedViews, CliError> {
+    const ARGUMENT: &str = "--views";
+    let mut all = SavedViews::new();
+    for path in paths {
+        let files = if path.is_dir() {
+            sql_files(path, ARGUMENT)?
+        } else {
+            require_file(path, ARGUMENT)?;
+            vec![path.to_path_buf()]
+        };
+        let mut here = SavedViews::new();
+        for file in &files {
+            if has_extension(file, "sql") {
+                here.add_sql(&read_text(file, ARGUMENT)?).map_err(|_| {
+                    bad_input(format!(
+                        "{ARGUMENT} {} does not parse as BigQuery SQL",
+                        display_name(file)
+                    ))
+                })?;
+                continue;
+            }
+            let rows = read_export(file, "an INFORMATION_SCHEMA.VIEWS export").map_err(|_| {
+                bad_input(format!(
+                    "{ARGUMENT} {} is not a .sql file or an INFORMATION_SCHEMA.VIEWS export (JSON, JSON lines or CSV)",
+                    display_name(file)
+                ))
+            })?;
+            for row in rows.into_iter().map(ExportRow::new) {
+                match (row.name("table"), row.text("view_definition")) {
+                    (Some(name), Some(_)) if row.is_legacy_sql() => here.add_legacy(&name),
+                    (Some(name), Some(query)) => here.add(&name, query),
+                    // a TABLES row: its DDL creates a view, or a table, which is passed over
+                    _ => row.text("ddl").is_some_and(|ddl| here.add_sql(ddl).is_ok()),
+                };
+            }
+        }
+        if here.is_empty() {
+            return Err(bad_input(format!(
+                "{ARGUMENT} {} defines no view with its dataset: give CREATE VIEW statements, or VIEWS rows with their view_definition",
+                display_name(path)
+            )));
+        }
+        all = all.with_fallback(here);
     }
     Ok(all)
 }

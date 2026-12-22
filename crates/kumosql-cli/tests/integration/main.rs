@@ -75,6 +75,7 @@ mod near_duplicate_shapes;
 mod parity_analysis;
 mod project_inputs;
 mod project_lineage;
+mod project_views;
 mod proof_inputs;
 mod proof_tiers;
 mod query_tools;

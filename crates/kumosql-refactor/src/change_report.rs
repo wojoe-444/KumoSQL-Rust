@@ -677,6 +677,11 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
     for key in keys {
         let old = base.models.get(key);
         let new = head.models.get(key);
+        // a view outside the project joins a snapshot with the tables it reads: no change made it
+        if matches!((old, new), (Some(one), None) | (None, Some(one)) if !one.fetched_from.is_empty())
+        {
+            continue;
+        }
         let name = display(new.or(old).expect("in one snapshot"));
         let mut kind = "modified";
         let mut delta = Map::new();
@@ -1120,9 +1125,9 @@ fn attach_overlaps(
         .collect();
     let removed: BTreeSet<String> = base
         .models
-        .keys()
-        .filter(|key| !head.models.contains_key(*key))
-        .cloned()
+        .iter()
+        .filter(|(key, model)| model.fetched_from.is_empty() && !head.models.contains_key(*key))
+        .map(|(key, _)| key.clone())
         .collect();
     let in_head = OverlapChecker::new(head, scope);
     let in_base = (!removed.is_empty()).then(|| OverlapChecker::new(base, None));

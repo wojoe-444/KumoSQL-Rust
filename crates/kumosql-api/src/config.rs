@@ -29,7 +29,7 @@ pub const CONFIG_FILE_NAME: &str = "kumosql.yaml";
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Every key of the file, in the order `kumosql config` prints them.
-pub const KEYS: [&str; 26] = [
+pub const KEYS: [&str; 27] = [
     "project_dir",
     "ignore",
     "malloy_ignore",
@@ -56,6 +56,7 @@ pub const KEYS: [&str; 26] = [
     "stand_ins",
     "refactor_admission",
     "functions",
+    "views",
 ];
 
 /// Outputs and names that must not be rewritten.
@@ -246,6 +247,11 @@ pub struct ProjectConfig {
     /// `INFORMATION_SCHEMA.ROUTINES` exports. A flag replaces the whole list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub functions: Vec<String>,
+    /// Definitions of views that the project does not define (`--views`), for the commands that
+    /// trace columns through a project: `.sql` files or folders with `CREATE VIEW` statements, or
+    /// `INFORMATION_SCHEMA.VIEWS` exports. A flag replaces the whole list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<String>,
 }
 
 // Weights are checked finite on load, so equality is reflexive.
@@ -528,6 +534,12 @@ impl LoadedConfig {
     /// The `functions:` paths of the file, usable from the search folder.
     pub fn function_paths(&self) -> Vec<PathBuf> {
         let paths = self.settings.functions.iter();
+        paths.map(|path| self.resolve_path(path)).collect()
+    }
+
+    /// The `views:` paths of the file, usable from the search folder.
+    pub fn view_paths(&self) -> Vec<PathBuf> {
+        let paths = self.settings.views.iter();
         paths.map(|path| self.resolve_path(path)).collect()
     }
 
@@ -850,6 +862,9 @@ pub fn resolve(file: Option<&LoadedConfig>, overrides: &ConfigOverrides) -> Reso
     if !from_file.functions.is_empty() {
         origins.insert("functions", Origin::File);
     }
+    if !from_file.views.is_empty() {
+        origins.insert("views", Origin::File);
+    }
     Resolved { settings, origins }
 }
 
@@ -978,6 +993,7 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
             cache: Some(true),
             generated_header_lines: Some(40),
             functions: vec!["udfs.sql".into()],
+            views: vec!["views.sql".into()],
             existing_cubes: Some(Default::default()),
             schedules: Some(Default::default()),
             max_axis_worsening: Some(1.0),

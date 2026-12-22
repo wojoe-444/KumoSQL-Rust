@@ -85,10 +85,12 @@ pub fn unused_columns(
         .collect::<Result<_, _>>()?;
     let mut history = None;
     let mut outside = BTreeMap::new();
-    let mut with_jobs = None;
-    let mut complete = project.completeness().view("dead_columns");
+    let mut pipeline = project.clone();
+    crate::project_scan::add_views(&mut pipeline)?;
+    let mut complete = pipeline.completeness().view("dead_columns");
     if let Some(jobs) = &args.jobs {
-        let (pipeline, _) = crate::lineage::attach_recorded_jobs(&project, jobs, &args.procedures)?;
+        (pipeline, _) = crate::lineage::attach_recorded_jobs(&project, jobs, &args.procedures)?;
+        crate::project_scan::add_views(&mut pipeline)?;
         if jobs.is_file() {
             let reads = crate::job_history::file_reads(jobs).unwrap_or_default();
             let queries;
@@ -99,9 +101,7 @@ pub fn unused_columns(
             // Job files hold no plain queries, so whatever could not be read is a gap.
             complete &= pipeline.completeness().complete;
         }
-        with_jobs = Some(pipeline);
     }
-    let pipeline = with_jobs.as_ref().unwrap_or(&project);
     let mut report = UnusedColumnsReport {
         tables: Vec::new(),
         columns_unused: 0,

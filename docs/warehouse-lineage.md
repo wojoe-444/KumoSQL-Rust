@@ -212,7 +212,7 @@ An **end** has `table`, `column`, `field` and `end`:
 | `temporary_table` | A script temporary table was changed in a way the analysis cannot follow. |
 | `writers_untraced` | Some writers have no query text, run a `CALL` that was not inlined, or use dynamic SQL. Supply the procedures (`with_procedures`, or [`--procedures`](cli.md#kumosql-lineage---compiled-graph-file---jobs-path) on the command line) or the missing history. |
 | `call_not_inlined`, `dynamic_sql` | As above, for the step itself. |
-| `opaque_view` | Load the view's definition (`view_definitions`) or add the view to the roots. |
+| `opaque_view` | Give the view's definition with [`--views`](cli.md#views-defined-outside-the-project) (`view_definitions` in Rust), or add the view to the roots. |
 | `dropped` | The lineage goes through a table that has since been dropped. |
 | `unparsed_model`, `unsupported_sql`, `template`, `time_limit`, `cycle`, `multiple_writers`, `filters_unknown`, `other` | See the gap kind table linked above. |
 
@@ -245,7 +245,7 @@ Every table that any loaded SQL reads or writes gets a row, and so does every ro
 | `missing` | The snapshot shows the table does not exist. |
 | `writers_untraced` | Loaded jobs write it, but none of their writes could be traced. |
 | `multiple_writers` | Several writers, and none was chosen. |
-| `opaque_view` | A view whose definition is not loaded. |
+| `opaque_view` | A view whose definition is not loaded (see [`--views`](cli.md#views-defined-outside-the-project)). |
 | `declared` | Declared by the project. No loaded job wrote it. |
 | `no_writer_in_window` | Referenced, but no loaded job wrote it in the window, and it is not a root or declared. |
 

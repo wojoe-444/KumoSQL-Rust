@@ -78,6 +78,7 @@ every command except `schema`, `--help` and `--version`; `--no-config` skips it.
 
 | `refactor_admission` | `active_assertions` or `strict` | `reduce`, `verify`, `apply-plan`, `consolidate`, `model-reuse` and `prove-models`: `active_assertions` (the default) lets a proof rest on a declared key or NOT NULL column that an enabled, retained assertion states, assumed to pass, and reports it as conditional; `strict` accepts only unconditional proofs, as `--strict-admission` does. `--assume-assertions` wins over `strict`. See [refactor admission](cli.md#refactor-admission-assertions-assumed-to-pass). `kumosql config` prints the key only when the file sets it. |
 | `functions` | list of paths | `--functions` of every command that loads a project, when the flag is absent: the flag replaces the whole list. Each path is a `.sql` file or folder with `CREATE FUNCTION` statements, or an `INFORMATION_SCHEMA.ROUTINES` export (see [functions defined outside the project](cli.md#functions-defined-outside-the-project)). `kumosql config` prints the key only when the file sets it. |
+| `views` | list of paths | `--views` of the commands that have it, when the flag is absent: the flag replaces the whole list. Each path is a `.sql` file or folder with `CREATE VIEW` statements, or an `INFORMATION_SCHEMA.VIEWS` export (see [views defined outside the project](cli.md#views-defined-outside-the-project)). `kumosql config` prints the key only when the file sets it. |
 
 `--abbreviation` replaces the file's whole `metrics.abbreviations` map, as every flag replaces the whole value.
 

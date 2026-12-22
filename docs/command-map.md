@@ -333,7 +333,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::transforms` | `transforms` | |
 | `kumosql_pipeline::types` | | Support module: shared types. |
 | `kumosql_pipeline::udf_model` | | Support module: user-defined function model for the loader. |
-| `kumosql_pipeline::view_definitions` | | Support module: view definitions loaded for lineage. |
+| `kumosql_pipeline::view_definitions` | | Support module: `--views` of `lineage`, `impact`, `unused-columns` and the other commands that trace columns. Reading definitions from BigQuery is not in the CLI, which has no network access. |
 | `kumosql_pipeline::warehouse_schema` | | Support module: warehouse schema snapshot type; `--schema` reads schemas. |
 | `kumosql_pipeline::workflow_configs` | `schedules` | |
 | `kumosql_pipeline::writers` | `lineage` | |

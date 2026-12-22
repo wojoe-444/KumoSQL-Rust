@@ -17,7 +17,7 @@ kumosql lineage --compiled-graph graph.json --model fct_sales --column doubled -
 `--model` needs `--project DIR` or `--compiled-graph FILE` (`--jobs` and `--schema` work as before; edges that come from job SQL say so). The report is the usual `kumosql/lineage/v1` document, limited to the node, with three additions:
 
 - `target`: the resolved `model`, the `upstream_models` and `downstream_models` within `--depth` (nearest first), `models_total` and `models_analyzed`.
-- `edges`: one entry per hop of column lineage, sorted by direction, distance and column. Each has `from` and `to` (`node`, `column`, and `field` for a struct field), the `transform` of the column it builds (`passthrough`, `rename`, `computed`, `aggregated`, `windowed`, `literal`, `union` or `unknown`), its `status`, `source` (`project` for the SQL of a model, `jobs` for loaded job SQL), `direction` (`upstream` or `downstream` of the node) and `distance` from the node.
+- `edges`: one entry per hop of column lineage, sorted by direction, distance and column. Each has `from` and `to` (`node`, `column`, and `field` for a struct field), the `transform` of the column it builds (`passthrough`, `rename`, `computed`, `aggregated`, `windowed`, `literal`, `union` or `unknown`), its `status`, `source` (`project` for the SQL of a model, `jobs` for loaded job SQL, `views` for a view of `--views`), `direction` (`upstream` or `downstream` of the node) and `distance` from the node.
 - `column_lineage`: the usual rows, for the node's columns and every column on an edge.
 
 ### What is analyzed
@@ -48,7 +48,7 @@ kumosql impact . --target reporting.fct_sales.amount --usage exports/usage.csv -
 
 `--target TABLE.COLUMN` names the column in place of `--table` and `--column` (the text after the last dot is the column). With a column, the report gains `column_impact`:
 
-- `edges`: every column built from the target, hop by hop, each with its `transform`. A column built through several columns is listed once per hop. `source` is `project` for the SQL of a model and `jobs` for tables written by the jobs of `--jobs`.
+- `edges`: every column built from the target, hop by hop, each with its `transform`. A column built through several columns is listed once per hop. `source` is `project` for the SQL of a model, `jobs` for tables written by the jobs of `--jobs` and `views` for the views of [`--views`](cli.md#views-defined-outside-the-project).
 - `consumers`: the readers outside the project (from `--usage`) of the target and of each of those columns, one entry per consumer and column. A reader that says which columns it reads is listed only when it reads the column (or `*`); one that does not say is listed, with `columns_known: false`. `via` is the column of the project it reads, `distance` is the hops from the target (0 for the target itself) and `source` says where it comes from: `bi` (workbooks, dashboards, notebooks), `jobs` (scheduled jobs and queries), `warehouse` (warehouse readers and service accounts) or `other`.
 - `summary`: counts of both, by transform, source and consumer type.
 
