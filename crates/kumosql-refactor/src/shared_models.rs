@@ -2628,6 +2628,12 @@ pub struct SupersetCaller {
     pub sql: Option<String>,
     /// The variant's own filters as the caller writes them. Only when the group is proven.
     pub residual_filters: Vec<String>,
+    /// The thin caller of a group that is not proven: **not proved to be safe**, check it with
+    /// `check_sql` before using it. None when the group is proven or a caller differs.
+    pub candidate_sql: Option<String>,
+    /// Counts the rows that the variant and the candidate caller (over the candidate shared model)
+    /// do not return equally often. 0 means they agree on the data it is run on.
+    pub check_sql: Option<String>,
     pub assumptions: Vec<String>,
     pub admission: Admission,
     /// What would settle a caller that is not `proven` (all of it is needed), as
@@ -2658,6 +2664,9 @@ pub struct NearDuplicateSuperset {
     pub reason: String,
     /// The shared superset model. Only when the group is proven.
     pub shared_sql: Option<String>,
+    /// The shared model the callers' `candidate_sql` reads, for a group that is not proven.
+    /// **Not proved to be safe.**
+    pub candidate_shared_sql: Option<String>,
     /// The shared model's columns. Only when the group is proven.
     pub columns: Vec<String>,
     /// The disjunction of the variants' own filters the shared model keeps. Only when the group
@@ -2693,6 +2702,19 @@ impl NearDuplicateSuperset {
         });
         if let Some(code) = &self.reason_code {
             out["reason_code"] = json!(code);
+        }
+        if let Some(sql) = &self.candidate_shared_sql {
+            out["candidate_shared_sql"] = json!(sql);
+        }
+        if let Some(callers) = out["callers"].as_array_mut() {
+            for (row, c) in callers.iter_mut().zip(&self.callers) {
+                if let Some(sql) = &c.candidate_sql {
+                    row["candidate_sql"] = json!(sql);
+                }
+                if let Some(sql) = &c.check_sql {
+                    row["check_sql"] = json!(sql);
+                }
+            }
         }
         if let Some(filter) = &self.widened_filter {
             out["widened_filter"] = json!(filter);
@@ -2757,8 +2779,9 @@ pub(crate) fn inline_superset(caller: &Query, shared: &Query, name: &str) -> Que
 /// Every absorbable cluster gets a superset planned from its variants' own SQL ([`SupersetPlan`];
 /// the cluster's suggested `shared_sql` is never used); each variant's thin caller, with the
 /// superset inlined, is proved equal to the variant under `options.admission`. A group carries
-/// SQL only when every caller is proved and admitted; other groups keep their status and a reason
-/// that names no SQL. Volatile variants (per-row random or run-dependent calls, and
+/// `shared_sql` only when every caller is proved and admitted; other groups keep their status and
+/// a reason that names no SQL, and, unless a caller differs, offer the SQL as a candidate with a
+/// check query. Volatile variants (per-row random or run-dependent calls, and
 /// stable-per-query calls unless `admit_execution`) are never planned.
 pub fn near_duplicate_supersets(
     pipeline: &Pipeline,
@@ -2861,6 +2884,7 @@ fn superset_for(
         reason_code: Some(code.into()),
         reason: reason.into(),
         shared_sql: None,
+        candidate_shared_sql: None,
         columns: Vec::new(),
         widened_filter: None,
         callers: cluster
@@ -2872,6 +2896,8 @@ fn superset_for(
                 status: UNKNOWN.into(),
                 sql: None,
                 residual_filters: Vec::new(),
+                candidate_sql: None,
+                check_sql: None,
                 assumptions: Vec::new(),
                 admission: Admission::refuse(AdmissionReason::new(AdmissionCode::Refused, reason)),
                 unlockers: Vec::new(),
@@ -2879,11 +2905,10 @@ fn superset_for(
             })
             .collect(),
     };
-    if !NEAR_DUPLICATE_KINDS.contains(&cluster.kind.as_str()) {
-        return Some(unsupported(
-            "mixed",
-            "the variants differ in more than columns, filters and constants",
-        ));
+    // Clusters that differ in other clauses have nothing to share; every other kind is the
+    // planner's to accept or refuse, with its own reason.
+    if cluster.kind == "mixed" {
+        return Some(unsupported("mixed", &cluster.reason));
     }
     if texts.iter().any(|t| t.contains("__sqlx_token_")) {
         return Some(unsupported(
@@ -2905,7 +2930,7 @@ fn superset_for(
         return Some(unsupported("not_readable", "a variant could not be read"));
     };
     let target = ObjectName::new([name.as_str()]);
-    let plans = match near_dup::plans(&variants, &target) {
+    let plans = match near_dup::plans_for_report(&variants, &target) {
         Ok(plans) => plans,
         Err(refusal) => return Some(unsupported(refusal.code(), refusal.reason())),
     };
@@ -2962,10 +2987,21 @@ fn superset_for(
         )
     };
     let proven = status == PROVEN;
+    // a disproved caller is never offered, not even as a candidate
+    let candidate = !proven && callers.iter().all(|c| c.status != DIFFERS);
     if !proven {
-        for c in &mut callers {
-            c.sql = None;
+        for (c, variant) in callers.iter_mut().zip(&cluster.variants) {
+            let caller = c.sql.take();
             c.residual_filters.clear();
+            if let (true, Some(sql)) = (candidate, caller) {
+                c.check_sql = single_query(&sql).map(|q| {
+                    bag_check_sql(
+                        &variant.sql,
+                        &print(&inline_superset(&q, &plan.shared, &name)),
+                    )
+                });
+                c.candidate_sql = Some(sql);
+            }
         }
     }
     Some(NearDuplicateSuperset {
@@ -2976,6 +3012,7 @@ fn superset_for(
         reason_code: code.map(str::to_string),
         reason: reason.into(),
         shared_sql: proven.then(|| print(&plan.shared)),
+        candidate_shared_sql: candidate.then(|| print(&plan.shared)),
         columns: if proven { plan.columns } else { Vec::new() },
         widened_filter: if proven { plan.widened } else { None },
         callers,
@@ -3027,6 +3064,10 @@ fn prove_callers(
         if result.status == EquivalenceStatus::Proven {
             assumptions = schema.notes();
             assumptions.extend(result.assumptions.iter().cloned());
+            if status == PROVEN_WITH_ASSUMPTIONS {
+                // the premises the proof rests on that automatic use does not admit
+                assumptions.extend(decision.admission.reasons.iter().map(|r| r.detail.clone()));
+            }
             assumptions = crate::util::dedup_keep_order(assumptions);
         }
         let unlockers = if status == PROVEN || status == DIFFERS {
@@ -3042,6 +3083,8 @@ fn prove_callers(
             status: status.into(),
             sql: Some(print(&plan.callers[index])),
             residual_filters: plan.residuals[index].clone(),
+            candidate_sql: None,
+            check_sql: None,
             assumptions,
             conditions: decision.missing.clone(),
             admission: decision.admission,
@@ -3051,6 +3094,18 @@ fn prove_callers(
         callers.push(caller);
     }
     Some(callers)
+}
+
+/// One row: how many distinct rows `original` and `rewritten` do not return equally often.
+fn bag_check_sql(original: &str, rewritten: &str) -> String {
+    format!(
+        "SELECT COUNT(*) AS violations\nFROM (\n  SELECT row_value\n  FROM (\n    \
+         SELECT TO_JSON_STRING(kumosql_original) AS row_value, 1 AS weight\n    \
+         FROM (\n{original}\n    ) AS kumosql_original\n    UNION ALL\n    \
+         SELECT TO_JSON_STRING(kumosql_rewritten), -1\n    \
+         FROM (\n{rewritten}\n    ) AS kumosql_rewritten\n  ) AS both_sides\n  \
+         GROUP BY row_value\n  HAVING SUM(weight) != 0\n) AS differences"
+    )
 }
 
 /// [`near_duplicate_supersets`] over `(name, sql)` pairs without a project.

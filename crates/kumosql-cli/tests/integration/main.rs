@@ -43,6 +43,7 @@ mod metric_definition;
 mod metric_diff;
 mod metric_end_to_end;
 mod metric_proof;
+mod near_duplicate_shapes;
 mod parity_analysis;
 mod proof_tiers;
 mod shared_core;

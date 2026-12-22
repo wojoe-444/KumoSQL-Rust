@@ -11,7 +11,9 @@
 //! - the shared model keeps the FROM clause (and GROUP BY) every variant has, and only the WHERE
 //!   conjuncts every variant has;
 //! - it returns the union of the variants' columns, plus every column a variant's own filters
-//!   (`residual filters`) read;
+//!   (`residual filters`) read. When two variants define one column name differently,
+//!   [`plans_for_report`] keeps each definition under its own generated name and each caller
+//!   selects its one back under the original name;
 //! - when every variant has a residual filter, the shared model keeps their disjunction (written as
 //!   `col IN (v1, v2)` when each is `col = <literal>`), so a `literal_parameters` cluster shares one
 //!   narrowed model;
@@ -44,6 +46,8 @@ pub enum PlanRefusal {
     DifferentSources,
     /// A grouped variant has filters the others do not.
     GroupedFilters,
+    /// Some variants aggregate and others do not.
+    MixedAggregation,
     /// A variant returns `*` or a column with no name.
     UnnamedColumn,
     /// Two variants return a column of one name with different definitions.
@@ -64,6 +68,7 @@ impl PlanRefusal {
             PlanRefusal::NotFilterable => "not_filterable",
             PlanRefusal::DifferentSources => "different_sources",
             PlanRefusal::GroupedFilters => "grouped_filters",
+            PlanRefusal::MixedAggregation => "mixed_aggregation",
             PlanRefusal::UnnamedColumn => "unnamed_column",
             PlanRefusal::ConflictingColumn => "conflicting_column",
             PlanRefusal::UnsupportedFilter => "unsupported_filter",
@@ -84,6 +89,7 @@ impl PlanRefusal {
             PlanRefusal::GroupedFilters => {
                 "the variants aggregate and differ in their filters, so a shared superset would change the groups"
             }
+            PlanRefusal::MixedAggregation => "some variants aggregate and others do not",
             PlanRefusal::UnnamedColumn => "a variant returns * or an unnamed column",
             PlanRefusal::ConflictingColumn => {
                 "two variants return a column of one name with different definitions"
@@ -154,6 +160,86 @@ fn has_subquery(e: &Expr) -> bool {
 
 fn text(e: &Expr) -> String {
     expr_to_sql(e)
+}
+
+/// Which shapes beyond the plain ones a plan may take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Shapes {
+    /// Keep two definitions of one column name under distinct generated names.
+    rename_conflicts: bool,
+}
+
+fn aggregates(s: &Select) -> bool {
+    s.group_by.is_some()
+        || s.projection.iter().any(|i| match i {
+            SelectItem::Expr { expr, .. } => kumosql_pipeline::sqlutil::has_aggregate(expr),
+            _ => false,
+        })
+}
+
+/// The SELECT with `GROUP BY` positions and output names replaced by the expressions they name,
+/// so that reordering or renaming the columns cannot change the groups.
+fn resolved_groups(s: &Select) -> Select {
+    let mut out = s.clone();
+    let Some(GroupBy::Items(items)) = &mut out.group_by else {
+        return out;
+    };
+    for item in items {
+        let GroupByItem::Expr(e) = item else { continue };
+        let named = match e {
+            Expr::Literal(Literal::Int(n)) => n
+                .parse::<usize>()
+                .ok()
+                .and_then(|n| n.checked_sub(1))
+                .and_then(|n| s.projection.get(n)),
+            Expr::Identifier(i) => s.projection.iter().find(|p| {
+                p.output_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(&i.value))
+            }),
+            _ => None,
+        };
+        if let Some(SelectItem::Expr { expr, .. }) = named {
+            *e = expr.clone();
+        }
+    }
+    out
+}
+
+/// Every column name the variants return or read (lower case), which a generated name must not
+/// take.
+fn taken_names(selects: &[&Select]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for s in selects {
+        let mut read = |e: &Expr| {
+            let _ = kumosql_sql::expr_walk::walk_expr_cf::<()>(e, false, &mut |x| {
+                match x {
+                    Expr::Identifier(i) => {
+                        out.insert(i.value.to_lowercase());
+                    }
+                    Expr::CompoundIdentifier(parts) => {
+                        out.extend(parts.iter().map(|p| p.value.to_lowercase()));
+                    }
+                    _ => {}
+                }
+                ControlFlow::Continue(())
+            });
+        };
+        for item in &s.projection {
+            if let SelectItem::Expr { expr, .. } = item {
+                read(expr);
+            }
+        }
+        if let Some(w) = &s.where_clause {
+            read(w);
+        }
+        out.extend(
+            s.projection
+                .iter()
+                .filter_map(|i| i.output_name())
+                .map(|n| n.to_lowercase()),
+        );
+    }
+    out
 }
 
 fn from_text(s: &Select) -> String {
@@ -310,17 +396,23 @@ fn widened(residuals: &[Vec<Expr>], widen: Widen) -> Option<Expr> {
 
 /// Shared precomputed state for building superset plans across different [`Widen`] modes.
 struct PlanContext<'a> {
-    first: &'a Select,
+    /// The first variant, with its `GROUP BY` written out as expressions.
+    first: Select,
     shared_filters: Vec<Expr>,
     residuals: Vec<Vec<Expr>>,
     items: Vec<(String, String, SelectItem)>,
     columns: Vec<String>,
     callers: Vec<Query>,
     residual_texts: Vec<Vec<String>>,
+    variants: std::marker::PhantomData<&'a Query>,
 }
 
 impl<'a> PlanContext<'a> {
-    fn new(variants: &'a [Query], target: &ObjectName) -> Result<Self, PlanRefusal> {
+    fn new(
+        variants: &'a [Query],
+        target: &ObjectName,
+        shapes: Shapes,
+    ) -> Result<Self, PlanRefusal> {
         if variants.len() < 2 {
             return Err(PlanRefusal::TooFew);
         }
@@ -345,17 +437,15 @@ impl<'a> PlanContext<'a> {
                 return Err(PlanRefusal::DifferentSources);
             }
         }
-        let first_from = from_text(selects[0]);
-        if selects[1..].iter().any(|s| from_text(s) != first_from) {
+        let resolved: Vec<Select> = selects.iter().map(|s| resolved_groups(s)).collect();
+        let first_from = from_text(&resolved[0]);
+        if resolved[1..].iter().any(|s| from_text(s) != first_from) {
             return Err(PlanRefusal::DifferentSources);
         }
-        let grouped = selects[0].group_by.is_some()
-            || selects.iter().any(|s| {
-                s.projection.iter().any(|i| match i {
-                    SelectItem::Expr { expr, .. } => kumosql_pipeline::sqlutil::has_aggregate(expr),
-                    _ => false,
-                })
-            });
+        let grouped = aggregates(selects[0]);
+        if selects[1..].iter().any(|s| aggregates(s) != grouped) {
+            return Err(PlanRefusal::MixedAggregation);
+        }
         // conjuncts with precomputed printed text (avoids re-printing the same expr 3 times)
         let conjuncts: Vec<Vec<(Expr, String)>> = selects
             .iter()
@@ -397,11 +487,10 @@ impl<'a> PlanContext<'a> {
         if grouped && residuals.iter().any(|r| !r.is_empty()) {
             return Err(PlanRefusal::GroupedFilters);
         }
-        // the union of the columns, keyed by lower-case name
-        let mut items: Vec<(String, String, SelectItem)> = Vec::new();
-        let mut outputs: Vec<Vec<String>> = Vec::new();
+        // the columns of every variant: (lower-case name, name, printed expression, item)
+        let mut returned: Vec<Vec<(String, String, String, &SelectItem)>> = Vec::new();
         for s in &selects {
-            let mut mine: Vec<String> = Vec::new();
+            let mut mine = Vec::new();
             let mut mine_lower: BTreeSet<String> = BTreeSet::new();
             for item in &s.projection {
                 let SelectItem::Expr { expr, .. } = item else {
@@ -414,17 +503,67 @@ impl<'a> PlanContext<'a> {
                 if !mine_lower.insert(lower.clone()) {
                     return Err(PlanRefusal::UnnamedColumn);
                 }
-                let printed = text(expr);
-                match items.iter().find(|(n, _, _)| *n == lower) {
-                    Some((_, existing, _)) if *existing != printed => {
-                        return Err(PlanRefusal::ConflictingColumn)
-                    }
-                    Some(_) => {}
-                    None => items.push((lower, printed, item.clone())),
-                }
-                mine.push(name);
+                mine.push((lower, name, text(expr), item));
             }
-            outputs.push(mine);
+            returned.push(mine);
+        }
+        let mut definitions: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for (lower, _, printed, _) in returned.iter().flatten() {
+            definitions.entry(lower).or_default().insert(printed);
+        }
+        let conflicting: BTreeSet<&str> = definitions
+            .iter()
+            .filter(|(_, d)| d.len() > 1)
+            .map(|(n, _)| *n)
+            .collect();
+        if !conflicting.is_empty() && !shapes.rename_conflicts {
+            return Err(PlanRefusal::ConflictingColumn);
+        }
+        // the union of the columns; a name with two definitions gets one generated name each
+        let mut taken = taken_names(&selects);
+        let mut items: Vec<(String, String, SelectItem)> = Vec::new();
+        let mut outputs: Vec<Vec<(String, String)>> = Vec::new();
+        for mine in &returned {
+            let mut reads = Vec::with_capacity(mine.len());
+            for (lower, name, printed, item) in mine {
+                let renamed = conflicting.contains(lower.as_str());
+                let found = items
+                    .iter()
+                    .find(|(n, p, _)| p == printed && (renamed || n == lower))
+                    .filter(|(n, _, _)| !renamed || n.starts_with(&format!("{lower}_")))
+                    .map(|(n, _, _)| n.clone());
+                let shared = match found {
+                    Some(n) => n,
+                    None if !renamed => {
+                        items.push((lower.clone(), printed.clone(), (*item).clone()));
+                        lower.clone()
+                    }
+                    None => {
+                        let mut n = 1;
+                        let generated = loop {
+                            let candidate = format!("{lower}_{n}");
+                            if taken.insert(candidate.clone()) {
+                                break candidate;
+                            }
+                            n += 1;
+                        };
+                        let SelectItem::Expr { expr, .. } = item else {
+                            return Err(PlanRefusal::UnnamedColumn);
+                        };
+                        items.push((
+                            generated.clone(),
+                            printed.clone(),
+                            SelectItem::Expr {
+                                expr: expr.clone(),
+                                alias: Some(Ident::new(generated.clone())),
+                            },
+                        ));
+                        generated
+                    }
+                };
+                reads.push((shared, name.clone()));
+            }
+            outputs.push(reads);
         }
         // the columns each residual filter reads, named in the shared model
         let aliases = bound_aliases(selects[0]);
@@ -484,9 +623,16 @@ impl<'a> PlanContext<'a> {
         for (index, residual) in residuals.iter().enumerate() {
             let projection = outputs[index]
                 .iter()
-                .map(|name| SelectItem::Expr {
-                    expr: Expr::Identifier(Ident::new(name.clone())),
-                    alias: None,
+                .map(|(shared, name)| {
+                    let renamed = !shared.eq_ignore_ascii_case(name);
+                    SelectItem::Expr {
+                        expr: Expr::Identifier(Ident::new(if renamed {
+                            shared.clone()
+                        } else {
+                            name.clone()
+                        })),
+                        alias: renamed.then(|| Ident::new(name.clone())),
+                    }
                 })
                 .collect();
             let mut select = Select::new(projection);
@@ -515,13 +661,14 @@ impl<'a> PlanContext<'a> {
             callers.push(Query::from_select(select));
         }
         Ok(PlanContext {
-            first: selects[0],
+            first: resolved[0].clone(),
             shared_filters,
             residuals,
             items,
             columns,
             callers,
             residual_texts,
+            variants: std::marker::PhantomData,
         })
     }
 
@@ -546,7 +693,22 @@ impl<'a> PlanContext<'a> {
 
 /// Every distinct plan ([`plan_with`]), most narrowed first: the IN list, the disjunction, then none.
 pub fn plans(variants: &[Query], target: &ObjectName) -> Result<Vec<SupersetPlan>, PlanRefusal> {
-    let ctx = PlanContext::new(variants, target)?;
+    all_plans(&PlanContext::new(variants, target, Shapes::default())?)
+}
+
+/// [`plans`] that also shares a column name with two definitions (see the module documentation).
+/// Every caller still has to be proved.
+pub(crate) fn plans_for_report(
+    variants: &[Query],
+    target: &ObjectName,
+) -> Result<Vec<SupersetPlan>, PlanRefusal> {
+    let shapes = Shapes {
+        rename_conflicts: true,
+    };
+    all_plans(&PlanContext::new(variants, target, shapes)?)
+}
+
+fn all_plans(ctx: &PlanContext<'_>) -> Result<Vec<SupersetPlan>, PlanRefusal> {
     let mut out: Vec<SupersetPlan> = Vec::new();
     let widers: &[Widen] = if ctx.residuals.iter().any(Vec::is_empty) {
         &[Widen::Off]
@@ -570,7 +732,7 @@ pub fn plan_with(
     target: &ObjectName,
     widen: Widen,
 ) -> Result<SupersetPlan, PlanRefusal> {
-    Ok(PlanContext::new(variants, target)?.build(widen))
+    Ok(PlanContext::new(variants, target, Shapes::default())?.build(widen))
 }
 
 fn parse_ref(printed: &str, _aliases: &BTreeSet<String>) -> Result<Expr, PlanRefusal> {
