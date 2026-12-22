@@ -1,0 +1,12 @@
+config { type: "table" }
+
+WITH source_orders AS (
+  SELECT * FROM ${ref("orders")}
+),
+store_names AS (
+  SELECT store_id, store_name FROM ${ref("stores")}
+)
+SELECT order_id, store_name, amount
+FROM source_orders
+JOIN store_names USING (store_id)
+WHERE amount > 0

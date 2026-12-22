@@ -706,7 +706,7 @@ const AUDITED: &[(&str, &str, usize)] = &[
     (
         "kumosql-rewrite/src/rewrite.rs",
         "EquivalenceStatus::Proven",
-        2,
+        5,
     ),
     (
         "kumosql-rewrite/src/rewrite.rs",
@@ -733,11 +733,15 @@ const AUDITED: &[(&str, &str, usize)] = &[
         "EquivalenceStatus::Proven",
         5,
     ),
+    // The model check and the near-duplicate callers: each status is labelled by the admission of
+    // the `decide_proof` call beside it, and only an admitted caller is offered as proven.
     (
         "kumosql-refactor/src/shared_models.rs",
         "EquivalenceStatus::Proven",
-        1,
+        4,
     ),
+    // Sorts the near-duplicate groups, already labelled by admission, with the proven ones first.
+    ("kumosql-refactor/src/shared_models.rs", ".proven()", 2),
     // The second and third are the congruence route (try it when the pair is unproven, keep its
     // result when proven), decided by the same `decide_proof` call.
     (
@@ -772,7 +776,24 @@ const AUDITED: &[(&str, &str, usize)] = &[
         "EquivalenceStatus::Proven",
         5,
     ),
+    // Decided by `proven`, which offers the SQL as an answer only when the proof is admitted.
+    (
+        "kumosql-analysis/src/model_reuse/side_lookups.rs",
+        "EquivalenceStatus::Proven",
+        1,
+    ),
     ("kumosql-api/src/proofs.rs", "EquivalenceStatus::Proven", 1),
+    // Asks whether a proof is missing, to try the layout-only reading; `assess` decides after it.
+    ("kumosql-api/src/proofs.rs", ".proven()", 1),
+    // Names the verdict of `prove-backend` beside its assumptions; it applies no change.
+    (
+        "kumosql-api/src/query_tools.rs",
+        "EquivalenceStatus::Proven",
+        1,
+    ),
+    ("kumosql-api/src/query_tools.rs", "SmtStatus::Proven", 2),
+    // Names the verdict of `difference` and searches for a difference when there is no proof.
+    ("kumosql-api/src/query_tools.rs", ".proven()", 2),
     // Reports the prover verdict of a metric pair as `equivalent` (with the facts it used); it
     // applies no change.
     (

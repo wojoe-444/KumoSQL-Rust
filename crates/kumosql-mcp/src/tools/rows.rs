@@ -21,6 +21,7 @@ use kumosql_pipeline::{
     ColumnFilter, ColumnRef, FilterEffect, FilterKind, LineageStatus, Transform,
 };
 use kumosql_prover::logic::{disjoint, implies, Decision, PredicateFacts};
+use kumosql_prover::util::column_parts;
 use kumosql_sql::ast::{Expr, Ident, Query, Select, SetExpr, TableFactor, UnaryOperator};
 use kumosql_sql::catalog::is_volatile_function;
 
@@ -118,14 +119,6 @@ fn is_subquery(e: &Expr) -> bool {
 fn is_aggregate_or_window(e: &Expr) -> bool {
     matches!(e, Expr::Function(f)
         if f.over.is_some() || kumosql_sql::catalog::is_aggregate_name(&f.upper_name()))
-}
-
-fn column_parts(expr: &Expr) -> Option<Vec<String>> {
-    match expr {
-        Expr::Identifier(i) => Some(vec![i.value.clone()]),
-        Expr::CompoundIdentifier(parts) => Some(parts.iter().map(|p| p.value.clone()).collect()),
-        _ => None,
-    }
 }
 
 /// The predicate with each column renamed to its lower-case table column, and its columns.

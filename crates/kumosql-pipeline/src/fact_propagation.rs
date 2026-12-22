@@ -301,11 +301,7 @@ impl Scope {
 }
 
 fn ident_parts(expr: &Expr) -> Option<Vec<String>> {
-    match expr.unnested() {
-        Expr::Identifier(i) => Some(vec![i.value.clone()]),
-        Expr::CompoundIdentifier(p) => Some(p.iter().map(|i| i.value.clone()).collect()),
-        _ => None,
-    }
+    kumosql_prover::util::column_parts(expr.unnested())
 }
 
 impl<'a> Planner<'a> {

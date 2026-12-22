@@ -216,7 +216,7 @@ pub fn cannot_fail(e: &Expr) -> bool {
     }
 }
 
-/// `(first part, rest)` of a column reference: `t.a` -> `("t", ["a"])`, `a` -> `("a", [])`.
+/// The name parts of a column reference (`a`, `t.a`, `t.s.f`), or `None` for anything else.
 pub fn column_parts(e: &Expr) -> Option<Vec<String>> {
     match e {
         Expr::Identifier(i) => Some(vec![i.value.clone()]),

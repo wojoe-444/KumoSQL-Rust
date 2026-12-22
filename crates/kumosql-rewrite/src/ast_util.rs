@@ -381,14 +381,7 @@ pub(crate) fn has_window(expr: &Expr) -> bool {
     kumosql_prover::util::contains_window(expr)
 }
 
-/// The column parts of a column reference (`a`, `t.a`), or `None`.
-pub(crate) fn column_parts(expr: &Expr) -> Option<Vec<String>> {
-    match expr {
-        Expr::Identifier(i) => Some(vec![i.value.clone()]),
-        Expr::CompoundIdentifier(parts) => Some(parts.iter().map(|p| p.value.clone()).collect()),
-        _ => None,
-    }
-}
+pub(crate) use kumosql_prover::util::column_parts;
 
 /// Call `f` on every column reference of an expression that belongs to the expression's own
 /// scope (not those inside subqueries).
