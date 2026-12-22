@@ -959,8 +959,8 @@ pub fn dynamic_sentinels(sql: &str) -> Result<Vec<String>> {
     Ok(out)
 }
 
-/// Refused: the text holds a positional sentinel, which means different things in different models.
-pub const LOADER_TOKEN_REASON: &str = "unsupported: it holds a Dataform expression the loader masked by position (__sqlx_token_N__), which can expand to any SQL and stands for a different expression in each model; compile the SQLX to prove it";
+/// Refused: the text holds a loader sentinel, so what its expression expands to is unknown.
+pub const LOADER_TOKEN_REASON: &str = "unsupported: it holds a Dataform expression the loader could not evaluate, which can expand to any SQL; compile the SQLX to prove it";
 /// Refused: a string literal holds a masked expression, so its value is unknown.
 pub const STRING_REASON: &str = "unsupported: a string literal holds a masked Dataform expression, so its value is unknown; compile the SQLX to prove it";
 

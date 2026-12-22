@@ -15,6 +15,7 @@ mod external_consumers;
 mod format_files;
 mod git_refs;
 mod known_differences;
+mod masked_expressions;
 mod minimize_compiled;
 mod minimize_limits;
 mod model_reuse_shapes;

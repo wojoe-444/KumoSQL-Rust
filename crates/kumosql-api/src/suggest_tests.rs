@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use kumosql_pipeline::SchemaFile;
+use kumosql_pipeline::{Pipeline, SchemaFile};
 use kumosql_refactor::shared_models::{is_project_file, read_project_files};
 use kumosql_refactor::test_advice::{
     self, Budget, Limits, PremiseKey, Recommendation, RecommendationKind, SuggestTests,
@@ -352,10 +352,22 @@ pub(crate) fn suggest_tests_with_schema(
         ..SuggestTestsOptions::default()
     };
     let result = test_advice::suggest_tests(&side.pipeline, &files, &options);
-    Ok(Envelope::new(
-        Command::SuggestTests,
-        output_with_budget(side.source, result, schema, budget),
-    ))
+    let mut body = output_with_budget(side.source, result, schema, budget);
+    restore_masked(&side.pipeline, &mut body);
+    Ok(Envelope::new(Command::SuggestTests, body))
+}
+
+/// Name masked Dataform expressions by their text in every part of the body, after the extra
+/// checks have been built from the names the pipeline uses.
+fn restore_masked(pipeline: &Pipeline, body: &mut SuggestTestsOutput) {
+    use std::mem::take;
+    body.recommendations = pipeline.restore_masked(take(&mut body.recommendations));
+    body.unverifiable = pipeline.restore_masked(take(&mut body.unverifiable));
+    body.prerequisites = pipeline.restore_masked(take(&mut body.prerequisites));
+    body.collected = pipeline.restore_masked(take(&mut body.collected));
+    body.notes = pipeline.restore_masked(take(&mut body.notes));
+    body.stand_in_discovery = pipeline.restore_masked(take(&mut body.stand_in_discovery));
+    body.model_overlap = pipeline.restore_masked(take(&mut body.model_overlap));
 }
 
 /// The command's body from a library result, with the `extra_checks` a schema allows.
@@ -662,7 +674,7 @@ pub(crate) fn for_plan(
         bytes: bytes.as_ref().map(|f| f as &dyn Fn(&str) -> Option<u64>),
     };
     let result = test_advice::suggest_tests_for_plan(&pipeline, &files, stand_in_checks, &options);
-    Ok(plan_section_with_budget(result, schema, budget))
+    Ok(pipeline.restore_masked(plan_section_with_budget(result, schema, budget)))
 }
 
 #[cfg(test)]

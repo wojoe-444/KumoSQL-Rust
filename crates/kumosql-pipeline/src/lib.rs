@@ -90,6 +90,7 @@ pub mod loader;
 pub mod malloy;
 pub mod malloy_check;
 pub mod malloy_model;
+mod masked;
 pub mod pipeline;
 pub mod policy_tags;
 pub mod procedures;
