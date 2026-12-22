@@ -508,6 +508,8 @@ const OTHERS: &[(&str, &[&str])] = &[
     ("containment", &["--schema"]),
     ("fix", &["--schema"]),
     ("format", &[]),
+    #[cfg(feature = "lsp")]
+    ("lsp", &[]),
     ("replay", &["--schema"]),
     ("check", &["--schema"]),
     ("lineage", &["--schema", "--compiled"]),
