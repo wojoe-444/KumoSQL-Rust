@@ -143,6 +143,17 @@ impl Default for Grain {
 }
 
 impl Grain {
+    /// What one row is, in words (`customer_id, day`, `single row`), when known.
+    pub fn in_words(&self) -> Option<String> {
+        self.known().then(|| {
+            if self.keys.is_empty() {
+                "single row".to_string()
+            } else {
+                self.keys.join(", ")
+            }
+        })
+    }
+
     pub fn unknown(reason: impl Into<String>) -> Self {
         Grain {
             keys: Vec::new(),
@@ -199,6 +210,11 @@ pub struct AttributeMeaning {
 }
 
 impl AttributeMeaning {
+    /// The meaning, when it is known.
+    pub fn known_meaning(&self) -> Option<&str> {
+        self.meaning.as_deref().filter(|_| self.status == "known")
+    }
+
     pub fn unknown(column: impl Into<String>, reason: impl Into<String>) -> Self {
         AttributeMeaning {
             column: column.into(),

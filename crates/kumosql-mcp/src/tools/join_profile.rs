@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use kumosql_analysis::data_profile::{self, Executor, LocalExecutor, ProfileError};
+use kumosql_analysis::join_sql::count;
 use regex::Regex;
 use serde_json::{json, Value};
 
@@ -262,21 +263,6 @@ SUM(CASE WHEN ok THEN n - 1 ELSE 0 END) AS d, MAX(CASE WHEN ok THEN n ELSE 0 END
     out
 }
 
-fn int_of(value: Option<&Value>) -> u64 {
-    match value {
-        Some(Value::Number(n)) => n
-            .as_u64()
-            .or_else(|| n.as_f64().map(|f| f.max(0.0) as u64))
-            .unwrap_or(0),
-        Some(Value::String(s)) => s
-            .trim()
-            .parse::<f64>()
-            .map(|f| f.max(0.0) as u64)
-            .unwrap_or(0),
-        _ => 0,
-    }
-}
-
 fn rate(part: u64, whole: u64) -> Option<f64> {
     (whole > 0).then(|| ((part as f64 / whole as f64) * 1e6).round() / 1e6)
 }
@@ -379,7 +365,7 @@ pub fn read_rows(
         .iter()
         .find(|r| r.get("kind").and_then(Value::as_str) == Some("summary"))
         .ok_or("the join profile query returned no summary row")?;
-    let n = |name: &str| int_of(summary.get(name));
+    let n = |name: &str| count(summary.get(name));
     let mut sides = BTreeMap::new();
     for (side, p, matched) in [("left", "l", "lm"), ("right", "r", "rm")] {
         let rows_ = n(&format!("{p}r"));
@@ -402,8 +388,8 @@ pub fn read_rows(
         .map(|r| {
             (
                 r.get("v").cloned().unwrap_or(Value::Null),
-                int_of(r.get("lr")),
-                int_of(r.get("ln")),
+                count(r.get("lr")),
+                count(r.get("ln")),
             )
         })
         .filter(|(_, _, u)| *u > 0)

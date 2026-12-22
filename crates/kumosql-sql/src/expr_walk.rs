@@ -1067,6 +1067,23 @@ impl Statement {
 
 // ------------------------------------------------------------------------- query walks
 
+impl Query {
+    /// The name of every WITH table anywhere in the query, lower-cased; a name defined twice is
+    /// listed twice.
+    pub fn cte_names(&self) -> Vec<String> {
+        struct Names(Vec<String>);
+        impl Visitor for Names {
+            fn visit_query(&mut self, query: &Query) {
+                let ctes = query.with.iter().flat_map(|w| &w.ctes);
+                self.0.extend(ctes.map(|c| c.name.value.to_lowercase()));
+            }
+        }
+        let mut names = Names(Vec::new());
+        walk_query(self, &mut names);
+        names.0
+    }
+}
+
 /// Visit every expression inside `query` (including CTEs, subqueries, `LIMIT`, `WINDOW`,
 /// `ORDER BY ... COLLATE`, `Unpivot` alias expressions, and all pipe operators), with early exit.
 pub fn visit_query_exprs_cf<'a, B>(

@@ -55,10 +55,7 @@ pub struct Ledger {
 
 impl Ledger {
     pub fn load() -> Result<Ledger, String> {
-        let path = crate::manifest::fixtures_dir().join("adjudications.json");
-        let text =
-            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+        crate::manifest::read_json(&crate::manifest::fixtures_dir().join("adjudications.json"))
     }
 
     fn find(&self, record: &CheckRecord) -> Option<&Entry> {

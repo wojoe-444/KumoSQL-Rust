@@ -933,9 +933,13 @@ fn compare_parity(request: &ParityRequest) -> ParityReport {
 
     let legacy_has_agg =
         legacy_select.group_by.is_some() || legacy_cols.iter().any(|c| contains_agg(&c.norm_expr));
+    let legacy_outputs: Vec<Output> = legacy_cols
+        .iter()
+        .map(|c| (c.name.as_str(), &c.norm_expr, contains_agg(&c.norm_expr)))
+        .collect();
     let legacy_group_keys = extract_group_keys(
         legacy_select,
-        &legacy_cols,
+        &legacy_outputs,
         legacy_single_alias.as_deref(),
         &legacy_aliases,
     );
@@ -2147,30 +2151,41 @@ fn extract_legacy_columns(
     single_alias: Option<&str>,
     aliases: &BTreeMap<String, String>,
 ) -> Result<Vec<LegacyCol>, Unmodeled> {
-    let mut out = Vec::new();
-    for (idx, item) in select.projection.iter().enumerate() {
-        match item {
+    let items = named_items(select, "SELECT list")?;
+    Ok(items
+        .into_iter()
+        .map(|(name, expr)| LegacyCol {
+            name,
+            norm_expr: normalize_expr_with_aliases(expr, single_alias, aliases),
+        })
+        .collect())
+}
+
+/// The output name and expression of every item of the SELECT list, which `place` names. Wildcards
+/// of the outer SELECT are expanded before this point.
+fn named_items<'a>(
+    select: &'a Select,
+    place: &'static str,
+) -> Result<Vec<(String, &'a Expr)>, Unmodeled> {
+    let items = select.projection.iter().enumerate();
+    items
+        .map(|(idx, item)| match item {
             SelectItem::Expr { expr, alias } => {
                 let name = alias
                     .as_ref()
                     .map(|a| a.value.to_lowercase())
                     .or_else(|| expr.implicit_name().map(|s| s.to_lowercase()))
                     .unwrap_or_else(|| format!("_col_{idx}"));
-                out.push(LegacyCol {
-                    name,
-                    norm_expr: normalize_expr_with_aliases(expr, single_alias, aliases),
-                });
+                Ok((name, expr))
             }
-            // Wildcards of the outer SELECT are expanded before this point.
             SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard { .. } => {
-                return Err(Unmodeled::unsupported(
-                    "SELECT list",
+                Err(Unmodeled::unsupported(
+                    place,
                     "a wildcard remains after expansion; list the columns explicitly",
-                ));
+                ))
             }
-        }
-    }
-    Ok(out)
+        })
+        .collect()
 }
 
 // ================================================================================ wildcards
@@ -2463,42 +2478,24 @@ fn extract_target_cols(
     single_alias: Option<&str>,
     source_table: Option<&str>,
 ) -> Result<Vec<TargetCol>, Unmodeled> {
-    let mut out = Vec::new();
-    for (idx, item) in select.projection.iter().enumerate() {
-        match item {
-            SelectItem::Expr { expr, alias } => {
-                let name = alias
-                    .as_ref()
-                    .map(|a| a.value.to_lowercase())
-                    .or_else(|| expr.implicit_name().map(|s| s.to_lowercase()))
-                    .unwrap_or_else(|| format!("_col_{idx}"));
-                let norm = normalize_expr(expr, single_alias);
-                let norm_key = expr_key(&norm);
-                let agg = parse_agg_info(&norm);
-                let is_one_hot = parse_one_hot_def(&norm);
-                let pivot = parse_pivot_def(&norm);
-                out.push(TargetCol {
-                    source_col: name.clone(),
-                    name,
-                    norm_expr: norm,
-                    norm_key,
-                    agg,
-                    is_group_key: false,
-                    is_one_hot,
-                    pivot,
-                    source_table: source_table.map(str::to_string),
-                });
+    let items = named_items(select, "target SELECT list")?;
+    Ok(items
+        .into_iter()
+        .map(|(name, expr)| {
+            let norm = normalize_expr(expr, single_alias);
+            TargetCol {
+                source_col: name.clone(),
+                name,
+                norm_key: expr_key(&norm),
+                agg: parse_agg_info(&norm),
+                is_group_key: false,
+                is_one_hot: parse_one_hot_def(&norm),
+                pivot: parse_pivot_def(&norm),
+                norm_expr: norm,
+                source_table: source_table.map(str::to_string),
             }
-            // Wildcards of the outer SELECT are expanded before this point.
-            SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard { .. } => {
-                return Err(Unmodeled::unsupported(
-                    "target SELECT list",
-                    "a wildcard remains after expansion; list the columns explicitly",
-                ));
-            }
-        }
-    }
-    Ok(out)
+        })
+        .collect())
 }
 
 fn group_one_hot_cols(cols: &[TargetCol]) -> BTreeMap<String, Vec<usize>> {
@@ -2511,51 +2508,50 @@ fn group_one_hot_cols(cols: &[TargetCol]) -> BTreeMap<String, Vec<usize>> {
     map
 }
 
+/// One output column as `GROUP BY` can name it: its name, its expression, and whether that holds
+/// an aggregate.
+type Output<'a> = (&'a str, &'a Expr, bool);
+
 fn extract_group_keys(
     select: &Select,
-    cols: &[LegacyCol],
+    cols: &[Output],
     single_alias: Option<&str>,
     aliases: &BTreeMap<String, String>,
 ) -> Vec<Expr> {
-    let Some(gb) = &select.group_by else {
-        return Vec::new();
-    };
-    match gb {
-        GroupBy::All => cols
+    match &select.group_by {
+        None => Vec::new(),
+        Some(GroupBy::All) => cols
             .iter()
-            .filter(|c| !contains_agg(&c.norm_expr))
-            .map(|c| c.norm_expr.clone())
+            .filter(|(_, _, aggregate)| !aggregate)
+            .map(|(_, expr, _)| (*expr).clone())
             .collect(),
-        GroupBy::Items(items) => {
-            let mut out = Vec::new();
-            for item in items {
-                if let GroupByItem::Expr(e) = item {
-                    let resolved = resolve_group_expr(e, cols, single_alias, aliases);
-                    out.push(resolved);
-                }
-            }
-            out
-        }
+        Some(GroupBy::Items(items)) => items
+            .iter()
+            .filter_map(|item| match item {
+                GroupByItem::Expr(e) => Some(resolve_group_expr(e, cols, single_alias, aliases)),
+                _ => None,
+            })
+            .collect(),
     }
 }
 
 fn resolve_group_expr(
     e: &Expr,
-    cols: &[LegacyCol],
+    cols: &[Output],
     single_alias: Option<&str>,
     aliases: &BTreeMap<String, String>,
 ) -> Expr {
     if let Expr::Literal(Literal::Int(n)) = e.unnested() {
         if let Ok(idx) = n.parse::<usize>() {
             if idx >= 1 && idx <= cols.len() {
-                return cols[idx - 1].norm_expr.clone();
+                return cols[idx - 1].1.clone();
             }
         }
     }
     if let Expr::Identifier(id) = e.unnested() {
         let lower = id.value.to_lowercase();
-        if let Some(col) = cols.iter().find(|c| c.name == lower) {
-            return col.norm_expr.clone();
+        if let Some((_, expr, _)) = cols.iter().find(|(name, _, _)| *name == lower) {
+            return (*expr).clone();
         }
     }
     normalize_expr_with_aliases(e, single_alias, aliases)
@@ -2566,40 +2562,11 @@ fn extract_group_keys_from_target(
     cols: &[TargetCol],
     single_alias: Option<&str>,
 ) -> Vec<Expr> {
-    let Some(gb) = &select.group_by else {
-        return Vec::new();
-    };
-    match gb {
-        GroupBy::All => cols
-            .iter()
-            .filter(|c| c.agg.is_none())
-            .map(|c| c.norm_expr.clone())
-            .collect(),
-        GroupBy::Items(items) => {
-            let mut out = Vec::new();
-            for item in items {
-                if let GroupByItem::Expr(e) = item {
-                    if let Expr::Literal(Literal::Int(n)) = e.unnested() {
-                        if let Ok(idx) = n.parse::<usize>() {
-                            if idx >= 1 && idx <= cols.len() {
-                                out.push(cols[idx - 1].norm_expr.clone());
-                                continue;
-                            }
-                        }
-                    }
-                    if let Expr::Identifier(id) = e.unnested() {
-                        let lower = id.value.to_lowercase();
-                        if let Some(col) = cols.iter().find(|c| c.name == lower) {
-                            out.push(col.norm_expr.clone());
-                            continue;
-                        }
-                    }
-                    out.push(normalize_expr(e, single_alias));
-                }
-            }
-            out
-        }
-    }
+    let outputs: Vec<Output> = cols
+        .iter()
+        .map(|c| (c.name.as_str(), &c.norm_expr, c.agg.is_some()))
+        .collect();
+    extract_group_keys(select, &outputs, single_alias, &BTreeMap::new())
 }
 
 fn apply_column_mask(

@@ -227,18 +227,7 @@ fn occurrence_conjuncts(
     query: &Query,
     target: &str,
 ) -> Result<Vec<Vec<Expr>>, Refuse> {
-    let mut cte_names: BTreeSet<String> = BTreeSet::new();
-    struct Ctes<'a>(&'a mut BTreeSet<String>);
-    impl Visitor for Ctes<'_> {
-        fn visit_query(&mut self, q: &Query) {
-            if let Some(w) = &q.with {
-                for c in &w.ctes {
-                    self.0.insert(c.name.value.to_lowercase());
-                }
-            }
-        }
-    }
-    walk_query(query, &mut Ctes(&mut cte_names));
+    let cte_names = query.cte_names();
     let reads = |name: &ObjectName| -> bool {
         if one_part(name).is_some_and(|p| cte_names.contains(&p.to_lowercase())) {
             return false; // a WITH table, not the model

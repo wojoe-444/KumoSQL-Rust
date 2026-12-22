@@ -22,7 +22,7 @@ use std::sync::Arc;
 use kumosql_analysis::table_profile::{profile_query, Grain, TableProfile};
 use kumosql_assets::asset_index::{ingest, AssetIndex};
 use kumosql_pipeline::definition_conflicts::{
-    self, AttributeProfile, MalloyFolders, Profiles, Report, TableProfileFacts,
+    self, MalloyFolders, Profiles, Report, TableProfileFacts,
 };
 use kumosql_pipeline::ratios::{PipelineRatios, ProfileHooks};
 use kumosql_sql::ast::Query;
@@ -45,36 +45,9 @@ pub fn saved_catalog(inputs: &Inputs) -> kumosql_bq::Catalog {
     )
 }
 
-/// What one row of a table is, in words (`customer_id, day`, `single row`), when known.
+/// What one row of a table is, in words ([`Grain::in_words`]).
 pub fn grain_text(grain: &Grain) -> Option<String> {
-    grain.known().then(|| {
-        if grain.keys.is_empty() {
-            "single row".to_string()
-        } else {
-            grain.keys.join(", ")
-        }
-    })
-}
-
-fn known_meaning(a: &kumosql_analysis::table_profile::AttributeMeaning) -> Option<String> {
-    (a.status == "known").then(|| a.meaning.clone()).flatten()
-}
-
-fn facts_of(profile: &TableProfile) -> TableProfileFacts {
-    TableProfileFacts {
-        attributes: profile
-            .attributes
-            .iter()
-            .map(|a| AttributeProfile {
-                column: a.column.clone(),
-                meaning: known_meaning(a),
-                reason: a.reason.clone(),
-                transform: a.transform.clone().unwrap_or_default(),
-            })
-            .collect(),
-        filters: profile.row_scope.filters.clone(),
-        grain: grain_text(&profile.grain),
-    }
+    grain.in_words()
 }
 
 /// The project's table profiles as the definition conflicts read them.
@@ -82,7 +55,7 @@ pub struct ProjectProfiles<'p>(pub &'p Project);
 
 impl Profiles for ProjectProfiles<'_> {
     fn model(&self, key: &str) -> Option<TableProfileFacts> {
-        self.0.profile_of(key).as_ref().map(facts_of)
+        self.0.profile_of(key).as_ref().map(TableProfileFacts::from)
     }
 
     fn queries(&self, queries: &BTreeMap<String, String>) -> BTreeMap<String, TableProfileFacts> {
@@ -92,7 +65,7 @@ impl Profiles for ProjectProfiles<'_> {
             .map(|(key, sql)| {
                 (
                     key.clone(),
-                    facts_of(&profile_query(&self.0.pipeline, sql, declared)),
+                    TableProfileFacts::from(&profile_query(&self.0.pipeline, sql, declared)),
                 )
             })
             .collect()
@@ -105,7 +78,7 @@ fn table_read(label: String, profile: &TableProfile) -> TableRead {
         meanings: profile
             .attributes
             .iter()
-            .map(|a| (a.column.clone(), known_meaning(a)))
+            .map(|a| (a.column.clone(), a.known_meaning().map(str::to_string)))
             .collect(),
         grain: profile.grain.known().then(|| profile.grain.keys.clone()),
     }

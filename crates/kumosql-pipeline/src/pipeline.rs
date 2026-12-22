@@ -9,6 +9,7 @@
 //! `SELECT *` over a table with no known columns) is a diagnostic, and results that depend on it
 //! are withheld or marked unknown rather than guessed.
 
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, OnceLock};
 
@@ -882,10 +883,10 @@ impl Pipeline {
                     return Some(key);
                 }
                 if dot_count == 0 {
-                    return resolver.resolve_slices(&[trimmed]);
+                    return resolver.resolve(&[trimmed]);
                 }
                 let parts: Vec<&str> = trimmed.split('.').collect();
-                return resolver.resolve_slices(&parts);
+                return resolver.resolve(&parts);
             }
         }
         let parts = split_reference(reference);
@@ -1120,6 +1121,26 @@ impl Pipeline {
     /// Every column each model reads anywhere (select, filters, joins, grouping).
     pub fn consumed_columns(&self) -> &BTreeMap<String, BTreeSet<ColumnRef>> {
         &self.analysis().consumed
+    }
+
+    /// The models whose target before the project's naming settings (`datasetSuffix`,
+    /// `namePrefix`, ...) matches every one of the name `parts` written.
+    pub fn models_written_as<S: AsRef<str>>(&self, parts: &[S]) -> BTreeSet<String> {
+        let Some(skipped) = 3usize.checked_sub(parts.len()) else {
+            return BTreeSet::new();
+        };
+        let written = |model: &Model| {
+            model.target_origin.as_ref().is_some_and(|origin| {
+                let logical = &origin.logical;
+                let have = [&logical.database, &logical.schema, &logical.name];
+                parts
+                    .iter()
+                    .zip(&have[skipped..])
+                    .all(|(p, h)| !h.is_empty() && p.as_ref().eq_ignore_ascii_case(h))
+            })
+        };
+        let found = self.models.iter().filter(|(_, model)| written(model));
+        found.map(|(key, _)| key.clone()).collect()
     }
 
     /// Trace a column back to source columns, reporting what is unknown on the way.
@@ -2013,12 +2034,13 @@ impl TargetResolver {
         }
     }
 
-    fn matches_slices(&self, parts: &[&str], start: usize) -> Vec<&String> {
+    fn matches<S: Borrow<str>>(&self, parts: &[S], start: usize) -> Vec<&String> {
         let suffix = if start + 1 == parts.len() {
-            if parts[start].bytes().any(|b| b.is_ascii_uppercase()) || !parts[start].is_ascii() {
-                std::borrow::Cow::Owned(parts[start].to_lowercase())
+            let part: &str = parts[start].borrow();
+            if part.bytes().any(|b| b.is_ascii_uppercase()) || !part.is_ascii() {
+                std::borrow::Cow::Owned(part.to_lowercase())
             } else {
-                std::borrow::Cow::Borrowed(parts[start])
+                std::borrow::Cow::Borrowed(part)
             }
         } else {
             std::borrow::Cow::Owned(parts[start..].join(".").to_lowercase())
@@ -2032,33 +2054,9 @@ impl TargetResolver {
             .collect()
     }
 
-    fn matches(&self, parts: &[String], start: usize) -> Vec<&String> {
-        let suffix = parts[start..].join(".").to_lowercase();
-        let Some(found) = self.by_suffix.get(&suffix) else {
-            return Vec::new();
-        };
-        found
-            .iter()
-            .filter(|key| start == 0 || key.split('.').count() <= parts.len() - start)
-            .collect()
-    }
-
-    pub(crate) fn resolve_slices(&self, parts: &[&str]) -> Option<String> {
-        for start in 0..parts.len() {
-            let found = self.matches_slices(parts, start);
-            if found.len() == 1 {
-                return Some(found[0].clone());
-            }
-            if !found.is_empty() {
-                return None;
-            }
-        }
-        None
-    }
-
     /// Most specific spelling first, then dropping leading qualifiers. A dropped qualifier only
     /// matches a key with no more qualifiers than are left: `raw.orders` is not `p.staging.orders`.
-    pub(crate) fn resolve(&self, parts: &[String]) -> Option<String> {
+    pub(crate) fn resolve<S: Borrow<str>>(&self, parts: &[S]) -> Option<String> {
         for start in 0..parts.len() {
             let found = self.matches(parts, start);
             if found.len() == 1 {

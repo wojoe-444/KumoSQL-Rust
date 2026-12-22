@@ -10,20 +10,14 @@ use serde_json::Value as Json;
 use crate::checks::{
     first_line, parse_check, rewrite_executed_check, run_eval, variants, Provenance, Verdict,
 };
-use crate::manifest::fixtures_dir;
+use crate::manifest::{fixtures_dir, read_json};
 use crate::report::{Evidence, Family, Outcome};
 use crate::run::Sink;
 use crate::values::{matches_json, table_from_json};
 
-fn read_json(path: &Path) -> Result<Json, String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
-}
-
 /// The transcribed setup tables `t` and `u`.
 pub fn database() -> Result<Database, String> {
-    let json = read_json(&fixtures_dir().join("behavior/bq-edge/tables.json"))?;
+    let json = read_json::<Json>(&fixtures_dir().join("behavior/bq-edge/tables.json"))?;
     let mut db = Database::new();
     for (name, table) in json["tables"].as_object().ok_or("tables.json: tables")? {
         db.add(
@@ -36,8 +30,8 @@ pub fn database() -> Result<Database, String> {
 
 /// Only the checked-in cases use the independent expectations and the adjudication IDs.
 pub fn run(path: &Path, sink: &mut Sink) -> Result<(), String> {
-    let file = read_json(path)?;
-    let expectations = read_json(&fixtures_dir().join("expectations/bq-edge.json"))?;
+    let file = read_json::<Json>(path)?;
+    let expectations = read_json::<Json>(&fixtures_dir().join("expectations/bq-edge.json"))?;
     let db = database()?;
     let sample = path == fixtures_dir().join("behavior/bq-edge/cases.sample.json");
     for case in file["cases"].as_array().ok_or("cases")? {

@@ -141,6 +141,11 @@ impl TableName {
 
     /// Parse `a.b.c`, `` `a.b.c` `` or `` `a`.b ``.
     pub fn parse(text: &str) -> Self {
+        TableName::from_parts(TableName::split(text))
+    }
+
+    /// The nonempty parts of a written name, without backticks or the blanks outside them.
+    pub fn split(text: &str) -> Vec<String> {
         let mut parts = Vec::new();
         let mut current = String::new();
         let mut quoted = false;
@@ -159,7 +164,7 @@ impl TableName {
         if !current.is_empty() {
             parts.push(current);
         }
-        TableName::from_parts(parts)
+        parts
     }
 
     /// `project.dataset.name` without the missing parts.
@@ -2238,18 +2243,12 @@ impl Statement {
     }
 
     /// The query a statement reads from: the statement itself, the `AS` query of `CREATE` or the
-    /// source of `INSERT`.
+    /// source of `INSERT`. Unlike [`Statement::query_ref`], not the body of a table function, which
+    /// runs only where it is called.
     pub fn query(&self) -> Option<&Query> {
         match self {
-            Statement::Query(q) => Some(q),
-            Statement::CreateTable(c) => c.query.as_deref(),
-            Statement::CreateView(c) => Some(&c.query),
-            Statement::Insert(i) => match &i.source {
-                InsertSource::Query(q) => Some(q),
-                InsertSource::Values(_) => None,
-            },
-            Statement::ExportData(e) => Some(&e.query),
-            _ => None,
+            Statement::CreateTableFunction(_) => None,
+            _ => self.query_ref(),
         }
     }
 

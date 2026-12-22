@@ -133,12 +133,7 @@ fn transform_lineage_problem(
             theirs.transform,
             Transform::Aggregated | Transform::Windowed | Transform::Unknown | Transform::Union
         );
-        let same = theirs.sources.len() == 1
-            && theirs.sources.iter().next().is_some_and(|s| {
-                s.table.eq_ignore_ascii_case(&mine.table)
-                    && s.column.eq_ignore_ascii_case(&mine.column)
-                    && s.path.is_empty()
-            });
+        let same = reads_only(&theirs.sources, mine);
         if !(scalar && same) {
             return Some(format!(
                 "lineage disagrees that output `{c}` is a function of the column `{}` alone",
@@ -147,6 +142,16 @@ fn transform_lineage_problem(
         }
     }
     None
+}
+
+/// Whether the traced sources are the whole column `mine` and nothing else.
+fn reads_only(sources: &BTreeSet<crate::types::ColumnRef>, mine: &ColumnRef) -> bool {
+    sources.len() == 1
+        && sources.iter().all(|s| {
+            s.table.eq_ignore_ascii_case(&mine.table)
+                && s.column.eq_ignore_ascii_case(&mine.column)
+                && s.path.is_empty()
+        })
 }
 
 fn opaque_plan(
@@ -192,12 +197,7 @@ fn lineage_problem(
             return Some(format!("lineage has no column `{c}`"));
         };
         let direct = matches!(theirs.transform, Transform::Passthrough | Transform::Rename);
-        let same = theirs.sources.len() == 1
-            && theirs.sources.iter().next().is_some_and(|s| {
-                s.table.eq_ignore_ascii_case(&mine.table)
-                    && s.column.eq_ignore_ascii_case(&mine.column)
-                    && s.path.is_empty()
-            });
+        let same = reads_only(&theirs.sources, mine);
         if !(direct && same) {
             return Some(format!(
                 "lineage disagrees that output `{c}` is the column `{}` unchanged",

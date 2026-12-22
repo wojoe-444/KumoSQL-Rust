@@ -838,23 +838,34 @@ pub fn load_schema_input(
 /// The JSON of a `--compiled` file: a Dataform graph with an action list.
 pub(crate) fn read_compiled_input(path: &Path) -> Result<serde_json::Value, CliError> {
     require_file(path, "--compiled file")?;
-    let invalid = || {
-        CliError::new(
-            ErrorKind::BadInput,
-            format!(
-                "--compiled {} must be a Dataform JSON graph with an action list",
-                display_name(path)
-            ),
-        )
-    };
-    let graph = kumosql_pipeline::compiled_input::read_graph_file(path).map_err(|_| invalid())?;
-    if !["tables", "assertions", "operations", "declarations"]
+    let graph = kumosql_pipeline::compiled_input::read_graph_file(path)
+        .map_err(|_| not_a_graph("--compiled", path))?;
+    with_actions(graph, "--compiled", path)
+}
+
+/// The error for a file given as `flag` that is no compiled graph.
+pub(crate) fn not_a_graph(flag: &str, path: &Path) -> CliError {
+    CliError::new(
+        ErrorKind::BadInput,
+        format!(
+            "{flag} {} must be a Dataform JSON graph with an action list",
+            display_name(path)
+        ),
+    )
+}
+
+/// `graph` when it lists actions. The loader accepts any JSON object: a schema or job export
+/// given by mistake must not be reported as a complete graph with no actions.
+pub(crate) fn with_actions(
+    graph: serde_json::Value,
+    flag: &str,
+    path: &Path,
+) -> Result<serde_json::Value, CliError> {
+    ["tables", "assertions", "operations", "declarations"]
         .iter()
         .any(|key| graph[*key].is_array())
-    {
-        return Err(invalid());
-    }
-    Ok(graph)
+        .then_some(graph)
+        .ok_or_else(|| not_a_graph(flag, path))
 }
 
 // ================================================================================ the commands

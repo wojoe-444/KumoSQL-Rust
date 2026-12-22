@@ -515,6 +515,34 @@ fn parse_included_outputs(text: &str, at: &str) -> Result<Vec<SpecOutput>, Seman
     })
 }
 
+/// Read a JSON or YAML document. An error is `problem` with the line and column only.
+fn read_document<T: serde::de::DeserializeOwned>(
+    text: &str,
+    problem: &str,
+) -> Result<T, SemanticError> {
+    if text.trim_start().starts_with('{') {
+        serde_json::from_str(text).map_err(|e| json_problem(problem, &e))
+    } else {
+        serde_yaml::from_str(text).map_err(|e| yaml_problem(problem, &e))
+    }
+}
+
+fn json_problem(problem: &str, e: &serde_json::Error) -> SemanticError {
+    bad(format!(
+        "{problem} (line {}, column {})",
+        e.line(),
+        e.column()
+    ))
+}
+
+fn yaml_problem(problem: &str, e: &serde_yaml::Error) -> SemanticError {
+    let at = e
+        .location()
+        .map(|l| format!(" (line {}, column {})", l.line(), l.column()))
+        .unwrap_or_default();
+    bad(format!("{problem}{at}"))
+}
+
 /// Parse a JSON or YAML output spec. A syntax or shape error reports its line and column only.
 ///
 /// A flat document ([`is_flat_output_spec`]) is lowered with [`flat_output_spec`] using only its
@@ -532,23 +560,7 @@ pub fn parse_output_spec(text: &str) -> Result<OutputSpec, SemanticError> {
         validate_spec_inner(&spec, false)?;
         return Ok(spec);
     }
-    let spec: OutputSpec = if text.trim_start().starts_with('{') {
-        serde_json::from_str(text).map_err(|e| {
-            bad(format!(
-                "not a {OUTPUT_SPEC} document (line {}, column {})",
-                e.line(),
-                e.column()
-            ))
-        })?
-    } else {
-        serde_yaml::from_str(text).map_err(|e| {
-            let at = e
-                .location()
-                .map(|l| format!(" (line {}, column {})", l.line(), l.column()))
-                .unwrap_or_default();
-            bad(format!("not a {OUTPUT_SPEC} document{at}"))
-        })?
-    };
+    let spec: OutputSpec = read_document(text, &format!("not a {OUTPUT_SPEC} document"))?;
     validate_spec_inner(&spec, false)?;
     Ok(spec)
 }
@@ -3061,7 +3073,7 @@ impl BoolParser<'_> {
             return self.resolve_pred(path, op, value);
         }
         // Bare boolean column or inlined boolean dimension.
-        self.resolve_bare(path)
+        self.resolve_pred(path, FilterOp::Eq, Value::Bool(true))
     }
 
     fn parse_path(&mut self) -> R<Vec<String>> {
@@ -3172,37 +3184,6 @@ impl BoolParser<'_> {
                 .dimensions
                 .iter()
                 .any(|d| d.name.eq_ignore_ascii_case(name))
-    }
-
-    fn resolve_bare(&mut self, path: Vec<String>) -> R<BoolExpr> {
-        if path.len() == 1 && self.eng.join_of(self.owner, &path[0]).is_none() {
-            if let Some(dim) = self
-                .eng
-                .src(self.owner)
-                .dimensions
-                .iter()
-                .find(|d| d.name.eq_ignore_ascii_case(&path[0]))
-            {
-                let expr = dim.expression.trim();
-                let plain = expr.trim_matches('`');
-                if is_name(plain) && (plain.len() + 2 == expr.len() || plain.len() == expr.len()) {
-                    if self.is_dim_name(plain) {
-                        return self.inline_bool_dim(&dim.name, expr);
-                    }
-                    return Ok(BoolExpr::Pred {
-                        path: vec![plain.to_string()],
-                        op: FilterOp::Eq,
-                        value: Value::Bool(true),
-                    });
-                }
-                return self.inline_bool_dim(&dim.name, expr);
-            }
-        }
-        Ok(BoolExpr::Pred {
-            path,
-            op: FilterOp::Eq,
-            value: Value::Bool(true),
-        })
     }
 
     fn resolve_pred(&mut self, path: Vec<String>, op: FilterOp, value: Value) -> R<BoolExpr> {

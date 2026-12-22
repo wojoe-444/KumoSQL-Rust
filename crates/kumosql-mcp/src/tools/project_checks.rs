@@ -11,11 +11,11 @@
 //! answer stays under the default bound. The answer always says that the deployed state is not
 //! read.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use kumosql_pipeline::project_checks::{
-    findings_with, summarize_findings, Finding, ProjectFacts, CHECKS,
+    conflict_findings, findings_with, summarize_findings, Finding, ProjectFacts, CHECKS,
 };
 
 use crate::answer::{clip, Answer, Listing, ToolError};
@@ -57,34 +57,9 @@ pub fn findings(p: &Project) -> Arc<Vec<Finding>> {
             ..ProjectFacts::default()
         };
         let mut found = findings_with(&p.pipeline, &facts);
-        found.extend(definition_findings(p));
+        found.extend(conflict_findings(&crate::context::definition_report(p)));
         found
     })
-}
-
-/// One finding per term defined differently in several models, the conflicts that matter most
-/// first ([`crate::context::definition_report`]).
-fn definition_findings(p: &Project) -> Vec<Finding> {
-    crate::context::definition_report(p)
-        .conflicts()
-        .into_iter()
-        .map(|term| {
-            let related: BTreeSet<String> = term
-                .definitions
-                .iter()
-                .flat_map(|e| e.members())
-                .map(|m| m.table.clone())
-                .collect();
-            Finding {
-                check: "definition_conflicts".into(),
-                table: String::new(),
-                line: term.summary(),
-                related: related.into_iter().collect(),
-                join_key: None,
-                file: None,
-            }
-        })
-        .collect()
 }
 
 fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {

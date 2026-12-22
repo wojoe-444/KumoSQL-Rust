@@ -4442,49 +4442,45 @@ fn identity_inner(q: &Query) -> Option<Query> {
 
 /// A derived table's query that can be merged into the query reading it.
 fn mergeable(q: &Query) -> Option<&Select> {
+    row_select(q, true).filter(|s| !s.from.is_empty() && is_flat(s))
+}
+
+/// The select of a query that is nothing more (no WITH, ORDER BY, LIMIT or pipe).
+fn only_select(q: &Query) -> Option<&Select> {
     if q.with.is_some() || !q.order_by.is_empty() || q.limit.is_some() || !q.pipes.is_empty() {
         return None;
     }
-    let SetExpr::Select(s) = &q.body else {
-        return None;
-    };
-    let simple = !s.distinct
-        && s.select_as.is_none()
-        && s.group_by.is_none()
-        && s.having.is_none()
-        && s.qualify.is_none()
-        && s.window.is_empty()
-        && !s.from.is_empty()
-        && is_flat(s)
-        && s.projection.iter().all(|i| match i {
-            SelectItem::Expr { expr, .. } => !contains_aggregate(expr) && !contains_window(expr),
-            _ => true,
-        });
-    simple.then_some(s)
+    match &q.body {
+        SetExpr::Select(s) => Some(s),
+        _ => None,
+    }
+}
+
+/// The [`only_select`] whose output has one row for each FROM row its WHERE keeps, computed from
+/// that row alone. `stars` allows wildcards in its list.
+fn row_select(q: &Query, stars: bool) -> Option<&Select> {
+    only_select(q).filter(|s| {
+        !s.distinct
+            && s.select_as.is_none()
+            && s.group_by.is_none()
+            && s.having.is_none()
+            && s.qualify.is_none()
+            && s.window.is_empty()
+            && s.projection.iter().all(|i| match i {
+                SelectItem::Expr { expr, .. } => {
+                    !contains_aggregate(expr) && !contains_window(expr)
+                }
+                _ => stars,
+            })
+    })
 }
 
 /// Like [`mergeable`], for a query reading one FROM item that holds joins
 /// (`SELECT a, b FROM x LEFT JOIN y ON ...`): it is spliced into the outer FROM unchanged.
 fn mergeable_joined(q: &Query) -> Option<&Select> {
-    if q.with.is_some() || !q.order_by.is_empty() || q.limit.is_some() || !q.pipes.is_empty() {
-        return None;
-    }
-    let SetExpr::Select(s) = &q.body else {
-        return None;
-    };
-    let simple = !s.distinct
-        && s.select_as.is_none()
-        && s.group_by.is_none()
-        && s.having.is_none()
-        && s.qualify.is_none()
-        && s.window.is_empty()
-        && s.from.len() == 1
-        && !matches!(s.from[0].relation, TableFactor::NestedJoin { .. })
-        && s.projection.iter().all(|i| match i {
-            SelectItem::Expr { expr, .. } => !contains_aggregate(expr) && !contains_window(expr),
-            _ => false,
-        });
-    simple.then_some(s)
+    row_select(q, false).filter(|s| {
+        s.from.len() == 1 && !matches!(s.from[0].relation, TableFactor::NestedJoin { .. })
+    })
 }
 
 /// Every FROM item is one factor without joins.
