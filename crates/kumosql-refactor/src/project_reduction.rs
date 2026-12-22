@@ -2325,6 +2325,12 @@ fn reduce_state(
         ));
     }
     let mut notes = Vec::new();
+    if let Some(what) = project.pipeline.unknown_reads() {
+        notes.push(format!(
+            "{what} was not evaluated, so it may read any table: nothing is removed or \
+             rewritten; supply a compiled graph (--compiled) to reduce this project"
+        ));
+    }
     let named = plan.column_sources.compiled + plan.column_sources.inferred;
     if named > 0 {
         notes.push(format!(
@@ -2639,6 +2645,20 @@ fn plan_in(
         .filter(|k| models.contains_key(*k))
         .cloned()
         .collect();
+    // Something not evaluated may read any table and stand for any SQL, so nothing is removed or
+    // rewritten. A verification (`head_assertions`) reports the outputs it reaches instead.
+    let unknown_reads = head_assertions
+        .is_none()
+        .then(|| project.pipeline.unknown_reads())
+        .flatten();
+    if let Some(what) = &unknown_reads {
+        for key in models.keys() {
+            leave.insert(
+                key.clone(),
+                format!("{what} was not evaluated and may read it"),
+            );
+        }
+    }
     let roots: Vec<String> = kept
         .iter()
         .chain(leave.keys())
@@ -3568,8 +3588,9 @@ fn build_with_state(
             .keys()
             .map(|k| last_part(k))
             .collect();
+    let unknown_reads = project.pipeline.unknown_reads().is_some();
     for (key, path) in &project.declarations {
-        if plan.generated_paths.contains(path) {
+        if unknown_reads || plan.generated_paths.contains(path) {
             continue;
         }
         let name = last_part(key);

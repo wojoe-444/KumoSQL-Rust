@@ -110,6 +110,7 @@ pub mod to_sqlx;
 pub mod transforms;
 pub mod types;
 pub mod udf_model;
+mod unread;
 pub mod view_definitions;
 pub mod warehouse_schema;
 pub mod workflow_configs;
