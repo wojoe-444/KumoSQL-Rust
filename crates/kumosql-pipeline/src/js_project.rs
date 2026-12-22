@@ -14,6 +14,7 @@
 //! constant, or an `includes/` module member) is read once per item. Anything computed — a name
 //! from a variable, a config from a call — makes the reading incomplete, never guessed.
 
+use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
 use indexmap::IndexMap;
@@ -46,6 +47,9 @@ pub struct JsReading {
     pub actions: Vec<JsAction>,
     /// False when some call could not be read without running the code.
     pub complete: bool,
+    /// Actions kept under a name that the file uses again, so more may be set on them than the
+    /// call shows, or that have no query at the call.
+    pub detached: BTreeSet<String>,
 }
 
 fn call_re() -> &'static Regex {
@@ -324,12 +328,15 @@ pub fn read_js(
     let mut reading = JsReading {
         actions: Vec::new(),
         complete: true,
+        detached: BTreeSet::new(),
     };
     for call in read_calls(&stripped) {
         let inside: Vec<&(usize, usize, String, Option<Vec<JsValue>>)> = loops
             .iter()
             .filter(|(s, e, _, _)| call.start >= *s && call.start < *e)
             .collect();
+        let first = reading.actions.len();
+        let kept = kept_for_later(&stripped, call.start);
         match inside.last() {
             None => match to_action(&call) {
                 Some(action) => reading.actions.push(action),
@@ -362,8 +369,27 @@ pub fn read_js(
                 }
             }
         }
+        for action in &reading.actions[first..] {
+            if action.function != "declare" && (kept || action.query.is_empty()) {
+                reading.detached.insert(action.name.clone());
+            }
+        }
     }
     reading
+}
+
+/// Whether the call that starts at `start` is assigned to a name the file mentions again.
+fn kept_for_later(text: &str, start: usize) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let Some(target) = text[..start].trim_end().strip_suffix('=') else {
+        return false;
+    };
+    let target = target.trim_end();
+    let name = &target[target.trim_end_matches(word).len()..];
+    // a member (`tables.a = publish(...)`) can be reached in too many ways to follow
+    name.is_empty()
+        || target[..target.len() - name.len()].ends_with('.')
+        || text.split(|c| !word(c)).filter(|w| *w == name).count() > 1
 }
 
 /// `${variable}` inside template literals of a substituted call (`substitute` leaves templates).

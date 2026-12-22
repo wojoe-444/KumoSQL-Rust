@@ -106,6 +106,10 @@ pub struct Pipeline {
     /// A digest of every file a folder load read (paths and contents), else empty.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub input_digest: String,
+    /// The same digest without the `.sqlx` and `.sql` files: what actions made by JavaScript
+    /// come from, besides packages.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub support_digest: String,
     /// Some file `require`s something that is not among the files read (a package, a JSON
     /// file), so equal files do not show that a helper means the same.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -170,6 +174,7 @@ impl Clone for Pipeline {
             unread_definitions: self.unread_definitions.clone(),
             unread_tables: self.unread_tables.clone(),
             input_digest: self.input_digest.clone(),
+            support_digest: self.support_digest.clone(),
             reads_unlisted_files: self.reads_unlisted_files,
             generated_files: self.generated_files.clone(),
             replaced_definitions: self.replaced_definitions.clone(),
