@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use kumosql_pipeline::{build_query_graph, GraphOptions, GraphResult, ObservedRead, Pipeline};
+use kumosql_prover::volatile::{scan_query, value_variation};
 use kumosql_prover::{prove_equivalent, EquivalenceStatus, ProveOptions};
 use kumosql_sql::ast::*;
 use serde::{Deserialize, Serialize};
@@ -704,9 +705,8 @@ fn not_shareable(proposal: &SharedLogicProposal, pipeline: &Pipeline) -> String 
     let Ok(shared) = kumosql_sql::parse_query(text) else {
         return "the shared SELECT does not parse".into();
     };
-    let found = kumosql_prover::volatile::scan_query(&shared);
-    if let Some(call) = found.per_row.first().or(found.stable.first()) {
-        return format!("the shared SELECT computes {call}, which each build evaluates again");
+    if let Some(why) = value_variation(&scan_query(&shared)) {
+        return format!("each build evaluates the shared SELECT again ({why})");
     }
     let nested = proposal.sites.iter().any(|(_, l)| {
         !(l.starts_with("query") || l.starts_with("cte:") || l.starts_with("subquery:"))

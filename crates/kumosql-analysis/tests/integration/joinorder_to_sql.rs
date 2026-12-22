@@ -209,12 +209,21 @@ fn rewrites_refuse_conditions_that_could_bind_to_a_later_relation() {
 
 #[test]
 fn rewrites_refuse_volatile_predicates() {
-    let sql = format!("SELECT t.id {CHAIN} WHERE RAND() < 0.5");
+    for sql in [
+        format!("SELECT t.id {CHAIN} WHERE RAND() < 0.5"),
+        format!("SELECT ANY_VALUE(t.v) {CHAIN}"),
+        format!("SELECT APPROX_COUNT_DISTINCT(t.v) {CHAIN}"),
+    ] {
+        let q = parse_join_query(&sql).unwrap();
+        let plan = plans(&q).remove(0);
+        let error = try_to_sql(&q, &plan).unwrap_err();
+        assert!(error.contains("volatile"), "{sql}: {error}");
+        assert_eq!(to_sql(&q, &plan), sql);
+    }
+    // one value per query run is the same value under any join order
+    let sql = format!("SELECT t.id {CHAIN} WHERE t.v > EXTRACT(YEAR FROM CURRENT_DATE())");
     let q = parse_join_query(&sql).unwrap();
-    let plan = plans(&q).remove(0);
-    let error = try_to_sql(&q, &plan).unwrap_err();
-    assert!(error.contains("volatile"), "{error}");
-    assert_eq!(to_sql(&q, &plan), sql);
+    try_to_sql(&q, &plans(&q).remove(0)).unwrap();
 }
 
 #[test]

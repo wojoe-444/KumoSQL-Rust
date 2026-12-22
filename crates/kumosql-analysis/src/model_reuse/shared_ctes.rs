@@ -16,6 +16,7 @@
 //! judged by the same admission policy.
 
 use kumosql_prover::admission::{assess, decide, Admission};
+use kumosql_prover::volatile::{scan_query, value_variation};
 use kumosql_prover::{prove_equivalent, EquivalenceResult, EquivalenceStatus, ProveOptions};
 use kumosql_sql::ast::*;
 use kumosql_sql::printer::query_to_sql_compact;
@@ -90,15 +91,11 @@ fn standalone(q: &Query, index: usize) -> Option<Query> {
 /// Every run of `q` computes the same relation: nothing volatile, approximate or
 /// order-dependent, and no row it keeps depends on how ties are broken.
 fn stable(q: &Query, options: &ProveOptions) -> Option<Vec<String>> {
-    let found = kumosql_prover::volatile::scan_query(q);
-    if !(found.per_row.is_empty()
-        && found.stable.is_empty()
-        && found.system.is_empty()
-        && found.routines.is_empty()
-        && found.order_dependent.is_empty()
-        && found.approximate.is_empty()
-        && !found.sampling)
-    {
+    let mut found = scan_query(q);
+    // ties are judged below, from the schema's keys
+    found.positional_windows.clear();
+    found.row_frames.clear();
+    if value_variation(&found).is_some() || !found.routines.is_empty() {
         return None;
     }
     let facts = options

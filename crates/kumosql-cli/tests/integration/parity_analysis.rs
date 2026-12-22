@@ -2074,3 +2074,17 @@ fn incremental_sees_the_statement_after_a_comment_that_holds_a_quote() {
     let doc = assert_valid(Command::Incremental, &out);
     assert!(out.contains("post_operations that change data"), "{doc:#}");
 }
+
+#[test]
+fn join_order_offers_no_rewritten_sql_when_the_result_can_vary() {
+    let stats = parity_fixtures().join("stats.json");
+    let st = stats.to_str().unwrap();
+    for (select, rewritten) in [("o.amount", true), ("ANY_VALUE(o.amount)", false)] {
+        let sql =
+            format!("SELECT {select} FROM orders AS o JOIN customers AS c ON o.customer_id = c.id");
+        let (out, err, code) = cli(&["join-order", &sql, "--stats", st]);
+        assert_eq!(code, Some(0), "{err}\n{out}");
+        let doc = assert_valid(Command::JoinOrder, &out);
+        assert_eq!(doc["optimized_sql"].is_string(), rewritten, "{doc:#}");
+    }
+}

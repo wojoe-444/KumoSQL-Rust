@@ -454,6 +454,25 @@ fn correlated_scalar_subquery_is_not_a_ready_shared_table() {
 }
 
 #[test]
+fn a_shared_select_that_picks_any_row_is_not_a_ready_shared_table() {
+    let proposals = scalar(
+        "SELECT ANY_VALUE(k) AS n FROM `proj.raw.u` WHERE k >= 0",
+        scalar_schema(),
+    );
+    assert!(!proposals.is_empty());
+    for p in &proposals {
+        assert!(!p.ready());
+        assert!(
+            p.unready_reasons
+                .iter()
+                .any(|r| r.contains("order-dependent aggregate")),
+            "{:?}",
+            p.unready_reasons
+        );
+    }
+}
+
+#[test]
 fn closed_scalar_subquery_with_known_columns_stays_ready() {
     let proposals = scalar(
         "SELECT COUNT(*) AS n FROM `proj.raw.u` WHERE k >= 0",

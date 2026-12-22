@@ -535,6 +535,19 @@ impl Visitor for Scanner<'_> {
     }
 }
 
+/// Why two evaluations of what was scanned can differ within one run, or `None`: the one
+/// judgment behind every "may this SQL be moved, repeated or built once" check. A caller that
+/// allows a class clears it from the scan first. Routine calls, `LIMIT` and where a table is
+/// read from are the caller's question.
+pub fn value_variation(scan: &Nondeterminism) -> Option<String> {
+    let ties = scan.positional_windows.first().or(scan.row_frames.first());
+    scan.blocking()
+        .into_iter()
+        .next()
+        .or_else(|| (scan.stable.first()).map(|s| format!("value nondeterminism: {s}")))
+        .or_else(|| ties.map(|s| format!("depends on how ties are broken: {s}")))
+}
+
 /// Scan a whole query (subqueries and CTEs included).
 pub fn scan_query(query: &Query) -> Nondeterminism {
     let mut found = Nondeterminism::default();
@@ -706,6 +719,38 @@ fn count_inner_limits(query: &Query, root: bool) -> usize {
 mod tests {
     use super::*;
     use kumosql_sql::parse_query;
+
+    #[test]
+    fn every_class_of_the_prover_scan_counts_as_variation() {
+        // no `..`: a class added to the scan fails to build here until it is placed
+        let Nondeterminism {
+            per_row: _,
+            stable: _,
+            order_dependent: _,
+            approximate: _,
+            positional_windows: _,
+            row_frames: _,
+            sampling: _,
+            system: _,
+            // judged by the callers that doubt routines or `LIMIT`
+            routines: _,
+            inner_limits: _,
+        } = Nondeterminism::default();
+        let site = || vec!["f()".to_string()];
+        let mut scans: [Nondeterminism; 8] = Default::default();
+        scans[0].per_row = site();
+        scans[1].stable = site();
+        scans[2].order_dependent = site();
+        scans[3].approximate = site();
+        scans[4].positional_windows = site();
+        scans[5].row_frames = site();
+        scans[6].sampling = true;
+        scans[7].system = site();
+        for scan in scans {
+            assert!(value_variation(&scan).is_some(), "{scan:?}");
+        }
+        assert_eq!(value_variation(&Nondeterminism::default()), None);
+    }
 
     #[test]
     fn classifies_calls() {

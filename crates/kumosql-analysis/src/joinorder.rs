@@ -25,6 +25,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use kumosql_prover::volatile::{scan_query, value_variation, Nondeterminism};
 use kumosql_sql::ast::*;
 use serde::{Deserialize, Serialize};
 
@@ -583,8 +584,12 @@ pub fn try_to_sql(query: &JoinQuery, plan: &Plan) -> Result<String, String> {
         return Err("the plan does not cover the query's relations".into());
     }
     if aliases.len() > 1 {
-        let scan = kumosql_prover::volatile::scan_query(&scan.query);
-        if !scan.per_row.is_empty() || !scan.routines.is_empty() {
+        // one value per query run is the same value under any join order
+        let scan = Nondeterminism {
+            stable: Vec::new(),
+            ..scan_query(&scan.query)
+        };
+        if value_variation(&scan).is_some() || !scan.routines.is_empty() {
             return Err("volatile and unknown routines cannot be reordered safely".into());
         }
     }
