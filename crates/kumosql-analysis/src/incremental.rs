@@ -1519,7 +1519,8 @@ pub struct SearchOptions {
     pub seeds: u64,
     pub batches: usize,
     pub seed: u64,
-    /// Source tables the changes may touch (default: all).
+    /// Source tables the changes may touch (default: all), by any spelling of their name. A model
+    /// that reads none of them is checked with batches that change nothing.
     pub tables: Option<Vec<String>>,
     pub time_limit: Option<Duration>,
 }
@@ -1840,6 +1841,18 @@ fn lookup_source<'a>(
                 .to_lowercase()
                 .ends_with(&format!(".{}", k.to_lowercase()))
     })
+}
+
+/// Whether two spellings can name one table: equal, or one is the other without its leading parts.
+pub fn same_table(a: &str, b: &str) -> bool {
+    let parts = |name: &str| -> Vec<String> {
+        name.replace('`', "")
+            .split('.')
+            .map(|part| part.trim().to_lowercase())
+            .collect()
+    };
+    let (a, b) = (parts(a), parts(b));
+    a.iter().rev().zip(b.iter().rev()).all(|(x, y)| x == y)
 }
 
 struct Shape {
@@ -2365,7 +2378,23 @@ pub fn check_incremental(
     kinds: &[&str],
     search: &SearchOptions,
 ) -> Verdict {
-    let kinds: BTreeSet<String> = kinds.iter().map(|k| k.to_string()).collect();
+    let mut kinds: BTreeSet<String> = kinds.iter().map(|k| k.to_string()).collect();
+    // the changing tables as this model spells them; none of them means nothing changes for it
+    let mut own = search.clone();
+    if let Some(tables) = &search.tables {
+        let read: Vec<String> = sources
+            .keys()
+            .filter(|source| tables.iter().any(|table| same_table(source, table)))
+            .cloned()
+            .collect();
+        if read.is_empty() {
+            kinds = BTreeSet::from(["empty".to_string()]);
+            own.tables = None;
+        } else {
+            own.tables = Some(read);
+        }
+    }
+    let search = &own;
     if !model.unmodelled.is_empty() {
         return Verdict::new(
             "unsupported",
@@ -2633,6 +2662,16 @@ pub fn scan_pipeline(
     pipeline: &kumosql_pipeline::Pipeline,
     search: &SearchOptions,
 ) -> Vec<ScanRow> {
+    scan_pipeline_with(pipeline, search, &BTreeMap::new())
+}
+
+/// [`scan_pipeline`] with the columns `(name, type)` of source tables, by lower-case name. A table
+/// that is not listed has the columns its model reads, with types guessed from their names.
+pub fn scan_pipeline_with(
+    pipeline: &kumosql_pipeline::Pipeline,
+    search: &SearchOptions,
+    columns: &BTreeMap<String, Vec<(String, String)>>,
+) -> Vec<ScanRow> {
     let mut rows = Vec::new();
     for (key, m) in &pipeline.models {
         if m.kind != kumosql_pipeline::ModelKind::Incremental {
@@ -2640,7 +2679,7 @@ pub fn scan_pipeline(
         }
         let verdicts = match incremental_model_from_pipeline(m) {
             Ok(model) => {
-                let sources = infer_sources(&model, &BTreeMap::new());
+                let sources = infer_sources(&model, &known_source_columns(&model, columns));
                 CONTRACTS
                     .iter()
                     .map(|(name, kinds)| {
@@ -2667,6 +2706,67 @@ pub fn scan_pipeline(
         });
     }
     rows
+}
+
+/// The columns [`infer_sources`] should give the tables `model` reads, from the columns
+/// `(name, type)` a schema has, by lower-case table name. A column whose type the simulation has no
+/// values for (a record, an array) stays as the query suggests, and is left out when the query
+/// does not read it.
+pub fn known_source_columns(
+    model: &IncrementalModel,
+    columns: &BTreeMap<String, Vec<(String, String)>>,
+) -> BTreeMap<String, Vec<(String, String)>> {
+    if columns.is_empty() {
+        return BTreeMap::new();
+    }
+    let simulated = |ty: &str| -> Option<&'static str> {
+        let ty = ty.to_ascii_uppercase();
+        Some(match ty.split('(').next().unwrap_or("").trim() {
+            "INT64" | "INTEGER" | "INT" | "BIGINT" | "SMALLINT" | "TINYINT" | "BYTEINT" => "INT64",
+            "FLOAT64" | "FLOAT" => "FLOAT64",
+            "NUMERIC" | "BIGNUMERIC" | "DECIMAL" | "BIGDECIMAL" => "NUMERIC",
+            "STRING" => "STRING",
+            "BOOL" | "BOOLEAN" => "BOOL",
+            "DATE" => "DATE",
+            "TIMESTAMP" => "TIMESTAMP",
+            "DATETIME" => "DATETIME",
+            _ => return None,
+        })
+    };
+    infer_sources(model, &BTreeMap::new())
+        .into_iter()
+        .filter_map(|(name, guessed)| {
+            let exact = columns.get(&name.to_lowercase());
+            let known = exact.or_else(|| {
+                let mut like = columns.iter().filter(|(table, _)| same_table(table, &name));
+                like.next()
+                    .filter(|_| like.next().is_none())
+                    .map(|(_, c)| c)
+            })?;
+            let own: Vec<(String, String)> = known
+                .iter()
+                .filter_map(|(column, ty)| match simulated(ty) {
+                    Some(ty) => Some((column.to_lowercase(), ty.to_string())),
+                    None => guessed
+                        .columns
+                        .iter()
+                        .find(|(read, _)| read.eq_ignore_ascii_case(column))
+                        .cloned(),
+                })
+                .collect();
+            (!own.is_empty()).then_some((name, own))
+        })
+        .collect()
+}
+
+/// The source tables of every incremental model of a project, as its query spells them.
+pub fn source_names(pipeline: &kumosql_pipeline::Pipeline) -> BTreeSet<String> {
+    pipeline
+        .models
+        .values()
+        .filter_map(|model| incremental_model_from_pipeline(model).ok())
+        .flat_map(|model| infer_sources(&model, &BTreeMap::new()).into_keys())
+        .collect()
 }
 
 /// Counts of outcomes per contract.

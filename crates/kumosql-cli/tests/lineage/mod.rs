@@ -129,7 +129,8 @@ fn schema_expands_stars_without_hiding_compilation_errors() {
 fn errors_are_structured_and_keep_inputs_private() {
     for args in [
         vec!["lineage", "--jobs", "jobs.json"],
-        vec!["lineage", "--schema", "schema.json"],
+        // the query is read from stdin, so the schema cannot be
+        vec!["lineage", "--schema", "-"],
         vec![
             "lineage",
             "SELECT 'private'",

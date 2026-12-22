@@ -80,6 +80,11 @@ pub struct ReduceKeepArgs {
     /// with the contract's read-only check SQL. Applies to `reduce`; `verify`, `apply-plan` and
     /// `plan-refactor` take theirs in [`crate::StackArgs::stand_ins`].
     pub stand_ins: Vec<PathBuf>,
+    /// `--logical-tables`: files or folders of logical table names, which a contract of
+    /// [`ReduceKeepArgs::stand_ins`] may use. Empty: the `semantic.logical_tables` of the run's
+    /// `kumosql.yaml`. Applies to `reduce`; the others take theirs in
+    /// [`crate::StackArgs::logical_tables`].
+    pub logical_tables: Vec<PathBuf>,
 }
 
 /// How a rewrite search weighs the axes of its moves (`reduce` and `minimize`).
@@ -231,7 +236,7 @@ impl ReduceKeepArgs {
     pub(crate) fn stand_in_contracts(
         &self,
     ) -> Result<Vec<kumosql_refactor::project_reduction::StandInContract>, CliError> {
-        crate::stand_ins::load_stand_ins(&self.stand_ins)
+        crate::stand_ins::load_stand_ins_with_logical_tables(&self.stand_ins, &self.logical_tables)
     }
 
     /// The ranking options these arguments give (the usage tables are added by the reduction).

@@ -175,6 +175,7 @@ fn options(
         same_tie_breaking,
         congruence,
         stand_ins: _, // `reduce` only
+        logical_tables: _,
     } = keep_args;
     let crate::CongruenceArgs {
         congruence,

@@ -194,11 +194,26 @@
     "observations": {
       "description": "What the job history (--jobs) added to the graph; absent without it. The edges it saw have observed true, with first_seen, last_seen and observed_count (distinct jobs).",
       "type": "object",
-      "required": ["reads", "unattributed", "unresolved", "unresolved_samples", "invalid_timestamps"],
+      "required": ["reads", "unattributed", "unattributed_samples", "unresolved", "unresolved_samples", "invalid_timestamps"],
       "additionalProperties": false,
       "properties": {
         "reads": {"description": "Reads in the history, with a script's jobs reduced to the tables they read and wrote.", "type": "integer", "minimum": 0},
         "unattributed": {"description": "Reads that add no edge: the job wrote no table, or its row names no table it read.", "type": "integer", "minimum": 0},
+        "unattributed_samples": {
+          "description": "The first reads that add no edge.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["reason", "creation_time"],
+            "additionalProperties": false,
+            "properties": {
+              "reason": {"enum": ["missing_destination", "no_references"]},
+              "creation_time": {"type": ["string", "null"]},
+              "destination_id": {"type": "string"}
+            }
+          }
+        },
+        "filtered": {"description": "With --jobs-where: reads left out because they do not match.", "type": "integer", "minimum": 0},
         "unresolved": {"description": "References and destinations that are not in the project.", "type": "integer", "minimum": 0},
         "unresolved_samples": {
           "type": "array",

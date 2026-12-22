@@ -147,6 +147,12 @@ pub struct ScoringArgs {
     /// Treat models under this path prefix as generated (repeatable), as for untangle.
     #[arg(long = "generated-path", value_name = "PREFIX")]
     generated_paths: Vec<String>,
+    /// A model made for a reader outside the project (repeatable), as for untangle.
+    #[arg(long = "endpoint", value_name = "MODEL")]
+    endpoint_models: Vec<String>,
+    /// Treat this model as generated (repeatable), as for untangle.
+    #[arg(long = "generated-model", value_name = "MODEL")]
+    generated_models: Vec<String>,
     /// Store scores per group of this grouping (tag, tag-group, folder or schema; repeatable).
     /// Default for `write`: folder. `update` keeps the groupings of the file.
     #[arg(long = "group-by", value_name = "BY", value_parser = parse_group_by)]
@@ -169,6 +175,8 @@ impl ScoringArgs {
                 score_weights: config
                     .map(|c| c.settings.score_weights.clone())
                     .unwrap_or_default(),
+                endpoint_models: self.endpoint_models,
+                generated_models: self.generated_models,
                 ..UntangleOptions::default()
             },
         }

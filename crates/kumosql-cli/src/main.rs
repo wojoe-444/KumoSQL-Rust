@@ -116,8 +116,8 @@ struct Common {
     /// ({"table": {"fields": [...]}} / {"tables": ...} / BigQuery tableReference metadata), or
     /// INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON array, JSON lines, or {"rows"|"columns": [...]}).
     /// Used by `malloy resolve` (record paths), `transforms`, `change-report`, `mcp call` and
-    /// `facts` (declared tables), `serve` and `prove` (column types). Elsewhere it is read and
-    /// checked but changes nothing.
+    /// `facts` (declared tables), `serve` and `prove` (column types). `actions`, `malloy`,
+    /// `containment` and `checks` only read and check it.
     #[arg(long, value_name = "FILE")]
     schema: Option<PathBuf>,
     /// Read local files only (the default and the only mode: this binary has no warehouse
@@ -205,6 +205,13 @@ enum Cmd {
         /// Treat models under this path prefix as generated (repeatable).
         #[arg(long = "generated-path", value_name = "PREFIX")]
         generated_paths: Vec<String>,
+        /// A model made for a reader outside the project, such as a report (repeatable): its key,
+        /// `schema.name` or name. It may be a plain wrapper, and it ends a report chain.
+        #[arg(long = "endpoint", value_name = "MODEL")]
+        endpoint_models: Vec<String>,
+        /// Treat this model as generated (repeatable): its key, `schema.name` or name.
+        #[arg(long = "generated-model", value_name = "MODEL")]
+        generated_models: Vec<String>,
         /// Report scores and findings by tag, tag-group (the config's tag_groups), folder (the first
         /// folder below definitions) or schema; repeatable. A model with several tags counts in
         /// each tag and once in the totals; --compare shows per-group deltas.
@@ -271,6 +278,12 @@ enum Cmd {
         /// Compare the stacked runs and the target's SQL over seeded synthetic data (local).
         #[arg(long)]
         synthetic: bool,
+        /// How many synthetic datasets --synthetic compares (1 to 1000, default 8).
+        #[arg(long, value_name = "N", requires = "synthetic")]
+        seeds: Option<u64>,
+        /// The time limit of each proof attempt of --equivalence, in seconds (default 20).
+        #[arg(long, value_name = "N", requires = "equivalence")]
+        timeout_seconds: Option<f64>,
         #[command(flatten)]
         compiled: OptionalProjectGraphArg,
         #[command(flatten)]
@@ -415,8 +428,9 @@ enum Cmd {
         /// lines or CSV); repeatable. A CALL is then read as the procedure's body.
         #[arg(long, requires = "jobs", value_name = "PATH")]
         procedures: Vec<PathBuf>,
-        /// Source table schema for expanding stars.
-        #[arg(long, requires = "graph", value_name = "FILE")]
+        /// The columns of the source tables, to expand stars and to place a column that names no
+        /// table.
+        #[arg(long, value_name = "FILE")]
         schema: Option<PathBuf>,
         /// Report only this model (or declared source) and the columns above and below it; models
         /// that are neither its ancestors nor its descendants are not column-traced.
@@ -1109,7 +1123,20 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
             output.pretty,
             legacy_sql.as_deref() == Some("-") || replacement_sql.as_deref() == Some("-"),
         ),
-        Cmd::Lineage { schema, output, .. } => (schema, output.pretty, false),
+        Cmd::Lineage {
+            sql,
+            project,
+            compiled_graph,
+            schema,
+            output,
+            ..
+        } => (
+            schema,
+            output.pretty,
+            project.is_none()
+                && compiled_graph.is_none()
+                && sql.as_deref().is_none_or(|sql| sql == "-"),
+        ),
         Cmd::Local(local) => match local.common_mut() {
             Some(common) => (&mut common.schema, common.pretty, false),
             None => return Ok(None),
@@ -1316,6 +1343,8 @@ fn request(
             usage,
             generated_tags,
             generated_paths,
+            endpoint_models,
+            generated_models,
             group_by,
             top,
             all,
@@ -1345,6 +1374,8 @@ fn request(
                     score_weights: config
                         .map(|c| c.settings.score_weights.clone())
                         .unwrap_or_default(),
+                    endpoint_models,
+                    generated_models,
                     top: if all { Some(0) } else { top },
                     min_nodes,
                     kinds,
@@ -1393,9 +1424,17 @@ fn request(
             models_root,
             equivalence,
             synthetic,
+            seeds,
+            timeout_seconds,
             common,
         } => {
             let schema = common.schema;
+            let limits = kumosql_cli::ServeLimits {
+                seeds,
+                timeout_seconds: timeout_seconds
+                    .map(kumosql_cli::FloatArg::from_f64)
+                    .transpose()?,
+            };
             if project.is_some() && target_sql.is_some() {
                 return Err(bad_args(
                     "--project cannot be used with --target-sql (use --models-root to anchor imports)",
@@ -1428,6 +1467,7 @@ fn request(
                             target_grain,
                             equivalence,
                             synthetic,
+                            limits,
                         },
                         schema,
                     }
@@ -1446,6 +1486,7 @@ fn request(
                             models_root,
                             equivalence,
                             synthetic,
+                            limits,
                             schema,
                         },
                         None => Request::Serve {
@@ -1457,6 +1498,7 @@ fn request(
                             models_root,
                             equivalence,
                             synthetic,
+                            limits,
                             schema,
                         },
                     }
@@ -1656,6 +1698,7 @@ fn request(
                 }
                 (None, None) => Request::Lineage {
                     sql: read_sql(sql.unwrap_or_else(|| "-".into()))?,
+                    schema,
                 },
             };
             (request, output.pretty)
@@ -2237,6 +2280,10 @@ fn cli_main() -> ExitCode {
                 semantic: semantic_paths(config.as_ref()),
                 functions: definitions.functions,
                 views: definitions.views,
+                metrics: config
+                    .as_ref()
+                    .map(|c| c.settings.metrics.clone())
+                    .unwrap_or_default(),
             };
             let output = run_with_options(&request, pretty, schema.as_deref(), &options);
             if let Some(cache) = &cache {

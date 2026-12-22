@@ -91,10 +91,9 @@ use std::path::{Path, PathBuf};
 pub mod malloy_input;
 /// What a panic prints: see [`kumosql_core::panic_report`] (`KUMOSQL_DEBUG_PANIC`).
 pub use kumosql_core::panic_report;
+pub use malloy_input::ServeLimits;
 
-use kumosql_analysis::malloy_serving::{
-    check_serving_path_with_grain, ServingOptions, ServingReport,
-};
+use kumosql_analysis::malloy_serving::{check_serving_path_with_grain, ServingReport};
 use kumosql_analysis::untangle::{
     diff_untangle, score_pipeline, UntangleDiff, UntangleReport, UsageTable,
 };
@@ -773,6 +772,22 @@ pub fn load_schema(path: Option<&Path>) -> Result<Option<SchemaFile>, CliError> 
     }
 }
 
+/// How the tables of a schema file or text are partitioned, by lower-case table name. Empty
+/// without one, or when it does not say. Call it after [`load_schema_input`], which reports a file
+/// that cannot be read.
+pub(crate) fn schema_layout(
+    path: Option<&Path>,
+    text: Option<&str>,
+) -> std::collections::BTreeMap<String, kumosql_types::partition_pruning::Partitioning> {
+    match (text, path) {
+        (Some(text), _) => kumosql_pipeline::schema_types::schema_partitioning(text),
+        (None, Some(path)) => fs_paths::read_to_string(path)
+            .map(|text| kumosql_pipeline::schema_types::schema_partitioning(&text))
+            .unwrap_or_default(),
+        (None, None) => Default::default(),
+    }
+}
+
 /// The fixed reason a column-map schema was refused (it names no table, column or value).
 fn column_map_detail(err: &kumosql_pipeline::PipelineError) -> String {
     kumosql_pipeline::schema_file::column_map_reason(err)
@@ -1315,6 +1330,7 @@ pub fn serve(
         None,
         None,
         &[],
+        &ServeLimits::default(),
     )
 }
 
@@ -1341,6 +1357,7 @@ pub fn serve_with_models_root(
         None,
         models_root,
         &[],
+        &ServeLimits::default(),
     )
 }
 
@@ -1356,7 +1373,9 @@ fn serve_with_schema(
     target_sql: Option<&str>,
     models_root: Option<&Path>,
     target_grain: &[String],
+    limits: &ServeLimits,
 ) -> Result<Envelope<ServeOutput>, CliError> {
+    let options = limits.options(equivalence, synthetic)?;
     require_file(run_file, "run file")?;
     if !run_file
         .extension()
@@ -1376,13 +1395,6 @@ fn serve_with_schema(
     let pipeline = match project {
         Some(dir) => Some(load_project_with(dir, schema, compiled)?),
         None => None,
-    };
-    let defaults = ServingOptions::default();
-    let options = ServingOptions {
-        equivalence,
-        synthetic,
-        seeds: defaults.seeds,
-        timeout: defaults.timeout,
     };
     let report = check_serving_path_with_grain(
         run_file,
@@ -1540,6 +1552,8 @@ pub enum Request {
         models_root: Option<PathBuf>,
         equivalence: bool,
         synthetic: bool,
+        /// How many synthetic datasets are compared, and how long a proof may take.
+        limits: ServeLimits,
         schema: Option<PathBuf>,
     },
     CheckMalloy {
@@ -1603,6 +1617,8 @@ pub enum Request {
         models_root: Option<PathBuf>,
         equivalence: bool,
         synthetic: bool,
+        /// How many synthetic datasets are compared, and how long a proof may take.
+        limits: ServeLimits,
         schema: Option<PathBuf>,
     },
     Containment {
@@ -1675,6 +1691,8 @@ pub enum Request {
     },
     Lineage {
         sql: String,
+        /// The columns of the tables the query reads, to expand its stars.
+        schema: Option<PathBuf>,
     },
     CompiledLineage {
         compiled_graph: PathBuf,
@@ -2072,6 +2090,8 @@ pub enum Request {
         batches: usize,
         seed: u64,
         change_kinds: Vec<String>,
+        /// The source tables that change (empty: every one).
+        changing_tables: Vec<String>,
         schema: Option<PathBuf>,
     },
     CiCheck {
@@ -2547,6 +2567,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Containment { schema, .. }
         | Request::ContainmentJson { schema, .. }
         | Request::ContainmentValues { schema, .. }
+        | Request::Lineage { schema, .. }
         | Request::CompiledLineage { schema, .. }
         | Request::ProjectLineage { schema, .. }
         | Request::Facts { schema, .. }
@@ -2624,7 +2645,6 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::FormatFiles { .. }
         | Request::Prove { .. }
         | Request::Check { .. }
-        | Request::Lineage { .. }
         | Request::Assets { .. }
         | Request::CatalogImport { .. }
         | Request::BusinessChecks { .. }
@@ -2666,7 +2686,6 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::FormatFiles { .. }
         | Request::Prove { .. }
         | Request::Check { .. }
-        | Request::Lineage { .. }
         | Request::Assets { .. }
         | Request::CatalogImport { .. }
         | Request::BusinessChecks { .. }
@@ -2716,6 +2735,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             models_root,
             equivalence,
             synthetic,
+            limits,
             ..
         } => Output::document(
             serve_with_schema(
@@ -2729,6 +2749,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 Some(target_sql),
                 models_root.as_deref(),
                 target_grain,
+                limits,
             ),
             pretty,
         ),
@@ -2813,6 +2834,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             models_root,
             equivalence,
             synthetic,
+            limits,
             ..
         } => Output::document(
             serve_with_schema(
@@ -2826,6 +2848,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 None,
                 models_root.as_deref(),
                 target_grain,
+                limits,
             ),
             pretty,
         ),
@@ -2885,7 +2908,9 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             same_tie_breaking,
         } => Output::document(prove(left, right, *same_tie_breaking), pretty),
         Request::Check { sql } => Output::document(check(sql), pretty),
-        Request::Lineage { sql } => Output::document(lineage(sql), pretty),
+        Request::Lineage { sql, .. } => {
+            Output::document(sql::lineage_with_schema(sql, schema), pretty)
+        }
         Request::CompiledLineage { jobs, view, .. }
         | Request::ProjectLineage { jobs, view, .. } => {
             let jobs = jobs.as_deref();
@@ -3141,7 +3166,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             ),
             pretty,
         ),
-        Request::ParityCore(inner) => inner.run(schema, pretty),
+        Request::ParityCore(inner) => inner.run(schema, text, pretty),
         Request::ProjectReport(inner) => inner.run(schema, pretty),
         Request::Equivalence(inner) => inner.run(pretty),
         Request::LocalData(inner) => inner.run(pretty),
@@ -3442,6 +3467,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             batches,
             seed,
             change_kinds,
+            changing_tables,
             ..
         } => Output::document(
             parity_analysis::incremental_with_schema(
@@ -3452,6 +3478,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *batches,
                 *seed,
                 change_kinds,
+                changing_tables,
                 schema,
             ),
             pretty,

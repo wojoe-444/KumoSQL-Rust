@@ -55,6 +55,7 @@ use kumosql_sql::{
     has_sqlx_placeholder, looks_like_sqlx, mask_sqlx, parse_sqlx_config, parse_statements,
     split_sqlx_sections, to_sql_compact, tokenize, Ident, ObjectName, Statement, TableFactor,
 };
+use kumosql_types::partition_pruning::{self, Partitioning};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as JsonValue};
 
@@ -2180,6 +2181,33 @@ pub struct GraphObservations {
     pub unresolved_samples: Vec<JsonValue>,
     /// Rows whose creation time could not be read, so they say nothing about when.
     pub invalid_timestamps: usize,
+    /// The first reads that add no edge, each with its reason: `missing_destination` or
+    /// `no_references`.
+    pub unattributed_samples: Vec<JsonValue>,
+    /// With `--jobs-where`: reads left out because they do not match.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filtered: Option<usize>,
+}
+
+/// The fields and values of `--jobs-where FIELD=VALUE`, which a job must all have.
+fn observation_scope(specs: &[String]) -> Result<Option<BTreeMap<String, JsonValue>>, CliError> {
+    let mut scope = BTreeMap::new();
+    for spec in specs {
+        let (field, value) = spec
+            .split_once('=')
+            .filter(|(field, _)| !field.trim().is_empty())
+            .ok_or_else(|| {
+                CliError::new(ErrorKind::BadArguments, "--jobs-where expects FIELD=VALUE")
+            })?;
+        let value = JsonValue::String(value.to_string());
+        if scope.insert(field.trim().to_string(), value).is_some() {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "--jobs-where names one field twice",
+            ));
+        }
+    }
+    Ok((!scope.is_empty()).then_some(scope))
 }
 
 /// Dataform project DAG nodes, edges, topological layers, roots, leaves, and cycles.
@@ -2187,20 +2215,49 @@ pub fn pipeline_graph(
     project_dir: &Path,
     schema: Option<&Path>,
 ) -> Result<Envelope<PipelineGraphOutput>, CliError> {
-    pipeline_graph_with_schema(project_dir, None, &[], load_schema(schema)?.as_ref())
+    pipeline_graph_with_schema(project_dir, None, &[], &[], load_schema(schema)?.as_ref())
 }
 
 pub(crate) fn pipeline_graph_with_schema(
     project_dir: &Path,
     compiled: Option<&Path>,
     jobs: &[PathBuf],
+    jobs_where: &[String],
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<PipelineGraphOutput>, CliError> {
+    if !jobs_where.is_empty() && jobs.is_empty() {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "--jobs-where needs --jobs",
+        ));
+    }
+    let scope = observation_scope(jobs_where)?;
     let mut reads = crate::job_history::job_reads(jobs)?;
     crate::job_history::forget_result_tables(&mut reads);
+    if let Some(scope) = &scope {
+        for field in scope
+            .keys()
+            .filter(|field| !matches!(field.as_str(), "job_id" | "destination"))
+        {
+            if !reads.iter().any(|read| read.attributes.contains_key(field)) {
+                return Err(CliError::new(
+                    ErrorKind::BadInput,
+                    "--jobs-where names a field that no job of the history has",
+                ));
+            }
+        }
+        for read in &mut reads {
+            // an export writes numbers and booleans as such, a flag is text
+            for value in read.attributes.values_mut() {
+                if matches!(value, JsonValue::Bool(_) | JsonValue::Number(_)) {
+                    *value = JsonValue::String(value.to_string());
+                }
+            }
+        }
+    }
     let pipeline = load_project_with(project_dir, schema, compiled)?;
     let options = GraphOptions {
-        observation_scope: None,
+        observation_scope: scope,
     };
     let graph = build_query_graph(&pipeline, &reads, &options);
     let observations = (!jobs.is_empty()).then(|| GraphObservations {
@@ -2209,6 +2266,10 @@ pub(crate) fn pipeline_graph_with_schema(
         unresolved: graph.unresolved_observation_count,
         unresolved_samples: graph.unresolved_observation_samples.clone(),
         invalid_timestamps: graph.invalid_timestamp_count,
+        unattributed_samples: graph.unattributed_observation_samples.clone(),
+        filtered: graph
+            .observation_scope_applied
+            .then_some(graph.filtered_observation_count),
     });
     let mut layer_map: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
     let mut incoming: BTreeSet<&str> = BTreeSet::new();
@@ -2595,7 +2656,9 @@ pub fn project_checks(
     check: Option<&str>,
     schema: Option<&Path>,
 ) -> Result<Envelope<ProjectChecksOutput>, CliError> {
-    project_checks_with_schema(project_dir, None, check, load_schema(schema)?.as_ref())
+    let loaded = load_schema(schema)?;
+    let layout = crate::schema_layout(schema, None);
+    project_checks_with_schema(project_dir, None, check, loaded.as_ref(), &layout)
 }
 
 pub(crate) fn project_checks_with_schema(
@@ -2603,10 +2666,26 @@ pub(crate) fn project_checks_with_schema(
     compiled: Option<&Path>,
     check: Option<&str>,
     schema: Option<&SchemaFile>,
+    layout: &BTreeMap<String, Partitioning>,
 ) -> Result<Envelope<ProjectChecksOutput>, CliError> {
     let pipeline = load_project_with(project_dir, schema, compiled)?;
+    // the schema file's partitioning by table key: it knows tables no config describes
+    let snapshot: BTreeMap<String, &Partitioning> = layout
+        .iter()
+        .filter_map(|(table, found)| Some((pipeline.resolve(table)?, found)))
+        .collect();
     let facts = kumosql_pipeline::project_checks::ProjectFacts {
         schema,
+        partitioning: (!snapshot.is_empty()).then(|| -> Box<dyn Fn(&str) -> _> {
+            Box::new(|key: &str| {
+                partition_pruning::combine(
+                    snapshot.get(key).map(|found| (*found).clone()),
+                    false,
+                    kumosql_pipeline::project_checks::config_partitioning(&pipeline, key),
+                    None,
+                )
+            })
+        }),
         ..Default::default()
     };
     let mut all = kumosql_pipeline::project_checks::findings_with(&pipeline, &facts);
@@ -3292,6 +3371,8 @@ pub enum ParityCoreRequest {
         compiled: Option<PathBuf>,
         /// Job history exports whose recorded reads are edges too.
         jobs: Vec<PathBuf>,
+        /// Only the jobs with each `FIELD=VALUE` (`user_email=etl@x.com`).
+        jobs_where: Vec<String>,
         schema: Option<PathBuf>,
     },
     Impact {
@@ -3378,7 +3459,12 @@ impl ParityCoreRequest {
         }
     }
 
-    pub(crate) fn run(&self, schema: Option<&SchemaFile>, pretty: bool) -> crate::Output {
+    pub(crate) fn run(
+        &self,
+        schema: Option<&SchemaFile>,
+        schema_text: Option<&str>,
+        pretty: bool,
+    ) -> crate::Output {
         use crate::Output;
         match self {
             ParityCoreRequest::SqlComplexity { sql } => {
@@ -3481,9 +3567,16 @@ impl ParityCoreRequest {
                 project_dir,
                 compiled,
                 jobs,
+                jobs_where,
                 ..
             } => Output::document(
-                pipeline_graph_with_schema(project_dir, compiled.as_deref(), jobs, schema),
+                pipeline_graph_with_schema(
+                    project_dir,
+                    compiled.as_deref(),
+                    jobs,
+                    jobs_where,
+                    schema,
+                ),
                 pretty,
             ),
             ParityCoreRequest::Impact {
@@ -3540,6 +3633,7 @@ impl ParityCoreRequest {
                     compiled.as_deref(),
                     check.as_deref(),
                     schema,
+                    &crate::schema_layout(self.schema_path().0, schema_text),
                 ),
                 pretty,
             ),

@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use kumosql_assets::asset_index::{ingest, AssetIndex};
 use kumosql_mcp::{Project, Tool};
 use kumosql_pipeline::{InputResolution, SchemaFile};
-use kumosql_refactor::change_report::{build_change_report, ReportOptions};
+use kumosql_refactor::change_report::{
+    build_change_report, unread_definition_files, ReportOptions,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -373,20 +375,11 @@ pub(crate) fn change_report_with_schema(
         .as_array()
         .cloned()
         .unwrap_or_default();
-    let mut diagnostics = Vec::new();
-    for (snapshot, pipeline) in [("base", &base), ("head", &head)] {
-        for diagnostic in pipeline.all_diagnostics() {
-            diagnostics.push(SnapshotDiagnostic {
-                snapshot: snapshot.to_owned(),
-                asset: diagnostic.model,
-                code: diagnostic.code,
-            });
-        }
-    }
+    let diagnostics = snapshot_diagnostics(&base, &head);
     let metric_consistency = kumosql_analysis::metrics::metric_consistency_changes(
         &base,
         &head,
-        &kumosql_analysis::metrics::MetricCandidateOptions::default(),
+        &metric_options(&crate::project_scan::configured_metrics()),
     );
     let metric_consistency = head.restore_masked(base.restore_masked(metric_consistency));
     let gate_results = if gates.fail_on_behavior_change {
@@ -406,6 +399,55 @@ pub(crate) fn change_report_with_schema(
             gates: gate_results,
         },
     ))
+}
+
+/// The code of a file whose actions could not all be read (see
+/// [`kumosql_refactor::change_report::unread_definition_files`]).
+const UNREAD_DEFINITIONS: &str = "unread_definitions";
+
+/// What the loader could not read of each side, by code instead of the free-form messages.
+pub(crate) fn snapshot_diagnostics(
+    base: &kumosql_pipeline::Pipeline,
+    head: &kumosql_pipeline::Pipeline,
+) -> Vec<SnapshotDiagnostic> {
+    let mut diagnostics = Vec::new();
+    for (snapshot, pipeline) in [("base", base), ("head", head)] {
+        for diagnostic in pipeline.all_diagnostics() {
+            diagnostics.push(SnapshotDiagnostic {
+                snapshot: snapshot.to_owned(),
+                asset: diagnostic.model,
+                code: diagnostic.code,
+            });
+        }
+    }
+    for (snapshot, path) in unread_definition_files(base, head) {
+        diagnostics.push(SnapshotDiagnostic {
+            snapshot: snapshot.to_owned(),
+            asset: path.to_owned(),
+            code: UNREAD_DEFINITIONS.to_owned(),
+        });
+    }
+    diagnostics
+}
+
+/// The comparison settings of the `metrics:` section of `kumosql.yaml`, as `metrics candidates`
+/// reads them: the split threshold follows a raised pair threshold unless it is set too.
+fn metric_options(
+    config: &crate::MetricsConfig,
+) -> kumosql_analysis::metrics::MetricCandidateOptions {
+    let defaults = kumosql_analysis::metrics::MetricCandidateOptions::default();
+    let pair_threshold = config
+        .candidate_threshold
+        .unwrap_or(defaults.pair_threshold);
+    kumosql_analysis::metrics::MetricCandidateOptions {
+        pair_threshold,
+        split_threshold: config
+            .split_threshold
+            .unwrap_or(defaults.split_threshold)
+            .max(pair_threshold),
+        abbreviations: config.abbreviations.clone(),
+        ..defaults
+    }
 }
 
 /// The model name a change is listed under: `schema.name`, else the model key.

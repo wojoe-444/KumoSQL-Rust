@@ -23,6 +23,11 @@ pub struct UntangleOptions {
     /// `score_weights` of the config: a multiplier per axis (see
     /// [`kumosql_analysis::untangle_groups::AXES`]).
     pub score_weights: BTreeMap<String, f64>,
+    /// `--endpoint`: models made for a reader outside the project. Such a model may be a plain
+    /// wrapper, and it ends a report chain.
+    pub endpoint_models: Vec<String>,
+    /// `--generated-model`: models that a generator writes, beside those of a tag or a path.
+    pub generated_models: Vec<String>,
     /// `--top N`: list N findings. `None` lists 50; `Some(0)` (`--all`) lists every finding.
     pub top: Option<usize>,
     /// `--min-nodes N`: hide duplicate and repeated-code findings smaller than N AST nodes.
@@ -153,6 +158,12 @@ impl UntangleOptions {
         config
             .generated_paths
             .extend(generated_paths.iter().cloned());
+        config
+            .endpoint_models
+            .extend(self.endpoint_models.iter().cloned());
+        config
+            .generated_models
+            .extend(self.generated_models.iter().cloned());
         config.tag_groups = self.tag_groups.clone();
         config.score_weights = self.score_weights.clone();
         config.group_by = self.group_by.clone();

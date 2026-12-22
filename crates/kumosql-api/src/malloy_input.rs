@@ -9,7 +9,7 @@ use kumosql_analysis::malloy_serving::{
 use kumosql_pipeline::malloy_model::{read_malloy_files, MAX_FILES};
 use kumosql_pipeline::SchemaFile;
 
-use super::{resolve_model, CliError, Command, Envelope, ErrorKind, Output, ServeOutput};
+use super::{resolve_model, CliError, Command, Envelope, ErrorKind, FloatArg, Output, ServeOutput};
 
 pub use kumosql_pipeline::malloy_model::MAX_FILE;
 
@@ -19,6 +19,46 @@ pub struct MalloyText {
     pub name: String,
     pub text: String,
     pub buffers: Vec<(String, String)>,
+}
+
+/// The limits of the two optional checks of `serve`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ServeLimits {
+    /// `--seeds`: how many synthetic datasets `synthetic` compares (default 8).
+    pub seeds: Option<u64>,
+    /// `--timeout-seconds`: the time limit of each proof attempt of `equivalence` (default 20).
+    pub timeout_seconds: Option<FloatArg>,
+}
+
+impl ServeLimits {
+    pub(super) fn options(
+        &self,
+        equivalence: bool,
+        synthetic: bool,
+    ) -> Result<ServingOptions, CliError> {
+        let bad = |message: &str| CliError::new(ErrorKind::BadArguments, message);
+        if self.seeds.is_some() && !synthetic {
+            return Err(bad("--seeds needs --synthetic"));
+        }
+        if self.timeout_seconds.is_some() && !equivalence {
+            return Err(bad("--timeout-seconds needs --equivalence"));
+        }
+        let defaults = ServingOptions::default();
+        Ok(ServingOptions {
+            equivalence,
+            synthetic,
+            seeds: match self.seeds {
+                None => defaults.seeds,
+                Some(count @ 1..=1000) => (0..count).collect(),
+                Some(_) => return Err(bad("--seeds must be from 1 to 1000")),
+            },
+            timeout: crate::parity_analysis::parse_timeout(
+                self.timeout_seconds,
+                "--timeout-seconds",
+            )?
+            .or(defaults.timeout),
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +75,7 @@ pub enum Operation {
         target_grain: Vec<String>,
         equivalence: bool,
         synthetic: bool,
+        limits: ServeLimits,
     },
 }
 
@@ -170,6 +211,7 @@ impl MalloyText {
                 target_grain,
                 equivalence,
                 synthetic,
+                limits,
             } => {
                 let target = match resolve_target(target, target_sql.as_deref()) {
                     Ok(t) => t,
@@ -189,12 +231,9 @@ impl MalloyText {
                 let mut input = ServingInput::new(&self.name, files[self.name.as_str()], &target);
                 input.load_import = Some(&loader);
                 input.schema = schema;
-                let defaults = ServingOptions::default();
-                input.options = ServingOptions {
-                    equivalence: *equivalence,
-                    synthetic: *synthetic,
-                    seeds: defaults.seeds,
-                    timeout: defaults.timeout,
+                input.options = match limits.options(*equivalence, *synthetic) {
+                    Ok(options) => options,
+                    Err(e) => return Output::error(&e, pretty),
                 };
                 if let Some(sql) = target_sql {
                     input = input.with_target_sql(sql);

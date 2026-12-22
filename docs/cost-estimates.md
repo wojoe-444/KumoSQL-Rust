@@ -1,7 +1,7 @@
 # Cost estimates
 
 `change-report`, `ci-check`, `untangle` and `cube-plan` can say how many bytes a model or a plan scans, how much
-slot time that is and what it costs. Every figure comes from files you give: nothing here runs a
+slot time that is and what it costs. `reduce` and `minimize` report the bytes that each move saves or adds. Every figure comes from files you give: nothing here runs a
 query, runs a dry run or contacts BigQuery.
 
 For what jobs did cost, use [`model-costs`](cli.md#job-history-reports). It prices a saved job history. `repeated-work --jobs` does the same for the models that repeat each other's work.
@@ -96,7 +96,10 @@ that is not a table with statistics is sized as its estimated rows times the ave
 its fact table, an `estimate` that overstates (the cube is narrower). Bytes written to materialize
 a cube are not counted.
 
-The project reduction (`reduce`) does not report costs yet.
+`reduce` and `minimize` take the same `--stats` and `--dry-run-bytes` files. The axes of each move and
+of the whole search then include `scan_bytes`, the estimated bytes the queries read
+([axes](cli.md#reduce-axes-ranking-and-refusal)). The axis is absent unless
+every table the queries read has statistics or a dry-run entry.
 
 ## From Rust and Python
 

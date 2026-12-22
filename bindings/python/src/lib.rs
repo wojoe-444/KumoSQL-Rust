@@ -284,6 +284,8 @@ fn untangle(
         }
     }
     let options = UntangleOptions {
+        generated_models: Vec::new(),
+        endpoint_models: Vec::new(),
         group_by: groupings,
         tag_groups: tag_groups.unwrap_or_default(),
         score_weights: score_weights.unwrap_or_default(),
@@ -337,6 +339,7 @@ fn serve(
         return run(
             py,
             Request::ServeSql {
+                limits: Default::default(),
                 run_file,
                 target,
                 target_sql,
@@ -352,6 +355,7 @@ fn serve(
     run(
         py,
         Request::Serve {
+            limits: Default::default(),
             run_file,
             target,
             target_grain: Vec::new(),
@@ -886,7 +890,7 @@ fn check(py: Python<'_>, sql: String) -> (i32, String) {
 
 #[pyfunction]
 fn lineage(py: Python<'_>, sql: String) -> (i32, String) {
-    run(py, Request::Lineage { sql }, None)
+    run(py, Request::Lineage { sql, schema: None }, None)
 }
 
 #[pyfunction]

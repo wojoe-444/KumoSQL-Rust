@@ -189,6 +189,10 @@ pub enum ParityCore {
         /// observed; repeatable.
         #[arg(long, value_name = "FILE")]
         jobs: Vec<PathBuf>,
+        /// Only the jobs of --jobs whose field has this value, such as user_email or
+        /// statement_type (repeatable; every one must match).
+        #[arg(long, value_name = "FIELD=VALUE", requires = "jobs")]
+        jobs_where: Vec<String>,
         #[command(flatten)]
         compiled: CompiledArg,
         #[command(flatten)]
@@ -640,6 +644,7 @@ impl ParityCore {
             ParityCore::PipelineGraph {
                 project_dir,
                 jobs,
+                jobs_where,
                 compiled,
                 common,
             } => (
@@ -647,6 +652,7 @@ impl ParityCore {
                     project_dir,
                     compiled: compiled.compiled,
                     jobs,
+                    jobs_where,
                     schema: common.schema,
                 },
                 common.pretty,

@@ -646,6 +646,30 @@ fn source_line(
     }
 }
 
+/// The files whose actions could not all be read, each with its side (`base` or `head`). A change
+/// to what makes those actions would go unsaid, so a comparison must name them. Empty when the
+/// JavaScript and the settings of both sides are the same.
+pub fn unread_definition_files<'a>(
+    base: &'a Pipeline,
+    head: &'a Pipeline,
+) -> Vec<(&'static str, &'a str)> {
+    let same_support = !base.support_digest.is_empty()
+        && base.support_digest == head.support_digest
+        && !head.reads_unlisted_files;
+    if same_support {
+        return Vec::new();
+    }
+    [("base", base), ("head", head)]
+        .into_iter()
+        .flat_map(|(side, pipeline)| {
+            pipeline
+                .unread_definitions
+                .iter()
+                .map(move |path| (side, path.as_str()))
+        })
+        .collect()
+}
+
 /// Compare two pipelines and return the `report` payload. Models are matched by key, so a rename is
 /// a removal plus an addition.
 pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOptions<'_>) -> Value {
@@ -972,24 +996,14 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
             }
         }
     }
-    // actions JavaScript makes that could not be read are in no list above, so a change to what
-    // makes them would go unsaid
-    let same_support = !base.support_digest.is_empty()
-        && base.support_digest == head.support_digest
-        && !head.reads_unlisted_files;
-    if !same_support {
-        for (side, pipeline) in [("base", base), ("head", head)] {
-            for path in &pipeline.unread_definitions {
-                diagnostics.push(json!({
-                    "asset": path,
-                    "message": format!(
-                        "{side}: not every action this file defines could be read without running \
-                         it, so a change to one may be missing here; supply a compiled graph \
-                         (--compiled)"
-                    ),
-                }));
-            }
-        }
+    for (side, path) in unread_definition_files(base, head) {
+        diagnostics.push(json!({
+            "asset": path,
+            "message": format!(
+                "{side}: not every action this file defines could be read without running it, so \
+                 a change to one may be missing here; supply a compiled graph (--compiled)"
+            ),
+        }));
     }
     let unmatched = options.usage.map(|usage| {
         let known: BTreeSet<String> = base

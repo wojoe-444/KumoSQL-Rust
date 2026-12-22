@@ -228,6 +228,26 @@ fn consumers_text(change: &Value) -> String {
         }
         text.push_str(&format!("assertions: {}", assertions.join(", ")));
     }
+    // readers outside the project, when a usage export was given
+    let outside: std::collections::BTreeSet<&str> = change
+        .get("external_consumers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|reader| reader.get("consumer")?.as_str())
+        .collect();
+    if !outside.is_empty() {
+        let outside: Vec<&str> = outside.into_iter().collect();
+        text = format!(
+            "{}outside the project: {}",
+            if models.is_empty() && assertions.is_empty() {
+                String::new()
+            } else {
+                format!("{text}; ")
+            },
+            outside.join(", ")
+        );
+    }
     if cons.get("complete") == Some(&Value::Bool(true)) {
         text
     } else {

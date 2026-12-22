@@ -425,6 +425,7 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
                 "untangle"
                     | "reduce"
                     | "change-report"
+                    | "ci-check"
                     | "impact"
                     | "verify"
                     | "apply-plan"

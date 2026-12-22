@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-use kumosql_pipeline::{templates, ColumnRef, Pipeline, Target, Transform};
+use kumosql_pipeline::{templates, ColumnRef, Pipeline, SchemaFile, Target, Transform};
 use kumosql_prover::{
     containment::check_containment_with_ties, smt::SAME_TIE_BREAKING_ASSUMPTION,
     ContainmentSemantics, ContainmentStatus, EquivalenceStatus, TieReport,
@@ -425,7 +425,17 @@ pub struct LineageOutput {
 
 /// Trace the query without registering a model. Keep gaps such as unexpandable stars.
 pub fn lineage(sql: &str) -> Result<Envelope<LineageOutput>, CliError> {
-    let trace = Pipeline::default()
+    lineage_with_schema(sql, None)
+}
+
+/// [`lineage`] with the columns of the tables the query reads, so its stars are expanded and a
+/// column without a table name finds its table.
+pub fn lineage_with_schema(
+    sql: &str,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<LineageOutput>, CliError> {
+    let no_models: [(String, String); 0] = [];
+    let trace = Pipeline::from_queries(no_models, schema.map(SchemaFile::to_source_schema))
         .trace_sql(&query_body(sql)?)
         .map_err(|_| invalid_query())?
         .traced;
