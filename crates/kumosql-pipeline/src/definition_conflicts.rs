@@ -396,7 +396,8 @@ fn model_definitions_matching(
         texts: HashMap::new(),
     };
     for (key, model) in &pipeline.models {
-        if model.kind == ModelKind::Assertion
+        // an assertion and a unit test define no column of the project
+        if matches!(model.kind, ModelKind::Assertion | ModelKind::Test)
             || (model.kind == ModelKind::Operations && !model.has_output)
         {
             continue;

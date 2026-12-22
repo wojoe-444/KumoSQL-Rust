@@ -523,3 +523,117 @@ fn project_checks_run_the_query_rules_when_asked() {
         folder.call(&[&["project-checks"], &args[..], &["--fail-on", "findings"]].concat());
     assert_eq!(status, 3);
 }
+
+#[test]
+fn a_join_order_needs_statistics_of_every_table() {
+    let folder = Folder::new("join-stats");
+    folder.write("a.csv", "x,y\n1,2\n2,3\n");
+    folder.write("b.csv", "x,z\n1,abc\n2,def\n");
+    let join = "SELECT a.y FROM a JOIN b ON a.x = b.x";
+    let files = ["--table", "a=a.csv", "--table", "b=b.csv"];
+    let save = [&files[..], &["--save-stats", "stats.gz"]].concat();
+    let whole = folder.ok(Command::JoinOrder, &[join], &save);
+    assert!(whole.get("filters_not_read").is_none());
+    let stats = ["--stats", "stats.gz"];
+    folder.ok(Command::JoinOrder, &[join], &stats);
+    folder.refused(&[
+        "join-order",
+        "SELECT a.y FROM a JOIN secret ON a.x = secret.x",
+        "--stats",
+        "stats.gz",
+    ]);
+    // the evaluator has no such function, so the filter keeps every row
+    let filtered = format!("{join} WHERE ST_GEOHASH(b.z) = 'x'");
+    let filtered = folder.ok(Command::JoinOrder, &[&filtered], &stats);
+    assert_eq!(filtered["filters_not_read"], json!(["b"]), "{filtered:#}");
+}
+
+#[test]
+fn a_boundary_says_when_it_did_not_read_every_file() {
+    let folder = Folder::project("boundary-files");
+    for n in 0..=200 {
+        folder.write(&format!("reports/r{n:03}.txt"), "nothing\n");
+    }
+    folder.write(
+        "boundary.yaml",
+        "producers: []\nconsumers:\n  - {name: board, kind: dashboard, path: \"reports/*.txt\"}\n",
+    );
+    let args = [".", "--file", "boundary.yaml", "--table", "daily_a"];
+    let many = folder.ok(Command::Boundary, &args, &[]).to_string();
+    assert!(many.contains("more than 200 files"), "{many}");
+    fs::remove_file(folder.0.join("reports/r000.txt")).unwrap();
+    let all = folder.ok(Command::Boundary, &args, &[]).to_string();
+    assert!(!all.contains("more than 200 files"), "{all}");
+}
+
+#[test]
+fn a_reduction_keeps_the_unit_tests_of_the_tables_it_keeps() {
+    let folder = Folder::new("unit-tests");
+    folder.write(
+        "schema.sql",
+        "CREATE TABLE raw.orders (id INT64, amount INT64);\n",
+    );
+    folder.write(
+        "definitions/orders.sqlx",
+        "config { type: \"declaration\", schema: \"raw\", name: \"orders\" }\n",
+    );
+    let table = "config { type: \"table\" }\n";
+    let unit = |table: &str, name: &str| {
+        folder.write(
+            &format!("definitions/{name}.sqlx"),
+            &format!("config {{ type: \"test\", dataset: \"{table}\" }}\ninput \"mid\" {{\n  SELECT 1 AS id, 2 AS amount\n}}\nSELECT 1 AS id, 2 AS total\n"),
+        );
+    };
+    for (name, sql) in [
+        (
+            "mid",
+            "SELECT id, amount FROM ${ref(\"raw\", \"orders\")} WHERE amount > 0",
+        ),
+        (
+            "top",
+            "SELECT id, SUM(amount) AS total FROM ${ref(\"mid\")} GROUP BY id",
+        ),
+        ("spare", "SELECT id FROM ${ref(\"raw\", \"orders\")}"),
+    ] {
+        folder.write(
+            &format!("definitions/{name}.sqlx"),
+            &format!("{table}{sql}\n"),
+        );
+        unit(name, &format!("{name}_test"));
+    }
+    let args = [".", "--schema", "schema.sql", "--keep", "top"];
+    let gone = |doc: &Value| -> Vec<String> {
+        let rows = doc["removed"].as_array().unwrap().iter();
+        rows.map(|r| r["path"].as_str().unwrap_or("").to_string())
+            .collect()
+    };
+    let few = folder.ok(Command::Reduce, &args, &[]);
+    assert!(!gone(&few).contains(&"definitions/top_test.sqlx".into()));
+    assert!(gone(&few).contains(&"definitions/spare_test.sqlx".into()));
+    // a table that is folded away takes its test with it, and the other test is named
+    let fold = folder.ok(Command::Reduce, &args, &["--admit", "universal"]);
+    assert!(gone(&fold).contains(&"definitions/mid.sqlx".into()));
+    assert!(gone(&fold).contains(&"definitions/mid_test.sqlx".into()));
+    assert!(!gone(&fold).contains(&"definitions/top_test.sqlx".into()));
+    let notes = fold["notes"].to_string();
+    assert!(notes.contains("top_test has input rows for"), "{notes}");
+}
+
+#[test]
+fn actions_declared_in_yaml_are_reported_as_not_read() {
+    let folder = Folder::new("actions-yaml");
+    folder.write("definitions/daily.sql", "SELECT id FROM raw.orders\n");
+    folder.write(
+        "definitions/actions.yaml",
+        "actions:\n  - table:\n      filename: daily.sql\n      dataset: mart\n",
+    );
+    let found = folder.ok(Command::Actions, &["."], &[]);
+    assert_eq!(found["unknown"][0]["file"], "definitions/actions.yaml");
+    assert_eq!(found["unknown"][0]["code"], "actions_yaml_not_read");
+    let checks = folder.ok(Command::ProjectChecks, &["."], &[]);
+    assert_eq!(checks["findings"][0]["check"], "loader_diagnostics");
+    folder.write("graph.json", r#"{"tables": []}"#);
+    let graph = ["--compiled", "graph.json"];
+    let compiled = folder.ok(Command::Actions, &["."], &graph).to_string();
+    assert!(!compiled.contains("actions_yaml_not_read"), "{compiled}");
+}

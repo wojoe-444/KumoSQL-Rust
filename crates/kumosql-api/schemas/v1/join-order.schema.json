@@ -18,6 +18,7 @@
     "plan_text": { "type": "string" },
     "plan": { "$ref": "#/$defs/node" },
     "optimized_sql": { "type": ["string", "null"] },
+    "filters_not_read": { "description": "Tables, by their name in the query, whose filters could not be run on the rows of the statistics: the estimate counts all their rows.", "type": "array", "minItems": 1, "items": { "type": "string" } },
     "not_rewritten": { "description": "Why optimized_sql is null, although there is a plan.", "type": "string" },
     "collected": {
       "description": "The statistics collected from the --table files. Absent with --stats.",

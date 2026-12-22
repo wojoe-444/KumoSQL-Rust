@@ -1198,7 +1198,8 @@ fn read_columns(
     }
 }
 
-/// Table-to-dashboard edges of one lineage document.
+/// Table-to-dashboard edges of one lineage document. A dashboard reads the tables of the data
+/// models it reads, too.
 fn read_lineage(obj: &Map<String, Value>, out: &mut BTreeMap<String, BTreeSet<String>>) {
     let mut nodes: BTreeMap<String, (String, String)> = BTreeMap::new();
     let mut add = |value: &Value| {
@@ -1216,21 +1217,37 @@ fn read_lineage(obj: &Map<String, Value>, out: &mut BTreeMap<String, BTreeSet<St
             add(item);
         }
     }
+    let mut sources: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for key in ["upstreamEdges", "downstreamEdges"] {
         let Some(Value::Array(edges)) = obj.get(key) else {
             continue;
         };
         for edge in edges {
-            let from = edge.get("fromEntity").and_then(Value::as_str);
-            let to = edge.get("toEntity").and_then(Value::as_str);
-            let (Some(from), Some(to)) = (
-                from.and_then(|f| nodes.get(f)),
-                to.and_then(|t| nodes.get(t)),
-            ) else {
-                continue;
-            };
-            if from.0 == "table" && to.0 == "dashboard" {
-                out.entry(to.1.clone()).or_default().insert(from.1.clone());
+            let end = |key: &str| edge.get(key).and_then(Value::as_str);
+            if let (Some(from), Some(to)) = (end("fromEntity"), end("toEntity")) {
+                sources.entry(to).or_default().insert(from);
+            }
+        }
+    }
+    for (id, (kind, dashboard)) in &nodes {
+        if kind != "dashboard" {
+            continue;
+        }
+        let mut open = vec![id.as_str()];
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        while let Some(at) = open.pop() {
+            for from in sources.get(at).into_iter().flatten() {
+                match nodes.get(*from) {
+                    Some((kind, table)) if kind == "table" => {
+                        out.entry(dashboard.clone())
+                            .or_default()
+                            .insert(table.clone());
+                    }
+                    Some((kind, _)) if kind == "dashboarddatamodel" && seen.insert(from) => {
+                        open.push(from);
+                    }
+                    _ => {}
+                }
             }
         }
     }

@@ -137,6 +137,26 @@ fn ends_with_ascii_ci(s: &str, suffix: &str) -> bool {
         && s[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
 }
 
+/// Whether a file declares actions in the YAML form of Dataform 3 (`definitions/**/actions.yaml`),
+/// which the loaders do not read.
+pub(crate) fn is_actions_yaml(relative: &str) -> bool {
+    let name = relative.rsplit('/').next().unwrap_or(relative);
+    let yaml = ["actions.yaml", "actions.yml"];
+    yaml.iter().any(|n| name.eq_ignore_ascii_case(n)) && relative.contains("definitions/")
+}
+
+/// The gap of a file of [`is_actions_yaml`].
+pub(crate) fn actions_yaml_gap(relative: String) -> PipelineDiagnostic {
+    PipelineDiagnostic::new(
+        relative,
+        ACTIONS_YAML,
+        "actions declared in YAML are not read: their SQL files count as plain queries, without the names, datasets, types and dependencies of this file. Give the compiled graph",
+    )
+}
+
+/// The code of [`actions_yaml_gap`].
+pub(crate) const ACTIONS_YAML: &str = "actions_yaml_not_read";
+
 /// Whether the loaders read a file of this relative path (a SQL, JS or settings file).
 pub fn wanted_file(relative: &str) -> bool {
     if ALLOWED_SUFFIXES
@@ -234,6 +254,10 @@ pub fn collect_folder_with(root: &Path, rules: &IgnoreRules) -> Result<Collected
                     iter.skip_current_dir();
                 }
             }
+            continue;
+        }
+        if is_actions_yaml(&relative) {
+            diagnostics.push(actions_yaml_gap(relative));
             continue;
         }
         if !wanted_file(&relative) {
@@ -1562,9 +1586,13 @@ fn parse_pure_ddl_statements(text: &str) -> Option<Vec<kumosql_sql::ast::CreateT
 
 fn build(
     files: BTreeMap<String, String>,
-    diagnostics: Vec<PipelineDiagnostic>,
+    mut diagnostics: Vec<PipelineDiagnostic>,
     options: &LoadOptions,
 ) -> Pipeline {
+    if options.compiled_graph.is_some() {
+        // the graph has the actions that a YAML file declares
+        diagnostics.retain(|d| d.code != ACTIONS_YAML);
+    }
     let mut project = Project {
         diagnostics,
         ..Project::default()

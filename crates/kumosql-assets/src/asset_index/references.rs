@@ -11,7 +11,8 @@
 //! * `parts`: `(role, start, end)` character offsets of each name part the reference spells, `role`
 //!   being `project`, `dataset` or `table` (a dbt `source('raw', 'orders')` spells `source` and
 //!   `table`). A rename replaces exactly these spans.
-//! * `kind`: `framework_ref` (`${ref("orders")}`, `{{ ref('orders') }}`), `framework_source`,
+//! * `kind`: `framework_ref` (`${ref("orders")}`, `{{ ref('orders') }}`, and the `dataset` and
+//!   `input` names of a Dataform unit test), `framework_source`,
 //!   `qualified_name` (`project.dataset.table`, backticks and `project:dataset.table` too),
 //!   `partial_name` (`dataset.table`), `config_name` (`name: "orders"` in a SQLX config, a dbt
 //!   `alias=`), `yaml_name`, `yaml_key`, `markdown_link` (a link's text, and the file it points
@@ -30,7 +31,9 @@
 pub use kumosql_core::sha256_bytes_hex as sha256;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 pub const MAX_FILE_BYTES: u64 = 2_000_000;
@@ -287,6 +290,38 @@ struct RefMatch {
     end: usize,
     a: (usize, usize),
     b: Option<(usize, usize)>,
+}
+
+/// The tables that a Dataform unit test names: the one it checks (`dataset: "a"`) and those it
+/// gives rows for (`input "a" {`, `input "ds", "a" {`). None in another file.
+fn unit_test_names(text: &str) -> Vec<RefMatch> {
+    static TEST: OnceLock<Regex> = OnceLock::new();
+    static NAME: OnceLock<Regex> = OnceLock::new();
+    let test = TEST.get_or_init(|| {
+        Regex::new(r#"config\s*\{[^{}]*\btype\s*:\s*["']test["']"#).expect("valid regex")
+    });
+    let name = NAME.get_or_init(|| {
+        Regex::new(
+            r#"(?m)\bdataset\s*:\s*["']([^"'\n]+)["']|^\s*(input\s+"([^"\n]+)"(?:\s*,\s*"([^"\n]+)")?)\s*\{"#,
+        )
+        .expect("valid regex")
+    });
+    if !test.is_match(text) {
+        return Vec::new();
+    }
+    let at = |byte: usize| text[..byte].chars().count();
+    let span = |m: regex::Match<'_>| (at(m.start()), at(m.end()));
+    name.captures_iter(text)
+        .filter_map(|found| {
+            let whole = span(found.get(2).or(found.get(0))?);
+            Some(RefMatch {
+                start: whole.0,
+                end: whole.1,
+                a: span(found.get(1).or(found.get(3))?),
+                b: found.get(4).map(span),
+            })
+        })
+        .collect()
 }
 
 /// `ref("a")`, `ref('a', 'b')`, `resolve(...)` not preceded by a word character, `.` or `$`.
@@ -767,6 +802,9 @@ pub fn scan_text(
     if !markdown || text.contains("ref(") {
         let mut refs = find_refs(&s.chars, "ref", &['"', '\'', '`'], false);
         refs.extend(find_refs(&s.chars, "resolve", &['"', '\'', '`'], false));
+        if path.to_lowercase().ends_with(".sqlx") {
+            refs.extend(unit_test_names(text));
+        }
         refs.sort_by_key(|m| m.start);
         for m in refs {
             let a_raw = text_of(&s.chars, m.a.0, m.a.1);
@@ -1593,6 +1631,26 @@ mod tests {
             .iter()
             .map(|r| (r.kind.clone(), r.form.clone()))
             .collect()
+    }
+
+    #[test]
+    fn a_unit_test_names_its_tables() {
+        let book = book_of(vec![orders()]);
+        let test = "config {\n  type: \"test\",\n  dataset: \"orders\"\n}\ninput \"orders\" {\n  SELECT 1 AS é\n}\ninput \"ds\", \"orders\" {\n  SELECT 1\n}\nSELECT 1\n";
+        let found = scan_text(test, &book, "definitions/t.sqlx", None, None, "");
+        let texts: Vec<&str> = found.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "dataset: \"orders\"",
+                "input \"orders\"",
+                "input \"ds\", \"orders\""
+            ]
+        );
+        assert!(found.iter().all(|r| r.kind == "framework_ref"));
+        // in another action `dataset` is a dataset
+        let table = test.replace("\"test\"", "\"table\"");
+        assert!(scan_text(&table, &book, "definitions/t.sqlx", None, None, "").is_empty());
     }
 
     #[test]

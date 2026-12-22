@@ -258,6 +258,30 @@ fn backtests_score_and_measure_savings() {
         }
         other => panic!("{other:?}"),
     }
+    // a window that reaches past the history ends with it, on both sides
+    let wide = backtest::measured_savings(
+        &changes,
+        &jobs,
+        &touches,
+        Duration::days(30),
+        "bytes_billed",
+    )
+    .unwrap();
+    match &wide["c1"] {
+        MeasuredSaving::Claim(claim) => {
+            assert!((claim.value - 600.0).abs() < 1e-9, "{}", claim.value);
+            assert!(claim.after.as_ref().unwrap().window.starts_with("5 days"));
+        }
+        other => panic!("{other:?}"),
+    }
+    let late = &jobs[5..];
+    let one_side =
+        backtest::measured_savings(&changes, late, &touches, Duration::days(5), "bytes_billed")
+            .unwrap();
+    assert!(
+        matches!(&one_side["c1"], MeasuredSaving::Reason(r) if r.contains("both sides")),
+        "{one_side:?}"
+    );
     let none =
         backtest::measured_savings(&changes, &[], &touches, Duration::days(5), "slot_ms").unwrap();
     assert!(matches!(&none["c1"], MeasuredSaving::Reason(r) if r.contains("no jobs")));

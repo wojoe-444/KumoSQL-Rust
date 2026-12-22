@@ -37,7 +37,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::loader::{wanted_file, MAX_FILES, MAX_TOTAL_BYTES};
+use crate::loader::{actions_yaml_gap, is_actions_yaml, wanted_file, MAX_FILES, MAX_TOTAL_BYTES};
 use crate::project_discovery::{discover_in_listing, DiscoveryError, IgnoreRules, IgnoredFolder};
 use crate::types::PipelineDiagnostic;
 
@@ -323,6 +323,10 @@ impl Repository {
                         "symbolic links are not read; asset was skipped",
                     ));
                 }
+                continue;
+            }
+            if regular(entry) && is_actions_yaml(path) {
+                gaps.push(actions_yaml_gap(path.to_string()));
                 continue;
             }
             if !regular(entry) || !wanted_file(path) {

@@ -235,7 +235,7 @@ fn to_action(call: &Call) -> Option<JsAction> {
                 let value = crate::templates::plain_string(first)?;
                 action.config.insert(method.clone(), JsValue::String(value));
             }
-            "tags" | "dependencies" => {
+            "tags" | "dependencies" | "uniqueKey" | "assertions" | "bigquery" => {
                 let (value, _) = parse_lenient(first.trim(), 0)?;
                 action.config.insert(method.clone(), value);
             }

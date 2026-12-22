@@ -31,7 +31,8 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use kumosql_pipeline::cycles::cyclic_components;
-use kumosql_pipeline::{ModelKind, Pipeline, Target};
+use kumosql_pipeline::sqlx_config::Val;
+use kumosql_pipeline::{Model, ModelKind, Pipeline, Target};
 use kumosql_sql::ast::*;
 use kumosql_sql::split_sqlx_sections;
 use kumosql_sql::sqlx::SqlxSectionKind;
@@ -1048,6 +1049,56 @@ fn pinned_to_leave(
             )
         })
         .collect())
+}
+
+/// The tables that the `input` blocks of each unit test give rows for.
+fn test_inputs(project: &Project) -> BTreeMap<String, BTreeSet<String>> {
+    static INPUT: OnceLock<Regex> = OnceLock::new();
+    let input = INPUT.get_or_init(|| {
+        Regex::new(r#"(?m)^\s*input\s+"([^"]+)"(?:\s*,\s*"([^"]+)")?\s*\{"#).expect("valid regex")
+    });
+    let tests = project.pipeline.models.iter();
+    tests
+        .filter(|(_, model)| model.kind == ModelKind::Test)
+        .map(|(key, model)| {
+            let tables = input.captures_iter(&model.raw_text).filter_map(|found| {
+                let name = match found.get(2) {
+                    Some(table) => format!("{}.{}", &found[1], table.as_str()),
+                    None => found[1].to_string(),
+                };
+                project.pipeline.resolve(&name)
+            });
+            (key.clone(), tables.collect())
+        })
+        .collect()
+}
+
+/// The table each Dataform unit test (`type: "test"`) checks: the one its `dataset` names.
+fn unit_tests(project: &Project) -> BTreeMap<String, String> {
+    let checked = |model: &Model| {
+        let block = kumosql_pipeline::sqlx_config::find_config(&model.raw_text).ok()??;
+        let config = kumosql_pipeline::sqlx_config::tree(&block.root, &model.raw_text);
+        let text = |value: &Val| match value {
+            Val::Str(text) => Some(text.clone()),
+            _ => None,
+        };
+        let name = match config.get("dataset")? {
+            Val::Str(name) => name.clone(),
+            target => match (
+                target.get("schema").and_then(text),
+                text(target.get("name")?)?,
+            ) {
+                (Some(schema), name) => format!("{schema}.{name}"),
+                (None, name) => name,
+            },
+        };
+        project.pipeline.resolve(&name)
+    };
+    let tests = project.pipeline.models.iter();
+    tests
+        .filter(|(_, model)| model.kind == ModelKind::Test)
+        .filter_map(|(key, model)| Some((key.clone(), checked(model)?)))
+        .collect()
 }
 
 fn fixed_reason(project: &Project, leave: &BTreeMap<String, String>, key: &str) -> String {
@@ -2750,6 +2801,7 @@ fn plan_in(
     // An assertion that guards a table a kept action reads stays, and so does everything it
     // reads; that can bring in more kept tables, so repeat until nothing more is kept.
     let mut guarding: BTreeSet<String> = BTreeSet::new();
+    let unit_tests = unit_tests(project);
     let (mut needed, mut operation_why);
     loop {
         let mut all: Vec<String> = roots.clone();
@@ -2771,6 +2823,12 @@ fn plan_in(
                 continue;
             }
             if strict_assertions || !assertions::guards(&reads_of(key), &set).is_empty() {
+                guarding.insert(key.clone());
+            }
+        }
+        // the unit test of a table that stays, stays with it
+        for (key, table) in &unit_tests {
+            if needed.contains(table) {
                 guarding.insert(key.clone());
             }
         }
@@ -3361,6 +3419,12 @@ fn build_with_state(
         result.excluded_moves = m.excluded_moves.clone();
     }
     result.pinned = plan.pinned.clone();
+    // a unit test goes with its table, also when that is folded into its readers
+    let mut tests = unit_tests(project);
+    tests.retain(|key, table| {
+        let goes = !final_sql.contains_key(table) && !plan.kept.contains(key);
+        goes && final_sql.remove(key).is_some()
+    });
     let reasons = removal_reasons(&result.moves);
     let mut removed: Vec<Value> = Vec::new();
     let dropped_models: BTreeSet<String> = plan
@@ -3372,7 +3436,9 @@ fn build_with_state(
         if final_sql.contains_key(key) {
             continue;
         }
-        let why = if plan.needed.contains(key) {
+        let why = if tests.contains_key(key) {
+            "the table it tests goes".to_string()
+        } else if plan.needed.contains(key) {
             reasons
                 .get(key)
                 .cloned()
@@ -3384,6 +3450,19 @@ fn build_with_state(
         };
         let path = patch_path(project, key, model.path.as_deref());
         removed.push(json!({"model": key, "path": path, "kind": model.kind.as_str(), "why": why}));
+    }
+    for (key, tables) in test_inputs(project) {
+        let gone: Vec<&str> = tables
+            .iter()
+            .filter(|table| models.contains_key(*table) && !final_sql.contains_key(*table))
+            .map(String::as_str)
+            .collect();
+        if final_sql.contains_key(&key) && !gone.is_empty() {
+            result.notes.push(format!(
+                "the unit test {key} has input rows for {}, which goes: give it rows for the tables that are read instead",
+                gone.join(", ")
+            ));
+        }
     }
     let added_keys: BTreeSet<String> = added.keys().cloned().collect();
     let mut known: BTreeMap<String, String> = models
@@ -3704,6 +3783,7 @@ fn build_with_state(
     let mut fixed: Vec<Value> = plan
         .fixed_why
         .iter()
+        .filter(|(k, _)| !tests.contains_key(*k))
         .map(|(k, v)| json!({"model": k, "why": plan.operation_why.get(k).map(|o| format!("kept: {o}")).unwrap_or_else(|| v.clone())}))
         .collect();
     fixed.extend(

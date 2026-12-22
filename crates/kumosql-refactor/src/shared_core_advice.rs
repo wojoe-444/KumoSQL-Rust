@@ -193,6 +193,11 @@ fn prove_rewrites(
             }
         }
     }
+    for (c, n, _) in jobs.iter().skip(MAX_PROOFS) {
+        clusters[*c].consumers[*n].notes.push(format!(
+            "not tried with the prover: a run tries {MAX_PROOFS} rewrites, best cluster first"
+        ));
+    }
     jobs.truncate(MAX_PROOFS);
     if jobs.is_empty() {
         return false;
