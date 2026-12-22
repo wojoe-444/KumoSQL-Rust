@@ -126,8 +126,7 @@ pub fn suggest_shared_cores(pipeline: &Pipeline, options: &SharedCoresOptions<'_
     let total = report.clusters.len();
     let mut clusters = report.clusters;
     clusters.truncate(options.top);
-    // the ranking still holds after this: it only drops rewrites of bases that have SQL, and
-    // those clusters stay actionable
+    // proofs only change labels and notes, so the ranking still holds
     partial |= prove_rewrites(pipeline, &mut clusters, options);
     if partial {
         notes.push("the time budget ran out: the result is partial".into());
@@ -151,6 +150,19 @@ fn takes_for_granted(consumer: &CoreConsumer) -> bool {
             || n.starts_with("the base lacks rows")
             || n.contains("limits its rows")
     })
+}
+
+/// Say that the prover found data on which a rewrite differs from the old query. The rewrite and
+/// its check stay for the owner to repair, never as more than a hypothesis.
+fn note_difference(consumer: &mut CoreConsumer) {
+    let note = if takes_for_granted(consumer) {
+        "the prover found data on which the rewrite differs: it holds only if these notes do, so \
+         run the check first"
+    } else {
+        "do not use this rewrite as it is: the prover found data on which it differs from the old \
+         query, with nothing taken for granted"
+    };
+    consumer.notes.push(note.into());
 }
 
 /// Mark the consumers whose rewrite the prover shows equal to their own old query, with the
@@ -219,23 +231,42 @@ fn prove_rewrites(
                     result.assumptions.join("; ")
                 ));
             }
-            // it may only have found data that breaks what the rewrite says it takes for granted
-            DIFFERS if takes_for_granted(consumer) => {
-                consumer.notes.push(
-                    "the prover found data on which the rewrite differs: it holds only if these \
-                     notes do, so run the check first"
-                        .into(),
-                );
-            }
-            DIFFERS => {
-                consumer.rewrite_sql = None;
-                consumer.check_sql = None;
-                consumer
-                    .notes
-                    .push("no rewrite: the prover found a difference from the old query".into());
-            }
+            DIFFERS => note_difference(consumer),
             _ => {}
         }
     }
     proven.iter().any(Option::is_none)
+}
+
+#[cfg(test)]
+mod tests {
+    use kumosql_analysis::shared_core::ConsumerResidual;
+
+    use super::*;
+
+    #[test]
+    fn a_refuted_rewrite_stays_a_hypothesis_with_a_warning() {
+        for (told, warning) in [
+            (None, "do not use this rewrite as it is"),
+            (
+                Some("takes orders to be unique on order_id"),
+                "run the check first",
+            ),
+        ] {
+            let mut consumer = CoreConsumer {
+                model: "p.rpt.a".into(),
+                status: "hypothesis",
+                residual: ConsumerResidual::default(),
+                rewrite_sql: Some("SELECT 1 AS x".into()),
+                notes: told.into_iter().map(String::from).collect(),
+                check_sql: Some("SELECT 0 AS violations".into()),
+                expect: "violations = 0",
+            };
+            note_difference(&mut consumer);
+            assert!(consumer.rewrite_sql.is_some() && consumer.check_sql.is_some());
+            assert_eq!(consumer.status, "hypothesis");
+            let last = consumer.notes.last().expect("a note");
+            assert!(last.contains(warning), "{last}");
+        }
+    }
 }
