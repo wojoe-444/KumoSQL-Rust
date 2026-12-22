@@ -333,6 +333,7 @@ pub(crate) fn suggest_tests_with_schema(
     let bytes = cost
         .as_ref()
         .map(|cost| move |table: &str| cost.stats.get(table).and_then(|s| s.bytes));
+    let defaults = SuggestTestsOptions::default();
     let options = SuggestTestsOptions {
         top: settled.top,
         kinds: settled.kinds,
@@ -349,7 +350,7 @@ pub(crate) fn suggest_tests_with_schema(
             .as_ref()
             .map(|f| f as &dyn Fn(&str) -> Vec<(String, f64)>),
         bytes: bytes.as_ref().map(|f| f as &dyn Fn(&str) -> Option<u64>),
-        ..SuggestTestsOptions::default()
+        admission: defaults.admission,
     };
     let result = test_advice::suggest_tests(&side.pipeline, &files, &options);
     let mut body = output_with_budget(side.source, result, schema, budget);
@@ -610,12 +611,16 @@ pub(crate) fn for_plan(
     {
         return Ok(skipped_plan_section("no time left after the stages"));
     }
+    let defaults = kumosql_pipeline::LoadOptions::default();
     let load = kumosql_pipeline::LoadOptions {
         source_schema: schema.map(SchemaFile::to_source_schema),
         compiled_graph: reduce.compiled_graph.clone(),
         generated_marker: reduce.generated_marker.clone(),
         generated_header_lines: reduce.generated_header_lines,
-        ..kumosql_pipeline::LoadOptions::default()
+        compiled_targets: defaults.compiled_targets,
+        limits: defaults.limits,
+        warehouse_schema: defaults.warehouse_schema,
+        cache: defaults.cache,
     };
     let pipeline = kumosql_pipeline::loader::load_from_files_with(&files, &load)
         .map_err(|_| bad_input("could not load the project to suggest tests"))?;
