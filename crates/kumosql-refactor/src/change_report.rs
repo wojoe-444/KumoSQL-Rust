@@ -661,6 +661,18 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
         )
     });
     let keys: BTreeSet<&String> = base.models.keys().chain(head.models.keys()).collect();
+    // What was not evaluated may differ although every text compared below is the same, unless
+    // the two folders are byte for byte the same.
+    let identical_files = !base.input_digest.is_empty()
+        && base.input_digest == head.input_digest
+        && !head.reads_unlisted_files;
+    let unread = if identical_files {
+        BTreeMap::new()
+    } else {
+        let mut unread = base.unread_closure(&|_| false);
+        unread.extend(head.unread_closure(&|_| false));
+        unread
+    };
     let mut surfaces = 0;
     for key in keys {
         let old = base.models.get(key);
@@ -691,6 +703,7 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
                     && delta.is_empty()
                     && definition.is_empty()
                     && classes::config_changes(old, new).is_empty()
+                    && !unread.contains_key(key)
                 {
                     continue;
                 }
@@ -792,6 +805,29 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
                     .entry("base")
                     .or_insert_with(|| Consumers::new(base))
                     .of(key);
+            }
+        }
+        // nothing may call a model the same when what it computes was not read
+        if let Some(why) = unread.get(key) {
+            if matches!(
+                verification["label"].as_str(),
+                Some("unchanged" | "proven" | "planner_checked" | "unproven")
+            ) && kind == "modified"
+            {
+                unknown = Some(VerdictReason::new(
+                    UnknownReasonCode::MaskedTemplate,
+                    why.clone(),
+                    Resolution {
+                        kind: ResolutionKind::CompiledGraph,
+                        detail: "supply the compiled graph of each snapshot (--base-compiled and --head-compiled)".into(),
+                        rule_family: None,
+                    },
+                ));
+                verification = json!({"label": "unproven", "reason": format!("{why}, so what it computes and reads is not known; supply compiled graphs to check it"), "checks": []});
+                config = None;
+                proof = None;
+                diff = None;
+                texts = None;
             }
         }
         if let Some(reason) = unknown {

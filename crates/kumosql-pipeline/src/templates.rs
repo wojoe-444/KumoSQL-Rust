@@ -30,6 +30,10 @@ pub struct Rendered {
     pub resolved: Vec<Target>,
     /// Problems: `(code, message)` (`unsupported_ref`, `missing_ref`).
     pub problems: Vec<(String, String)>,
+    /// The expressions left in the text because they were not evaluated, each named for a
+    /// reader without quoting its source: the SQL they stand for, and the tables it reads, are
+    /// not known.
+    pub unread: Vec<String>,
     /// Whether the body has an incremental branch.
     pub has_incremental: bool,
     /// The SQL of incremental branches, as rendered.
@@ -375,6 +379,7 @@ fn render_into(
             continue;
         }
         let Some(end) = interpolation_end(sql, at) else {
+            note_unread(out, "an unterminated `${...}` expression".into());
             break;
         };
         let original = &sql[at..=end];
@@ -451,6 +456,7 @@ fn replace(
                 }
                 Err(message) => {
                     out.problems.push(("unsupported_ref".into(), message));
+                    note_unread(out, format!("a {name}() call with a computed argument"));
                     return original.to_string();
                 }
             },
@@ -497,14 +503,48 @@ fn replace(
     }
     if let Some(includes) = &resolver.includes {
         match includes.evaluate(body, resolver.shadowed) {
-            Some(Ok(text)) => return text,
-            Some(Err(failure)) => out
-                .problems
-                .push(("include_helper_unevaluated".into(), failure.to_string())),
-            None => {}
+            // text that still holds an expression was not fully evaluated
+            Some(Ok(text)) if !text.contains("${") => return text,
+            Some(Ok(_)) | None => {}
+            Some(Err(failure)) => {
+                note_unread(
+                    out,
+                    format!(
+                        "{} ({} `{}`: {})",
+                        expression_label(body),
+                        failure.file,
+                        failure.function,
+                        failure.kind
+                    ),
+                );
+                out.problems
+                    .push(("include_helper_unevaluated".into(), failure.to_string()));
+                return original.to_string();
+            }
         }
     }
+    note_unread(out, expression_label(body));
     original.to_string()
+}
+
+fn note_unread(out: &mut Rendered, what: String) {
+    if !out.unread.contains(&what) {
+        out.unread.push(what);
+    }
+}
+
+/// The name an expression starts with (`helpers.staged` of `helpers.staged(ctx)`): enough to find
+/// it, and never its arguments, which may hold data.
+fn expression_label(body: &str) -> String {
+    let body = body.trim();
+    let end = body
+        .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '.')))
+        .unwrap_or(body.len());
+    if body[..end].starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '$') {
+        format!("`{}`", &body[..end])
+    } else {
+        "a `${...}` expression".to_string()
+    }
 }
 
 fn top_level_find(text: &str, wanted: u8) -> Option<usize> {
