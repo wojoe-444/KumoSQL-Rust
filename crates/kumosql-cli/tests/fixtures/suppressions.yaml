@@ -1,0 +1,4 @@
+suppressions:
+  - fingerprint: "229dfa3e78f35443" # a wrapper model of the dataform fixture
+    reason: on purpose
+    expires: 2026-12-31
