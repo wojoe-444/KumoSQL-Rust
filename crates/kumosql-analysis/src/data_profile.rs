@@ -526,6 +526,11 @@ impl LocalExecutor {
             .map_err(|e| format!("the query failed: {e}"))
     }
 
+    /// A loaded table, by the name it was given.
+    pub fn table(&self, name: &str) -> Option<&Table> {
+        self.db.table(name)
+    }
+
     /// Add a table built in memory.
     pub fn add_table(&mut self, name: &str, nodes: Vec<Node>, table: Table) {
         self.db.add(name, table);

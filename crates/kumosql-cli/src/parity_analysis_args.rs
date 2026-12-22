@@ -520,14 +520,33 @@ pub enum ParityAnalysis {
         #[command(flatten)]
         common: Common,
     },
-    /// Plan join order offline from a query and a JSON or gzip-JSON statistics file.
+    /// Plan join order offline from a query, and a statistics file or the data files of its tables.
     JoinOrder {
         /// SQL query text (or - for stdin).
         #[arg(value_name = "SQL")]
         sql: String,
-        /// Path to JSON or gzip-JSON statistics file (or - for stdin).
-        #[arg(long, value_name = "FILE")]
-        stats: PathBuf,
+        /// Path to JSON or gzip-JSON statistics file (or - for stdin), as --save-stats writes it.
+        #[arg(
+            long,
+            value_name = "FILE",
+            required_unless_present = "tables",
+            conflicts_with = "tables"
+        )]
+        stats: Option<PathBuf>,
+        /// Collect the statistics from a data file (.csv, .tsv, .json, .jsonl): NAME is the table
+        /// as the query names it. Give one for each table; repeatable.
+        #[arg(long = "table", value_name = "NAME=FILE")]
+        tables: Vec<String>,
+        /// Write the collected statistics to FILE, for --stats of a later run. The file holds
+        /// rows of the tables.
+        #[arg(long, value_name = "FILE", requires = "tables")]
+        save_stats: Option<PathBuf>,
+        /// Rows to keep of each table (default 100000); a larger table is sampled.
+        #[arg(long, value_name = "N", requires = "tables")]
+        sample_rows: Option<usize>,
+        /// Seed of the sample (default 42).
+        #[arg(long, value_name = "N", requires = "tables")]
+        seed: Option<u64>,
         /// Cost model (`cout` or `hash`).
         #[arg(long, default_value = "cout")]
         model: String,
@@ -1490,7 +1509,9 @@ impl ParityAnalysis {
             }
             Self::ReconcileSql { left, right, .. } => left == "-" || right == "-",
             Self::KeyCheckSql { table, join, .. } => table == "-" || join.as_deref() == Some("-"),
-            Self::JoinOrder { sql, stats, .. } => sql == "-" || stats.as_os_str() == "-",
+            Self::JoinOrder { sql, stats, .. } => {
+                sql == "-" || stats.as_deref() == Some(std::path::Path::new("-"))
+            }
             Self::Incremental { sqlx, .. } => sqlx.as_deref() == Some("-"),
             Self::Minimize { tables, .. } => tables.as_os_str() == "-",
             Self::ApplyPlan { plan, .. } => plan.as_os_str() == "-",
@@ -1868,11 +1889,16 @@ impl ParityAnalysis {
             Self::JoinOrder {
                 sql,
                 stats,
+                tables,
+                save_stats,
+                sample_rows,
+                seed,
                 model,
                 greedy,
                 output,
             } => {
-                if sql == "-" && stats.as_os_str() == "-" {
+                let stdin = stats.as_deref() == Some(std::path::Path::new("-"));
+                if sql == "-" && stdin {
                     return Err(bad_args("only one input may use stdin"));
                 }
                 let sql = if sql == "-" {
@@ -1880,10 +1906,10 @@ impl ParityAnalysis {
                 } else {
                     sql
                 };
-                let (stats, stats_json) = if stats.as_os_str() == "-" {
+                let (stats, stats_json) = if stdin {
                     (None, Some(read_stdin("stats JSON")?))
                 } else {
-                    (Some(stats), None)
+                    (stats, None)
                 };
                 (
                     Request::JoinOrder {
@@ -1892,6 +1918,12 @@ impl ParityAnalysis {
                         stats_json,
                         model,
                         greedy,
+                        data: kumosql_cli::JoinOrderData {
+                            tables,
+                            sample_rows,
+                            seed,
+                            save: save_stats,
+                        },
                     },
                     output.pretty,
                 )

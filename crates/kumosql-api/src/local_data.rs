@@ -17,6 +17,7 @@ use kumosql_analysis::baseline::GateResult;
 use kumosql_analysis::data_profile::{self as profiles, Executor, LocalExecutor, ProfileError};
 use kumosql_analysis::duckdb_executor::{DuckDbExecutor, DEFAULT_TIMEOUT};
 use kumosql_analysis::fingerprint::{self, ModelDiff};
+use kumosql_analysis::joinorder::{table_data, TableData};
 use kumosql_analysis::reconcile::{
     self as reconciling, InputSpec, ReconcileExecutor, ReconcileOptions,
 };
@@ -250,6 +251,28 @@ impl Data {
             Engine::DuckDb(db) => db,
         }
     }
+}
+
+/// The rows of `NAME=FILE` data files by table name, for a command that reads whole tables.
+pub(crate) fn read_tables(tables: &[String]) -> Result<BTreeMap<String, TableData>, CliError> {
+    let data = Data::open(&LocalTables {
+        tables: tables.to_vec(),
+        ..LocalTables::default()
+    })?;
+    let mut out = BTreeMap::new();
+    if let Engine::Memory(rows) = &data.engine {
+        for file in &data.files {
+            let read = rows.table(&file.table).map(table_data);
+            let read = read.and_then(Result::ok).ok_or_else(|| {
+                bad_input(format!(
+                    "the --table file {} has a column of lists or objects, which join statistics cannot hold",
+                    file.file
+                ))
+            })?;
+            out.insert(file.table.clone(), read);
+        }
+    }
+    Ok(out)
 }
 
 /// A failure to read a data file. The parsers name a line or a column number, never a value; an

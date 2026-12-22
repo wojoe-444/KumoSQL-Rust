@@ -69,6 +69,74 @@ pub const MAX_PARITY_JSON_BYTES: usize = 8 * 1024 * 1024;
 
 // ================================================================================ shared enums
 
+/// What the caller vouches for in a contract manifest, and the snapshot the question is about. A
+/// manifest cannot vouch for itself: what it says about enforcement and passed checks is only a
+/// claim until the caller names the contract here.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct ContractEvidence {
+    /// A check recorded on another snapshot does not count.
+    pub snapshot: Option<String>,
+    /// Contracts that BigQuery really enforces: a label, a `fact1:` id, or `all`.
+    pub trust_enforcement: Vec<String>,
+    /// Contracts whose recorded passed checks really ran, given the same way.
+    pub trust_checks: Vec<String>,
+}
+
+impl ContractEvidence {
+    /// Authorize the trusted claims of `set`; the policy and the moment to judge it under.
+    pub(crate) fn admission(
+        &self,
+        set: &mut ContractSet,
+        policy: AdmitPolicy,
+        now: Option<i64>,
+        max_age_seconds: Option<i64>,
+    ) -> Result<(SelectionPolicy, AdmissionContext), CliError> {
+        use kumosql_contracts::{Authorization, Target};
+        let bad = |message: String| CliError::new(ErrorKind::BadArguments, message);
+        let selection = policy.to_selection_policy(max_age_seconds)?;
+        if policy == AdmitPolicy::Snapshot && self.snapshot.is_none() {
+            return Err(bad(
+                "the snapshot policy needs a snapshot: give --snapshot".into()
+            ));
+        }
+        let target = |name: &str, flag: &str| {
+            let name = name.trim();
+            let mut contracts = set.contracts().iter();
+            if let Some(c) = contracts.find(|c| c.fact.id().as_str() == name) {
+                return Ok(Target::fact(c.fact.id()));
+            }
+            if name == "all" {
+                return Ok(Target::all());
+            }
+            let mut contracts = set.contracts().iter();
+            if contracts.any(|c| c.label.as_deref() == Some(name)) {
+                return Ok(Target::label(name));
+            }
+            Err(bad(format!("{flag} names no contract of the file")))
+        };
+        let mut grant = Authorization::none();
+        for name in &self.trust_enforcement {
+            grant = grant.trust_enforcement(target(name, "--trust-enforcement")?);
+        }
+        for name in &self.trust_checks {
+            let now = now.ok_or_else(|| {
+                bad("--trust-checks needs --now: a check dated after it is not trusted".into())
+            })?;
+            let as_of = Timestamp::from_unix_seconds(now);
+            grant = grant.trust_observations(target(name, "--trust-checks")?, as_of);
+        }
+        if !grant.is_none() {
+            set.authorize(grant)
+                .map_err(|_| bad("the trusted contracts could not be authorized".into()))?;
+        }
+        let mut context = admission_ctx(now);
+        if let Some(snapshot) = &self.snapshot {
+            context = context.on_snapshot(snapshot.as_str());
+        }
+        Ok((selection, context))
+    }
+}
+
 /// Contract admission policy selector shared by `contracts-admit` and `facts-propagate`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
@@ -82,6 +150,8 @@ pub enum AdmitPolicy {
     /// as verified. A declaration alone, a disabled assertion and a failed check are excluded.
     #[cfg_attr(feature = "cli", value(name = "active_assertions"))]
     ActiveAssertions,
+    /// Only facts that a trusted check verified on the snapshot that `--snapshot` names.
+    Snapshot,
     Exploratory,
 }
 
@@ -92,6 +162,7 @@ impl AdmitPolicy {
             AdmitPolicy::Analysis => "analysis",
             AdmitPolicy::Contractual => "contractual",
             AdmitPolicy::ActiveAssertions => "active_assertions",
+            AdmitPolicy::Snapshot => "snapshot",
             AdmitPolicy::Exploratory => "exploratory",
         }
     }
@@ -102,10 +173,11 @@ impl AdmitPolicy {
             "analysis" => Ok(AdmitPolicy::Analysis),
             "contractual" => Ok(AdmitPolicy::Contractual),
             "active_assertions" => Ok(AdmitPolicy::ActiveAssertions),
+            "snapshot" => Ok(AdmitPolicy::Snapshot),
             "exploratory" => Ok(AdmitPolicy::Exploratory),
             _ => Err(CliError::new(
                 ErrorKind::BadArguments,
-                "expected policy to be strict, analysis, contractual, active_assertions, or exploratory",
+                "expected policy to be strict, analysis, contractual, active_assertions, snapshot, or exploratory",
             )),
         }
     }
@@ -119,6 +191,7 @@ impl AdmitPolicy {
             AdmitPolicy::Analysis => SelectionPolicy::analysis(),
             AdmitPolicy::Contractual => SelectionPolicy::contractual(),
             AdmitPolicy::ActiveAssertions => SelectionPolicy::active_assertions(),
+            AdmitPolicy::Snapshot => SelectionPolicy::snapshot(),
             AdmitPolicy::Exploratory => SelectionPolicy::exploratory(),
         };
         if let Some(seconds) = max_age_seconds {
@@ -1405,10 +1478,12 @@ pub fn facts_propagate(
         policy,
         now,
         max_age_seconds,
+        &ContractEvidence::default(),
         load_schema(schema)?.as_ref(),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn facts_propagate_with_schema(
     project_dir: &Path,
     compiled: Option<&Path>,
@@ -1416,15 +1491,16 @@ pub(crate) fn facts_propagate_with_schema(
     policy: AdmitPolicy,
     now: Option<i64>,
     max_age_seconds: Option<i64>,
+    evidence: &ContractEvidence,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<FactsPropagateOutput>, CliError> {
     let pipeline = load_project_with(project_dir, schema, compiled)?;
-    let set = contracts
+    let mut set = contracts
         .map(crate::proofs::load_contracts)
         .transpose()?
         .unwrap_or_default();
-    let sel_policy = policy.to_selection_policy(max_age_seconds)?;
-    let bridge = ProverBridge::from_contracts(&set, sel_policy, &admission_ctx(now));
+    let (sel_policy, context) = evidence.admission(&mut set, policy, now, max_age_seconds)?;
+    let bridge = ProverBridge::from_contracts(&set, sel_policy, &context);
     let mut graph = FactGraph::new();
     let mut assumed_facts = BTreeSet::new();
     let mut excluded_contracts = excluded_contract_lines(&bridge);
@@ -1523,6 +1599,9 @@ pub struct ContractsAdmitOutput {
     pub policy: &'static str,
     pub now: Option<i64>,
     pub max_age_seconds: Option<i64>,
+    /// The snapshot the contracts were judged on, when one was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<String>,
     pub converted: Vec<ConvertedFactOutput>,
     pub carried: Vec<CarriedFactOutput>,
     pub excluded: Vec<ExcludedFactOutput>,
@@ -1572,12 +1651,13 @@ pub fn contracts_admit_with(
     load_schema(schema)?;
     let check_sql = contracts_admit_data(data)?;
     contracts_admit_loaded(
-        &crate::proofs::load_contracts(contracts)?,
+        crate::proofs::load_contracts(contracts)?,
         policy,
         now,
         max_age_seconds,
         check_sql,
         &[],
+        &ContractEvidence::default(),
     )
 }
 
@@ -1594,20 +1674,20 @@ pub(crate) fn contracts_admit_data(data: Option<&str>) -> Result<bool, CliError>
 }
 
 pub(crate) fn contracts_admit_loaded(
-    set: &ContractSet,
+    mut set: ContractSet,
     policy: AdmitPolicy,
     now: Option<i64>,
     max_age_seconds: Option<i64>,
     check_sql: bool,
     nonempty: &[String],
+    evidence: &ContractEvidence,
 ) -> Result<Envelope<ContractsAdmitOutput>, CliError> {
     use kumosql_contracts::ProverFact;
-    let sel_policy = policy.to_selection_policy(max_age_seconds)?;
-    let mut ctx = admission_ctx(now);
+    let (sel_policy, mut ctx) = evidence.admission(&mut set, policy, now, max_age_seconds)?;
     for table in nonempty {
         ctx = ctx.with_nonempty(Scope::all(Relation::new(table)));
     }
-    let bridge = ProverBridge::from_contracts(set, sel_policy, &ctx);
+    let bridge = ProverBridge::from_contracts(&set, sel_policy, &ctx);
     let converted = bridge
         .converted()
         .iter()
@@ -1693,6 +1773,7 @@ pub(crate) fn contracts_admit_loaded(
             policy: policy.as_str(),
             now,
             max_age_seconds: sel_policy.max_observation_age_seconds,
+            snapshot: evidence.snapshot.clone(),
             converted,
             carried,
             excluded,
@@ -1716,7 +1797,7 @@ pub(crate) fn parse_table_facts(
     let map: BTreeMap<String, TableFactsSpec> = serde_json::from_str(&text).map_err(|_| {
         CliError::new(
             ErrorKind::BadInput,
-            "expected JSON object mapping table names to {unique_keys, not_null, functional_dependencies}",
+            "expected JSON object mapping table names to {unique_keys, not_null, not_nan, functional_dependencies}",
         )
     })?;
     Ok(map)
@@ -1739,6 +1820,12 @@ pub(crate) fn build_prover_schema(
             let lower = col.to_lowercase();
             if !entry.not_null.contains(&lower) {
                 entry.not_null.push(lower);
+            }
+        }
+        for col in &spec.not_nan {
+            let lower = col.to_lowercase();
+            if !entry.not_nan.contains(&lower) {
+                entry.not_nan.push(lower);
             }
         }
         for fd in &spec.functional_dependencies {
@@ -1888,10 +1975,7 @@ pub(crate) fn align_prover_schema_to_sqls(schema: &mut ProverSchema, sqls: &[&st
         let parse_src = kumosql_sql::mask_sqlx(sql)
             .map(|m| m.masked)
             .unwrap_or_else(|_| (*sql).to_string());
-        let Ok(query) = kumosql_sql::parse_query(&parse_src) else {
-            continue;
-        };
-        for table in query.referenced_tables() {
+        for table in tables_named(&parse_src) {
             let key = kumosql_prover::schema::normalize_table_key(&table.dotted());
             if key.is_empty() {
                 continue;
@@ -1957,6 +2041,19 @@ pub(crate) fn align_prover_schema_to_sqls(schema: &mut ProverSchema, sqls: &[&st
     for (name, table) in additions {
         schema.add_table(&name, table);
     }
+}
+
+/// The tables a query reads, or the statements of a script read or write. Empty for text that does
+/// not parse.
+pub(crate) fn tables_named(sql: &str) -> Vec<kumosql_sql::TableName> {
+    if let Ok(query) = kumosql_sql::parse_query(sql) {
+        return query.referenced_tables();
+    }
+    let statements = kumosql_sql::parse_statements(sql).unwrap_or_default();
+    statements
+        .iter()
+        .flat_map(|s| s.referenced_tables().into_iter().chain(s.target_table()))
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -3156,6 +3253,7 @@ pub enum ParityCoreRequest {
         policy: AdmitPolicy,
         now: Option<i64>,
         max_age_seconds: Option<i64>,
+        evidence: ContractEvidence,
         schema: Option<PathBuf>,
     },
     ContractsAdmit {
@@ -3163,6 +3261,7 @@ pub enum ParityCoreRequest {
         policy: AdmitPolicy,
         now: Option<i64>,
         max_age_seconds: Option<i64>,
+        evidence: ContractEvidence,
         /// `require_check_sql`: give the check SQL of each converted fact not authorized.
         data: Option<String>,
         /// Tables known to have rows.
@@ -3305,6 +3404,7 @@ impl ParityCoreRequest {
                 policy,
                 now,
                 max_age_seconds,
+                evidence,
                 ..
             } => Output::document(
                 facts_propagate_with_schema(
@@ -3314,6 +3414,7 @@ impl ParityCoreRequest {
                     *policy,
                     *now,
                     *max_age_seconds,
+                    evidence,
                     schema,
                 ),
                 pretty,
@@ -3326,17 +3427,19 @@ impl ParityCoreRequest {
                 data,
                 nonempty,
                 fail_on_conflicts,
+                evidence,
                 ..
             } => crate::gates::gated(
                 contracts_admit_data(data.as_deref()).and_then(|check_sql| {
                     let set = crate::proofs::load_contracts(contracts)?;
                     let mut admitted = contracts_admit_loaded(
-                        &set,
+                        set,
                         *policy,
                         *now,
                         *max_age_seconds,
                         check_sql,
                         nonempty,
+                        evidence,
                     )?;
                     if *fail_on_conflicts {
                         admitted.report.gates = vec![crate::gates::count_gate(

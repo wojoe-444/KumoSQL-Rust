@@ -43,6 +43,7 @@ fn prove(
         record: None,
         assume_assertions: false,
         search: Default::default(),
+        terms: Default::default(),
     };
     let output = run_with_schema_text(&request, false, schema);
     assert_eq!(output.exit_code, 0, "{}", output.stdout);
@@ -164,6 +165,7 @@ fn an_unparseable_pin_is_a_bad_argument() {
         record: None,
         assume_assertions: false,
         search: Default::default(),
+        terms: Default::default(),
     };
     let output = run(&request, false);
     assert_eq!(output.exit_code, 2, "{}", output.stdout);

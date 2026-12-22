@@ -42,6 +42,7 @@
         "analysis",
         "contractual",
         "active_assertions",
+        "snapshot",
         "exploratory"
       ]
     },

@@ -48,6 +48,7 @@ fn prove(left: &str, right: &str, schema: Option<&str>, admit: &str) -> Value {
         record: None,
         assume_assertions: false,
         search: Default::default(),
+        terms: Default::default(),
     };
     parse(run_with_schema_text(&request, false, schema))
 }
@@ -276,6 +277,7 @@ fn a_malformed_column_source_is_a_typed_error() {
             record: None,
             assume_assertions: false,
             search: Default::default(),
+            terms: Default::default(),
         },
         false,
         Some(r#"{"t": {"column_source": "guessed", "fields": [{"name": "a"}]}}"#),

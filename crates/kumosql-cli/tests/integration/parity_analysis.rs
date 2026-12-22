@@ -292,6 +292,7 @@ fn analysis_commands_validate_and_match_api() {
             stats_json: None,
             model: "cout".into(),
             greedy: false,
+            data: Default::default(),
         },
         false,
     );

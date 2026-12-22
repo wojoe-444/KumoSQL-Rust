@@ -10,7 +10,7 @@ use kumosql_cli::{
     WarehouseRowView,
 };
 
-use super::shared_args::{CompiledArg, OptionalProjectGraphArg};
+use super::shared_args::{CompiledArg, ContractEvidenceArgs, OptionalProjectGraphArg};
 use super::Common;
 
 #[derive(Debug, Args)]
@@ -98,6 +98,8 @@ pub enum ParityCore {
         #[arg(long, value_name = "SECONDS")]
         max_age_seconds: Option<i64>,
         #[command(flatten)]
+        evidence: ContractEvidenceArgs,
+        #[command(flatten)]
         compiled: CompiledArg,
         #[command(flatten)]
         common: Common,
@@ -133,6 +135,8 @@ pub enum ParityCore {
         #[arg(long, value_name = "SECONDS")]
         max_age_seconds: Option<i64>,
         #[command(flatten)]
+        evidence: ContractEvidenceArgs,
+        #[command(flatten)]
         common: Common,
     },
     /// Simplify a query using functional dependencies and unique keys.
@@ -140,10 +144,11 @@ pub enum ParityCore {
     SimplifyFd {
         #[command(flatten)]
         sql: SqlArgs,
-        /// JSON file (or - for stdin) mapping table names to keys/not_null/functional_dependencies.
+        /// JSON file (or - for stdin) mapping table names to {unique_keys, not_null, not_nan,
+        /// functional_dependencies}.
         #[arg(long, value_name = "FILE", conflicts_with = "fds_json")]
         fds: Option<PathBuf>,
-        /// Inline JSON object mapping table names to keys/not_null/functional_dependencies.
+        /// The facts of the JSON file, inline.
         #[arg(long, value_name = "JSON", allow_hyphen_values = true)]
         fds_json: Option<String>,
         /// Representative aggregate for removed GROUP BY dependents.
@@ -163,10 +168,11 @@ pub enum ParityCore {
     Ties {
         #[command(flatten)]
         sql: SqlArgs,
-        /// JSON file (or - for stdin) mapping table names to keys/not_null/functional_dependencies.
+        /// JSON file (or - for stdin) mapping table names to {unique_keys, not_null, not_nan,
+        /// functional_dependencies}.
         #[arg(long, value_name = "FILE", conflicts_with = "facts_json")]
         facts: Option<PathBuf>,
-        /// Inline JSON object mapping table names to keys/not_null/functional_dependencies.
+        /// The facts of the JSON file, inline.
         #[arg(long, value_name = "JSON", allow_hyphen_values = true)]
         facts_json: Option<String>,
         /// Local table schema file, or - for stdin.
@@ -544,6 +550,7 @@ impl ParityCore {
                 policy,
                 now,
                 max_age_seconds,
+                evidence,
                 compiled,
                 common,
             } => (
@@ -554,6 +561,7 @@ impl ParityCore {
                     policy,
                     now,
                     max_age_seconds,
+                    evidence: evidence.evidence(),
                     schema: common.schema,
                 },
                 common.pretty,
@@ -567,6 +575,7 @@ impl ParityCore {
                 fail_on,
                 now,
                 max_age_seconds,
+                evidence,
                 common,
             } => (
                 ParityCoreRequest::ContractsAdmit {
@@ -578,6 +587,7 @@ impl ParityCore {
                     },
                     now,
                     max_age_seconds,
+                    evidence: evidence.evidence(),
                     data,
                     nonempty,
                     fail_on_conflicts: fail_on.contains(&AdmitGate::Conflicts),

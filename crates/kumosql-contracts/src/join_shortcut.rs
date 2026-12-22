@@ -30,7 +30,9 @@ use kumosql_facts::{
     col, lit, CmpOp, Column, ColumnAgreementFact, Fact, FactId, InclusionFact, Matching,
     NotNullFact, PolicyKind, Predicate, Term, UniqueFact, Value,
 };
-use kumosql_prover::{prove_equivalent, EquivalenceResult, ProveOptions, ProverSchema};
+use kumosql_prover::{
+    prove_equivalent, prove_statements, EquivalenceResult, ProveOptions, ProverSchema,
+};
 use kumosql_sql::ast::{
     BinaryOperator, Expr, GroupBy, GroupByItem, Ident, Join, JoinConstraint, JoinKind,
     LikePatterns, Literal, OrderByExpr, Query, Select, SelectItem, SetExpr, TableFactor,
@@ -162,6 +164,32 @@ pub fn prove_equivalent_with_bridge(
         applied_shortcuts,
         skipped_shortcuts,
         extra_assumptions,
+    }
+}
+
+/// [`prove_equivalent_with_bridge`] for scripts, DML and whole SQLX files: the admitted facts are
+/// applied to a clone of `opts.schema` and the statements are compared one by one
+/// ([`prove_statements`]). No join is rewritten.
+pub fn prove_statements_with_bridge(
+    left: &str,
+    right: &str,
+    bridge: &ProverBridge,
+    opts: &ProveOptions,
+) -> ShortcutProofResult {
+    let mut schema = opts.schema.clone().unwrap_or_default();
+    let applied = bridge.apply(&mut schema);
+    let notes = bridge.notes(&applied);
+    let mut eff_opts = opts.clone();
+    eff_opts.schema = (!schema.is_empty()).then_some(schema);
+    ShortcutProofResult {
+        result: prove_statements(left, right, &eff_opts),
+        applied,
+        notes,
+        rewritten_left: None,
+        rewritten_right: None,
+        applied_shortcuts: Vec::new(),
+        skipped_shortcuts: Vec::new(),
+        extra_assumptions: Vec::new(),
     }
 }
 

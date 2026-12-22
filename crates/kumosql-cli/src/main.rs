@@ -31,8 +31,8 @@ use malloy_args::{bad_args, TextArgs};
 use parity_core_args::read_sql;
 use shared_args::{
     AdmissionArgs, CompiledArg, ConfigSchemaArg, CongruenceArgs, ContainmentArgs, EditTieArgs,
-    OptionalProjectGraphArg, RewriteAdmitArgs, RewriteCongruenceArg, SchemaArg, SearchArgs,
-    TieArgs,
+    OptionalProjectGraphArg, ProveTermsArgs, RewriteAdmitArgs, RewriteCongruenceArg, SchemaArg,
+    SearchArgs, TieArgs,
 };
 
 mod baseline_args;
@@ -321,7 +321,7 @@ enum Cmd {
         rule: Vec<String>,
         #[command(flatten)]
         schema: ConfigSchemaArg,
-        /// JSON file mapping table names to {unique_keys, not_null, functional_dependencies}
+        /// JSON file mapping table names to {unique_keys, not_null, not_nan, functional_dependencies}
         /// (the format of `ties --facts`). Declaring facts authorizes the proofs that rest on them.
         #[arg(long, value_name = "FILE")]
         facts: Option<PathBuf>,
@@ -336,7 +336,7 @@ enum Cmd {
         #[command(flatten)]
         congruence: RewriteCongruenceArg,
     },
-    /// Prove equivalence of two queries.
+    /// Prove equivalence of two queries, or with --statements of two scripts.
     Prove {
         #[command(flatten)]
         pair: Pair,
@@ -365,6 +365,8 @@ enum Cmd {
         assume_assertions: bool,
         #[command(flatten)]
         search: SearchArgs,
+        #[command(flatten)]
+        terms: ProveTermsArgs,
     },
     /// Re-check a proof record written by `prove --record`, offline.
     Replay {
@@ -1071,10 +1073,15 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
             pair.output.pretty,
             pair.left == "-" || pair.right == "-",
         ),
-        Cmd::Prove { pair, schema, .. } => (
+        Cmd::Prove {
+            pair,
+            schema,
+            terms,
+            ..
+        } => (
             &mut schema.schema,
             pair.output.pretty,
-            pair.left == "-" || pair.right == "-",
+            pair.left == "-" || pair.right == "-" || terms.reads_stdin(),
         ),
         Cmd::SemanticParity {
             legacy_sql,
@@ -1540,8 +1547,10 @@ fn request(
             admission,
             assume_assertions,
             search,
+            terms,
         } => {
             let admission = admission.policy()?;
+            let terms = terms.read(pair.left == "-" || pair.right == "-")?;
             let (left, right) = inputs(pair.left, pair.right)?;
             (
                 Request::ProveWithContracts {
@@ -1555,6 +1564,7 @@ fn request(
                     as_of,
                     assume_assertions,
                     search: search.bounds(),
+                    terms,
                 },
                 pair.output.pretty,
             )

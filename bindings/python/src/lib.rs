@@ -784,6 +784,7 @@ fn prove(
             as_of,
             assume_assertions,
             search: Default::default(),
+            terms: Default::default(),
         },
         schema_text,
     )

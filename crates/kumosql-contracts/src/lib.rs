@@ -58,7 +58,8 @@ pub use fd::{
     SortDirection, TieBreakerKey, FD_CONTRACT_JSON_SCHEMA, FD_CONTRACT_SCHEMA,
 };
 pub use join_shortcut::{
-    prove_equivalent_with_bridge, AppliedShortcut, ShortcutProofResult, SkippedShortcut,
+    prove_equivalent_with_bridge, prove_statements_with_bridge, AppliedShortcut,
+    ShortcutProofResult, SkippedShortcut,
 };
 pub use manifest::{
     Contract, ContractError, ContractSet, ManifestError, MANIFEST_SCHEMA, MAX_CONTRACTS,

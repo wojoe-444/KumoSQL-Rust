@@ -1,5 +1,7 @@
 //! Local assertion mining, contract admission, query comparison and check rendering.
 
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use kumosql_analysis::assertion_facts::{mine_pipeline, MiningReport};
@@ -7,12 +9,13 @@ use kumosql_checks::{
     dataform_assertion, violation_sql, CheckOptions, DataformAssertion, TableRef, ViolationSql,
 };
 use kumosql_contracts::{
-    prove_equivalent_with_bridge, ApplyReport, Contract, ContractSet, ProverBridge,
-    MAX_MANIFEST_BYTES,
+    prove_equivalent_with_bridge, prove_statements_with_bridge, ApplyReport, Contract, ContractSet,
+    ProverBridge, MAX_MANIFEST_BYTES,
 };
 use kumosql_facts::{AdmissionContext, Fact, FactId, Origin, SelectionPolicy};
 use kumosql_pipeline::actions::{read_gaps, ActionUnknown};
 use kumosql_pipeline::{InputResolution, SchemaFile};
+use kumosql_prover::schema::TableFactsSpec;
 use kumosql_prover::{
     AssumptionPolicy, Condition, EquivalenceResult, EquivalenceStatus, FactSource, ProofRecord,
     ProveOptions, ProverSchema, RecordFact, RecordInputs,
@@ -21,7 +24,75 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::input::read_text_file;
-use crate::{load_project_with, load_schema, CliError, Command, Envelope, ErrorKind};
+use crate::parity_core::{admission_ctx, build_prover_schema, parse_table_facts, tables_named};
+use crate::{load_project_with, load_schema, CliError, Command, Envelope, ErrorKind, JsonInput};
+
+/// How `prove` reads its two texts, and what else the proof may use.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct ProveTerms {
+    /// Compare scripts, DML or whole SQLX files statement by statement, not two queries.
+    pub statements: bool,
+    /// Declared facts by table, as `ties` and `rewrite` read them. A proof that uses one lists it
+    /// as a data assumption.
+    pub facts: Option<JsonInput>,
+    /// The moment the contracts are judged at, in seconds since 1970. A contract with an
+    /// `expires_at` is used only when this is given and is before it.
+    pub now: Option<i64>,
+}
+
+impl ProveTerms {
+    fn read(&self) -> Result<ReadTerms, CliError> {
+        Ok(ReadTerms {
+            statements: self.statements,
+            facts: parse_table_facts(self.facts.as_ref())?,
+            now: self.now,
+        })
+    }
+}
+
+/// [`ProveTerms`] with the facts read.
+#[derive(Default)]
+struct ReadTerms {
+    statements: bool,
+    facts: BTreeMap<String, TableFactsSpec>,
+    now: Option<i64>,
+}
+
+/// The refusal of a text that is no query, with the flag that reads it when it is a script or DML.
+fn suggest_statements(error: CliError, sql: &str) -> CliError {
+    let known = |s: &kumosql_sql::Statement| s.target_table().is_some() || s.query().is_some();
+    match kumosql_sql::parse_statements(sql) {
+        Ok(statements) if !statements.is_empty() && statements.iter().all(known) => CliError::new(
+            ErrorKind::BadInput,
+            "expected one query on each side; compare scripts and DML with --statements",
+        ),
+        _ => error,
+    }
+}
+
+/// One side of `prove --statements`, checked to parse. SQLX blocks stay in the text: the prover
+/// compares them.
+fn script_input(sql: &str) -> Result<Cow<'_, str>, CliError> {
+    let parses = if kumosql_sql::looks_like_sqlx(sql) {
+        kumosql_sql::sqlx::split_sqlx_sections(sql)
+            .ok()
+            .map(|parts| {
+                let body = parts.into_iter().filter(|p| !p.is_block());
+                body.map(|p| p.text).collect::<Vec<_>>().join("\n")
+            })
+            .and_then(|body| kumosql_sql::mask_sqlx(&body).ok())
+            .is_some_and(|m| kumosql_sql::parse_statements(&m.masked).is_ok())
+    } else {
+        kumosql_sql::parse_statements(sql).is_ok()
+    };
+    if parses {
+        return Ok(Cow::Borrowed(sql));
+    }
+    Err(CliError::new(
+        ErrorKind::BadInput,
+        "expected BigQuery statements or a SQLX file on both sides",
+    ))
+}
 
 /// The manifest entries correspond to the mined claims in order, including disabled claims.
 #[derive(Debug, Serialize)]
@@ -269,6 +340,7 @@ pub(crate) fn prove_with_contracts_and_schema(
         None,
         false,
         crate::SearchBounds::default(),
+        &ProveTerms::default(),
     )
 }
 
@@ -300,6 +372,7 @@ pub fn prove_recording(
         as_of,
         false,
         crate::SearchBounds::default(),
+        &ProveTerms::default(),
     )
 }
 
@@ -331,6 +404,7 @@ pub fn prove_assuming_assertions(
         as_of,
         true,
         crate::SearchBounds::default(),
+        &ProveTerms::default(),
     )
 }
 
@@ -346,7 +420,14 @@ pub(crate) fn prove_recording_with_schema(
     as_of: Option<&str>,
     assume_assertions: bool,
     search: crate::SearchBounds,
+    terms: &ProveTerms,
 ) -> Result<Envelope<crate::ProofOutput<EquivalenceStatus>>, CliError> {
+    if record.is_some() && *terms != ProveTerms::default() {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "a proof record holds two queries, the contracts and the schema: leave out --record, or --statements, --facts and --now",
+        ));
+    }
     if record.is_some() && !search.is_default() {
         // a replay searches with the default bounds, so it could not repeat this answer
         return Err(CliError::new(
@@ -355,6 +436,7 @@ pub(crate) fn prove_recording_with_schema(
         ));
     }
     let search = search.config()?;
+    let terms = terms.read()?;
     let pin = as_of
         .map(kumosql_prover::SnapshotPin::parse)
         .transpose()
@@ -376,6 +458,7 @@ pub(crate) fn prove_recording_with_schema(
         pin.as_ref(),
         assume_assertions,
         search,
+        &terms,
     )?;
     if let Some(path) = record {
         let inputs = RecordInputs {
@@ -410,14 +493,12 @@ fn schema_facts(left: &str, right: &str, schema: Option<&SchemaFile>) -> Vec<Rec
     };
     let mut read = std::collections::BTreeSet::new();
     for sql in [left, right] {
-        if let Ok(query) = kumosql_sql::parse_query(sql) {
-            for table in query.referenced_tables() {
-                let key = table.key();
-                if schema.tables.contains_key(&key)
-                    && schema.column_source(&key).is_none_or(|s| s.is_complete())
-                {
-                    read.insert(key);
-                }
+        for table in tables_named(sql) {
+            let key = table.key();
+            if schema.tables.contains_key(&key)
+                && schema.column_source(&key).is_none_or(|s| s.is_complete())
+            {
+                read.insert(key);
             }
         }
     }
@@ -493,12 +574,10 @@ fn relevant_contracts(left: &str, right: &str, set: &ContractSet) -> ContractSet
     }
     let mut query_keys = std::collections::BTreeSet::new();
     for sql in [left, right] {
-        if let Ok(query) = kumosql_sql::parse_query(sql) {
-            for table in query.referenced_tables() {
-                let key = table.key();
-                if !key.is_empty() {
-                    query_keys.insert(key);
-                }
+        for table in tables_named(sql) {
+            let key = table.key();
+            if !key.is_empty() {
+                query_keys.insert(key);
             }
         }
     }
@@ -533,23 +612,36 @@ fn prove_core(
     pin: Option<&kumosql_prover::SnapshotPin>,
     assume_assertions: bool,
     search: kumosql_prover::SearchConfig,
+    terms: &ReadTerms,
 ) -> Result<(Envelope<crate::ProofOutput<EquivalenceStatus>>, ProofRecord), CliError> {
-    let l = crate::sql::comparison_input(left)?;
-    let r = crate::sql::comparison_input(right)?;
-    let mut tables = crate::sql::prover_schema_from_schema(schema);
+    let (l, r) = if terms.statements {
+        (script_input(left)?, script_input(right)?)
+    } else {
+        let query = |sql| crate::sql::comparison_input(sql).map_err(|e| suggest_statements(e, sql));
+        (query(left)?, query(right)?)
+    };
+    let mut tables = if terms.facts.is_empty() {
+        crate::sql::prover_schema_from_schema(schema)
+    } else {
+        build_prover_schema(schema, &terms.facts)
+    };
     crate::parity_core::align_prover_schema_to_sqls(&mut tables, &[&l, &r]);
     let relevant = relevant_contracts(&l, &r, set);
     let bridge = ProverBridge::from_contracts(
         &relevant,
         SelectionPolicy::contractual(),
-        &AdmissionContext::new(),
+        &admission_ctx(terms.now),
     );
     let options = ProveOptions::for_caller(
         (!tables.is_empty()).then_some(tables),
         same_tie_breaking,
         search,
     );
-    let bridged = prove_equivalent_with_bridge(&l, &r, &bridge, &options);
+    let bridged = if terms.statements {
+        prove_statements_with_bridge(&l, &r, &bridge, &options)
+    } else {
+        prove_equivalent_with_bridge(&l, &r, &bridge, &options)
+    };
     let mut applied_facts: Vec<FactId> = bridged
         .applied
         .applied
@@ -576,7 +668,8 @@ fn prove_core(
     effective.schema = (!with_contracts.is_empty()).then_some(with_contracts);
     // a report compares two sources: identical text is the same query (by reflexivity), and so
     // is text that differs only in layout
-    let layout_only = l != r
+    let layout_only = !terms.statements
+        && l != r
         && !bridged.result.proven()
         && !bridged.result.timed_out
         && kumosql_rewrite::layout_only_change(&l, &r);
@@ -588,7 +681,11 @@ fn prove_core(
     // A layout-only pair proven this way is one query: the report reads it as one, as it does
     // identical text (a re-cased function name is not another expression that can fail).
     let r = if layout_only { l.clone() } else { r };
-    let star = kumosql_prover::star_columns::apply(&l, &r, &mut result, options.schema.as_ref());
+    let star = if terms.statements {
+        Vec::new()
+    } else {
+        kumosql_prover::star_columns::apply(&l, &r, &mut result, options.schema.as_ref())
+    };
     let mut report = kumosql_prover::assess_assumptions(&l, &r, &result, &effective);
     for text in &star {
         report = report.with_data_assumption(text.clone());
@@ -659,6 +756,10 @@ fn prove_core(
             listed.push(text.clone());
         }
     }
+    if terms.statements {
+        // the blocks around a SQLX query are compared too
+        listed.retain(|t| t != crate::sql::SQLX_NOTE);
+    }
     if report.error_caveat_dropped() {
         listed.retain(|t| t != kumosql_prover::canonical::ERRORS_ASSUMPTION);
     }
@@ -728,12 +829,17 @@ const MAX_RECORD_BYTES: u64 = 16 * 1024 * 1024;
 // A record is never written through a link or over something that is not a file, and the folder
 // it goes in must exist: the command creates one file and nothing else.
 fn check_record_target(path: &Path) -> Result<(), CliError> {
-    let bad = |message: &str| CliError::new(ErrorKind::BadArguments, message.to_string());
+    check_write_target(path, "--record")
+}
+
+/// The same check for the file that `flag` names.
+pub(crate) fn check_write_target(path: &Path, flag: &str) -> Result<(), CliError> {
+    let bad = |message: String| CliError::new(ErrorKind::BadArguments, message);
     if let Ok(meta) = kumosql_pipeline::fs_paths::symlink_metadata(path) {
         if !meta.is_file() {
-            return Err(bad(
-                "the --record path exists and is not a regular file; nothing was written",
-            ));
+            return Err(bad(format!(
+                "the {flag} path exists and is not a regular file; nothing was written"
+            )));
         }
     }
     let parent = match path.parent() {
@@ -741,7 +847,7 @@ fn check_record_target(path: &Path) -> Result<(), CliError> {
         _ => Path::new("."),
     };
     if !parent.is_dir() {
-        return Err(bad("the folder of the --record path does not exist"));
+        return Err(bad(format!("the folder of the {flag} path does not exist")));
     }
     Ok(())
 }
@@ -888,6 +994,7 @@ pub(crate) fn replay_with_schema(
         None,
         false,
         Default::default(),
+        &ReadTerms::default(),
     )?;
 
     let declared: std::collections::BTreeSet<String> = set

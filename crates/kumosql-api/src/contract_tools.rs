@@ -16,9 +16,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::gates::count_gate;
 use crate::parity_analysis::{bad_args, bad_input, parse_timeout};
-use crate::parity_core::admission_ctx;
 use crate::sql::{comparison_input, prover_schema_from_schema};
-use crate::{display_name, AdmitPolicy, CliError, Command, Envelope, ErrorKind, FloatArg};
+use crate::{
+    display_name, AdmitPolicy, CliError, Command, ContractEvidence, Envelope, ErrorKind, FloatArg,
+};
 
 /// The most bytes of a `--pairs` file.
 const MAX_PAIRS_BYTES: u64 = 4 * 1024 * 1024;
@@ -48,6 +49,8 @@ pub struct ContractsWithdrawArgs {
     pub now: Option<i64>,
     /// A recorded check older than this does not verify a contract.
     pub max_age_seconds: Option<i64>,
+    /// What the caller vouches for in the manifest.
+    pub evidence: ContractEvidence,
     /// The time limit of each proof, in seconds.
     pub timeout: Option<FloatArg>,
     /// How hard each proof looks for a counterexample.
@@ -179,10 +182,11 @@ pub fn contracts_withdraw(
             comparison_input(&pair.right)?,
         ));
     }
-    let policy = args.policy.to_selection_policy(args.max_age_seconds)?;
-    let context = admission_ctx(args.now);
     let schema = crate::load_schema(args.schema.as_deref())?;
-    let contracts = crate::proofs::load_contracts(&args.contracts)?;
+    let mut contracts = crate::proofs::load_contracts(&args.contracts)?;
+    let (policy, context) =
+        args.evidence
+            .admission(&mut contracts, args.policy, args.now, args.max_age_seconds)?;
     let mut tables = prover_schema_from_schema(schema.as_ref());
     let sqls: Vec<&str> = comparisons
         .iter()

@@ -269,7 +269,7 @@ pub enum ProjectReports {
         /// semantic.logical_tables of kumosql.yaml).
         #[arg(long, value_name = "PATH")]
         logical_tables: Vec<PathBuf>,
-        /// JSON file mapping table names to {unique_keys, not_null, functional_dependencies} (the
+        /// JSON file mapping table names to {unique_keys, not_null, not_nan, functional_dependencies} (the
         /// format of `ties --facts`), next to the keys the project declares.
         #[arg(long, value_name = "FILE")]
         facts: Option<PathBuf>,

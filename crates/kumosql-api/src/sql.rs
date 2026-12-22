@@ -488,7 +488,7 @@ pub struct ProofOutput<S> {
 }
 
 /// The note added when SQLX bodies are compared.
-const SQLX_NOTE: &str =
+pub(crate) const SQLX_NOTE: &str =
     "only SQLX query bodies are compared, with literal refs resolved as written";
 
 /// Type each listed assumption: the proof's own classification when it has one, else the

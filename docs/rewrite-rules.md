@@ -115,7 +115,7 @@ A change that was found but is not admitted is never part of `sql`. It is report
 An `unknown_reason` that asks for a schema, key or fact can be answered with:
 
 - `--schema FILE` (Python `schema=` / `schema_text=`): the table schema, in the format of `prove --schema`. Without the flag, the `schema` of `kumosql.yaml` applies, as for the other commands. The schema supplies column names and types, which let the prover resolve `USING` columns and star expansion.
-- `--facts FILE` (Python `facts=`): table facts, `{"table": {"unique_keys": [...], "not_null": [...], "functional_dependencies": [...]}}`, the format of `ties --facts`.
+- `--facts FILE` (Python `facts=`): table facts, `{"table": {"unique_keys": [...], "not_null": [...], "not_nan": [...], "functional_dependencies": [...]}}`, the format of `ties --facts`.
 - `--contracts FILE` (Python `contracts=`): a contracts manifest or saved facts report, as for `prove --contracts`.
 
 Facts and contracts are the caller's statement that the declared keys hold, so supplying either authorizes the proofs that rest on them. Each such proof lists its premises in the top-level `assumptions` of the output. A schema alone authorizes nothing, so it cannot make a proof depend on an unverified key. Rules that are skipped because a query can fail at run time (the error-scope premise) are not changed by these inputs.
