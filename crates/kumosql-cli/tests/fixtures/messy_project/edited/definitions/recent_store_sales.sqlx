@@ -1,0 +1,5 @@
+config { type: "table" }
+
+SELECT store_id, SUM(amount) AS recent_amount
+FROM ${ref("recent_orders")}
+GROUP BY store_id

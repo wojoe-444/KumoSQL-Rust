@@ -1,0 +1,6 @@
+config { type: "table" }
+
+SELECT o.order_id, s.store_name, o.amount
+FROM ${ref("orders")} AS o
+JOIN ${ref("stores")} AS s ON o.store_id = s.store_id
+WHERE o.amount > 0

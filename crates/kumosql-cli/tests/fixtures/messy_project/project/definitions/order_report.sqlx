@@ -1,0 +1,10 @@
+config { type: "table" }
+
+WITH source_orders AS (
+  SELECT * FROM ${ref("orders")}
+),
+picked AS (
+  SELECT order_id, customer_id, amount, note FROM source_orders
+)
+SELECT order_id, customer_id, amount
+FROM picked

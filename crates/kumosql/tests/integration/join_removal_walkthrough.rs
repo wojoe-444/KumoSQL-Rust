@@ -657,9 +657,9 @@ fn safe_case_key_from_upstream_grouping() {
     assert!(!strict.permitted || outcome == ProofOutcome::Unconditional);
     assert_eq!(
         outcome,
-        ProofOutcome::Unresolved,
-        "The prover does not yet read uniqueness from this inlined GROUP BY. \
-         Update docs/join-removal-walkthrough.md when this changes."
+        ProofOutcome::Unconditional,
+        "the prover reads uniqueness from the inlined GROUP BY; \
+         docs/join-removal-walkthrough.md says so"
     );
     assert_eq!(
         certificate::record(&left, &right, &opts).err(),

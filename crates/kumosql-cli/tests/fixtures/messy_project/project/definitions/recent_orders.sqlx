@@ -1,0 +1,5 @@
+config { type: "view" }
+
+SELECT order_id, customer_id, store_id, amount, ordered_on
+FROM ${ref("orders")}
+WHERE ordered_on >= DATE_SUB(CURRENT_DATE(), INTERVAL 30 DAY)

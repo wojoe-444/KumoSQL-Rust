@@ -1,0 +1,14 @@
+config { type: "table" }
+
+WITH ranked AS (
+  SELECT
+    customer_id,
+    order_id,
+    ordered_at,
+    ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY ordered_at DESC) AS recency
+  FROM ${ref("orders")}
+)
+SELECT r.customer_id, r.order_id, k.region
+FROM ranked AS r
+JOIN ${ref("customers")} AS k ON r.customer_id = k.customer_id
+WHERE k.region = 'north' AND r.recency = 1

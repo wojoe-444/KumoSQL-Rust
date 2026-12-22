@@ -1,0 +1,7 @@
+config { type: "incremental", uniqueKey: ["event_id"] }
+
+SELECT w.event_id, w.session_id, w.event_at
+FROM ${ref("web_events")} AS w
+LEFT JOIN ${self()} AS seen ON w.event_id = seen.event_id
+CROSS JOIN ${ref("event_watermark")} AS m
+WHERE seen.event_id IS NULL AND w.event_at > m.last_event_at
