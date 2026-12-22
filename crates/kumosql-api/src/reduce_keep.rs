@@ -64,6 +64,9 @@ pub struct ReduceKeepArgs {
     /// outputs proved under the `stable_query` assumption list it. Applies to `reduce`, `verify`
     /// and `apply-plan` (its reduce steps and its final proof). The default admits none.
     pub admit: crate::CategorySet,
+    /// `--congruence` and `--shared-choice`: also prove a rewrite or a kept output by
+    /// congruence. Applies to `reduce`, `verify`, `apply-plan` and `plan-refactor`.
+    pub congruence: crate::CongruenceArgs,
     /// `--stand-ins` (config `stand_ins`, and the stand-in contracts among `semantic.contracts`):
     /// typed `kumosql/stand-in/v1` contract files or folders of them (see
     /// [`crate::load_stand_in_contracts`]). A reader of a contract's `stand_in` table that complies with it
