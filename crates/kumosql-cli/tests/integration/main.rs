@@ -67,6 +67,7 @@ mod proof_tiers;
 mod query_tools;
 mod script_lineage;
 mod shared_core;
+mod shared_core_acceptance;
 mod shared_core_existing;
 mod shared_core_mirrors;
 mod shared_core_ranking;
