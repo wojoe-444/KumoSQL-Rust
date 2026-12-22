@@ -502,15 +502,24 @@ impl ToolArguments {
     }
 }
 
-// A closed list shared by discovery and calls. Every tool here is closed-world: it runs on the
-// loaded project and the request arguments without starting a subprocess or consulting a local
-// store. Only the semantic tools (`check_fd_contracts`, `check_stand_ins`, `semantic_coverage`,
+// A closed list shared by discovery and calls. Every tool here runs on the loaded project and the
+// request arguments without starting a subprocess or consulting a local store: a call has no
+// warehouse, so the tools that can ask BigQuery (`check_query`, `profile_table`, `join_profile`)
+// only answer offline, and no project folder, so they read inline rows and no file or DuckDB
+// database. Left out are the tools that need `mcp serve` inputs (`crosswalk_lookup`,
+// `rules_list`) or search the project's files (`references`), and those that are commands of their own (`suggest_tests`, `shared_core`). Only the semantic tools (`check_fd_contracts`, `check_stand_ins`, `semantic_coverage`,
 // `cube_plan`) read files: the ones their path arguments name inside the project folder, and the
 // configured `semantic:` paths of `kumosql.yaml` (bounded in size; nothing is written).
 fn local_tools() -> impl Iterator<Item = Tool> {
-    kumosql_mcp::tools::all().into_iter().filter(|tool| {
-        !tool.open_world
-            && matches!(
+    kumosql_mcp::tools::all()
+        .into_iter()
+        .map(|mut tool| {
+            // true of these calls, whatever the server can do with a warehouse
+            tool.open_world = false;
+            tool
+        })
+        .filter(|tool| {
+            matches!(
                 tool.name,
                 "describe_table"
                     | "trace_column"
@@ -518,6 +527,9 @@ fn local_tools() -> impl Iterator<Item = Tool> {
                     | "find_existing"
                     | "find_tables"
                     | "compare_queries"
+                    | "check_query"
+                    | "profile_table"
+                    | "join_profile"
                     | "list_tables"
                     | "clean_query"
                     | "rewrite_query"
@@ -527,14 +539,20 @@ fn local_tools() -> impl Iterator<Item = Tool> {
                     | "project_checks"
                     | "rows_filtered"
                     | "deployed_status"
+                    | "writers"
+                    | "readers"
+                    | "freshness"
+                    | "owner"
+                    | "where_defined"
                     | "check_malloy"
                     | "metric_consistency"
+                    | "reconcile_summary"
                     | "check_fd_contracts"
                     | "check_stand_ins"
                     | "semantic_coverage"
                     | "cube_plan"
             )
-    })
+        })
 }
 
 fn allowed_arg_names(tool: &Tool) -> Vec<&'static str> {
@@ -607,6 +625,30 @@ fn sanitize_run_error(err: &kumosql_mcp::ToolError) -> String {
     }
     if msg.contains(" has no column ") {
         return "column not found on the requested table".into();
+    }
+    if msg.starts_with("no table in the index has a column named ") {
+        return "no table of this project has that column".into();
+    }
+    if msg.ends_with("readers outside its project cannot be told apart") {
+        return "the table is known only without its project, so outside_project cannot be answered"
+            .into();
+    }
+    if msg.ends_with(" is not a table name") {
+        return "the name is not a table name".into();
+    }
+    if msg == "this server has no project folder to read files from" {
+        return "file and duckdb inputs are not available here (use kumosql mcp serve)".into();
+    }
+    if msg.ends_with(" is not a column name (or left=right pair)") {
+        return "keys must be plain column names or left=right pairs".into();
+    }
+    if msg.starts_with("inline data exceeds ")
+        || msg.starts_with("provide two nonempty arrays with at most ")
+        || msg.starts_with("use 1 to ")
+        || msg.starts_with("top must be from 1 to ")
+        || msg.starts_with("at most ") && msg.ends_with(" key columns")
+    {
+        return msg.to_string();
     }
     if msg.starts_with("no table of kind ") {
         return "no table of the requested kind in this project".into();
@@ -693,6 +735,31 @@ fn sanitize_run_error(err: &kumosql_mcp::ToolError) -> String {
             | "malloy_text exceeds 262144 bytes"
             | "catalog_text exceeds 262144 bytes"
             | "profile_text exceeds 262144 bytes"
+            | "the query is too long (50,000 characters at most)"
+            | "dry_run needs an explicit project"
+            | "project is only used with dry_run=true"
+            | "refresh is only used with dry_run=true"
+            | "top_values must be from 0 to 10"
+            | "inline data cannot be combined with file, duckdb, project, run=true or save=true"
+            | "give the inline table a name"
+            | "provide nonblank data with format"
+            | "inline data requires format"
+            | "could not profile inline data"
+            | "run=true needs an explicit project"
+            | "keys names no column"
+            | "split_by is one column name, optionally left.column or right.column"
+            | "expected row objects"
+            | "inline keys and split_by need scalar values with integers in the INT64 range"
+            | "ambiguous column names in inline rows"
+            | "a key or split_by column is missing from the inline rows"
+            | "left_rows and right_rows go together"
+            | "inline rows cannot be combined with table names, files, duckdb, project or run"
+            | "could not profile the inline join"
+            | "left and right are required for table and file joins"
+            | "missing name"
+            | "missing column"
+            | "result cannot be combined with file or table"
+            | "result is not a reconciliation or rules-check result"
     ) {
         return msg.to_string();
     }

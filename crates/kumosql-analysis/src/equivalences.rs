@@ -382,6 +382,26 @@ fn read(dir: &Path, name: &str) -> Vec<Equivalence> {
     }
 }
 
+/// Whether both files of `dir` can be read as a whole. A missing file is an empty one. [`load`]
+/// and [`load_all`] read a damaged file as no entries, so anything that writes a file back, or
+/// that shows its entries to a person, asks here first.
+pub fn check_files(dir: &Path) -> Result<(), EquivalenceError> {
+    for name in [EQUAL_FILE, CROSSWALK_FILE] {
+        let bytes = match kumosql_core::fs_paths::read(file(dir, name)) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Err(invalid(format!("{name} cannot be read"))),
+        };
+        let Ok(Json::Array(items)) = serde_json::from_slice::<Json>(&bytes) else {
+            return Err(invalid(format!("{name} is not a JSON list of entries")));
+        };
+        for (i, item) in items.iter().enumerate() {
+            parse(item).map_err(|e| invalid(format!("entry {} of {name}: {e}", i + 1)))?;
+        }
+    }
+    Ok(())
+}
+
 /// The `equal` declarations: the only entries a proof may assume.
 pub fn load(dir: &Path) -> Vec<Equivalence> {
     read(dir, EQUAL_FILE)
@@ -590,10 +610,12 @@ fn check_add(existing: &[Equivalence], new: &Equivalence) -> Result<(), Equivale
 /// Save an entry in `dir`.
 ///
 /// An `equal` declaration is one per `right` table, with no cycles (a table cannot be defined
-/// through itself). An entry that repeats or contradicts a saved one is refused.
+/// through itself). An entry that repeats or contradicts a saved one is refused, and so is any
+/// write over a file that cannot be read as a whole ([`check_files`]).
 pub fn add(dir: &Path, item: &Json) -> Result<Equivalence, EquivalenceError> {
     let new = parse(item)?;
     let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    check_files(dir)?;
     let mut all = load_all(dir);
     check_add(&all, &new)?;
     let file = if new.is_equal() {
@@ -629,6 +651,7 @@ pub fn remove(
         item.right.is_none() && item.left.as_deref() == Some(target.as_str()) && other.is_none()
     };
     let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    check_files(dir)?;
     let mut removed = false;
     for (name, items) in [(EQUAL_FILE, load(dir)), (CROSSWALK_FILE, records(dir))] {
         let kept: Vec<Equivalence> = items.iter().filter(|i| !hit(i)).cloned().collect();
@@ -645,6 +668,7 @@ pub fn remove(
 pub fn remove_entry(dir: &Path, entry: &Json) -> Result<bool, EquivalenceError> {
     let wanted = parse(entry)?;
     let _held = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    check_files(dir)?;
     let (name, items) = if wanted.is_equal() {
         (EQUAL_FILE, load(dir))
     } else {

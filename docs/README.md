@@ -43,7 +43,7 @@ Start with the [application embedding guide](embedding-guide.md) for Rust, Pytho
 | [Stacking transformations and re-verifying](stacked-transformations.md) | Exclude or pin moves of a reduction, re-prove an edited project or git revision against its base, and prove a plan of several steps against the original in one step |
 | [Running one query](query-runner.md) | Use the local evaluator, DuckDB, or a BigQuery project |
 | [Data profiling and reconciliation](data-profiling.md) | Measure columns and keys, and compare tables |
-| [Embedding MCP](mcp-server.md) | Expose bounded project-analysis tools over caller-owned streams |
+| [MCP server](mcp-server.md) | Run `kumosql mcp serve` for an agent, or expose the same bounded tools over your own streams |
 | [The `kumosql` command](cli.md) | Print JSON reports on actions, Malloy models, transforms, serving and containment |
 | [Python bindings](python.md) | Get the same reports as Python dicts from the `kumosql` package |
 | [Workbooks, notebooks, and the asset index](asset-index.md) | Inspect BI assets, find references, and plan renames |

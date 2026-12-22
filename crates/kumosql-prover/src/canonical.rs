@@ -680,11 +680,6 @@ pub(crate) fn expr_queries_mut(
     result
 }
 
-/// Mutable references to the direct sub-expressions of an expression (subqueries excluded).
-pub(crate) fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
-    e.children_mut()
-}
-
 // ---------------------------------------------------------------------- CTE inlining
 
 /// Inline every non-recursive CTE, bottom-up. `changed` is set when a `WITH` was removed.
@@ -1544,14 +1539,14 @@ impl<'a> Canon<'a> {
                 if matches!(f.over, Some(WindowType::Named(_))) {
                     return unsupported("named windows");
                 }
-                for child in children_mut(e) {
+                for child in e.children_mut() {
                     self.resolve_expr(child)?;
                 }
                 Ok(())
             }
             Expr::NamedArg { value, .. } => self.resolve_expr(value),
             other => {
-                for child in children_mut(other) {
+                for child in other.children_mut() {
                     self.resolve_expr(child)?;
                 }
                 Ok(())
@@ -3659,7 +3654,7 @@ impl<'a> Canon<'a> {
             } => self.norm_case(operand, branches, else_result)?,
             mut other => {
                 let mut failure = None;
-                for child in children_mut(&mut other) {
+                for child in other.children_mut() {
                     let taken = std::mem::replace(child, Expr::Default);
                     match self.norm_expr(taken) {
                         Ok(n) => *child = n,

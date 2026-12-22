@@ -7,59 +7,25 @@ use crate::volatile::is_aggregate_call;
 
 /// The conjuncts of `a AND b AND c` (through parentheses).
 pub fn split_conjuncts(expr: &Expr) -> Vec<Expr> {
-    let mut out = Vec::new();
-    fn go(e: &Expr, out: &mut Vec<Expr>) {
-        match e {
-            Expr::Nested(inner) => go(inner, out),
-            Expr::BinaryOp {
-                left,
-                op: BinaryOperator::And,
-                right,
-            } => {
-                go(left, out);
-                go(right, out);
-            }
-            other => out.push(other.clone()),
-        }
-    }
-    go(expr, &mut out);
-    out
+    expr.split_conjuncts().into_iter().cloned().collect()
 }
 
 /// The disjuncts of `a OR b OR c` (through parentheses).
 pub fn split_disjuncts(expr: &Expr) -> Vec<Expr> {
-    let mut out = Vec::new();
-    fn go(e: &Expr, out: &mut Vec<Expr>) {
-        match e {
-            Expr::Nested(inner) => go(inner, out),
-            Expr::BinaryOp {
-                left,
-                op: BinaryOperator::Or,
-                right,
-            } => {
-                go(left, out);
-                go(right, out);
-            }
-            other => out.push(other.clone()),
-        }
-    }
-    go(expr, &mut out);
-    out
+    expr.split_disjuncts().into_iter().cloned().collect()
 }
 
 /// `a AND b AND ...` (left-deep), or `None` for no conjuncts.
 pub fn join_with(items: Vec<Expr>, op: BinaryOperator) -> Option<Expr> {
-    let mut iter = items.into_iter();
-    let first = iter.next()?;
-    Some(iter.fold(first, |acc, e| Expr::binary(acc, op, e)))
+    items.into_iter().reduce(|acc, e| Expr::binary(acc, op, e))
 }
 
 pub fn and_all(items: Vec<Expr>) -> Option<Expr> {
-    join_with(items, BinaryOperator::And)
+    Expr::and_all(items)
 }
 
 pub fn or_all(items: Vec<Expr>) -> Option<Expr> {
-    join_with(items, BinaryOperator::Or)
+    Expr::or_all(items)
 }
 
 pub fn bool_lit(value: bool) -> Expr {
@@ -205,7 +171,7 @@ pub fn visit_shallow(e: &Expr, f: &mut dyn FnMut(&Expr)) {
                 }
             }
             other => {
-                for child in children(other) {
+                for child in other.children() {
                     go(child, f);
                 }
             }

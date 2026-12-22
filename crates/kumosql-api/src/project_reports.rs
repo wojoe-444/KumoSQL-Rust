@@ -41,7 +41,7 @@ pub struct ProjectSource<'a> {
 }
 
 impl ProjectSource<'_> {
-    fn load(&self) -> Result<Pipeline, CliError> {
+    pub(crate) fn load(&self) -> Result<Pipeline, CliError> {
         load_project_with(self.project_dir, self.schema, self.compiled)
     }
 }
@@ -59,7 +59,11 @@ pub struct ProjectReportOutput<T: Serialize> {
 
 type ProjectResult<T> = Result<Envelope<ProjectReportOutput<T>>, CliError>;
 
-fn document<T: Serialize>(command: Command, pipeline: &Pipeline, report: T) -> ProjectResult<T> {
+pub(crate) fn document<T: Serialize>(
+    command: Command,
+    pipeline: &Pipeline,
+    report: T,
+) -> ProjectResult<T> {
     Ok(Envelope::new(
         command,
         ProjectReportOutput {
@@ -623,6 +627,8 @@ pub enum ProjectReport {
         models: Option<PathBuf>,
         top: usize,
     },
+    /// [`crate::equivalence_suggest`].
+    EquivalenceSuggest(crate::EquivalenceSuggestArgs),
 }
 
 /// One report over one project folder.
@@ -674,6 +680,9 @@ impl ProjectReportRequest {
                 report_map(&project, report, models.as_deref(), *top),
                 pretty,
             ),
+            ProjectReport::EquivalenceSuggest(args) => {
+                Output::document(crate::equivalence_suggest(&project, args), pretty)
+            }
         }
     }
 }

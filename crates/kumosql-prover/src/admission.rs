@@ -454,6 +454,25 @@ pub fn decide(assessment: &ProofAssessment, policy: &AdmissionPolicy) -> Admissi
     }
 }
 
+/// Grant the execution premises of `assessment` (`--admit execution`): each external one counts as
+/// established, and is returned as an `authorized_premise` reason.
+pub fn grant_execution_premises(assessment: &mut ProofAssessment) -> Vec<AdmissionReason> {
+    let mut granted = Vec::new();
+    for premise in &mut assessment.premises {
+        if premise.discharge == Discharge::External
+            && crate::assumptions::category_of(premise.kind)
+                == crate::assumptions::AssumptionCategory::Execution
+        {
+            premise.discharge = Discharge::Input;
+            granted.push(AdmissionReason::new(
+                AdmissionCode::AuthorizedPremise,
+                premise.text.clone(),
+            ));
+        }
+    }
+    granted
+}
+
 pub(crate) fn check_premises(
     premises: &[Premise],
     policy: &AdmissionPolicy,

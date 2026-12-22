@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use kumosql_pipeline::sqlutil;
 use kumosql_pipeline::table_profile::meaning_tree;
 use kumosql_prover::logic::{self, Decision, PredicateFacts, RowAxiom};
-use kumosql_sql::ast::{BinaryOperator, Expr, Literal};
+use kumosql_sql::ast::{Expr, Literal};
 
 use super::MetricDiffOptions;
 
@@ -152,12 +152,6 @@ impl<'o> Prover<'o> {
 
 /// The conjunction of the expressions, `TRUE` for none.
 pub(crate) fn conjunction<'a>(parts: impl IntoIterator<Item = &'a Expr>) -> Expr {
-    let mut iter = parts.into_iter();
     let nested = |e: &Expr| Expr::Nested(Box::new(e.clone()));
-    let Some(first) = iter.next() else {
-        return Expr::Literal(Literal::Bool(true));
-    };
-    iter.fold(nested(first), |acc, next| {
-        Expr::binary(acc, BinaryOperator::And, nested(next))
-    })
+    Expr::and_all(parts.into_iter().map(nested)).unwrap_or(Expr::Literal(Literal::Bool(true)))
 }

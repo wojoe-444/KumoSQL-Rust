@@ -484,7 +484,7 @@ fn crosswalk_lookup(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     }
     if let (false, Some(t)) = (found.is_empty(), table) {
         answer.next(format!(
-            "kumosql equivalence list --table {t} > map.json writes these entries as a crosswalk file for reconcile --map."
+            "kumosql equivalence list --table {t} prints these entries; equivalence add and remove change them."
         ));
         if !p.inputs.reconcile_results.is_empty() {
             answer.next(format!(

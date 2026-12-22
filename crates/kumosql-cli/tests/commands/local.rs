@@ -152,6 +152,24 @@ fn discovery_and_invocation_share_the_local_tool_set() {
             json!({"table":"summary", "column":"revenue"}),
         ),
         ("deployed_status", json!({"table":"summary"})),
+        ("check_query", json!({"sql":"SELECT 1 AS a"})),
+        (
+            "profile_table",
+            json!({"table":"t", "data":"a\n1\n", "format":"csv"}),
+        ),
+        (
+            "join_profile",
+            json!({"keys":"id", "left_rows":[{"id":1}], "right_rows":[{"id":1}]}),
+        ),
+        ("writers", json!({"table":"summary"})),
+        ("readers", json!({"table":"orders"})),
+        ("freshness", json!({"table":"summary"})),
+        ("owner", json!({"table":"summary"})),
+        ("where_defined", json!({"column":"revenue"})),
+        (
+            "reconcile_summary",
+            json!({"result":{"matched_rows":1, "unexplained_rows":0, "keys_both":1}}),
+        ),
         (
             "check_malloy",
             json!({"text":"source: items is proj.ds.items { primary_key: id }"}),

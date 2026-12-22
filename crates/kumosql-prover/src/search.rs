@@ -686,7 +686,7 @@ impl Infer<'_> {
                 self.query(subquery);
             }
             other => {
-                for c in crate::util::children(other) {
+                for c in other.children() {
                     self.expr(c, false);
                 }
             }

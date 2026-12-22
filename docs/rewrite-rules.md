@@ -87,6 +87,21 @@ A skipped rule is not tried again until the text it reads changes. The canonical
 
 **Work bound.** One run applies at most 16 passes x the number of rules (`MAX_PASSES`; an explicit list is one pass). Each application runs the prover once per statement it changed, under the same budget and timeout as before, so the total work is bounded by that product.
 
+### Unadmitted rewrites and `--admit`
+
+`--admit universal,execution,data` (the categories of `minimize --admit`; `user` is refused) lets a kept step rest on those assumptions, which are then listed in `assumptions`: `universal` accepts a proof that covers only inputs on which both queries succeed, `data` the declared facts of `--schema`, and `execution` the execution assumptions such as `stable_query` and float aggregation order.
+
+A change that was found but is not admitted is never part of `sql`. It is reported under `unadmitted`:
+
+- `sql`: the input with every rule step applied that the prover did not refute. **It is not proven output.**
+- `status`: `not_admitted` (each step has a proof that rests on premises you did not admit) or `unproven` (some step has no proof).
+- `missing_premises`: each premise with the `admit` category that grants it, or `null` when none does.
+- `admit`: the categories that, added to yours, make this exact `sql` the proven output. Empty when none does.
+- `check_sql`: a read-only BigQuery query that returns no rows when `sql` returns the same rows as the input. It tests the current data only, and a query with a volatile call or tied rows can differ between its two runs. KumoSQL never runs it.
+- `tie_check_sql`: for tie-dependent windows of the outer `SELECT`, queries that return no rows when the window ordering leaves no tie.
+
+`skipped_rules` still holds codes and names only; the SQL of an unadmitted change is under `unadmitted`.
+
 ### Inputs
 
 An `unknown_reason` that asks for a schema, key or fact can be answered with:

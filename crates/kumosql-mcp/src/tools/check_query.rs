@@ -759,21 +759,6 @@ fn tie_findings(p: &Project, draft: &Draft) -> (Vec<J>, Vec<(String, String)>, V
 
 // ------------------------------------------------------------------ fan-out
 
-fn conjuncts(expr: &Expr) -> Vec<&Expr> {
-    match expr.unnested() {
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::And,
-            right,
-        } => {
-            let mut out = conjuncts(left);
-            out.extend(conjuncts(right));
-            out
-        }
-        other => vec![other],
-    }
-}
-
 fn column_parts(expr: &Expr) -> Option<Vec<String>> {
     match expr.unnested() {
         Expr::Identifier(i) => Some(vec![i.value.to_lowercase()]),
@@ -793,7 +778,7 @@ fn joined_columns(join: &Join, alias: &str) -> BTreeSet<String> {
             found.extend(columns.iter().map(|c| c.value.to_lowercase()));
         }
         JoinConstraint::On(on) => {
-            for c in conjuncts(on) {
+            for c in on.split_conjuncts() {
                 let Expr::BinaryOp {
                     left,
                     op: BinaryOperator::Eq,

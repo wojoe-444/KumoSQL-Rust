@@ -1,0 +1,181 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/equivalence-list.schema.json",
+  "title": "kumosql equivalence-list",
+  "description": "The saved crosswalk entries: tables and columns that are equal, differ on purpose or have no counterpart. With a table or a column, each entry also says which side matched.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "count",
+    "entries"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/equivalence-list/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/entry"
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "entry": {
+      "type": "object",
+      "required": [
+        "left",
+        "right",
+        "columns",
+        "whole",
+        "status",
+        "explanation",
+        "evidence",
+        "verified_at",
+        "label"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "left": {
+          "description": "The table that stands for both; null when the right table has no counterpart.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "right": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "columns": {
+          "description": "[left column, right column] pairs; null for a column with no counterpart.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "whole": {
+          "description": "The tables hold the same rows, and a column that is not listed keeps its name.",
+          "type": "boolean"
+        },
+        "status": {
+          "enum": [
+            "equal",
+            "differs",
+            "missing"
+          ]
+        },
+        "explanation": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "evidence": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verified_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "description": "The entry in words.",
+          "type": "string"
+        },
+        "matched_on": {
+          "description": "The side the asked table is on; null without a table.",
+          "enum": [
+            "left",
+            "right",
+            "both",
+            null
+          ]
+        },
+        "counterpart": {
+          "description": "The table on the other side.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "column_matches": {
+          "description": "The pairs that name the asked column.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "left_column",
+              "right_column",
+              "implied"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "left_column": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "right_column": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "implied": {
+                "description": "A whole-table entry gives both columns one name without listing it.",
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
