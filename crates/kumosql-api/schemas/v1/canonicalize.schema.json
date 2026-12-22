@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/canonicalize.schema.json",
+  "title": "kumosql canonicalize",
+  "description": "The prover's canonical form of one query.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "sql",
+    "fingerprint",
+    "steps",
+    "assumptions",
+    "aliases",
+    "unresolved",
+    "unsupported"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/canonicalize/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "sql": {
+      "description": "The canonical query, or null when unsupported says why there is none.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "fingerprint": {
+      "description": "SHA-256 of sql. Queries with the same one have the same form.",
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "assumptions": {
+      "description": "What the steps rest on.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "aliases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "alias",
+          "table",
+          "derived"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "alias": {
+            "type": "string",
+            "minLength": 1
+          },
+          "table": {
+            "description": "Null for a derived table.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "derived": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "unresolved": {
+      "description": "Columns that could not be attributed to a table, kept as written.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "unsupported": {
+      "description": "What the canonicalizer does not model.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    }
+  }
+}

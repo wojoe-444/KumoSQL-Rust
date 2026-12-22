@@ -119,6 +119,91 @@ fn patched(project: &Project, changes: &[FileChange]) -> BTreeMap<String, String
     files
 }
 
+/// The largest entry a rejected move is shown as.
+const MAX_ENTRY_BYTES: usize = 64 * 1024;
+
+/// Add to `result.unproven` each move the search rejected from its answer for want of an admitted
+/// proof: the files with it, on top of `result`'s patch, and a check for each output it left
+/// unproven. `result` itself does not change.
+pub(super) fn offer_rejected_moves(
+    project: &Project,
+    plan: &mut Plan,
+    m: &TableMinimization,
+    result: &mut ProjectReduction,
+    table_type: &str,
+    notes: &[String],
+    timeout: Option<Duration>,
+    in_memory_pipeline: bool,
+) {
+    let settlement = plan.settlement.clone();
+    let mut too_large = 0usize;
+    for offer in &m.unproved_moves {
+        let mut moved = m.clone();
+        moved.tables = offer.tables.clone();
+        moved.added = offer.added.clone();
+        moved.moves.push(offer.label.clone());
+        let after: Vec<(String, String)> = moved
+            .tables
+            .iter()
+            .filter(|(k, _)| plan.needed.contains(*k) || moved.added.contains(*k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        plan.settlement = migration::settle(project, plan, &after, &moved.moves, timeout);
+        if !plan.settlement.refused.is_empty() {
+            continue;
+        }
+        let (mut candidate, final_sql, added) =
+            build_with_state(project, plan, Some(&moved), table_type, notes, false);
+        refuse_removed_reads(project, plan, &final_sql, &mut candidate);
+        // a move that could not be written back has no SQL of its own to show
+        if candidate
+            .notes
+            .iter()
+            .any(|n| !notes.contains(n) && !result.notes.contains(n))
+        {
+            continue;
+        }
+        let before = patched(project, &result.files);
+        let with_move = patched(project, &candidate.files);
+        let proposed = if in_memory_pipeline {
+            Some(Pipeline::from_queries(
+                final_sql.iter().chain(added.iter()),
+                None,
+            ))
+        } else {
+            kumosql_pipeline::load_from_files(&with_move, None).ok()
+        };
+        let mut entry = unproven::entry(
+            &before,
+            &with_move,
+            &project.pipeline,
+            proposed.as_ref(),
+            &offer.failing,
+        );
+        let empty = |key: &str| entry[key].as_array().is_none_or(Vec::is_empty);
+        if empty("files") || empty("checks") {
+            continue;
+        }
+        entry["moves"] = json!([offer.label]);
+        entry["unproved"] = json!(offer
+            .failing
+            .iter()
+            .map(|(model, reason)| json!({"model": model, "reason": reason}))
+            .collect::<Vec<_>>());
+        if entry.to_string().len() > MAX_ENTRY_BYTES {
+            too_large += 1;
+            continue;
+        }
+        result.unproven.push(entry);
+    }
+    plan.settlement = settlement;
+    if too_large > 0 {
+        result.notes.push(format!(
+            "{too_large} rejected moves are too large to show under unproven"
+        ));
+    }
+}
+
 /// The best patch: the removal-only `base` plus every group of rewrites of `m` the whole
 /// project still proves with, and the SQL it leaves. The groups left out are in
 /// [`ProjectReduction::unproven`].

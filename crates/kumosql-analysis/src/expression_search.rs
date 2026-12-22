@@ -164,28 +164,12 @@ fn tidy(e: &mut Expr, parent: Parent) {
 }
 
 fn normalize_case(e: &mut Expr) {
-    sqlutil::transform_bottom_up(e, &mut |x| match x {
-        Expr::Identifier(i) if !i.quoted => i.value = i.value.to_lowercase(),
-        Expr::CompoundIdentifier(parts) => {
-            for p in parts.iter_mut().filter(|p| !p.quoted) {
-                p.value = p.value.to_lowercase();
-            }
-        }
-        Expr::FieldAccess { field, .. } if !field.quoted => {
-            field.value = field.value.to_lowercase()
-        }
-        Expr::Function(f) => {
-            for part in &mut f.name.0 {
-                if !part.quoted {
-                    part.value = part.value.to_ascii_uppercase();
-                }
-            }
-        }
-        Expr::Literal(Literal::String(s)) => {
+    sqlutil::transform_bottom_up(e, &mut |x| {
+        sqlutil::normalize_identifiers(x);
+        if let Expr::Literal(Literal::String(s)) = x {
             s.quote = kumosql_sql::token::QuoteStyle::Single;
             s.raw = false;
         }
-        _ => {}
     });
 }
 
@@ -797,41 +781,24 @@ fn index_root(
 /// `[exact, shape, text, ladder, nodes]` for every computation inside a normalized clause
 /// expression.
 fn root_rows(canon: &Expr, masked: &[String]) -> Vec<Value> {
-    let nodes = sized_nodes(canon);
-    if nodes.len() < 2 && nodes_of(canon) < MIN_NODES {
+    let rows = root_rows_typed(canon, masked);
+    if rows.is_empty() {
         return Vec::new();
     }
     let shaped = masked_copy(canon);
     let shapes = sized_nodes(&shaped);
-    let mut rows = Vec::new();
-    for ((node, size, ast_nodes), (shape_node, _, _)) in nodes.iter().zip(shapes.iter()) {
-        if *size < MIN_NODES || !is_indexed(node) || matches!(node, Expr::Nested(_)) {
-            continue;
-        }
-        let raw = clause_sql(node);
-        // The count is that of the printed text parsed again; text with a Dataform expression
-        // in it does not parse, so no count is kept for it.
-        let count = (!raw.contains("__sqlx_token_")).then_some(*ast_nodes);
-        let text = resolve_tokens(&raw, masked);
-        let shape = resolve_tokens(&clause_sql(shape_node), masked);
-        let ladder = if matches!(node, Expr::Case { .. }) {
-            ladder_of(node, masked)
-        } else {
-            None
-        };
-        rows.push(json!([
-            digest16(&text),
-            digest16(&shape),
-            if text.chars().count() <= MAX_TEXT {
-                Value::String(text)
-            } else {
-                Value::Null
-            },
-            ladder.map(|l| l.to_json()).unwrap_or(Value::Null),
-            count.map_or(Value::Null, |n| json!(n)),
-        ]));
-    }
-    rows
+    rows.into_iter()
+        .filter_map(|row| {
+            let shape = resolve_tokens(&clause_sql(shapes.get(row.at)?.0), masked);
+            Some(json!([
+                row.exact,
+                digest16(&shape),
+                row.text,
+                row.ladder.map(|l| l.to_json()),
+                row.nodes,
+            ]))
+        })
+        .collect()
 }
 
 /// Fast typed index builder for [`crate::untangle`]: builds only `exact` and `ladders`
@@ -902,6 +869,8 @@ pub(crate) fn build_untangle_index(
 
 #[derive(Clone)]
 struct TypedRow {
+    /// Which of the expression's sized nodes this is.
+    at: usize,
     exact: String,
     text: Option<String>,
     ladder: Option<Ladder>,
@@ -914,7 +883,7 @@ fn root_rows_typed(canon: &Expr, masked: &[String]) -> Vec<TypedRow> {
         return Vec::new();
     }
     let mut rows = Vec::new();
-    for (node, size, ast_nodes) in &nodes {
+    for (at, (node, size, ast_nodes)) in nodes.iter().enumerate() {
         if *size < MIN_NODES || !is_indexed(node) || matches!(node, Expr::Nested(_)) {
             continue;
         }
@@ -934,6 +903,7 @@ fn root_rows_typed(canon: &Expr, masked: &[String]) -> Vec<TypedRow> {
             None
         };
         rows.push(TypedRow {
+            at,
             exact,
             text: kept_text,
             ladder,

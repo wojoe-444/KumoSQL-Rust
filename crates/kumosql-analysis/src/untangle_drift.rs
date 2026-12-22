@@ -215,35 +215,18 @@ impl DriftMemo {
         first: &BTreeSet<String>,
         second: &BTreeSet<String>,
     ) -> Verdict {
-        if first == second {
-            return Verdict::plain("equivalent");
-        }
-        let (a, b) = (self.id_of(first), self.id_of(second));
-        let key = (a.min(b), a.max(b));
-        if let Some(found) = self.verdicts.get(&key) {
-            return if a < b {
-                found.clone()
-            } else {
-                found.swapped()
-            };
-        }
-        let verdict = classify_conjunctions(self.exprs[a].as_ref(), self.exprs[b].as_ref());
-        let stored = if a < b {
-            verdict.clone()
-        } else {
-            verdict.swapped()
-        };
-        self.verdicts.insert(key, stored);
-        verdict
+        self.classify_with(first, second, |exprs, a, b| {
+            classify_conjunctions(exprs[a].as_ref(), exprs[b].as_ref())
+        })
     }
 
-    /// The memo around any `decide` (the tests count its calls).
-    #[cfg(test)]
+    /// The memo around `decide`, which gets the parsed conjunctions and the two sets' ids (the
+    /// tests count its calls).
     fn classify_with(
         &mut self,
         first: &BTreeSet<String>,
         second: &BTreeSet<String>,
-        decide: impl FnOnce(&BTreeSet<String>, &BTreeSet<String>) -> Verdict,
+        decide: impl FnOnce(&[Option<Expr>], usize, usize) -> Verdict,
     ) -> Verdict {
         if first == second {
             return Verdict::plain("equivalent");
@@ -257,7 +240,7 @@ impl DriftMemo {
                 found.swapped()
             };
         }
-        let verdict = decide(first, second);
+        let verdict = decide(&self.exprs, a, b);
         let stored = if a < b {
             verdict.clone()
         } else {
@@ -809,9 +792,9 @@ mod tests {
         let mut memo = DriftMemo::default();
         let mut calls = 0;
         let mut ask = |memo: &mut DriftMemo, x: &BTreeSet<String>, y: &BTreeSet<String>| {
-            memo.classify_with(x, y, |p, q| {
+            memo.classify_with(x, y, |_, _, _| {
                 calls += 1;
-                classify_branches(p, q)
+                classify_branches(x, y)
             })
         };
         let first = ask(&mut memo, &a, &b);
@@ -828,7 +811,7 @@ mod tests {
     fn identical_filters_skip_the_prover_and_the_memo() {
         let mut memo = DriftMemo::default();
         for filters in pool() {
-            let verdict = memo.classify_with(&filters, &filters.clone(), |_, _| {
+            let verdict = memo.classify_with(&filters, &filters.clone(), |_, _, _| {
                 panic!("identical filters must not be proven")
             });
             assert_eq!(verdict.relation, "equivalent");
@@ -866,9 +849,9 @@ mod tests {
         let mut memo = DriftMemo::default();
         let mut calls = 0;
         for (x, y) in [(&a, &b), (&a, &c), (&b, &c), (&c, &a), (&b, &a)] {
-            memo.classify_with(x, y, |p, q| {
+            memo.classify_with(x, y, |_, _, _| {
                 calls += 1;
-                classify_branches(p, q)
+                classify_branches(x, y)
             });
         }
         assert_eq!(calls, 3);

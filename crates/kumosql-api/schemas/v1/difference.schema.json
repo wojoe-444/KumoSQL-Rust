@@ -1,0 +1,231 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/difference.schema.json",
+  "title": "kumosql difference",
+  "description": "Where two queries return different rows.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "status",
+    "proof",
+    "reason",
+    "assumptions",
+    "surface",
+    "rule",
+    "rule_file",
+    "verifier_sql"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/difference/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "status": {
+      "description": "except_when: surface covers every difference. not_found: they may differ, and no predicate was found.",
+      "enum": [
+        "equivalent",
+        "except_when",
+        "not_found"
+      ]
+    },
+    "proof": {
+      "enum": [
+        "proven",
+        "not_equivalent",
+        "unknown"
+      ]
+    },
+    "reason": {
+      "type": "string"
+    },
+    "assumptions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "surface": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/surface"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "rule": {
+      "description": "The predicate as a known-difference rule for reconcile --rules, when it reads one table.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "rule_file": {
+      "description": "The file --save-rule wrote.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "verifier_sql": {
+      "description": "SQL that compares the two results as bags on the data it runs on. It is not run.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "value": {
+      "description": "A value: null, a boolean, a number, text, or a list. NUMERIC and DATE values are text."
+    },
+    "counterexample": {
+      "description": "A small database on which the queries return different rows.",
+      "type": "object",
+      "required": [
+        "tables",
+        "columns",
+        "left_rows",
+        "right_rows",
+        "description"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "tables": {
+          "description": "Table name to rows; each row is column to value.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/value"
+              }
+            }
+          }
+        },
+        "columns": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "left_rows": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/value"
+            }
+          }
+        },
+        "right_rows": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/value"
+            }
+          }
+        },
+        "description": {
+          "type": "string"
+        }
+      }
+    },
+    "surface": {
+      "type": "object",
+      "required": [
+        "predicate_sql",
+        "kind",
+        "description",
+        "verified",
+        "exact",
+        "tables",
+        "check_sql",
+        "witness"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "predicate_sql": {
+          "description": "The queries return the same rows on every database where no row satisfies this predicate over the columns of tables.",
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "enum": [
+            "filter_difference",
+            "unmatched_join_rows",
+            "null_values",
+            "duplicate_keys",
+            "missing_parent_rows",
+            "nan_values"
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "verified": {
+          "type": "boolean"
+        },
+        "exact": {
+          "description": "Whether every row that satisfies the predicate is treated differently.",
+          "type": "boolean"
+        },
+        "tables": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "check_sql": {
+          "description": "A query that counts such rows, when the predicate reads one table. It is not run.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "witness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/counterexample"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

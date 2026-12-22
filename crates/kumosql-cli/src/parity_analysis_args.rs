@@ -978,6 +978,11 @@ pub enum ParityAnalysis {
         /// Compiled Dataform graph (dataform compile --json) of BASE.
         #[arg(long, visible_alias = "compiled", value_name = "FILE")]
         base_compiled: Option<PathBuf>,
+        /// Compiled Dataform graph (dataform compile --json) of HEAD. With it, each side that has
+        /// a graph is compared as its graph compiles it; a side without one keeps what its files
+        /// leave unevaluated unknown.
+        #[arg(long, value_name = "FILE")]
+        head_compiled: Option<PathBuf>,
         /// Optional per-proof timeout in seconds.
         #[arg(long)]
         timeout_seconds: Option<f64>,
@@ -2076,6 +2081,7 @@ impl ParityAnalysis {
                 keep_assertions,
                 repo,
                 base_compiled,
+                head_compiled,
                 timeout_seconds,
                 admit,
                 congruence,
@@ -2091,6 +2097,7 @@ impl ParityAnalysis {
                         keep,
                         repo,
                         compiled: base_compiled,
+                        head_compiled,
                         keep_args: StackKeepRules {
                             usage,
                             keep_file,
@@ -2142,6 +2149,7 @@ impl ParityAnalysis {
                             keep,
                             repo,
                             compiled: compiled.compiled,
+                            head_compiled: None,
                             keep_args: StackKeepRules {
                                 usage,
                                 keep_file,
@@ -2195,6 +2203,7 @@ impl ParityAnalysis {
                             keep,
                             repo,
                             compiled: compiled.compiled,
+                            head_compiled: None,
                             keep_args: StackKeepRules {
                                 usage,
                                 keep_file,

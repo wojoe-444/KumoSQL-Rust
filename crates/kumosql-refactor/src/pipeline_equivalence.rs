@@ -504,6 +504,7 @@ pub fn stored_rows_differ(model: &Model) -> &'static str {
         _ if !model.pre_operations.is_empty() || !model.post_operations.is_empty() => {
             "runs pre or post operations, which can change its rows"
         }
+        _ if may_be_off(model) => "is disabled, or may be, so Dataform does not rebuild its table",
         _ => "",
     }
 }
@@ -589,6 +590,12 @@ fn standing(model: &Model) -> Standing {
     } else {
         Standing::Live
     }
+}
+
+/// Whether Dataform may not run `model`: its table then holds whatever an earlier run left there,
+/// so its query may be neither pasted into a reader nor taken for its rows.
+pub(crate) fn may_be_off(model: &Model) -> bool {
+    standing(model) != Standing::Live
 }
 
 fn same_columns(a: &[String], b: &[String]) -> bool {
@@ -1484,35 +1491,13 @@ fn expand(
     {
         return None; // its stored rows are not what a fresh run of its query returns
     }
-    let ctes = cte_names(&query);
     let mut deeper = trail.to_vec();
     deeper.push(key.to_string());
-    let resolve = |name: &str| -> Option<String> {
-        let found = pipeline.resolve(name)?;
-        pipeline.models.contains_key(&found).then_some(found)
-    };
-    let mut failed = false;
-    let mut swap = |_: &ObjectName, alias: Option<&Ident>, found: &str| {
-        let Some(body) = expand(pipeline, found, &deeper, declared, used) else {
-            failed = true;
-            return Err(ReplaceError::Parse("cannot inline".into()));
-        };
-        if !ctes.is_disjoint(&bare_reads(&body)) {
-            failed = true;
-            return Err(ReplaceError::Captured(found.to_string()));
-        }
-        Ok(Some(TableFactor::Derived {
-            subquery: Box::new(body),
-            alias: Some(Ident::new(crate::sqltools::alias_of(alias, found))),
-            sample: None,
-        }))
-    };
-    if replace_in_query(&mut query, &resolve, &mut swap).is_err() || failed {
-        return None;
-    }
-    if print(&query).len() > MAX_INLINE_CHARS {
-        return None;
-    }
+    paste_upstream(pipeline, &mut query, &mut |found| {
+        expand(pipeline, found, &deeper, declared, used)
+            .map(Some)
+            .ok_or(())
+    })?;
     for rule in rewrite_reads(pipeline, &mut query, declared) {
         crate::util::push_unique(used, rule);
     }
@@ -1542,37 +1527,55 @@ fn expand_for_check(
         return None;
     }
     let mut query = single_query(&pipeline.models.get(key)?.sql)?;
-    let ctes = cte_names(&query);
     let mut deeper = trail.to_vec();
     deeper.push(key.to_string());
+    paste_upstream(pipeline, &mut query, &mut |found| {
+        let model = &pipeline.models[found];
+        if opaque(model) || !stored_rows_differ(model).is_empty() {
+            by_name.insert(found.to_string());
+            return Ok(None);
+        }
+        expand_for_check(pipeline, found, &deeper, by_name)
+            .map(Some)
+            .ok_or(())
+    })?;
+    Some(query)
+}
+
+/// Paste into `query`, for each model it reads, the query `body` gives for it (`None`: it stays
+/// read by name). `None` when one cannot be pasted: `body` failed, a `WITH` name of `query` would
+/// capture a read, or the text grew past [`MAX_INLINE_CHARS`].
+fn paste_upstream(
+    pipeline: &Pipeline,
+    query: &mut Query,
+    body: &mut dyn FnMut(&str) -> Result<Option<Query>, ()>,
+) -> Option<()> {
+    let ctes = cte_names(query);
     let resolve = |name: &str| -> Option<String> {
         let found = pipeline.resolve(name)?;
         pipeline.models.contains_key(&found).then_some(found)
     };
     let mut failed = false;
-    let mut swap = |_: &ObjectName, alias: Option<&Ident>, found: &str| {
-        let model = &pipeline.models[found];
-        if opaque(model)
-            || !stored_rows_differ(model).is_empty()
-            || single_query(&model.sql).is_none()
-        {
-            by_name.insert(found.to_string());
-            return Ok(None);
-        }
-        match expand_for_check(pipeline, found, &deeper, by_name) {
-            Some(body) if ctes.is_disjoint(&bare_reads(&body)) => Ok(Some(TableFactor::Derived {
-                subquery: Box::new(body),
+    let mut swap = |_: &ObjectName, alias: Option<&Ident>, found: &str| match body(found) {
+        Ok(None) => Ok(None),
+        Ok(Some(pasted)) if ctes.is_disjoint(&bare_reads(&pasted)) => {
+            Ok(Some(TableFactor::Derived {
+                subquery: Box::new(pasted),
                 alias: Some(Ident::new(crate::sqltools::alias_of(alias, found))),
                 sample: None,
-            })),
-            _ => {
-                failed = true;
-                Err(ReplaceError::Parse("cannot inline".into()))
-            }
+            }))
+        }
+        Ok(Some(_)) => {
+            failed = true;
+            Err(ReplaceError::Captured(found.to_string()))
+        }
+        Err(()) => {
+            failed = true;
+            Err(ReplaceError::Parse("cannot inline".into()))
         }
     };
-    let replaced = replace_in_query(&mut query, &resolve, &mut swap);
-    (replaced.is_ok() && !failed && print(&query).len() <= MAX_INLINE_CHARS).then_some(query)
+    let replaced = replace_in_query(query, &resolve, &mut swap);
+    (replaced.is_ok() && !failed && print(query).len() <= MAX_INLINE_CHARS).then_some(())
 }
 
 /// Prove two pasted queries return the same rows, with the pipeline's declared facts.

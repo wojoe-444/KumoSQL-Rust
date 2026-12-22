@@ -2018,3 +2018,59 @@ fn a_file_that_is_not_utf8_keeps_each_commands_error_kind() {
     }
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn a_table_dataform_does_not_run_is_neither_folded_nor_pasted_into_a_reader() {
+    for disabled in ["true", "dataform.projectConfig.vars.off === \"yes\""] {
+        let dir = std::env::temp_dir().join(format!(
+            "kumosql_cli_disabled_{}_{}",
+            disabled.len(),
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("definitions")).unwrap();
+        let write = |path: &str, text: &str| std::fs::write(dir.join(path), text).unwrap();
+        write(
+            "workflow_settings.yaml",
+            "defaultProject: p\ndefaultDataset: d\n",
+        );
+        write(
+            "definitions/orders.sqlx",
+            "config { type: \"declaration\", database: \"p\", schema: \"raw\", name: \"orders\" }\n",
+        );
+        write(
+            "definitions/stg_orders.sqlx",
+            &format!("config {{ type: \"table\", disabled: {disabled} }}\nSELECT id, amount FROM ${{ref(\"orders\")}} WHERE amount > 0\n"),
+        );
+        write(
+            "definitions/fct_orders.sqlx",
+            "config { type: \"table\" }\nSELECT id, amount FROM ${ref(\"stg_orders\")}\n",
+        );
+        let p = dir.to_str().unwrap();
+        let (out, err, code) = cli(&["reduce", p, "--keep", "fct_orders", "--no-config"]);
+        assert_eq!(code, Some(0), "{err}\n{out}");
+        let doc = assert_valid(Command::Reduce, &out);
+        assert_eq!(doc["removed"], serde_json::json!([]), "{doc}");
+
+        let (out, err, code) = cli(&[
+            "consolidate",
+            p,
+            "--table",
+            "stg_orders",
+            "--target",
+            "fct_orders",
+        ]);
+        assert_eq!(code, Some(2), "{err}\n{out}");
+        assert!(err.contains("unsupported_model_kind"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn incremental_sees_the_statement_after_a_comment_that_holds_a_quote() {
+    let sqlx = "config { type: \"incremental\" }\nSELECT 1 AS v\npost_operations {\n GRANT SELECT ON TABLE t TO 'a' /* it's */; DELETE FROM t WHERE TRUE;\n}\n";
+    let (out, err, code) = cli(&["incremental", "--sqlx", sqlx, "--seeds", "2"]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc = assert_valid(Command::Incremental, &out);
+    assert!(out.contains("post_operations that change data"), "{doc:#}");
+}

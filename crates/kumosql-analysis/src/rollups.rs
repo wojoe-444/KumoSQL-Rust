@@ -35,12 +35,14 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::overlap::{clamp_coverage, coverage_summary, Check, Coverage, MatchRole, OverlapError};
-use crate::table_profile::{
-    meaning_columns, profile_pipeline, profile_query, AttributeMeaning, DeclaredGrains,
-    TableProfile,
+use crate::overlap::{
+    clamp_coverage, coverage_summary, scan, Check, Coverage, MatchRole, OverlapError,
+    OverlapTarget, Scan,
 };
-use crate::table_roles::{infer_roles, RoleOptions, TableRole};
+use crate::table_profile::{
+    meaning_columns, profile_pipeline, AttributeMeaning, DeclaredGrains, TableProfile,
+};
+use crate::table_roles::TableRole;
 
 pub(crate) const DECOMPOSABLE: [&str; 6] =
     ["SUM", "COUNT", "MIN", "MAX", "LOGICAL_AND", "LOGICAL_OR"];
@@ -181,12 +183,8 @@ impl RollupResult {
     }
 }
 
-/// What to compare.
-#[derive(Debug, Clone)]
-pub enum RollupTarget<'a> {
-    Sql(&'a str),
-    Model(&'a str),
-}
+/// What to compare: a proposed query, or a model of the pipeline.
+pub type RollupTarget<'a> = OverlapTarget<'a>;
 
 /// Options of [`find_rollups`].
 #[derive(Debug, Clone, Default)]
@@ -235,45 +233,24 @@ pub(crate) fn find_rollups_with_profiles(
     target: RollupTarget<'_>,
     options: &RollupOptions<'_>,
 ) -> Result<RollupResult, OverlapError> {
-    let empty = DeclaredGrains::new();
-    let declared = options.declared_grain.unwrap_or(&empty);
-    let (target_key, target_profile) = match target {
-        RollupTarget::Sql(sql) => (None, profile_query(pipeline, sql, declared)),
-        RollupTarget::Model(model) => {
-            let key = pipeline.resolve(model).unwrap_or_else(|| model.to_string());
-            let profile = profiles
-                .get(&key)
-                .cloned()
-                .ok_or(OverlapError::UnknownModel)?;
-            (Some(key), profile)
-        }
-    };
-    let inferred;
-    let roles = match options.roles {
-        Some(r) => r,
-        None => {
-            inferred = infer_roles(pipeline, &RoleOptions::default());
-            &inferred
-        }
-    };
+    let Scan {
+        target: target_profile,
+        roles,
+        keys: candidate_keys,
+        mut skipped,
+    } = scan(
+        pipeline,
+        profiles,
+        target,
+        None,
+        options.declared_grain,
+        options.roles,
+        options.scope,
+    )?;
     let min_coverage = clamp_coverage(options.min_coverage, DEFAULT_ROLLUP_MIN_COVERAGE);
     let known = mappings(profiles, &options.mappings);
     let prep = RollupTargetPrep::new(&target_profile, &known);
     let joins = JoinCache::new(pipeline);
-    let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
-    let mut candidate_keys: Vec<&String> = Vec::new();
-    for key in pipeline.models.keys() {
-        if Some(key) == target_key.as_ref() {
-            continue;
-        }
-        if let Some(keep) = options.scope {
-            if !keep.contains(key) {
-                *skipped.entry("outside_scope".into()).or_default() += 1;
-                continue;
-            }
-        }
-        candidate_keys.push(key);
-    }
     let in_scope = candidate_keys.len();
     let per_candidate = kumosql_core::parallel::par_map_ordered(&candidate_keys, 16, |key| {
         let found = compare_prepared(

@@ -376,3 +376,133 @@ fn a_definition_that_needs_running_keeps_every_table() {
     let shown = serde_json::to_string_pretty(&result.to_json()).unwrap();
     assert!(result.removed.is_empty(), "{shown}");
 }
+
+/// The compiled graph of [`base_project`], with the filter `report` compiles to.
+fn graph(filter: &str) -> Value {
+    let target =
+        |schema: &str, name: &str| json!({"database": "p", "schema": schema, "name": name});
+    let action = |name: &str, kind: &str, query: String, reads: &str| {
+        let schema = if reads == "orders" { "raw" } else { "d" };
+        json!({
+            "target": target("d", name), "type": kind,
+            "fileName": format!("definitions/{name}.sqlx"), "query": query,
+            "dependencyTargets": [target(schema, reads)],
+        })
+    };
+    let source = "SELECT id, amount FROM `p.raw.orders`".to_string();
+    json!({
+        "tables": [
+            action("staged", "view", source.clone(), "orders"),
+            action("hidden", "view", source, "orders"),
+            action("other", "table", "SELECT id FROM `p.d.staged`".into(), "staged"),
+            action("report", "table",
+                format!("SELECT id, amount FROM `p.d.staged` WHERE {filter}"), "staged"),
+            action("final", "table", "SELECT id FROM `p.d.report`".into(), "report"),
+            action("via", "table", "SELECT id FROM `p.d.hidden`".into(), "hidden"),
+        ],
+        "declarations": [
+            {"target": target("raw", "orders"), "fileName": "definitions/orders.sqlx"},
+        ],
+    })
+}
+
+fn verify_compiled(
+    head: BTreeMap<String, String>,
+    base_graph: Option<Value>,
+    head_graph: Option<Value>,
+) -> Verification {
+    let options = ReduceOptions {
+        compiled_graph: base_graph,
+        head_compiled_graph: head_graph,
+        ..options()
+    };
+    let keep = ["final", "via", "other"].map(str::to_string);
+    verify_states(base_project(), head, &keep, &options).unwrap()
+}
+
+#[test]
+fn two_compiled_graphs_say_what_an_include_edit_changed() {
+    let verification = verify_compiled(
+        include_edit(),
+        Some(graph("amount > 0")),
+        Some(graph("amount > 100")),
+    );
+    let (got, reason) = label(&verification, "final");
+    assert_eq!(got, "unknown", "{reason}");
+    assert!(!reason.contains("was not evaluated"), "{reason}");
+    for model in ["via", "other"] {
+        let (got, reason) = label(&verification, model);
+        assert_eq!(got, "unchanged", "{model}: {reason}");
+    }
+
+    // the helper still means the same, and both graphs show it
+    let same = verify_compiled(
+        include_edit(),
+        Some(graph("amount > 0")),
+        Some(graph("amount > 0")),
+    );
+    assert!(same.verified(), "{:?}", same.outputs);
+
+    // a rewording is proved on the compiled queries
+    let reworded = verify_compiled(
+        include_edit(),
+        Some(graph("amount > 0")),
+        Some(graph("0 < amount")),
+    );
+    assert!(reworded.verified(), "{:?}", reworded.outputs);
+}
+
+#[test]
+fn one_compiled_graph_leaves_the_other_side_unknown() {
+    for (base_graph, head_graph) in [
+        (Some(graph("amount > 0")), None),
+        (None, Some(graph("amount > 0"))),
+    ] {
+        let verification = verify_compiled(include_edit(), base_graph, head_graph);
+        assert_unknown(&verification, "final", "helpers.filtered");
+        assert_unknown(&verification, "via", "helpers.source");
+    }
+}
+
+#[test]
+fn compiled_graphs_that_differ_count_even_with_identical_files() {
+    let verification = verify_compiled(
+        base_project(),
+        Some(graph("amount > 0")),
+        Some(graph("amount > 100")),
+    );
+    assert_eq!(label(&verification, "final").0, "unknown");
+}
+
+#[test]
+fn settings_the_compiled_graphs_give_differently_are_not_unchanged() {
+    let mut head_graph = graph("amount > 0");
+    head_graph["tables"][3]["preOps"] = json!(["DELETE FROM `p.d.log` WHERE TRUE"]);
+    let verification = verify_compiled(include_edit(), Some(graph("amount > 0")), Some(head_graph));
+    let (got, reason) = label(&verification, "final");
+    assert_eq!(got, "unknown", "{reason}");
+}
+
+/// An action only the graphs list is compared too.
+#[test]
+fn an_action_only_the_graphs_list_is_compared() {
+    let listed = |filter: &str| {
+        let mut graph = graph("amount > 0");
+        let target = json!({"database": "p", "schema": "d", "name": "built"});
+        graph["tables"].as_array_mut().unwrap().push(json!({
+            "target": target, "type": "view", "fileName": "definitions/generated.js",
+            "query": format!("SELECT id FROM `p.raw.orders` WHERE {filter}"),
+            "dependencyTargets": [{"database": "p", "schema": "raw", "name": "orders"}],
+        }));
+        graph["tables"][2]["query"] = json!("SELECT id FROM `p.d.built`");
+        graph["tables"][2]["dependencyTargets"] = json!([target]);
+        graph
+    };
+    let verification = verify_compiled(
+        include_edit(),
+        Some(listed("id > 0")),
+        Some(listed("id > 1")),
+    );
+    let (got, reason) = label(&verification, "other");
+    assert_eq!(got, "unknown", "{reason}");
+}

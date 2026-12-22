@@ -965,7 +965,7 @@ fn duplicate_drift(
 }
 
 #[pyfunction]
-#[pyo3(signature = (base, head, keep=None, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, schema=None, schema_text=None, admit=None, data=None, contracts=None, assume_assertions=true, stand_ins=None, logical_tables=None, protect_schemas=None, protect_names=None))]
+#[pyo3(signature = (base, head, keep=None, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, schema=None, schema_text=None, admit=None, data=None, contracts=None, assume_assertions=true, stand_ins=None, logical_tables=None, protect_schemas=None, protect_names=None, head_compiled=None))]
 #[allow(clippy::too_many_arguments)]
 fn verify(
     py: Python<'_>,
@@ -988,6 +988,7 @@ fn verify(
     logical_tables: Option<Vec<PathBuf>>,
     protect_schemas: Option<Vec<String>>,
     protect_names: Option<Vec<String>>,
+    head_compiled: Option<PathBuf>,
 ) -> (i32, String) {
     let admit = match edit_admission(admit.as_deref()) {
         Ok(v) => v,
@@ -1006,6 +1007,7 @@ fn verify(
                 keep: keep.unwrap_or_default(),
                 repo,
                 compiled,
+                head_compiled,
                 keep_args: kumosql_api::ReduceKeepArgs {
                     usage: usage.unwrap_or_default(),
                     keep_file,
@@ -1074,6 +1076,7 @@ fn apply_plan(
                 keep: keep.unwrap_or_default(),
                 repo,
                 compiled,
+                head_compiled: None,
                 keep_args: kumosql_api::ReduceKeepArgs {
                     usage: usage.unwrap_or_default(),
                     keep_file,
@@ -1147,6 +1150,7 @@ fn plan_refactor(
                     keep: keep.unwrap_or_default(),
                     repo,
                     compiled,
+                    head_compiled: None,
                     keep_args: kumosql_api::ReduceKeepArgs {
                         usage: usage.unwrap_or_default(),
                         keep_file,

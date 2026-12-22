@@ -112,13 +112,7 @@ pub fn plan_refactor(
     }
     // one deadline for every stage, every proof and the final run
     let _budget = options.deadline_scope();
-    let original = load_project_with_graph(
-        files.clone(),
-        None,
-        options.compiled_graph.as_ref(),
-        options.generated_marker.as_deref(),
-        options.generated_header_lines,
-    )?;
+    let original = load_project_as(files.clone(), None, options)?;
     let plan_inputs = PlanInputs {
         stand_ins: inputs.stand_ins.clone(),
     };

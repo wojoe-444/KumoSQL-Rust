@@ -1978,22 +1978,8 @@ pub(super) fn load_rewritten(
     pass: &Pass,
     options: &ReduceOptions,
 ) -> Result<Project, ReductionError> {
-    let mut pipeline = kumosql_pipeline::loader::load_from_files_with(
-        &pass.files,
-        &kumosql_pipeline::LoadOptions {
-            generated_marker: options.generated_marker.clone(),
-            generated_header_lines: options.generated_header_lines,
-            ..Default::default()
-        },
-    )
-    .map_err(|e| ReductionError(e.to_string()))?;
-    let mut outside_reads = BTreeSet::new();
-    if let Some(graph) = &options.compiled_graph {
-        outside_reads = kumosql_pipeline::compiled_input::adopt_structure(
-            &mut pipeline,
-            graph,
-            &kumosql_pipeline::LoadOptions::default(),
-        );
+    let (mut pipeline, outside_reads) = load_pipeline(&pass.files, options)?;
+    if options.compiled_graph.is_some() {
         let mut touched = false;
         for applied in &pass.applied {
             let target = pipeline
@@ -2016,13 +2002,7 @@ pub(super) fn load_rewritten(
             pipeline.invalidate();
         }
     }
-    let mut project = load_project_with_graph(
-        pass.files.clone(),
-        Some(pipeline),
-        None,
-        options.generated_marker.as_deref(),
-        options.generated_header_lines,
-    )?;
+    let mut project = load_project_as(pass.files.clone(), Some(pipeline), options)?;
     project.outside_reads = outside_reads;
     Ok(project)
 }
