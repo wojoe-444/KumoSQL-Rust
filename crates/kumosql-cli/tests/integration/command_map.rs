@@ -278,12 +278,16 @@ fn the_command_table_equals_the_registry() {
 }
 
 /// Options that name a file, with the input format id their commands list in `capabilities`.
-const FILE_OPTIONS: [(&str, &str); 10] = [
+const FILE_OPTIONS: [(&str, &str); 14] = [
+    ("--column-attributes", "column-docs"),
     ("--compiled", "compiled-graph-json"),
     ("--contracts", "contracts"),
     ("--conventions", "conventions-file"),
+    ("--docs", "column-docs"),
     ("--facts", "json-input"),
+    ("--functions", "sql-definitions"),
     ("--jobs", "job-history"),
+    ("--procedures", "sql-definitions"),
     ("--reports", "report-dependencies"),
     ("--schema", "table-schema"),
     ("--sizes", "table-sizes"),
@@ -292,9 +296,11 @@ const FILE_OPTIONS: [(&str, &str); 10] = [
 ];
 
 /// Where one of [`FILE_OPTIONS`] takes something else, and what.
-const OTHER_FILES: [(&str, &str, &str); 4] = [
+const OTHER_FILES: [(&str, &str, &str); 5] = [
     ("fd-contracts", "--contracts", "fd-contracts"),
     ("stand-ins", "--contracts", "stand-in-contracts"),
+    // it searches the folder for table names
+    ("asset-index add", "--docs", ""),
     // it prints the settings the file and the flags give, and reads none of the files they name
     ("config", "--schema", ""),
     ("config", "--usage", ""),

@@ -17,7 +17,8 @@ pub struct Sources {
     /// modes and partitioning are used when the file has them.
     #[arg(long, value_name = "FILE")]
     schema: Option<PathBuf>,
-    /// SQL file with the CREATE FUNCTION statements of your own functions; repeatable.
+    /// The definitions of your own functions: .sql files or folders with their CREATE FUNCTION
+    /// statements, or an INFORMATION_SCHEMA.ROUTINES export (JSON, JSON lines or CSV); repeatable.
     #[arg(long, value_name = "FILE")]
     functions: Vec<PathBuf>,
     /// The schema lists every table: report a table it lacks as an error. Needs --schema.

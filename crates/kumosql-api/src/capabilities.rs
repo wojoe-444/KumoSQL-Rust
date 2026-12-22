@@ -20,7 +20,7 @@ pub struct InputFormat {
 }
 
 /// The input formats a command can read, by [`InputFormat::id`].
-pub const INPUT_FORMATS: [InputFormat; 46] = [
+pub const INPUT_FORMATS: [InputFormat; 47] = [
     InputFormat {
         id: "sql",
         description: "SQL or SQLX text, a local file, or - for stdin",
@@ -190,6 +190,10 @@ pub const INPUT_FORMATS: [InputFormat; 46] = [
         description: "CREATE VIEW, FUNCTION and PROCEDURE statements (.sql files or folders), or an INFORMATION_SCHEMA.VIEWS or ROUTINES export (JSON, JSON lines or CSV)",
     },
     InputFormat {
+        id: "column-docs",
+        description: "Column documentation kept outside the project: folders of Markdown pages with a table of columns, or a JSON or YAML object of table.column names with their attributes",
+    },
+    InputFormat {
         id: "file-columns",
         description: "The columns of loaded files: a JSON object of file URIs, each with a list of columns",
     },
@@ -348,7 +352,7 @@ fn entry(command: Command) -> Option<Entry> {
             "check",
             "check_query",
             "kumosql_types",
-            &["sql", "table-schema", "json-input"],
+            &["sql", "table-schema", "json-input", "sql-definitions"],
         ),
         Command::Lineage => e(
             "lineage",
@@ -387,6 +391,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "cost-stats",
                 "dry-run-bytes",
                 "usage-export",
+                "sql-definitions",
             ],
         ),
         Command::McpTools => e("mcp tools", "mcp_tools", "kumosql_mcp::tools", &[]),
@@ -410,6 +415,8 @@ fn entry(command: Command) -> Option<Entry> {
                 "reconcile-rules",
                 "crosswalk",
                 "profiles-json",
+                "sql-definitions",
+                "column-docs",
             ],
         ),
         Command::Facts => e(
@@ -540,7 +547,12 @@ fn entry(command: Command) -> Option<Entry> {
             "schema-change",
             "schema_change",
             "kumosql_pipeline::schema_change",
-            &["dataform-project", "compiled-graph-json", "table-schema"],
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "sql-definitions",
+            ],
         ),
         Command::ProjectChecks => e(
             "project-checks",
@@ -552,7 +564,12 @@ fn entry(command: Command) -> Option<Entry> {
             "column-docs",
             "column_docs",
             "kumosql_pipeline::column_docs",
-            &["dataform-project", "compiled-graph-json", "table-schema"],
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "column-docs",
+            ],
         ),
         Command::Coverage => e(
             "coverage",
@@ -682,7 +699,12 @@ fn entry(command: Command) -> Option<Entry> {
             "ci-check",
             "ci_check_report",
             "kumosql_refactor::ci_check",
-            &["dataform-project", "compiled-graph-json", "table-schema"],
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "sql-definitions",
+            ],
         ),
         Command::Consolidate => e(
             "consolidate",
@@ -756,13 +778,23 @@ fn entry(command: Command) -> Option<Entry> {
             "metric-definition",
             "metric_definition",
             "kumosql_analysis::metrics",
-            &["dataform-project", "compiled-graph-json", "table-schema"],
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "sql-definitions",
+            ],
         ),
         Command::MetricDiff => e(
             "metric-diff",
             "metric_diff",
             "kumosql_analysis::metrics",
-            &["dataform-project", "compiled-graph-json", "table-schema"],
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "sql-definitions",
+            ],
         ),
         Command::MetricCandidates => e(
             "metric-candidates",
@@ -773,6 +805,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "compiled-graph-json",
                 "table-schema",
                 "tableau-workbook",
+                "sql-definitions",
             ],
         ),
         Command::MetricProof => e(
@@ -792,6 +825,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "tableau-workbook",
                 "crosswalk",
                 "malloy-dir",
+                "sql-definitions",
             ],
         ),
         Command::MetricAcknowledge => e(
@@ -820,6 +854,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "compiled-graph-json",
                 "table-schema",
                 "job-lineage-table",
+                "sql-definitions",
             ],
         ),
         Command::BaselineWrite => e(
@@ -1223,6 +1258,18 @@ fn entry(command: Command) -> Option<Entry> {
                 "job-history",
             ],
         ),
+        Command::UnusedColumns => e(
+            "unused-columns",
+            "unused_columns",
+            "kumosql_pipeline::pipeline",
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "job-history",
+                "sql-definitions",
+            ],
+        ),
         Command::Workload => e(
             "workload",
             "workload_report",
@@ -1315,7 +1362,7 @@ fn entry(command: Command) -> Option<Entry> {
             "types",
             "query_types",
             "kumosql_types::infer",
-            &["sql", "table-schema"],
+            &["sql", "table-schema", "sql-definitions"],
         ),
         Command::SnapshotCheck => e(
             "snapshot-check",

@@ -624,6 +624,7 @@ const OTHERS: &[(&str, &[&str])] = &[
     ("snapshot-check", &[]),
     ("table-usage", &["--schema", "--compiled"]),
     ("types", &["--schema"]),
+    ("unused-columns", &["--schema", "--compiled"]),
     ("workload", &["--schema", "--compiled"]),
     ("contracts-withdraw", &["--schema"]),
     ("fd-contracts", &["--schema", "--compiled"]),

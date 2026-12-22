@@ -361,50 +361,77 @@ fn add_definitions(catalog: &mut Catalog, path: &Path) -> Result<usize, CliError
     Ok(skipped)
 }
 
-/// The stored procedures that `paths` (`--procedures`) define: `.sql` files or folders with their
-/// `CREATE PROCEDURE` statements, or `INFORMATION_SCHEMA.ROUTINES` exports. The first path that
-/// defines a procedure wins. Other routines are passed over.
+/// The stored procedures that `paths` (`--procedures`) define. The first path that defines a
+/// procedure wins. Other routines are passed over.
 pub(crate) fn load_procedures(paths: &[PathBuf]) -> Result<ProcedureSet, CliError> {
-    const ARGUMENT: &str = "--procedures";
     let mut all = ProcedureSet::new();
     for path in paths {
-        let files = if path.is_dir() {
-            sql_files(path, ARGUMENT)?
-        } else {
-            require_file(path, ARGUMENT)?;
-            vec![path.to_path_buf()]
-        };
         let mut here = ProcedureSet::new();
-        for file in &files {
-            if has_extension(file, "sql") {
-                here.add_sql(&read_text(file, ARGUMENT)?);
-                continue;
-            }
-            let rows = read_export(file, "an INFORMATION_SCHEMA.ROUTINES export").map_err(|_| {
-                bad_input(format!(
-                    "{ARGUMENT} {} is not a .sql file or an INFORMATION_SCHEMA.ROUTINES export (JSON, JSON lines or CSV)",
-                    display_name(file)
-                ))
-            })?;
-            for row in rows {
-                let ddl = row
-                    .iter()
-                    .find(|(key, _)| key.eq_ignore_ascii_case("ddl"))
-                    .and_then(|(_, ddl)| ddl.as_str());
-                if let Some(ddl) = ddl {
-                    here.add_sql(ddl);
-                }
-            }
+        for text in routine_texts(path, "--procedures")? {
+            here.add_sql(&text);
         }
         if here.is_empty() {
-            return Err(bad_input(format!(
-                "{ARGUMENT} {} defines no SQL procedure: give CREATE PROCEDURE statements, or ROUTINES rows with their ddl",
-                display_name(path)
-            )));
+            return Err(no_routine("--procedures", path, "procedure", "PROCEDURE"));
         }
         all = all.with_fallback(&here);
     }
     Ok(all)
+}
+
+/// The SQL texts of `paths` (`--functions`), each path with at least one SQL function.
+pub(crate) fn load_functions(paths: &[PathBuf]) -> Result<Vec<String>, CliError> {
+    let mut all = Vec::new();
+    for path in paths {
+        let texts = routine_texts(path, "--functions")?;
+        if !texts
+            .iter()
+            .any(|text| !kumosql_sql::udf::function_definitions(text).is_empty())
+        {
+            return Err(no_routine("--functions", path, "function", "FUNCTION"));
+        }
+        all.extend(texts);
+    }
+    Ok(all)
+}
+
+fn no_routine(argument: &str, path: &Path, kind: &str, keyword: &str) -> CliError {
+    bad_input(format!(
+        "{argument} {} defines no SQL {kind}: give CREATE {keyword} statements, or ROUTINES rows with their ddl",
+        display_name(path)
+    ))
+}
+
+/// The routine definitions a path holds: `.sql` files or folders, or the `ddl` of the rows of an
+/// `INFORMATION_SCHEMA.ROUTINES` export.
+pub(crate) fn routine_texts(path: &Path, argument: &str) -> Result<Vec<String>, CliError> {
+    let files = if path.is_dir() {
+        sql_files(path, argument)?
+    } else {
+        require_file(path, argument)?;
+        vec![path.to_path_buf()]
+    };
+    let mut texts = Vec::new();
+    for file in &files {
+        let exports = ["json", "jsonl", "ndjson", "csv"];
+        if !exports.iter().any(|kind| has_extension(file, kind)) {
+            texts.push(read_text(file, argument)?);
+            continue;
+        }
+        let rows = read_export(file, "an INFORMATION_SCHEMA.ROUTINES export").map_err(|_| {
+            bad_input(format!(
+                "{argument} {} is not an INFORMATION_SCHEMA.ROUTINES export (JSON, JSON lines or CSV)",
+                display_name(file)
+            ))
+        })?;
+        for row in rows {
+            let ddl = row
+                .iter()
+                .find(|(key, _)| key.eq_ignore_ascii_case("ddl"))
+                .and_then(|(_, ddl)| ddl.as_str());
+            texts.extend(ddl.map(str::to_string));
+        }
+    }
+    Ok(texts)
 }
 
 /// `{"gs://bucket/x*.csv": ["a", {"name": "b", "type": "INT64"}]}`

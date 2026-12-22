@@ -41,6 +41,7 @@ mod local_args;
 mod metrics_args;
 mod parity_analysis_args;
 mod parity_core_args;
+mod project_functions;
 mod project_report_args;
 mod query_tool_args;
 mod script_lineage_args;
@@ -2084,14 +2085,16 @@ fn cli_main() -> ExitCode {
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let (explicit, no_config) = config_args::scan_flags(&args);
     let loaded = config_args::load(explicit.as_deref(), no_config);
-    let mut parser = Cli::command();
+    let mut parser = project_functions::add(Cli::command());
     if let Ok(Some(config)) = &loaded {
         parser = config_args::apply(parser, config);
     }
     let parsed = parser.try_get_matches_from(&args).and_then(|matches| {
-        Cli::from_arg_matches(&matches).map(|cli| (cli, cube_plan_project_flags(&matches)))
+        let functions = project_functions::given(&matches);
+        Cli::from_arg_matches(&matches)
+            .map(|cli| (cli, cube_plan_project_flags(&matches), functions))
     });
-    let (mut cli, cube_plan_flags) = match parsed {
+    let (mut cli, cube_plan_flags, mut functions) = match parsed {
         Ok(parsed) => parsed,
         Err(e) => {
             if matches!(
@@ -2139,7 +2142,7 @@ fn cli_main() -> ExitCode {
                 .as_ref()
                 .is_some_and(|c| c.settings.cache == Some(true));
         let cache = (wanted && !cli.no_cache).then_some(cli.cache_dir);
-        return serve.run(config.as_ref(), cache);
+        return serve.run(config.as_ref(), cache, functions);
     }
     let pretty_flag = std::env::args_os().any(|a| a == "--pretty");
     // A schema or an LSP session reads no project, so the file is not read for them.
@@ -2175,6 +2178,9 @@ fn cli_main() -> ExitCode {
         cli.cache_dir.clone(),
         config.as_ref(),
     );
+    if let (Some(config), true) = (&config, functions.is_empty()) {
+        functions = config.function_paths();
+    }
     match request(cli.command, config.as_ref(), cli.cache_dir, cube_plan_flags) {
         Ok((request, pretty)) => {
             let options = RunOptions {
@@ -2194,6 +2200,7 @@ fn cli_main() -> ExitCode {
                     .and_then(|c| c.settings.generated_header_lines),
                 cache: cache.clone(),
                 semantic: semantic_paths(config.as_ref()),
+                functions,
             };
             let output = run_with_options(&request, pretty, schema.as_deref(), &options);
             if let Some(cache) = &cache {

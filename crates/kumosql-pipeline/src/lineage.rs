@@ -667,19 +667,17 @@ impl<'c> Tracer<'c> {
                 self.ctes.push((name, relation));
             }
         }
-        let mut relation = self.eval_set_expr(&query.body, parent, label)?;
-        if !query.order_by.is_empty() {
-            let mut scope = Scope::new(parent);
-            scope.items.push(Item {
-                alias: None,
-                relation: relation.clone(),
-                base: None,
-            });
-            scope.aliases = relation.columns.clone();
-            for order in &query.order_by {
-                self.condition_reads(&scope, &order.expr)?;
+        let mut relation = match &query.body {
+            // a plain SELECT can also be ordered by columns of its inputs that it does not return
+            SetExpr::Select(select) => {
+                self.eval_ordered_select(select, parent, label, &query.order_by)?
             }
-        }
+            body => {
+                let relation = self.eval_set_expr(body, parent, label)?;
+                self.order_reads(parent, &relation, &query.order_by)?;
+                relation
+            }
+        };
         if !query.pipes.is_empty() {
             relation = self.eval_pipes(relation, &query.pipes, parent, label)?;
         }
@@ -963,6 +961,39 @@ impl<'c> Tracer<'c> {
     // -------------------------------------------------------------- selects
 
     fn eval_select(&mut self, select: &Select, parent: Option<&Scope>, label: &str) -> R<Relation> {
+        self.eval_ordered_select(select, parent, label, &[])
+    }
+
+    /// What an `ORDER BY` reads: the output columns first, then what `parent` has.
+    fn order_reads(
+        &mut self,
+        parent: Option<&Scope>,
+        output: &Relation,
+        order_by: &[OrderByExpr],
+    ) -> R<()> {
+        if order_by.is_empty() {
+            return Ok(());
+        }
+        let mut scope = Scope::new(parent);
+        scope.items.push(Item {
+            alias: None,
+            relation: output.clone(),
+            base: None,
+        });
+        scope.aliases = output.columns.clone();
+        for order in order_by {
+            self.condition_reads(&scope, &order.expr)?;
+        }
+        Ok(())
+    }
+
+    fn eval_ordered_select(
+        &mut self,
+        select: &Select,
+        parent: Option<&Scope>,
+        label: &str,
+        order_by: &[OrderByExpr],
+    ) -> R<Relation> {
         self.tick()?;
         let _ = label;
         let node = self.new_node();
@@ -1024,7 +1055,7 @@ impl<'c> Tracer<'c> {
         select_node.values = values;
         self.nodes[node] = FilterNode::Select(select_node);
         let value_table = select.select_as == Some(SelectAs::Value) && columns.len() == 1;
-        Ok(Relation {
+        let relation = Relation {
             columns,
             opaque,
             kind: if value_table {
@@ -1033,7 +1064,9 @@ impl<'c> Tracer<'c> {
                 RelationKind::Table
             },
             node: Some(node),
-        })
+        };
+        self.order_reads(Some(&scope), &relation, order_by)?;
+        Ok(relation)
     }
 
     fn window_reads(&mut self, scope: &Scope, spec: &WindowSpec) -> R<()> {

@@ -104,6 +104,9 @@ pub struct Options {
     /// (`generated_marker` and `generated_header_lines` of `kumosql.yaml`); `None` is the default.
     pub generated_marker: Option<String>,
     pub generated_header_lines: Option<usize>,
+    /// `CREATE FUNCTION` texts of scalar SQL functions defined outside the project
+    /// ([`Pipeline::add_function_definitions`]).
+    pub functions: Vec<String>,
     /// `--cache-dir` (never inside the project; see [`cache::choose_dir`]).
     pub cache_dir: Option<PathBuf>,
     pub no_cache: bool,
@@ -121,6 +124,7 @@ impl Default for Options {
             ignore: IgnoreRules::minimal(),
             generated_marker: None,
             generated_header_lines: None,
+            functions: Vec::new(),
             cache_dir: None,
             no_cache: false,
             refresh_interval: Duration::ZERO,
@@ -384,6 +388,7 @@ impl Session {
         parts.push(format!("{:?}", self.options.ignore));
         parts.push(format!("{:?}", self.options.generated_marker));
         parts.push(format!("{:?}", self.options.generated_header_lines));
+        parts.push(format!("{:?}", self.options.functions));
         cache::sha(parts.join("\n").as_bytes())
     }
 
@@ -788,6 +793,9 @@ fn load_parts(
         }
     }
     .map_err(|e| e.to_string())?;
+    for text in &options.functions {
+        pipeline.add_function_definitions(text);
+    }
     if let Some((inputs, warehouse)) = extra {
         if !inputs.job_sql.is_empty() {
             pipeline = kumosql_pipeline::job_sql::load_into(&pipeline, &inputs.job_sql)

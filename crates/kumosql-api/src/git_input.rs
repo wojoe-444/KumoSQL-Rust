@@ -215,7 +215,8 @@ pub(crate) fn load_side(
         .iter()
         .map(|(path, bytes)| (path.clone(), decode_text(bytes)))
         .collect();
-    let pipeline = load_from_bytes_with_gaps(project.files, project.gaps, &options);
+    let mut pipeline = load_from_bytes_with_gaps(project.files, project.gaps, &options);
+    crate::project_scan::add_functions(&mut pipeline)?;
     record(ProjectLocation {
         folder: project.folder,
         ignored: entries(project.ignored),

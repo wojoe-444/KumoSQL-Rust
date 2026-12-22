@@ -110,7 +110,12 @@ impl ProjectInputs {
 impl Serve {
     /// Serve stdin and stdout until stdin closes. `cache` is where the project index is saved
     /// (`None`: nowhere; `Some(None)`: the default folder).
-    pub fn run(self, config: Option<&LoadedConfig>, cache: Option<Option<PathBuf>>) -> ExitCode {
+    pub fn run(
+        self,
+        config: Option<&LoadedConfig>,
+        cache: Option<Option<PathBuf>>,
+        functions: Vec<PathBuf>,
+    ) -> ExitCode {
         let run = config.map(RunOptions::from_config).unwrap_or_default();
         let configured = |value: &Option<String>| {
             config
@@ -155,6 +160,11 @@ impl Serve {
             ignore: run.ignore,
             generated_marker: run.generated_marker,
             generated_header_lines: run.generated_header_lines,
+            functions: if functions.is_empty() {
+                run.functions
+            } else {
+                functions
+            },
             semantic: run.semantic,
         };
         let input = std::io::BufReader::new(std::io::stdin());

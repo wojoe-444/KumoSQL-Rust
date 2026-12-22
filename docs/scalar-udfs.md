@@ -31,7 +31,7 @@ A model can use three kinds of definitions:
 | --- | --- |
 | `CREATE TEMP FUNCTION` in the model's own SQL, its pre or post operations, or its incremental query | That model only |
 | `CREATE [OR REPLACE] FUNCTION ds.f` in any model, operation or script of the project | Every model |
-| SQL you pass to `Pipeline::add_function_definitions` or `Pipeline::with_function_definitions` | Every model |
+| SQL you pass to `Pipeline::add_function_definitions` or `Pipeline::with_function_definitions`, or on the command line with [`--functions`](cli.md#functions-defined-outside-the-project) | Every model |
 
 Use the last kind for persistent UDFs defined outside the project, such as routines exported from another repository. Each string can hold one or more `CREATE FUNCTION` statements. Temporary functions you supply this way are also visible to every model.
 

@@ -138,6 +138,7 @@ schema` name is the first column.
 | `schedules` | `kumosql schedules` | `kumosql_api::schedules` | `kumosql_pipeline::workflow_configs` | `kumosql/schedules/v1` |
 | `script-lineage` | `kumosql script-lineage` | `kumosql_api::script_lineage` | `kumosql_lineage` | `kumosql/script-lineage/v1` |
 | `table-usage` | `kumosql table-usage` | `kumosql_api::table_usage` | `kumosql_refactor::observed_usage` | `kumosql/table-usage/v1` |
+| `unused-columns` | `kumosql unused-columns` | `kumosql_api::unused_columns` | `kumosql_pipeline::pipeline` | `kumosql/unused-columns/v1` |
 | `workload` | `kumosql workload` | `kumosql_api::workload_report` | `kumosql_refactor::workload` | `kumosql/workload/v1` |
 | `model-costs` | `kumosql model-costs` | `kumosql_api::model_costs` | `kumosql_refactor::costs` | `kumosql/model-costs/v1` |
 | `measured-savings` | `kumosql measured-savings` | `kumosql_api::measured_savings` | `kumosql_refactor::backtest` | `kumosql/measured-savings/v1` |
@@ -212,6 +213,7 @@ schema (`kumosql schema error`) but no command line of its own.
 | `table-sizes` | The size of each table: a JSON object of table names, each with rows and optionally bytes, distinct counts by column (columns) and column types (types) |
 | `conventions-file` | A YAML file of rules for new models: name prefix and pattern, required tags, description and schema |
 | `sql-definitions` | CREATE VIEW, FUNCTION and PROCEDURE statements (.sql files or folders), or an INFORMATION_SCHEMA.VIEWS or ROUTINES export (JSON, JSON lines or CSV) |
+| `column-docs` | Column documentation kept outside the project: folders of Markdown pages with a table of columns, or a JSON or YAML object of table.column names with their attributes |
 | `file-columns` | The columns of loaded files: a JSON object of file URIs, each with a list of columns |
 | `change-log` | Deployed changes (JSON or JSON lines): id, deployed_at, nodes and optionally title, kind, reverted_at and predicted_saving |
 | `overlap-runs` | Recorded runs of a period overlap check (JSON): check, result, snapshot and observed_at |
@@ -311,7 +313,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::malloy` | `table-profile` | |
 | `kumosql_pipeline::malloy_check` | `check-malloy` | |
 | `kumosql_pipeline::malloy_model` | `malloy`, `malloy-resolve` | |
-| `kumosql_pipeline::pipeline` | | Support module: the loaded pipeline type. |
+| `kumosql_pipeline::pipeline` | `unused-columns` | |
 | `kumosql_pipeline::policy_tags` | `policy-tags` | |
 | `kumosql_pipeline::procedures` | | Support module: stored procedure bodies for lineage. |
 | `kumosql_pipeline::project_checks` | `project-checks` | |

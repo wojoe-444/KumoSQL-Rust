@@ -190,6 +190,20 @@ impl Clone for Pipeline {
     }
 }
 
+/// Why the unread columns of a table are not known (see [`Pipeline::dead_columns_checked`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeadColumnsGap {
+    /// Nothing known reads the table: its readers, if any, are outside the project.
+    NoReader,
+    /// A model that reads it, or may read it, could not be analysed.
+    UnreadReader,
+    /// Its own columns are not all known.
+    UnknownColumns,
+    /// Its config names columns in a way that could not be read.
+    UnreadConfig,
+}
+
 /// A draft query traced against the project (see [`Pipeline::trace_sql`]).
 #[derive(Debug, Clone)]
 pub struct DraftTrace {
@@ -1786,7 +1800,8 @@ impl Pipeline {
         }
         let downstream = self.downstream();
         let cyclic: BTreeSet<String> = self.cyclic_models().into_iter().collect();
-        self.dead_columns_entry(key, a, &downstream, &cyclic)
+        self.dead_columns_entry(key, a, &downstream, &cyclic, None)
+            .unwrap_or_default()
     }
 
     fn dead_columns_entry(
@@ -1795,29 +1810,31 @@ impl Pipeline {
         a: &Analysis,
         downstream: &BTreeMap<String, BTreeSet<String>>,
         cyclic: &BTreeSet<String>,
-    ) -> Vec<String> {
+        outside: Option<&Option<BTreeSet<String>>>,
+    ) -> std::result::Result<Vec<String>, DeadColumnsGap> {
         let readers = downstream.get(key).cloned().unwrap_or_default();
-        if readers.is_empty() || a.opaque_readers_of.contains(key) {
-            return Vec::new();
-        }
         let model = self.models.get(key);
-        if model.is_some_and(|m| m.kind == ModelKind::Assertion) {
-            return Vec::new();
-        }
-        if readers
-            .iter()
-            .any(|r| !a.consumed.contains_key(r) || cyclic.contains(r))
+        if (readers.is_empty() && outside.is_none())
+            || model.is_some_and(|m| m.kind == ModelKind::Assertion)
         {
-            return Vec::new();
+            return Err(DeadColumnsGap::NoReader);
         }
-        let Some(outputs) = a.outputs.get(key) else {
-            return Vec::new();
-        };
-        if outputs.is_empty() || outputs.iter().any(|o| o == "*") {
-            return Vec::new();
+        if a.blind
+            || outside.is_some_and(Option::is_none)
+            || a.opaque_readers_of.contains(key)
+            || readers
+                .iter()
+                .any(|r| !a.consumed.contains_key(r) || cyclic.contains(r))
+        {
+            return Err(DeadColumnsGap::UnreadReader);
         }
+        let outputs = a
+            .outputs
+            .get(key)
+            .filter(|outputs| !outputs.is_empty() && !outputs.iter().any(|o| o == "*"))
+            .ok_or(DeadColumnsGap::UnknownColumns)?;
         if model.is_some_and(|m| !m.config_reads_unread.is_empty()) {
-            return Vec::new();
+            return Err(DeadColumnsGap::UnreadConfig);
         }
         let mut used: BTreeSet<String> = readers
             .iter()
@@ -1828,11 +1845,12 @@ impl Pipeline {
         if let Some(m) = model {
             used.extend(m.config_reads.iter().map(|w| w.to_lowercase()));
         }
-        outputs
+        used.extend(outside.into_iter().flatten().flatten().cloned());
+        Ok(outputs
             .iter()
             .filter(|c| !used.contains(&c.to_lowercase()))
             .cloned()
-            .collect()
+            .collect())
     }
 
     /// Output columns of intermediate models that no downstream model reads.
@@ -1841,20 +1859,78 @@ impl Pipeline {
     /// not be analysed, sits on a cycle, or when its config reads columns it cannot read. Columns its
     /// own config names (built-in assertions, partitioning, clustering, keys) count as used.
     pub fn dead_columns(&self) -> BTreeMap<String, Vec<String>> {
+        if self.analysis().blind {
+            return BTreeMap::new();
+        }
+        self.dead_columns_checked(&BTreeMap::new())
+            .into_iter()
+            .filter_map(|(key, dead)| dead.ok().map(|dead| (key, dead)))
+            .filter(|(_, dead)| !dead.is_empty())
+            .collect()
+    }
+
+    /// [`Self::dead_columns`] for every model: its unread columns (none is an answer too), or why
+    /// they are not known. `outside` has the tables that queries outside the pipeline read: the
+    /// columns they read in lower case, or `None` when one of the queries could not be read. A
+    /// terminal model with such a reader is checked too.
+    pub fn dead_columns_checked(
+        &self,
+        outside: &BTreeMap<String, Option<BTreeSet<String>>>,
+    ) -> BTreeMap<String, std::result::Result<Vec<String>, DeadColumnsGap>> {
         let a = self.analysis();
         let downstream = self.downstream();
         let cyclic: BTreeSet<String> = self.cyclic_models().into_iter().collect();
-        let mut result = BTreeMap::new();
-        if a.blind {
-            return result;
-        }
-        for key in &a.order {
-            let dead = self.dead_columns_entry(key, a, &downstream, &cyclic);
-            if !dead.is_empty() {
-                result.insert(key.clone(), dead);
+        a.order
+            .iter()
+            .map(|key| {
+                let dead = self.dead_columns_entry(key, a, &downstream, &cyclic, outside.get(key));
+                (key.clone(), dead)
+            })
+            .collect()
+    }
+
+    /// The columns each SQL text reads from the project's tables, or `None` for a text that could
+    /// not be read whole: one that does not parse, a statement whose reads are not a query (such
+    /// as `CALL` or `MERGE`), a `*` over a table with unknown columns, or a name that matches no
+    /// column.
+    pub fn columns_read<'t>(
+        &self,
+        texts: impl IntoIterator<Item = &'t str>,
+    ) -> Vec<Option<BTreeSet<ColumnRef>>> {
+        let schema = crate::analysis::known_schema(self);
+        let catalog = crate::analysis::SchemaCatalog {
+            pipeline: self,
+            schema: &schema,
+        };
+        use kumosql_sql::ast::Statement;
+        let read = |text: &str| {
+            let mut columns = BTreeSet::new();
+            for statement in kumosql_sql::parse_statements(text).ok()? {
+                if matches!(
+                    statement,
+                    Statement::Call { .. } | Statement::ExecuteImmediate { .. } | Statement::Raw(_)
+                ) {
+                    return None;
+                }
+                if statement.referenced_tables().is_empty() {
+                    continue;
+                }
+                let deadline = LineageLimits::duration(self.limits.per_model_secs)
+                    .map(|d| std::time::Instant::now() + d);
+                let query = statement.query()?;
+                let (traced, _) =
+                    crate::lineage::trace_query_with_probes(query, &catalog, deadline).ok()?;
+                if traced.opaque.is_some()
+                    || !traced.star_tables.is_empty()
+                    || !traced.unresolved.is_empty()
+                {
+                    return None;
+                }
+                columns.extend(traced.consumed);
             }
-        }
-        result
+            Some(columns)
+        };
+        texts.into_iter().map(read).collect()
     }
 
     // ---------------------------------------------------------------- diagnostics

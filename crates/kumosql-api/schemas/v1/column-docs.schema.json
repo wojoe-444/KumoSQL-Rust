@@ -82,6 +82,19 @@
         }
       }
     },
+    "docs": {
+      "description": "With --docs: what the Markdown pages gave.",
+      "type": "object",
+      "required": ["files", "used", "unmatched", "conflicts", "zone_hints"],
+      "additionalProperties": false,
+      "properties": {
+        "files": {"type": "integer", "minimum": 0},
+        "used": {"description": "Descriptions taken from the pages.", "type": "integer", "minimum": 0},
+        "unmatched": {"description": "Rows whose table matched no project table, or several.", "type": "integer", "minimum": 0},
+        "conflicts": {"description": "Columns that two pages describe; the first page in path order is kept.", "type": "array", "items": {"type": "string"}},
+        "zone_hints": {"description": "A time zone that a description mentions, by table.column. It is not a declaration.", "type": "object", "additionalProperties": {"type": "string"}}
+      }
+    },
     "unread": {
       "type": "array",
       "items": {

@@ -68,11 +68,17 @@ pub struct RunOptions {
     /// The semantic-layer paths of the run (`semantic:` of `kumosql.yaml`, see
     /// [`crate::resolve_semantic`]): the defaults of the semantic tools of `mcp call`.
     pub semantic: crate::SemanticPaths,
+    /// Scalar SQL functions defined outside the project (`--functions`, `functions:` of
+    /// `kumosql.yaml`): `.sql` files or folders with their `CREATE FUNCTION` statements, or
+    /// `INFORMATION_SCHEMA.ROUTINES` exports. Every project the run loads traces calls of them
+    /// through their bodies.
+    pub functions: Vec<std::path::PathBuf>,
 }
 
 impl RunOptions {
     /// The settings of `config` that reach a run: `ignore`, `malloy_ignore` and
-    /// `semantic.ignore`, `generated_marker`, `generated_header_lines` and the `semantic:` paths.
+    /// `semantic.ignore`, `generated_marker`, `generated_header_lines`, `functions` and the
+    /// `semantic:` paths.
     /// No cache (pass one with [`RunOptions::cache`]).
     pub fn from_config(config: &crate::LoadedConfig) -> RunOptions {
         RunOptions {
@@ -82,6 +88,7 @@ impl RunOptions {
             generated_header_lines: config.settings.generated_header_lines,
             cache: None,
             semantic: config.semantic_paths(),
+            functions: config.function_paths(),
         }
     }
 }
@@ -93,6 +100,7 @@ struct Scan {
     generated_header_lines: Option<usize>,
     cache: Option<std::sync::Arc<AnalysisCache>>,
     semantic: crate::SemanticPaths,
+    functions: Vec<std::path::PathBuf>,
     loaded: Vec<ProjectLocation>,
 }
 
@@ -109,6 +117,7 @@ pub(crate) fn begin(options: &RunOptions) {
             generated_header_lines: options.generated_header_lines,
             cache: options.cache.clone(),
             semantic: options.semantic.clone(),
+            functions: options.functions.clone(),
             loaded: Vec::new(),
         });
     });
@@ -156,6 +165,24 @@ pub(crate) fn configured_semantic() -> crate::SemanticPaths {
         s.borrow()
             .as_ref()
             .map(|s| s.semantic.clone())
+            .unwrap_or_default()
+    })
+}
+
+/// Add the scalar functions of this run ([`RunOptions::functions`]) to a loaded project.
+pub(crate) fn add_functions(pipeline: &mut Pipeline) -> Result<(), CliError> {
+    let paths = configured_functions();
+    for text in crate::script_lineage::load_functions(&paths)? {
+        pipeline.add_function_definitions(text);
+    }
+    Ok(())
+}
+
+pub(crate) fn configured_functions() -> Vec<std::path::PathBuf> {
+    SCAN.with(|s| {
+        s.borrow()
+            .as_ref()
+            .map(|s| s.functions.clone())
             .unwrap_or_default()
     })
 }
@@ -255,7 +282,7 @@ pub(crate) fn load_project_located(
     if let Some(graph) = compiled {
         options.compiled_graph = Some(crate::read_compiled_input(graph)?);
     }
-    let (pipeline, skipped) =
+    let (mut pipeline, skipped) =
         load_sqlx_project_ignoring(&folder, &options, &rules).map_err(|error| {
             let detail = match error {
                 kumosql_pipeline::error::PipelineError::Load(message) => format!(": {message}"),
@@ -273,6 +300,7 @@ pub(crate) fn load_project_located(
                 ),
             )
         })?;
+    add_functions(&mut pipeline)?;
     let mut all = found.ignored.clone();
     all.extend(skipped);
     record(ProjectLocation {

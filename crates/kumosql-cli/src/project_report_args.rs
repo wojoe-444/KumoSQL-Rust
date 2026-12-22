@@ -6,7 +6,7 @@ use clap::{Args, Subcommand, ValueEnum};
 use kumosql_cli::{
     CliError, CoverageMinimum, DefinitionConflictOptions, FdContractsArgs, FloatArg, JsonInput,
     MeasuredSavingsArgs, ModelCostsArgs, ProjectReport, ProjectReportRequest, Request,
-    SemanticCoverageArgs, SharedLogicArgs, StandInsArgs, WorkloadArgs,
+    SemanticCoverageArgs, SharedLogicArgs, StandInsArgs, UnusedColumnsArgs, WorkloadArgs,
 };
 
 use super::{Common, CompiledArg};
@@ -231,6 +231,28 @@ pub enum ProjectReports {
         #[arg(long = "fail-on", value_enum, value_name = "GATE")]
         fail_on: Vec<SavingsGate>,
     },
+    /// List the columns that nothing known reads: no model of the project and, with --jobs, no
+    /// query of a job history.
+    ///
+    /// A column is listed only when every known reader of its table could be read; other tables
+    /// are in not_checked with the reason. A table that no model reads is checked only when the
+    /// history has queries of it. Readers outside both are not known.
+    UnusedColumns {
+        #[command(flatten)]
+        project: Project,
+        /// Only this table; repeatable.
+        #[arg(long, value_name = "TABLE")]
+        table: Vec<String>,
+        /// Job history export (JSON, JSON lines or CSV), job manifest, or folder containing a
+        /// manifest: its queries are readers too.
+        #[arg(long, value_name = "PATH")]
+        jobs: Option<PathBuf>,
+        /// The stored procedures that the jobs call and do not define: .sql files or folders with
+        /// their CREATE PROCEDURE statements, or an INFORMATION_SCHEMA.ROUTINES export (JSON, JSON
+        /// lines or CSV); repeatable.
+        #[arg(long, requires = "jobs", value_name = "PATH")]
+        procedures: Vec<PathBuf>,
+    },
     /// Check functional dependency contracts against the project: tables, tie-breakers, readers.
     ///
     /// For each contract: whether the project has its tables, whether a pick contract always
@@ -379,6 +401,7 @@ impl ProjectReports {
             | Self::MeasuredSavings { project, .. }
             | Self::FdContracts { project, .. }
             | Self::StandIns { project, .. }
+            | Self::UnusedColumns { project, .. }
             | Self::SemanticCoverage { project, .. } => project,
         }
     }
@@ -481,6 +504,19 @@ impl ProjectReports {
                     jobs,
                     tables: table,
                 },
+            ),
+            Self::UnusedColumns {
+                project,
+                table,
+                jobs,
+                procedures,
+            } => (
+                project,
+                ProjectReport::UnusedColumns(UnusedColumnsArgs {
+                    tables: table,
+                    jobs,
+                    procedures,
+                }),
             ),
             Self::Workload {
                 project,
