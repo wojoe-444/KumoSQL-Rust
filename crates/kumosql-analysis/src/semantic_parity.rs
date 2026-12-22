@@ -31,6 +31,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kumosql_prover::admission::ProofOutcome;
+use kumosql_prover::util::quote_ident;
 use kumosql_prover::wildcard::{declared_table_columns, expand_select_wildcards, WildcardError};
 use kumosql_prover::{
     assess_assumptions, canonicalize_query, classify_text, prove_by_congruence, prove_equivalent,
@@ -2045,17 +2046,6 @@ fn pivot_cx_only_null_group_diff(cx: &kumosql_prover::Counterexample) -> bool {
             .into_iter()
             .chain(right_extra)
             .all(|row| row.iter().any(kumosql_prover::Value::is_null))
-}
-
-fn quote_ident(name: &str) -> String {
-    if name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && !name.is_empty()
-        && !name.chars().next().is_some_and(|c| c.is_ascii_digit())
-    {
-        name.to_string()
-    } else {
-        format!("`{}`", name.replace('`', ""))
-    }
 }
 
 fn quote_table_display(name: &str) -> String {

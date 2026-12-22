@@ -414,3 +414,23 @@ source: orders is bigquery.table('proj.ds.orders') extend {
         validator.iter_errors(&doc).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn check_malloy_reports_one_cycle_through_a_chain_of_sources() {
+    let dir = TempDir::new("check-cycle");
+    let file = dir.path().join("chain.malloy");
+    let n = 50;
+    let text: String = (0..n)
+        .map(|i| format!("source: s{i:05} is s{:05}\n", (i + 1) % n))
+        .collect();
+    std::fs::write(&file, text).unwrap();
+    let doc = run(&["check-malloy", file.to_str().unwrap()], &[], 0);
+    let findings = doc["findings"].as_array().unwrap();
+    assert_eq!(
+        findings
+            .iter()
+            .filter(|f| f["check"] == "join_cycle")
+            .count(),
+        1
+    );
+}

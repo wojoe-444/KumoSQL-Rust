@@ -1196,3 +1196,38 @@ fn sqlx_validate_script_format_duckdb_and_simplify_fd() {
         "{doc:#}"
     );
 }
+
+#[test]
+fn reduce_keeps_models_that_read_each_other_as_written() {
+    let dir = make_temp_dir("reduce-cycle");
+    let write = |relative: &str, text: &str| {
+        let path = dir.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "workflow_settings.yaml",
+        "defaultProject: shop\ndefaultDataset: core\ndefaultLocation: US\n",
+    );
+    for (name, body) in [
+        ("orders", "SELECT id FROM ${ref(\"payments\")}"),
+        ("payments", "SELECT id FROM ${ref(\"orders\")}"),
+        ("totals", "SELECT id FROM ${ref(\"orders\")}"),
+    ] {
+        write(
+            &format!("definitions/{name}.sqlx"),
+            &format!("config {{type: \"table\"}}\n{body}\n"),
+        );
+    }
+    let (out, err, code) = cli(&["reduce", dir.to_str().unwrap(), "--keep", "totals"], b"");
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc = validate(Command::Reduce, &out);
+    let pinned = doc["fixed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["why"].as_str().is_some_and(|w| w.contains("cycle")))
+        .count();
+    assert_eq!(pinned, 2, "{doc:#}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

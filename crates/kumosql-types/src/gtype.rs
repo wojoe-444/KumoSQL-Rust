@@ -13,6 +13,8 @@ use std::fmt;
 
 use kumosql_bq::dryrun::Field;
 use kumosql_sql::ast::DataType;
+use kumosql_sql::ast::Ident;
+use kumosql_sql::printer::ident_to_sql;
 use serde::{Deserialize, Serialize};
 
 /// A GoogleSQL type. `Array` and `Range` hold their element (`None` when unknown), `Struct` its
@@ -336,7 +338,9 @@ impl GType {
                     .map(|f| {
                         let inner = part_sql(f.ty.as_ref());
                         match &f.name {
-                            Some(name) if !name.is_empty() => format!("{} {inner}", quote(name)),
+                            Some(name) if !name.is_empty() => {
+                                format!("{} {inner}", ident_to_sql(&Ident::new(name)))
+                            }
                             _ => inner,
                         }
                     })
@@ -432,19 +436,6 @@ impl fmt::Display for GType {
 
 fn part_sql(t: Option<&GType>) -> String {
     t.map_or_else(|| "?".to_string(), GType::to_sql_string)
-}
-
-fn quote(name: &str) -> String {
-    let mut chars = name.chars();
-    let plain = chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
-    if plain {
-        name.to_string()
-    } else {
-        format!("`{name}`")
-    }
 }
 
 // ------------------------------------------------------------------------ type text

@@ -2,6 +2,7 @@ mod assertions;
 mod assumption_sql;
 mod calendar_checks;
 mod ci_formats;
+mod column_docs_includes;
 mod compiled_change_report;
 mod compiled_everywhere;
 mod cost_estimates;

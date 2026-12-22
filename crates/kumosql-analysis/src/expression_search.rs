@@ -57,6 +57,21 @@ fn token_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"__sqlx_token_(\d+)__").expect("valid regex"))
 }
 
+/// The hash [`build_untangle_index`] records for `expr`, a whole expression of a query whose
+/// sources are `sources`.
+pub(crate) fn computation_hash(
+    expr: &Expr,
+    sources: &BTreeSet<String>,
+    masked: &[String],
+) -> String {
+    let canon = canonical_root(expr, &|name, _| sources.contains(name));
+    let top = match &canon {
+        Expr::Nested(inner) => inner,
+        other => other,
+    };
+    digest16(&resolve_tokens(&clause_sql(top), masked))
+}
+
 /// The Dataform expressions behind the loader's placeholders.
 fn resolve_tokens(text: &str, masked: &[String]) -> String {
     if !text.contains("__sqlx_token_") {
@@ -651,7 +666,7 @@ impl ExpressionIndex {
     }
 }
 
-fn sources_of(select: &Select) -> BTreeSet<String> {
+pub(crate) fn sources_of(select: &Select) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     let factors = select
         .from
@@ -670,7 +685,7 @@ fn sources_of(select: &Select) -> BTreeSet<String> {
     names
 }
 
-fn roots(select: &Select) -> Vec<(String, &Expr)> {
+pub(crate) fn roots(select: &Select) -> Vec<(String, &Expr)> {
     let mut out = Vec::new();
     for item in &select.projection {
         if let SelectItem::Expr { expr, .. } = item {
@@ -708,7 +723,7 @@ fn roots(select: &Select) -> Vec<(String, &Expr)> {
     out
 }
 
-fn scope_note(site: &SelectSite<'_>) -> String {
+pub(crate) fn scope_note(site: &SelectSite<'_>) -> String {
     let location = &site.location;
     if location == "query" {
         return String::new();
