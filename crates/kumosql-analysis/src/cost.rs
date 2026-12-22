@@ -361,6 +361,15 @@ impl CostStats {
         let Some(table) = row_table(row) else {
             return false;
         };
+        // TABLE_STORAGE keeps a row for a deleted table, also when a new one has its name
+        let deleted = match row.get("deleted") {
+            Some(Value::Bool(deleted)) => *deleted,
+            Some(Value::String(text)) => text.trim().eq_ignore_ascii_case("true"),
+            _ => false,
+        };
+        if deleted {
+            return false;
+        }
         let key = normalize_name(&table);
         let entry = self.slot(key);
         let bytes = first_num(
@@ -784,10 +793,43 @@ pub struct QueryRead {
     pub bounds: BTreeMap<String, DayRange>,
 }
 
-fn parse_day(text: &str) -> Option<i32> {
-    let head = text.trim().get(..10)?;
-    let date = chrono::NaiveDate::parse_from_str(head, "%Y-%m-%d").ok()?;
-    Some(chrono::Datelike::num_days_from_ce(&date))
+/// The first and the last UTC day that a date or timestamp text can mean. Partitions are UTC days,
+/// so an offset moves the day, and a named time zone, which is not worked out, gives a day more on
+/// both sides.
+fn parse_days(text: &str) -> Option<(i32, i32)> {
+    let text = text.trim();
+    let date = chrono::NaiveDate::parse_from_str(text.get(..10)?, "%Y-%m-%d").ok()?;
+    let day = chrono::Datelike::num_days_from_ce(&date);
+    let rest = text[10..].trim_start_matches(['T', 't', ' ']);
+    let zone = rest.trim_start_matches(|c: char| c.is_ascii_digit() || c == ':' || c == '.');
+    let time = &rest[..rest.len() - zone.len()];
+    let zone = zone.trim();
+    if zone.is_empty() || zone.eq_ignore_ascii_case("z") || zone.eq_ignore_ascii_case("utc") {
+        return Some((day, day));
+    }
+    let minutes = |clock: &str| -> Option<i32> {
+        let mut parts = clock.split(':');
+        let hours: i32 = parts.next()?.parse().ok()?;
+        let minutes: i32 = parts.next().map_or(Some(0), |m| m.parse().ok())?;
+        Some(hours * 60 + minutes)
+    };
+    let offset = match zone.split_at_checked(1) {
+        Some(("+", offset)) => minutes(offset),
+        Some(("-", offset)) => minutes(offset).map(|m| -m),
+        _ => None,
+    };
+    let at = if time.is_empty() {
+        Some(0)
+    } else {
+        minutes(time)
+    };
+    match (at, offset) {
+        (Some(at), Some(offset)) if offset.abs() <= 24 * 60 => {
+            let day = day + (at - offset).div_euclid(24 * 60);
+            Some((day, day))
+        }
+        _ => Some((day - 1, day + 1)),
+    }
 }
 
 fn fn_name(f: &kumosql_sql::ast::Function) -> String {
@@ -799,55 +841,60 @@ fn fn_name(f: &kumosql_sql::ast::Function) -> String {
         .join(".")
 }
 
+/// The range that holds each of `days`.
+fn any_of(days: &[(i32, i32)]) -> DayRange {
+    DayRange {
+        lo: days.iter().map(|d| d.0).min(),
+        hi: days.iter().map(|d| d.1).max(),
+    }
+}
+
 /// The day range a filter `column <op> values` allows, for `op` one of `=`, `<`, `<=`, `>`,
 /// `>=` and `in` (case-insensitive), when every value is a date or timestamp text. `None`
 /// otherwise: the filter then reduces nothing.
 pub fn day_range(op: &str, values: &[String]) -> Option<DayRange> {
-    let days: Option<Vec<i32>> = values.iter().map(|v| parse_day(v)).collect();
+    let days: Option<Vec<(i32, i32)>> = values.iter().map(|v| parse_days(v)).collect();
     let days = days?;
-    let first = *days.first()?;
+    let (first, last) = *days.first()?;
     match op.to_ascii_lowercase().as_str() {
         "=" if days.len() == 1 => Some(DayRange {
             lo: Some(first),
-            hi: Some(first),
+            hi: Some(last),
         }),
         "<" | "<=" if days.len() == 1 => Some(DayRange {
             lo: None,
-            hi: Some(first),
+            hi: Some(last),
         }),
         ">" | ">=" if days.len() == 1 => Some(DayRange {
             lo: Some(first),
             hi: None,
         }),
-        "in" => Some(DayRange {
-            lo: days.iter().copied().min(),
-            hi: days.iter().copied().max(),
-        }),
+        "in" => Some(any_of(&days)),
         _ => None,
     }
 }
 
-/// The day of a literal date, timestamp or datetime, or of `DATE('...')`, `TIMESTAMP('...')` and
+/// The days ([`parse_days`]) of a literal date, timestamp or datetime, or of `DATE('...')`, `TIMESTAMP('...')` and
 /// a `CAST` of a string literal. A timestamp counts as its whole day, which keeps every bound on
 /// the safe side (a larger range than the filter allows).
-fn literal_day(e: &Expr) -> Option<i32> {
+fn literal_days(e: &Expr) -> Option<(i32, i32)> {
     match e.unnested() {
         Expr::Literal(Literal::Date(s) | Literal::Timestamp(s) | Literal::Datetime(s)) => {
-            parse_day(s)
+            parse_days(s)
         }
-        Expr::Literal(Literal::String(s)) => parse_day(&s.value),
+        Expr::Literal(Literal::String(s)) => parse_days(&s.value),
         Expr::Function(f) if f.args.len() == 1 => {
             let name = fn_name(f).to_uppercase();
             if matches!(name.as_str(), "DATE" | "TIMESTAMP" | "DATETIME") {
                 match &f.args[0] {
-                    kumosql_sql::ast::FunctionArg::Expr(inner) => literal_day(inner),
+                    kumosql_sql::ast::FunctionArg::Expr(inner) => literal_days(inner),
                     _ => None,
                 }
             } else {
                 None
             }
         }
-        Expr::Cast { expr, .. } => literal_day(expr),
+        Expr::Cast { expr, .. } => literal_days(expr),
         _ => None,
     }
 }
@@ -882,9 +929,9 @@ type Bound = (Option<String>, String, DayRange);
 fn conjunct_bound(e: &Expr) -> Option<Bound> {
     match e.unnested() {
         Expr::BinaryOp { left, op, right } => {
-            let (col, day, flipped) = match (column_ref(left), literal_day(right)) {
+            let (col, (first, last), flipped) = match (column_ref(left), literal_days(right)) {
                 (Some(c), Some(d)) => (c, d, false),
-                _ => match (column_ref(right), literal_day(left)) {
+                _ => match (column_ref(right), literal_days(left)) {
                     (Some(c), Some(d)) => (c, d, true),
                     _ => return None,
                 },
@@ -898,15 +945,15 @@ fn conjunct_bound(e: &Expr) -> Option<Bound> {
             };
             let range = match op {
                 BinaryOperator::Eq => DayRange {
-                    lo: Some(day),
-                    hi: Some(day),
+                    lo: Some(first),
+                    hi: Some(last),
                 },
                 BinaryOperator::Lt | BinaryOperator::LtEq => DayRange {
                     lo: None,
-                    hi: Some(day),
+                    hi: Some(last),
                 },
                 BinaryOperator::Gt | BinaryOperator::GtEq => DayRange {
-                    lo: Some(day),
+                    lo: Some(first),
                     hi: None,
                 },
                 _ => return None,
@@ -924,8 +971,8 @@ fn conjunct_bound(e: &Expr) -> Option<Bound> {
                 col.0,
                 col.1,
                 DayRange {
-                    lo: Some(literal_day(low)?),
-                    hi: Some(literal_day(high)?),
+                    lo: Some(literal_days(low)?.0),
+                    hi: Some(literal_days(high)?.1),
                 },
             ))
         }
@@ -935,21 +982,15 @@ fn conjunct_bound(e: &Expr) -> Option<Bound> {
             negated: false,
         } if !list.is_empty() => {
             let col = column_ref(expr)?;
-            let days: Option<Vec<i32>> = list.iter().map(literal_day).collect();
-            let days = days?;
-            Some((
-                col.0,
-                col.1,
-                DayRange {
-                    lo: days.iter().copied().min(),
-                    hi: days.iter().copied().max(),
-                },
-            ))
+            let days: Option<Vec<(i32, i32)>> = list.iter().map(literal_days).collect();
+            Some((col.0, col.1, any_of(&days?)))
         }
         _ => None,
     }
 }
 
+/// `(table, label)` of each table of a `FROM` item. A path to an array of an earlier item has the
+/// empty table name. `others` counts what is neither (a derived table).
 fn factor_tables(factor: &TableFactor, out: &mut Vec<(String, String)>, others: &mut usize) {
     match factor {
         TableFactor::Table { name, alias, .. } => {
@@ -964,9 +1005,15 @@ fn factor_tables(factor: &TableFactor, out: &mut Vec<(String, String)>, others: 
                 .map(|a| a.value.to_lowercase())
                 .or_else(|| name.0.last().map(|p| p.value.to_lowercase()))
                 .unwrap_or_default();
-            out.push((table, label));
+            // `FROM orders o, o.items i` reads an array of the row `o`, not a table
+            let first = name.0.first().map(|p| p.value.to_lowercase());
+            let array = name.0.len() > 1 && out.iter().any(|(_, l)| Some(l) == first.as_ref());
+            out.push((if array { String::new() } else { table }, label));
         }
         TableFactor::NestedJoin { table, .. } => from_tables(table, out, others),
+        // its elements come from a row that is read already. A column that is a table's partition
+        // column cannot also be a field of an element: the query would be ambiguous.
+        TableFactor::Unnest { .. } => {}
         _ => *others += 1,
     }
 }
@@ -980,8 +1027,8 @@ fn from_tables(item: &TableWithJoins, out: &mut Vec<(String, String)>, others: &
 
 /// Every table a query reads (not CTEs), once per read, with the day bounds its `WHERE` puts on
 /// the table's columns. A bound applies to a table when the column is qualified with the table's
-/// alias or name, or unqualified in a `FROM` that holds only that table. `None` when the query
-/// does not parse.
+/// alias or name, or unqualified in a `FROM` that holds only that table and arrays of its rows.
+/// `None` when the query does not parse.
 pub fn query_reads(sql: &str) -> Option<Vec<QueryRead>> {
     let query = kumosql_sql::parse_query(sql).ok()?;
     let mut reads = Vec::new();
@@ -992,6 +1039,7 @@ pub fn query_reads(sql: &str) -> Option<Vec<QueryRead>> {
         for item in &select.from {
             from_tables(item, &mut tables, &mut others);
         }
+        tables.retain(|(table, _)| !table.is_empty());
         let single = tables.len() == 1 && others == 0;
         let conjuncts = split_and_opt(select.where_clause.as_ref());
         let bounds: Vec<Bound> = conjuncts.into_iter().filter_map(conjunct_bound).collect();
@@ -1486,6 +1534,51 @@ mod tests {
             let stats = CostStats::parse(&text, "t.json").unwrap();
             assert_eq!(stats.get("shop.t").unwrap().bytes, bytes, "{kind}");
         }
+    }
+
+    #[test]
+    fn a_deleted_table_gives_no_size() {
+        let csv = "table_schema,table_name,deleted,total_logical_bytes\nshop,orders,false,500\nshop,orders,true,0\nshop,old,true,70\n";
+        let stats = CostStats::parse(csv, "x").unwrap();
+        assert_eq!(stats.get("shop.orders").unwrap().bytes, Some(500));
+        assert!(stats.get("shop.old").is_none());
+    }
+
+    #[test]
+    fn a_time_zone_moves_the_day() {
+        let day = parse_days("2026-01-02").unwrap().0;
+        for (text, lo, hi) in [
+            ("2026-01-02T23:00:00Z", 0, 0),
+            ("2026-01-02 23:00:00 UTC", 0, 0),
+            ("2026-01-02 23:00:00", 0, 0),
+            ("2026-01-02 23:00:00-08", 1, 1),
+            ("2026-01-02 01:00:00-08:00", 0, 0),
+            ("2026-01-02 01:00:00+05:30", -1, -1),
+            ("2026-01-02 01:00:00 Asia/Tokyo", -1, 1),
+        ] {
+            assert_eq!(parse_days(text), Some((day + lo, day + hi)), "{text}");
+        }
+        let range = |op: &str| day_range(op, &["2026-01-02 23:00:00-08".to_string()]).unwrap();
+        assert_eq!(range("<").hi, Some(day + 1));
+        assert_eq!(range(">=").lo, Some(day + 1));
+    }
+
+    #[test]
+    fn arrays_of_a_row_are_no_tables() {
+        for from in [
+            "shop.orders o, o.items i",
+            "shop.orders o CROSS JOIN o.items AS i",
+            "shop.orders o, UNNEST(o.items) i",
+            "shop.orders o LEFT JOIN UNNEST(items) i",
+        ] {
+            let sql = format!("SELECT * FROM {from} WHERE order_date = DATE '2026-01-02'");
+            let reads = query_reads(&sql).unwrap();
+            assert_eq!(reads.len(), 1, "{from}: {reads:?}");
+            assert_eq!(reads[0].table, "shop.orders");
+            assert!(reads[0].bounds.contains_key("order_date"), "{from}");
+        }
+        let two = query_reads("SELECT * FROM a.t o, b.t p WHERE d = DATE '2026-01-02'").unwrap();
+        assert!(two.len() == 2 && two.iter().all(|r| r.bounds.is_empty()));
     }
 
     #[test]

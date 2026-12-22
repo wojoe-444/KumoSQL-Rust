@@ -2325,6 +2325,10 @@ pub struct JoinOrderOutput {
     /// Why there is no `optimized_sql`, although there is a plan.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub not_rewritten: Option<String>,
+    /// Tables, by their name in the query, whose filters could not be run on the rows of the
+    /// statistics. The estimate counts all their rows.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub filters_not_read: Vec<String>,
     /// What was collected from the data files, when the statistics came from them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collected: Option<CollectedStats>,
@@ -2523,6 +2527,26 @@ pub fn join_order_with(
             ))
         }
     };
+    // Without its rows a table counts as empty, which makes every plan look free.
+    if !query
+        .tables
+        .values()
+        .all(|table| loaded_stats.tables.contains_key(table))
+    {
+        return Err(bad_input(
+            "the statistics have no entry for a table of the query; its name is the last part of the table's name, in lower case",
+        ));
+    }
+    let filters_not_read: Vec<String> = query
+        .filters
+        .iter()
+        .filter(|(alias, filters)| {
+            let stats = &loaded_stats.tables[&query.tables[*alias]];
+            !filters.is_empty()
+                && kumosql_analysis::joinorder::passing_rows(stats, alias, filters).is_none()
+        })
+        .map(|(alias, _)| alias.clone())
+        .collect();
     let mut estimator = FactorEstimator::new(&loaded_stats);
     let mut card = |subset: &BTreeSet<String>| estimator.estimate(&query, subset);
     let plan = if greedy {
@@ -2556,6 +2580,7 @@ pub fn join_order_with(
             plan: JoinPlanNode::from(&plan),
             optimized_sql,
             not_rewritten,
+            filters_not_read,
             collected,
         },
     ))

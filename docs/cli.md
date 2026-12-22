@@ -1169,7 +1169,7 @@ These four read a saved `INFORMATION_SCHEMA.JOBS` export (JSON, JSON lines or CS
 - `table-usage` counts readers, not runs: a person, a `reader` label or a destination table counts once. `confidence` is `low` with few readers or when most of them could not be examined. `not_read` lists the tables that no record reads, which is not proof that nothing reads them.
 - `workload` splits jobs into builds of a table and reads of it, per day. Reads with the same query text are one entry of `templates`. `excluded` counts the jobs left out: cache hits, dry runs, failed jobs, scripts whose child jobs are present and jobs without a measurement.
 - `model-costs` gives the whole cost of each job to one place: the table it wrote, else the table that one of its labels names (`--label KEY`, by default `target` and `action_target`), else, when it wrote no table, the one model it read. The rest is `unattributed`, with the reasons, so `attributed` and `unattributed` add up to `total`. `unattributed_jobs` lists the most expensive of those jobs with their reason, 20 by default (`--unattributed-jobs N`). Figures are bytes billed, or slot milliseconds with `--compute editions`. With `--usd-per-tb`, or `--compute editions --usd-per-slot-hour`, they are money.
-- `measured-savings` compares the cost per day of the jobs that write or read a change's tables, in equal windows before and after it. A window ends early at a revert or at the next change to the same tables. Everything else that changed in the window counts too, so read a small saving with care. A change log is a list of records:
+- `measured-savings` compares the cost per day of the jobs that write or read a change's tables, in equal windows before and after it. A window ends early at a revert, at the next change to the same tables, and where the job history begins or ends. `jobs.without_unit` counts the jobs left out because they have no value for `--unit`. Everything else that changed in the window counts too, so read a small saving with care. A change log is a list of records:
 
 ```json
 [{"id": "c1", "title": "Prune columns", "deployed_at": "2026-11-06T00:00:00Z", "nodes": ["mart.orders"], "predicted_saving": 500000000}]
@@ -1285,7 +1285,7 @@ kumosql project-checks . --check zones --column-attributes attributes.yaml
 
 `project-checks` runs every check, and `--check NAME` only one. An unknown name is an input error that lists them all. `--fail-on findings` exits with status 3 when a finding is listed.
 
-- `loader_diagnostics` lists the files, references and queries that KumoSQL could not read in full. Every other report leaves those out.
+- `loader_diagnostics` lists the files, references and queries that KumoSQL could not read in full. Every other report leaves those out. An `actions.yaml` of Dataform 3 is one of them (`actions_yaml_not_read`): give the compiled graph (`--compiled`) for a project that declares its actions there.
 - `definition_conflicts` lists column names that are computed differently in several tables. `kumosql definition-conflicts` shows each definition.
 - `ratio_reaggregated` lists models that average or sum a ratio from another model, and names the numerator and the denominator.
 - `zones` and `scale` compare the time zones and scales that the project declares for its columns, or that `--column-attributes` or `--docs` declares.

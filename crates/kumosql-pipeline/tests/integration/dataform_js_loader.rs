@@ -227,3 +227,21 @@ fn a_ref_a_helper_cannot_resolve_stays_masked_and_is_reported() {
         assert!(model.dependencies.is_empty(), "{name}: {model:?}");
     }
 }
+
+#[test]
+fn the_builder_methods_set_the_config() {
+    let files = project(&[(
+        "definitions/daily.js",
+        r#"publish("daily", { type: "incremental" })
+  .query("SELECT id, day FROM raw.orders")
+  .uniqueKey(["id"])
+  .assertions({ nonNull: ["day"] })
+  .bigquery({ partitionBy: "day", clusterBy: ["id"] });"#,
+    )]);
+    let pipeline = load_from_files_with(&files, &LoadOptions::default()).unwrap();
+    let daily = &pipeline.models["acme.core.daily"];
+    assert_eq!(daily.unique_keys, [["id"]], "{daily:?}");
+    assert_eq!(daily.non_null, ["day"]);
+    assert_eq!(daily.partition_by.as_deref(), Some("day"));
+    assert_eq!(daily.cluster_by, ["id"]);
+}

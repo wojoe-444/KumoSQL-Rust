@@ -472,3 +472,30 @@ fn a_metric_without_source_ref_or_expression_is_imported_and_reported() {
     let text = serde_json::to_string(&import.catalog).unwrap();
     assert_eq!(parse_catalog_json(&text).unwrap(), import.catalog);
 }
+
+#[test]
+fn a_dashboard_reads_the_tables_of_its_data_models() {
+    let node = |id: &str, kind: &str| json!({"id": id, "type": kind, "name": id, "fullyQualifiedName": id});
+    let import = import_values(vec![
+        json!({"id": "board", "name": "board", "fullyQualifiedName": "board", "charts": []}),
+        json!({
+            "entity": node("board", "dashboard"),
+            "nodes": [
+                node("wh.p.s.orders", "table"),
+                node("wh.p.s.items", "table"),
+                node("model", "dashboardDataModel"),
+            ],
+            "upstreamEdges": [
+                {"fromEntity": "wh.p.s.orders", "toEntity": "model"},
+                {"fromEntity": "model", "toEntity": "board"},
+                {"fromEntity": "wh.p.s.items", "toEntity": "board"},
+            ],
+            "downstreamEdges": [],
+        }),
+    ]);
+    let text = format!("{import:?}");
+    assert!(
+        text.contains("s.orders") && text.contains("s.items"),
+        "{text}"
+    );
+}

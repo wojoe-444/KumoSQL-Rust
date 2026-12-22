@@ -338,9 +338,14 @@ pub fn existence_check_sql(
         .map(|c| literal(&c.to_lowercase()))
         .collect::<Vec<_>>()
         .join(", ");
+    let table_name = table_name.to_lowercase();
+    // `events_*` reads every table with that prefix
+    let which = match table_name.strip_suffix('*') {
+        Some(prefix) => format!("STARTS_WITH(LOWER(table_name), {})", literal(prefix)),
+        None => format!("LOWER(table_name) = {}", literal(&table_name)),
+    };
     let sql = format!(
-        "SELECT expected AS missing_column\nFROM UNNEST([{list}]) AS expected\nWHERE expected NOT IN (\n  SELECT LOWER(column_name)\n  FROM {info}\n  WHERE LOWER(table_name) = {}\n)\nORDER BY missing_column",
-        literal(&table_name.to_lowercase())
+        "SELECT expected AS missing_column\nFROM UNNEST([{list}]) AS expected\nWHERE expected NOT IN (\n  SELECT LOWER(column_name)\n  FROM {info}\n  WHERE {which}\n)\nORDER BY missing_column"
     );
     kumosql_sql::validate_readonly_query(&sql)
         .map_err(|_| CheckError("the generated check did not pass read-only validation".into()))?;
@@ -444,6 +449,12 @@ mod tests {
         assert!(
             sql.contains("'amount'"),
             "names compare in lower case: {sql}"
+        );
+        let (shards, _) = existence_check_sql("acme.shop.events_*", &["a".into()]).unwrap();
+        kumosql_sql::validate_readonly_query(&shards).unwrap();
+        assert!(
+            shards.contains("STARTS_WITH(LOWER(table_name), 'events_')"),
+            "{shards}"
         );
         let (bare, _) = existence_check_sql("orders", &["a".into()]).unwrap();
         kumosql_sql::validate_readonly_query(&bare).unwrap();

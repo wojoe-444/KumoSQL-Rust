@@ -52,6 +52,7 @@ const READ_GAPS: &[&str] = &[
     "compiled_graph_unavailable",
     "compilation_error",
     "include_helper_unevaluated",
+    crate::loader::ACTIONS_YAML,
 ];
 
 /// Every action of a project and what could not be read.

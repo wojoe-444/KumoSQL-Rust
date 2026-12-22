@@ -815,11 +815,14 @@ impl Boundary {
         self.producers.get(key)
     }
 
+    /// The files of a consumer, and whether there are more than the [`MAX_FILES`] read.
+    #[allow(clippy::type_complexity)]
     fn consumer_files(
         &self,
         consumer: &Consumer,
-    ) -> std::result::Result<Vec<(String, String)>, String> {
+    ) -> std::result::Result<(Vec<(String, String)>, bool), String> {
         let mut files = Vec::new();
+        let mut more = false;
         for pattern in &consumer.patterns {
             let full = self
                 .spec
@@ -831,14 +834,15 @@ impl Boundary {
                 return Err(format!("path {pattern} is not a valid glob"));
             };
             for path in paths.flatten() {
-                if files.len() >= MAX_FILES {
-                    break;
-                }
                 let Ok(meta) = kumosql_core::fs_paths::symlink_metadata(&path) else {
                     continue;
                 };
                 if !meta.is_file() || meta.file_type().is_symlink() {
                     continue;
+                }
+                if files.len() >= MAX_FILES {
+                    more = true;
+                    break;
                 }
                 if meta.len() > MAX_FILE_BYTES {
                     return Err(format!(
@@ -869,7 +873,7 @@ impl Boundary {
         if files.is_empty() && !consumer.patterns.is_empty() {
             return Err("no file matched its path".into());
         }
-        Ok(files)
+        Ok((files, more))
     }
 
     /// The consumers that read `key` (and `column`, when given).
@@ -944,7 +948,7 @@ impl Boundary {
             if found || consumer.patterns.is_empty() {
                 continue;
             }
-            let files = match self.consumer_files(consumer) {
+            let (files, more) = match self.consumer_files(consumer) {
                 Ok(f) => f,
                 Err(reason) => {
                     out.unknown.push((consumer.name.clone(), reason));
@@ -967,6 +971,7 @@ impl Boundary {
                             evidence: format!("{path} (source {})", source.name),
                             columns: column.map(|c| vec![c.to_string()]).unwrap_or_default(),
                         });
+                        found = true;
                         break;
                     }
                     if read.sources.iter().any(|s| s.table.is_none()) || !read.unknown.is_empty() {
@@ -985,8 +990,15 @@ impl Boundary {
                         evidence: path.clone(),
                         columns: column.map(|c| vec![c.to_string()]).unwrap_or_default(),
                     });
+                    found = true;
                     break;
                 }
+            }
+            if more && !found {
+                out.unknown.push((
+                    consumer.name.clone(),
+                    format!("more than {MAX_FILES} files match its path; the others were not read"),
+                ));
             }
         }
         out

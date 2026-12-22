@@ -521,11 +521,13 @@ pub struct SavingsJobs {
     pub failed: usize,
     /// Left out: scripts whose child jobs are in the history too.
     pub script_parents: usize,
+    /// Left out: jobs without a value for the unit (`--unit`).
+    pub without_unit: usize,
 }
 
 /// The jobs whose cost counts: not failed, and not a script whose child jobs are in the history
 /// too, which would count twice.
-fn counted_jobs(records: &[Value]) -> (Vec<ObservedJob>, SavingsJobs) {
+fn counted_jobs(records: &[Value], unit: &str) -> (Vec<ObservedJob>, SavingsJobs) {
     let mut jobs = jobs_from_records(records);
     let (mut failed_jobs, mut script_parents) = (0, 0);
     let parents: BTreeSet<String> = jobs
@@ -542,11 +544,16 @@ fn counted_jobs(records: &[Value]) -> (Vec<ObservedJob>, SavingsJobs) {
         script_parents += usize::from(parent && !failed);
         !failed && !parent
     });
+    let without_unit = jobs
+        .iter()
+        .filter(|job| backtest::unit_value(unit, job).is_none())
+        .count();
     let counts = SavingsJobs {
         rows: records.len(),
-        counted: jobs.len(),
+        counted: jobs.len() - without_unit,
         failed: failed_jobs,
         script_parents,
+        without_unit,
     };
     (jobs, counts)
 }
@@ -592,7 +599,7 @@ pub fn measured_savings(
     if args.top == 0 {
         return Err(bad_args("--top must be at least 1"));
     }
-    let (jobs, counts) = counted_jobs(&args.jobs.records()?);
+    let (jobs, counts) = counted_jobs(&args.jobs.records()?, &args.unit);
     require_file(&args.changes, "--changes file")?;
     let mut changes: Vec<Change> = backtest::load_changes(&args.changes).map_err(|_| {
         bad_input(format!(

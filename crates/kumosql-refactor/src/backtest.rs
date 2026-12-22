@@ -306,8 +306,9 @@ pub enum MeasuredSaving {
 }
 
 /// Measured saving per change from job history, or the reason it cannot be measured. Windows end at
-/// the next change touching the same nodes or the revert; both have the same length. A job without
-/// the unit's measurement is left out (never zero).
+/// the next change touching the same nodes or the revert, or where the history of `jobs` begins or
+/// ends (by whole UTC days); both have the same length. A job without the unit's measurement is
+/// left out (never zero).
 pub fn measured_savings(
     changes: &[Change],
     jobs: &[ObservedJob],
@@ -328,6 +329,20 @@ pub fn measured_savings(
             Some((j, t, unit_value(unit, j)?))
         })
         .collect();
+    // A day without any job at an end of the history is a day the export does not cover.
+    let day = |t: DateTime<Utc>| t.date_naive().and_time(chrono::NaiveTime::MIN).and_utc();
+    let times = || {
+        let created = jobs.iter().filter_map(|j| j.creation_time.as_deref());
+        created.filter_map(parse_iso)
+    };
+    let (Some(first), Some(last)) = (times().min(), times().max()) else {
+        let reason = "no jobs: the history has none with a creation time";
+        return Ok(changes
+            .iter()
+            .map(|c| (c.id.clone(), MeasuredSaving::Reason(reason.into())))
+            .collect());
+    };
+    let (first, last) = (day(first), day(last) + Duration::days(1));
     let overlaps = |a: &Change, b: &Change| a.nodes.iter().any(|n| b.nodes.contains(n));
     let mut out = BTreeMap::new();
     for (index, change) in changes.iter().enumerate() {
@@ -351,6 +366,21 @@ pub fn measured_savings(
                 length = start - begin;
                 end = start + length;
             }
+        }
+        let covered = (last - start).min(start - first);
+        if covered <= Duration::zero() {
+            out.insert(
+                change.id.clone(),
+                MeasuredSaving::Reason(
+                    "no window: the job history does not reach both sides of the change".into(),
+                ),
+            );
+            continue;
+        }
+        if covered < length {
+            length = covered;
+            begin = start - length;
+            end = start + length;
         }
         if length <= Duration::zero() {
             out.insert(

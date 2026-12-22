@@ -200,6 +200,16 @@ fn measured_savings_compare_the_days_before_and_after() {
     assert_eq!(saved["after"]["per_day"], 400.0);
     assert_eq!(saved["saving_per_day"], 630.0);
     assert_eq!(report["measured"], 1);
+    assert_eq!(report["jobs"]["without_unit"], 0);
+    // no job has a slot time: none is compared, and none counts as compared
+    let jobs = history().to_string().replace("total_slot_ms", "other");
+    folder.write("jobs.json", &jobs);
+    let other = [&args[..], &["--unit", "slot_ms"]].concat();
+    let other = folder.report(Command::MeasuredSavings, &other, 0);
+    assert_eq!(other["jobs"]["counted"], 0, "{other:#}");
+    assert_eq!(other["measured"], 0);
+    assert_eq!(other["jobs"]["without_unit"], report["jobs"]["counted"]);
+    folder.write("jobs.json", &history().to_string());
     assert_eq!(report["prediction_score"]["changes"], 1);
     assert_eq!(report["changes"][1]["saving_per_day"], Value::Null);
     assert!(report["changes"][1]["reason"].is_string());

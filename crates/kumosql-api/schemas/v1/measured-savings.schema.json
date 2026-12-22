@@ -16,7 +16,7 @@
   "additionalProperties": false,
   "properties": {
     "window_days": { "description": "The days compared on each side of a change.", "type": "number", "exclusiveMinimum": 0 },
-    "jobs": { "description": "The rows of the history files (within --from and --to), the jobs whose cost was compared, and the jobs left out: failed ones, and scripts whose child jobs are in the history too.", "type": "object", "required": ["rows", "counted", "failed", "script_parents"], "additionalProperties": false, "properties": { "rows": { "type": "integer", "minimum": 0 }, "counted": { "type": "integer", "minimum": 0 }, "failed": { "type": "integer", "minimum": 0 }, "script_parents": { "type": "integer", "minimum": 0 } } },
+    "jobs": { "description": "The rows of the history files (within --from and --to), the jobs whose cost was compared, and the jobs left out: failed ones, scripts whose child jobs are in the history too, and jobs without a value for --unit (without_unit).", "type": "object", "required": ["rows", "counted", "failed", "script_parents", "without_unit"], "additionalProperties": false, "properties": { "without_unit": { "type": "integer", "minimum": 0 }, "rows": { "type": "integer", "minimum": 0 }, "counted": { "type": "integer", "minimum": 0 }, "failed": { "type": "integer", "minimum": 0 }, "script_parents": { "type": "integer", "minimum": 0 } } },
     "schema": {
       "const": "kumosql/measured-savings/v1"
     },
