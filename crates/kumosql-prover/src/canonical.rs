@@ -596,32 +596,12 @@ fn select_children_mut(
     }
     if let Some(GroupBy::Items(items)) = &mut s.group_by {
         for item in items {
-            group_item_queries_mut(item, f)?;
+            for e in item.exprs_mut() {
+                expr_queries_mut(e, f)?;
+            }
         }
     }
     Ok(())
-}
-
-fn group_item_queries_mut(
-    item: &mut GroupByItem,
-    f: &mut dyn FnMut(&mut Query) -> CResult<()>,
-) -> CResult<()> {
-    match item {
-        GroupByItem::Expr(e) => expr_queries_mut(e, f),
-        GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-            for e in es {
-                expr_queries_mut(e, f)?;
-            }
-            Ok(())
-        }
-        GroupByItem::GroupingSets(items) => {
-            for i in items {
-                group_item_queries_mut(i, f)?;
-            }
-            Ok(())
-        }
-        GroupByItem::Empty => Ok(()),
-    }
 }
 
 fn twj_children_mut(
@@ -995,15 +975,7 @@ impl<'a> Canon<'a> {
         if !replaced.is_empty() {
             let mut clauses: Vec<&Expr> = s.having.iter().chain(s.qualify.iter()).collect();
             clauses.extend(order_by.iter().map(|o| &o.expr));
-            if let Some(GroupBy::Items(items)) = &s.group_by {
-                for item in items {
-                    match item {
-                        GroupByItem::Expr(e) => clauses.push(e),
-                        GroupByItem::Rollup(es) | GroupByItem::Cube(es) => clauses.extend(es),
-                        _ => {}
-                    }
-                }
-            }
+            clauses.extend(s.group_by.iter().flat_map(GroupBy::exprs));
             if clauses.iter().any(|e| names_any(e, &replaced)) {
                 return unsupported(
                     "a column replaced by SELECT * REPLACE is named in GROUP BY, HAVING, QUALIFY or ORDER BY",
@@ -2998,16 +2970,8 @@ impl<'a> Canon<'a> {
             {
                 rewrite(e);
             }
-            if let Some(GroupBy::Items(items)) = &mut candidate.group_by {
-                for item in items {
-                    match item {
-                        GroupByItem::Expr(e) => rewrite(e),
-                        GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-                            es.iter_mut().for_each(&mut rewrite)
-                        }
-                        _ => {}
-                    }
-                }
+            for e in candidate.group_by.iter_mut().flat_map(GroupBy::exprs_mut) {
+                rewrite(e);
             }
             let mut new_order: Vec<OrderByExpr> = order_by.to_vec();
             for o in &mut new_order {
@@ -3100,16 +3064,8 @@ impl<'a> Canon<'a> {
         {
             rewrite(e);
         }
-        if let Some(GroupBy::Items(items)) = &mut s.group_by {
-            for item in items {
-                match item {
-                    GroupByItem::Expr(e) => rewrite(e),
-                    GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-                        es.iter_mut().for_each(&mut rewrite)
-                    }
-                    _ => {}
-                }
-            }
+        for e in s.group_by.iter_mut().flat_map(GroupBy::exprs_mut) {
+            rewrite(e);
         }
         for o in order_by.iter_mut() {
             rewrite(&mut o.expr);
@@ -3712,7 +3668,7 @@ impl<'a> Canon<'a> {
                 };
                 self.norm_logic(dual, negated)
             }
-            Expr::BinaryOp { left, op, right } if is_comparison(op) => {
+            Expr::BinaryOp { left, op, right } if op.is_comparison() => {
                 // NaN makes both ordered comparisons FALSE. Keep the NOT unless
                 // both operands are ordered, and record only facts we actually use.
                 if !matches!(op, BinaryOperator::Eq | BinaryOperator::NotEq) {
@@ -3726,14 +3682,7 @@ impl<'a> Canon<'a> {
                         self.assume(fact);
                     }
                 }
-                let flipped = match op {
-                    BinaryOperator::Eq => BinaryOperator::NotEq,
-                    BinaryOperator::NotEq => BinaryOperator::Eq,
-                    BinaryOperator::Lt => BinaryOperator::GtEq,
-                    BinaryOperator::LtEq => BinaryOperator::Gt,
-                    BinaryOperator::Gt => BinaryOperator::LtEq,
-                    _ => BinaryOperator::Lt,
-                };
+                let flipped = op.negated().expect("a comparison");
                 self.step("NOT of a comparison to the opposite comparison");
                 self.norm_binary(*left, flipped, *right)
             }
@@ -3828,7 +3777,7 @@ impl<'a> Canon<'a> {
     }
 
     fn norm_binary(&mut self, l: Expr, op: BinaryOperator, r: Expr) -> Expr {
-        if is_comparison(op) {
+        if op.is_comparison() {
             if let Some(b) = fold_comparison(&l, op, &r) {
                 return b;
             }
@@ -3844,7 +3793,7 @@ impl<'a> Canon<'a> {
             };
             if swap {
                 self.step("comparison operands oriented");
-                return Expr::binary(r, mirror(op), l);
+                return Expr::binary(r, op.flipped(), l);
             }
             return Expr::binary(l, op, r);
         }
@@ -4317,33 +4266,11 @@ fn ordinal(text: &str, projection: &[SelectItem]) -> CResult<Expr> {
 fn rejects_null_operand(q: &Expr, x: &Expr) -> bool {
     let x = x.unnested();
     match q.unnested() {
-        Expr::BinaryOp { left, op, right } if is_comparison(*op) => {
+        Expr::BinaryOp { left, op, right } if op.is_comparison() => {
             left.unnested() == x || right.unnested() == x
         }
         Expr::InList { expr, .. } | Expr::Like { expr, .. } => expr.unnested() == x,
         _ => false,
-    }
-}
-
-fn is_comparison(op: BinaryOperator) -> bool {
-    matches!(
-        op,
-        BinaryOperator::Eq
-            | BinaryOperator::NotEq
-            | BinaryOperator::Lt
-            | BinaryOperator::LtEq
-            | BinaryOperator::Gt
-            | BinaryOperator::GtEq
-    )
-}
-
-fn mirror(op: BinaryOperator) -> BinaryOperator {
-    match op {
-        BinaryOperator::Lt => BinaryOperator::Gt,
-        BinaryOperator::LtEq => BinaryOperator::GtEq,
-        BinaryOperator::Gt => BinaryOperator::Lt,
-        BinaryOperator::GtEq => BinaryOperator::LtEq,
-        other => other,
     }
 }
 
@@ -4828,7 +4755,7 @@ fn truth(e: &Expr, alias: &str) -> u8 {
             let t = truth(expr, alias);
             (if t & T != 0 { F } else { 0 }) | (if t & F != 0 { T } else { 0 }) | (t & N)
         }
-        Expr::BinaryOp { left, op, right } if is_comparison(*op) => {
+        Expr::BinaryOp { left, op, right } if op.is_comparison() => {
             if nullness(left, alias) == Some(true) || nullness(right, alias) == Some(true) {
                 N
             } else {

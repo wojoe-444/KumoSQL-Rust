@@ -545,7 +545,9 @@ impl Qualifier<'_> {
         }
         if let Some(GroupBy::Items(items)) = &mut s.group_by {
             for item in items {
-                self.group_item(item, alias, ctx);
+                for e in item.exprs_mut() {
+                    self.visit(e, alias, ctx, false);
+                }
             }
         }
         for e in s.having.iter_mut().chain(s.qualify.iter_mut()) {
@@ -565,28 +567,6 @@ impl Qualifier<'_> {
             for o in order_by {
                 self.visit(&mut o.expr, place, if is_final { None } else { ctx }, false);
             }
-        }
-    }
-
-    fn group_item(
-        &mut self,
-        item: &mut GroupByItem,
-        place: Option<Place>,
-        ctx: Option<&SelectCtx>,
-    ) {
-        match item {
-            GroupByItem::Expr(e) => self.visit(e, place, ctx, false),
-            GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-                for e in es {
-                    self.visit(e, place, ctx, false);
-                }
-            }
-            GroupByItem::GroupingSets(items) => {
-                for i in items {
-                    self.group_item(i, place, ctx);
-                }
-            }
-            GroupByItem::Empty => {}
         }
     }
 

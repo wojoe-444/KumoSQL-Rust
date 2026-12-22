@@ -334,30 +334,9 @@ fn aggregate_calls(e: &Expr, out: &mut Vec<Function>) {
     }
 }
 
-/// Every expression of a select outside its `FROM`.
-fn select_exprs(s: &Select) -> Vec<&Expr> {
-    let mut out: Vec<&Expr> = Vec::new();
-    for item in &s.projection {
-        if let SelectItem::Expr { expr, .. } = item {
-            out.push(expr);
-        }
-    }
-    out.extend(s.where_clause.iter());
-    out.extend(s.having.iter());
-    out.extend(s.qualify.iter());
-    if let Some(GroupBy::Items(items)) = &s.group_by {
-        for i in items {
-            if let GroupByItem::Expr(e) = i {
-                out.push(e);
-            }
-        }
-    }
-    out
-}
-
 /// A select that reads its rows as a set: removing duplicate input rows does not change it.
 fn deduplicates(s: &Select) -> bool {
-    let exprs = select_exprs(s);
+    let exprs = s.clause_exprs();
     let mut calls = Vec::new();
     for e in &exprs {
         aggregate_calls(e, &mut calls);
@@ -413,7 +392,7 @@ impl Canon<'_> {
             }
             _ => return Ok(false),
         };
-        let exprs = select_exprs(s);
+        let exprs = s.clause_exprs();
         let aggregates = exprs.iter().any(|e| contains_aggregate(e));
         if !grouped && !aggregates {
             return Ok(false);
@@ -560,7 +539,7 @@ impl Canon<'_> {
         {
             return false;
         }
-        let exprs = select_exprs(s);
+        let exprs = s.clause_exprs();
         if exprs
             .iter()
             .any(|e| contains_window(e) || contains_subquery(e) || !volatile_free(e))
@@ -908,7 +887,7 @@ impl Canon<'_> {
         if self.opts.schema.is_none()
             || s.group_by.is_some()
             || s.having.is_some()
-            || select_exprs(s).iter().any(|e| contains_aggregate(e))
+            || s.clause_exprs().iter().any(|e| contains_aggregate(e))
         {
             return;
         }
@@ -1010,7 +989,7 @@ fn is_one_literal(e: &Expr) -> bool {
 
 /// Read every `b.c` (in nested queries too) as `a.c`.
 fn rename_alias_reads(s: &mut Select, order_by: &mut [OrderByExpr], b: &str, a: &str) {
-    let mut rename = |e: &mut Expr| {
+    let rename = |e: &mut Expr| {
         walk_expr_mut(e, true, &mut |x| {
             if let Expr::CompoundIdentifier(parts) = x {
                 if parts.len() >= 2 && parts[0].value == b {
@@ -1032,16 +1011,8 @@ fn rename_alias_reads(s: &mut Select, order_by: &mut [OrderByExpr], b: &str, a: 
     {
         rename(e);
     }
-    if let Some(GroupBy::Items(items)) = &mut s.group_by {
-        for item in items {
-            match item {
-                GroupByItem::Expr(e) => rename(e),
-                GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-                    es.iter_mut().for_each(&mut rename)
-                }
-                _ => {}
-            }
-        }
+    for e in s.group_by.iter_mut().flat_map(GroupBy::exprs_mut) {
+        rename(e);
     }
     for t in &mut s.from {
         if let TableFactor::Unnest { array, .. } = &mut t.relation {

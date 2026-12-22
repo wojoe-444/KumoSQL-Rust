@@ -495,7 +495,11 @@ pub(crate) fn walk_tree<'q>(q: &'q Query, f: &mut dyn FnMut(Node<'q>)) {
                         factor(&j.relation, f);
                     }
                 }
-                for e in select_exprs(select) {
+                for e in select
+                    .clause_exprs()
+                    .into_iter()
+                    .chain(select.on_conditions())
+                {
                     expr(e, f);
                 }
             }
@@ -557,47 +561,6 @@ fn ctes(tree: &Query) -> Ctes<'_> {
     found
 }
 
-/// Every expression a `SELECT` owns at its own level (projection, filters, grouping).
-fn select_exprs(select: &Select) -> Vec<&Expr> {
-    let mut out: Vec<&Expr> = Vec::new();
-    for item in &select.projection {
-        match item {
-            SelectItem::Expr { expr, .. } => out.push(expr),
-            SelectItem::Wildcard(opts) | SelectItem::QualifiedWildcard { options: opts, .. } => {
-                out.extend(opts.replace.iter().map(|r| &r.expr));
-            }
-        }
-    }
-    out.extend(select.where_clause.iter());
-    if let Some(GroupBy::Items(items)) = &select.group_by {
-        fn group<'s>(item: &'s GroupByItem, out: &mut Vec<&'s Expr>) {
-            match item {
-                GroupByItem::Expr(e) => out.push(e),
-                GroupByItem::Rollup(list) | GroupByItem::Cube(list) => out.extend(list.iter()),
-                GroupByItem::GroupingSets(items) => {
-                    for i in items {
-                        group(i, out);
-                    }
-                }
-                GroupByItem::Empty => {}
-            }
-        }
-        for item in items {
-            group(item, &mut out);
-        }
-    }
-    out.extend(select.having.iter());
-    out.extend(select.qualify.iter());
-    for item in &select.from {
-        for j in &item.joins {
-            if let kumosql_sql::ast::JoinConstraint::On(e) = &j.constraint {
-                out.push(e);
-            }
-        }
-    }
-    out
-}
-
 fn is_star(item: &SelectItem) -> bool {
     item.is_star()
 }
@@ -639,7 +602,11 @@ fn scope_labels(tree: &Query, out: &mut HashMap<usize, String>) {
                         factor(&j.relation, out);
                     }
                 }
-                for e in select_exprs(select) {
+                for e in select
+                    .clause_exprs()
+                    .into_iter()
+                    .chain(select.on_conditions())
+                {
                     expr(e, out);
                 }
             }
@@ -1737,7 +1704,11 @@ pub fn aggregates(tree: &Query) -> Vec<(&Function, &Select)> {
     let mut selects: Vec<&Select> = Vec::new();
     collect_selects(tree, &mut selects);
     for select in selects {
-        for e in select_exprs(select) {
+        for e in select
+            .clause_exprs()
+            .into_iter()
+            .chain(select.on_conditions())
+        {
             e.walk_shallow(&mut |node| {
                 if let Expr::Function(f) = node {
                     if f.over.is_none() && matches!(function_name(f).as_str(), "AVG" | "SUM") {

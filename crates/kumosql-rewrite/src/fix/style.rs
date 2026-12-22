@@ -82,18 +82,6 @@ fn am05(sql: &str) -> Option<String> {
 
 // ------------------------------------------------------------------------ ST09
 
-fn flipped(op: BinaryOperator) -> Option<BinaryOperator> {
-    Some(match op {
-        BinaryOperator::Eq => BinaryOperator::Eq,
-        BinaryOperator::NotEq => BinaryOperator::NotEq,
-        BinaryOperator::Lt => BinaryOperator::Gt,
-        BinaryOperator::Gt => BinaryOperator::Lt,
-        BinaryOperator::LtEq => BinaryOperator::GtEq,
-        BinaryOperator::GtEq => BinaryOperator::LtEq,
-        _ => return None,
-    })
-}
-
 fn punct_text(op: BinaryOperator, written: Punct) -> &'static str {
     match (op, written) {
         (BinaryOperator::NotEq, Punct::LtGt) => "<>",
@@ -190,7 +178,9 @@ fn st09_edits(
         let Expr::BinaryOp { left, op, right } = cmp else {
             continue;
         };
-        let Some(new_op) = flipped(*op) else { continue };
+        let Some(new_op) = op.is_comparison().then(|| op.flipped()) else {
+            continue;
+        };
         let (Some(l), Some(r)) = (qualifier(left), qualifier(right)) else {
             continue;
         };
@@ -234,12 +224,12 @@ fn st09_edits(
 fn canonical_comparisons(statement: &mut Statement) {
     walk_statement_exprs_mut(statement, &mut |expr| {
         if let Expr::BinaryOp { left, op, right } = expr {
-            if let (Some(new_op), Some(_), Some(_)) =
-                (flipped(*op), qualifier(left), qualifier(right))
+            if let (true, Some(_), Some(_)) =
+                (op.is_comparison(), qualifier(left), qualifier(right))
             {
                 if kumosql_sql::expr_to_sql(left) > kumosql_sql::expr_to_sql(right) {
                     std::mem::swap(left, right);
-                    *op = new_op;
+                    *op = op.flipped();
                 }
             }
         }
@@ -418,20 +408,11 @@ impl SlotCollector<'_, '_> {
         });
     }
 
-    fn group_item(&mut self, item: &GroupByItem, select: &Select, nested: bool) {
-        match item {
-            GroupByItem::Expr(e) => self.push(e, Some(select), true, nested),
-            GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
-                for e in es {
-                    self.push(e, Some(select), true, true);
-                }
-            }
-            GroupByItem::GroupingSets(items) => {
-                for i in items {
-                    self.group_item(i, select, true);
-                }
-            }
-            GroupByItem::Empty => {}
+    fn group_item(&mut self, item: &GroupByItem, select: &Select) {
+        // a key inside `ROLLUP`, `CUBE` or `GROUPING SETS` is nested
+        let nested = !matches!(item, GroupByItem::Expr(_));
+        for e in item.exprs() {
+            self.push(e, Some(select), true, nested);
         }
     }
 }
@@ -440,7 +421,7 @@ impl Visitor for SlotCollector<'_, '_> {
     fn visit_select(&mut self, select: &Select) {
         if let Some(GroupBy::Items(items)) = &select.group_by {
             for item in items {
-                self.group_item(item, select, false);
+                self.group_item(item, select);
             }
         }
     }
