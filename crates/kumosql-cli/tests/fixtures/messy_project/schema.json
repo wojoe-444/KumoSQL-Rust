@@ -1,6 +1,6 @@
 {
   "tables": {
-    "raw.orders": {
+    "demo.raw.orders": {
       "columns": [
         {
           "name": "order_id",
@@ -36,7 +36,7 @@
         }
       ]
     },
-    "raw.customers": {
+    "demo.raw.customers": {
       "columns": [
         {
           "name": "customer_id",
@@ -60,7 +60,7 @@
         }
       ]
     },
-    "raw.stores": {
+    "demo.raw.stores": {
       "columns": [
         {
           "name": "store_id",
@@ -80,7 +80,7 @@
         }
       ]
     },
-    "raw.web_events": {
+    "demo.raw.web_events": {
       "columns": [
         {
           "name": "event_id",

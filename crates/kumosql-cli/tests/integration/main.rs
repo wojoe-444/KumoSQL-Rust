@@ -50,6 +50,7 @@ mod dataform_files;
 mod duplicate_drift;
 mod job_lineage_compare;
 mod local_data;
+mod messy_project;
 mod metric_bi_fields;
 mod metric_candidates;
 mod metric_consistency;

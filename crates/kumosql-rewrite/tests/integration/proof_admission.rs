@@ -731,11 +731,15 @@ const AUDITED: &[(&str, &str, usize)] = &[
         "EquivalenceStatus::Proven",
         5,
     ),
+    // The model check and the near-duplicate callers: each status is labelled by the admission of
+    // the `decide_proof` call beside it, and only an admitted caller is offered as proven.
     (
         "kumosql-refactor/src/shared_models.rs",
         "EquivalenceStatus::Proven",
-        1,
+        4,
     ),
+    // Sorts the near-duplicate groups, already labelled by admission, with the proven ones first.
+    ("kumosql-refactor/src/shared_models.rs", ".proven()", 2),
     // The second and third are the congruence route (try it when the pair is unproven, keep its
     // result when proven), decided by the same `decide_proof` call.
     (

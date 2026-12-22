@@ -102,7 +102,9 @@ fn query_of(model: &str) -> String {
 fn verify(head: &str, extra: &[&str]) -> Value {
     let base = path("project");
     let schema = path("schema.json");
-    let args = ["verify", "--base", &base, "--head", head, "--schema", &schema];
+    let args = [
+        "verify", "--base", &base, "--head", head, "--schema", &schema,
+    ];
     run(&with_keep(&args, extra))
 }
 
@@ -166,4 +168,316 @@ fn verify_without_the_tie_premise_gives_the_tie_check() {
         check.contains("customer_id") && check.contains("ordered_at"),
         "{check}"
     );
+}
+
+fn consolidate(extra: &[&str]) -> Value {
+    let project = path("project");
+    let schema = path("schema.json");
+    let mut args = vec![
+        "consolidate",
+        project.as_str(),
+        "--table",
+        "recent_orders",
+        "--target",
+        "recent_store_sales",
+        "--schema",
+        schema.as_str(),
+    ];
+    args.extend_from_slice(extra);
+    run(&args)
+}
+
+#[test]
+fn consolidate_folds_an_upstream_current_date_with_its_premise() {
+    let doc = consolidate(&ADMIT_ALL);
+    assert_eq!(doc["admission"]["permitted"], true, "{doc:#}");
+    assert!(states(&doc, "CURRENT_DATE"), "{doc:#}");
+    assert!(doc["sql"].as_str().unwrap().contains("CURRENT_DATE()"));
+}
+
+#[test]
+fn consolidate_without_the_premise_names_the_call() {
+    let doc = consolidate(&[]);
+    assert_eq!(doc["admission"]["permitted"], false, "{doc:#}");
+    let reason = doc["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("CURRENT_DATE") && reason.contains("recent_orders"),
+        "{reason}"
+    );
+    assert!(doc["sql"].as_str().unwrap().contains("CURRENT_DATE()"));
+}
+
+#[test]
+fn rewrite_inlines_pass_through_ctes_over_a_using_join_when_types_are_known() {
+    let sql = query_of("orders_by_store");
+    let schema = path("schema.json");
+    let doc = run(&["rewrite", "--schema", &schema, "--admit", "universal", &sql]);
+    assert_eq!(doc["status"], "proven", "{doc:#}");
+    assert!(!doc["sql"].as_str().unwrap().contains("WITH"), "{doc:#}");
+    assert!(doc["unadmitted"].is_null(), "{doc:#}");
+}
+
+#[test]
+fn rewrite_shows_the_sql_and_checks_of_what_it_does_not_admit() {
+    let doc = run(&["rewrite", &query_of("orders_by_store")]);
+    // the proven field keeps the CTEs: the inlining rests on the USING column types
+    assert!(doc["sql"].as_str().unwrap().contains("WITH"), "{doc:#}");
+    let shown = &doc["unadmitted"];
+    assert!(!shown["sql"].as_str().unwrap().contains("WITH"), "{doc:#}");
+    assert!(shown["check_sql"].is_string(), "{doc:#}");
+    let using = list(shown, "missing_premises")
+        .iter()
+        .find(|p| p["code"] == "using_column_types")
+        .unwrap_or_else(|| panic!("{doc:#}"));
+    assert!(using["admit"].is_string(), "{doc:#}");
+    assert!(
+        using["premise"].as_str().unwrap().contains("store_id"),
+        "{doc:#}"
+    );
+}
+
+#[test]
+fn rewrite_drops_the_cte_column_nobody_reads() {
+    let doc = run(&["rewrite", &query_of("order_report")]);
+    assert_eq!(doc["status"], "proven", "{doc:#}");
+    let sql = doc["sql"].as_str().unwrap();
+    assert!(!sql.contains("note"), "{sql}");
+    assert!(sql.contains("customer_id"), "{sql}");
+}
+
+/// The entry that offers the tie-dependent pair is unproven and has a check per reader.
+fn assert_tied_pair_is_only_offered(doc: &Value) {
+    let changed = list(doc, "changed_files");
+    for name in ["first_open_orders", "store_first_orders"] {
+        let file = format!("definitions/{name}.sqlx");
+        assert!(!changed.iter().any(|f| *f == file.as_str()), "{doc:#}");
+    }
+    for name in ["large_paid_orders", "paid_order_stores"] {
+        let file = format!("definitions/{name}.sqlx");
+        assert!(changed.iter().any(|f| *f == file.as_str()), "{doc:#}");
+    }
+}
+
+#[test]
+fn reduce_applies_what_proves_and_offers_the_rest_with_checks() {
+    let project = path("project");
+    let schema = path("schema.json");
+    let args = ["reduce", &project, "--schema", &schema];
+    let doc = run(&with_keep(&args, &ADMIT_ALL));
+    assert_eq!(doc["verified"], true, "{doc:#}");
+    assert_tied_pair_is_only_offered(&doc);
+    // with the join key types declared the USING model is cleaned up too
+    let changed = list(&doc, "changed_files");
+    assert!(
+        changed
+            .iter()
+            .any(|f| f == "definitions/orders_by_store.sqlx"),
+        "{doc:#}"
+    );
+
+    // without them the same edit is offered, never applied
+    let doc = run(&with_keep(&["reduce", &project], &["--admit", "universal"]));
+    assert_eq!(doc["verified"], true, "{doc:#}");
+    let changed = list(&doc, "changed_files");
+    assert!(
+        !changed
+            .iter()
+            .any(|f| f == "definitions/orders_by_store.sqlx"),
+        "{doc:#}"
+    );
+    let offered = list(&doc, "unproven")
+        .iter()
+        .find(|u| {
+            u["diff"]
+                .as_str()
+                .is_some_and(|d| d.contains("orders_by_store"))
+        })
+        .unwrap_or_else(|| panic!("no offer: {doc:#}"));
+    assert!(!list(offered, "checks").is_empty(), "{offered:#}");
+}
+
+#[test]
+fn plan_refactor_keeps_the_safe_half_of_a_stage() {
+    let project = path("project");
+    let schema = path("schema.json");
+    let args = ["plan-refactor", &project, "--schema", &schema];
+    let doc = run(&with_keep(&args, &ADMIT_ALL));
+    assert_eq!(doc["verified"], true, "{doc:#}");
+    assert_tied_pair_is_only_offered(&doc);
+    let unproven = list(&doc, "unproven");
+    assert_eq!(unproven.len(), 1, "{doc:#}");
+    assert!(unproven[0]["diff"].as_str().unwrap().contains("first_open"));
+    assert_eq!(list(&unproven[0], "checks").len(), 2, "{doc:#}");
+}
+
+#[test]
+fn shared_models_shares_the_distinct_pair() {
+    let project = path("project");
+    let schema = path("schema.json");
+    let doc = run(&[
+        "shared-models",
+        &project,
+        "--near-duplicates",
+        "--schema",
+        &schema,
+    ]);
+    let groups = list(&doc, "near_duplicate_groups");
+    assert!(groups.iter().all(|g| g["kind"] != "mixed"), "{doc:#}");
+    let group = groups
+        .iter()
+        .find(|g| g["kind"] == "distinct_rows")
+        .unwrap_or_else(|| panic!("{doc:#}"));
+    let shared = group["shared_sql"]
+        .as_str()
+        .or(group["candidate_shared_sql"].as_str())
+        .unwrap();
+    assert!(!shared.contains("DISTINCT"), "{shared}");
+    let mut distinct = 0;
+    for caller in list(group, "callers") {
+        let sql = caller["sql"].as_str().unwrap_or_else(|| {
+            assert!(caller["check_sql"].is_string(), "{caller:#}");
+            caller["candidate_sql"].as_str().unwrap()
+        });
+        let of_distinct = caller["occurrences"][0]
+            .as_str()
+            .unwrap()
+            .contains("customer_stores");
+        assert_eq!(sql.contains("DISTINCT"), of_distinct, "{caller:#}");
+        distinct += usize::from(of_distinct);
+    }
+    assert_eq!(distinct, 1, "{group:#}");
+}
+
+fn reuse(extra: &[&str]) -> Value {
+    let model = query_of("dim_customers");
+    let mut args = vec!["model-reuse", "--model-name", "dim_customers"];
+    args.extend_from_slice(extra);
+    args.extend([
+        "SELECT customer_id, region FROM `demo.raw.customers`",
+        model.as_str(),
+    ]);
+    run(&args)
+}
+
+#[test]
+fn model_reuse_reads_the_dimension_without_its_side_cte() {
+    let schema = path("schema.json");
+    let doc = reuse(&["--schema", &schema, "--admit", "universal"]);
+    assert_eq!(doc["status"], "rewritten", "{doc:#}");
+    assert!(doc["sql"].as_str().unwrap().contains("dim_customers"));
+
+    for extra in [&["--schema", schema.as_str()][..], &[]] {
+        let doc = reuse(extra);
+        assert!(doc["sql"].is_null(), "{doc:#}");
+        let offered = &doc["unproven"];
+        assert!(offered["sql"].as_str().unwrap().contains("dim_customers"));
+        assert!(!list(offered, "checks").is_empty(), "{doc:#}");
+    }
+}
+
+#[test]
+fn untangle_prints_the_repeated_expression_and_the_column_that_has_it() {
+    let doc = run(&["untangle", &path("project")]);
+    let finding = list(&doc, "findings")
+        .iter()
+        .find(|f| {
+            f["kind"] == "repeated_expression"
+                && f["expression"]
+                    .as_str()
+                    .is_some_and(|e| e.contains("INITCAP"))
+        })
+        .unwrap_or_else(|| panic!("{doc:#}"));
+    let detail = finding["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("INITCAP(TRIM(last_name))")
+            && detail.contains("demo.shop.dim_customers.display_name"),
+        "{detail}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// unsafe edits: no flag may turn these into a proof
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_dir(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// The edited project with one more replacement in one model.
+fn edited_with(name: &str, model: &str, from: &str, to: &str) -> String {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join("kumosql-messy-project")
+        .join(format!("{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    copy_dir(&fixture("edited"), &dir);
+    let file = dir.join(format!("definitions/{model}.sqlx"));
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains(from), "{model}: no `{from}`");
+    fs::write(&file, text.replace(from, to)).unwrap();
+    dir.to_str().unwrap().to_string()
+}
+
+#[test]
+fn verify_never_proves_an_unsafe_edit() {
+    let edits = [
+        // the window itself changes, so "ties break the same way" says nothing
+        ("window", "latest_orders", "ordered_at DESC)", "ordered_at)"),
+        (
+            "join",
+            "orders_by_store",
+            "JOIN ${ref(\"stores\")}",
+            "LEFT JOIN ${ref(\"stores\")}",
+        ),
+        ("filter", "orders_by_store", "o.amount > 0", "o.amount >= 0"),
+        (
+            "clock",
+            "recent_orders",
+            "CURRENT_DATE()",
+            "DATE '2024-01-31'",
+        ),
+        ("distinct", "customer_stores", "SELECT DISTINCT", "SELECT"),
+    ];
+    for (name, model, from, to) in edits {
+        let head = edited_with(name, model, from, to);
+        let mut flags = ADMIT_ALL.to_vec();
+        flags.extend(["--same-tie-breaking", "--congruence"]);
+        let doc = verify(&head, &flags);
+        assert_eq!(doc["verified"], false, "{name}: {doc:#}");
+        // the clock edit is in a view, so its reader is the output that fails
+        let failing = if model == "recent_orders" {
+            "recent_store_sales"
+        } else {
+            model
+        };
+        assert!(!holds(output(&doc, failing)), "{name}: {doc:#}");
+        // and nothing else is dragged down
+        assert!(holds(output(&doc, "order_report")), "{name}: {doc:#}");
+    }
+}
+
+#[test]
+fn verify_does_not_clear_an_edit_inside_or_onto_the_cycle() {
+    let head = edited_with("cycle", "event_log", "seen.event_id IS NULL", "TRUE");
+    let doc = verify(&head, &ADMIT_ALL);
+    assert_eq!(doc["verified"], false, "{doc:#}");
+    assert_eq!(doc["skipped_cycles"][0]["status"], "unknown", "{doc:#}");
+
+    // an output that starts reading the skipped cycle
+    let head = edited_with(
+        "onto-cycle",
+        "order_report",
+        "FROM ${ref(\"orders\")}",
+        "FROM ${ref(\"orders\")} CROSS JOIN ${ref(\"event_watermark\")}",
+    );
+    let doc = verify(&head, &ADMIT_ALL);
+    assert_eq!(doc["verified"], false, "{doc:#}");
+    assert!(!holds(output(&doc, "order_report")), "{doc:#}");
 }

@@ -55,8 +55,8 @@ times each order contributes to revenue.
    no match. Both versions produce the same three rows and revenue of 220.
 
 The project proof uses the upstream derivation and the model proof together.
-When every source is inlined into a single query, the prover still reports
-`unresolved` ([#113](https://github.com/wojoe-444/KumoSQL-Rust/issues/113)).
+When every source is inlined into a single query, the prover reads the key from
+the inlined `GROUP BY` and proves the edit without a declared key.
 A separate replayable certificate checks the multiplicity argument for a
 single projected column. Certificate version 1 cannot represent the full model.
 
