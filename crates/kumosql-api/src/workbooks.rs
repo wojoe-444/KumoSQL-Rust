@@ -262,7 +262,7 @@ fn suffix(path: &Path) -> String {
 }
 
 /// The file a patch is written to, or `None` for a preview.
-fn patch_file<'a>(args: &'a WorkbookPatchArgs) -> Result<Option<&'a Path>, CliError> {
+fn patch_file(args: &WorkbookPatchArgs) -> Result<Option<&Path>, CliError> {
     match &args.target {
         PatchTarget::Preview => Ok(None),
         PatchTarget::InPlace => Ok(Some(&args.path)),
