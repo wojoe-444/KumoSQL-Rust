@@ -19,6 +19,7 @@ use kumosql_pipeline::sqlutil::{
 use kumosql_sql::ast::*;
 use kumosql_sql::printer::query_to_sql;
 
+use super::per_table::{Gains, BY_TABLE};
 use super::plan::{column_name, fit, matched_rows, thin, Base, Facts, Fit, CORE};
 use super::trace::{
     column, column_of, equality, nodes_of, plain_text, renumber, unresolved, Env, Naming, Node,
@@ -77,11 +78,6 @@ pub(super) fn rewrite(
                 .insert("writes none of the base's joins in one SELECT".into());
         }
         return Err(walk.refused);
-    }
-    if !walk.comparable(query) {
-        return Err(BTreeSet::from([
-            "its output columns cannot be named for the check".to_string(),
-        ]));
     }
     // a `SELECT` the base does not fit still reads its own tables
     let partly: Vec<String> = walk
@@ -146,7 +142,7 @@ struct Named {
     qualified: bool,
 }
 
-fn parts_of(e: &Expr) -> Vec<Ident> {
+pub(super) fn parts_of(e: &Expr) -> Vec<Ident> {
     let mut tail: Vec<Ident> = Vec::new();
     let mut at = e.unnested();
     while let Expr::FieldAccess { expr, field } = at {
@@ -400,9 +396,9 @@ fn columns_read(s: &Select, order: &[OrderByExpr], names: &Names) -> BTreeSet<(u
     out
 }
 
-impl Walk<'_, '_, '_> {
+impl Tracer<'_> {
     /// Whether every output column has a name of its own that the check can compare.
-    fn comparable(&mut self, query: &Query) -> bool {
+    pub fn names_columns(&mut self, query: &Query) -> bool {
         let mut first = &query.body;
         loop {
             match first {
@@ -420,7 +416,7 @@ impl Walk<'_, '_, '_> {
             .any(|p| !p.is_star() && p.output_name().is_none());
         let mut alone = Query::from_select((**select).clone());
         alone.with.clone_from(&query.with);
-        let rel = self.tracer.query(&alone, &Env::new());
+        let rel = self.query(&alone, &Env::new());
         let mut seen = BTreeSet::new();
         !anonymous
             && rel.open.iter().all(|o| o.known)
@@ -429,7 +425,9 @@ impl Walk<'_, '_, '_> {
                 .iter()
                 .all(|(name, _)| seen.insert(name.clone()))
     }
+}
 
+impl Walk<'_, '_, '_> {
     fn query(&mut self, q: &mut Query, env: &Env, limited: bool) {
         if q.is_pipe() {
             return;
@@ -1676,6 +1674,31 @@ impl Engine<'_> {
         true
     }
 
+    /// Read consumer `i`'s tables from the base one at a time, `why` saying what else was tried.
+    pub(super) fn table_by_table(
+        &self,
+        i: usize,
+        base: &mut Base,
+        gains: Gains,
+        facts: &Facts<'_>,
+        mut why: BTreeSet<String>,
+    ) -> Result<Rewrite, BTreeSet<String>> {
+        match self.by_table(i, base, gains, facts) {
+            Ok(mut found) => {
+                let because: Vec<String> = why.into_iter().collect();
+                found.notes.insert(format!(
+                    "{BY_TABLE} and keeps its own joins: no whole SELECT of it could be moved ({})",
+                    because.join("; ")
+                ));
+                Ok(found)
+            }
+            Err(also) => {
+                why.insert(also);
+                Err(why)
+            }
+        }
+    }
+
     /// Keep the own query of every consumer the flattened reading cannot be rebuilt for, giving
     /// the base the columns it reads.
     pub(super) fn keep_queries(
@@ -1699,6 +1722,12 @@ impl Engine<'_> {
             .filter(|(&i, fitted)| !rebuilt(i, fitted))
             .map(|(&i, _)| i)
             .collect();
+        let followed = serving.base.blockers.is_empty() && !serving.base.reshapes_rows();
+        let gains = if followed {
+            Gains::Columns
+        } else {
+            Gains::Nothing
+        };
         for i in left {
             let mut wider = serving.base.clone();
             let found = rewrite(
@@ -1708,9 +1737,20 @@ impl Engine<'_> {
                 facts,
                 shared,
             );
-            if let Ok(found) = found {
-                serving.base = wider;
-                serving.scoped.insert(i, found);
+            let found = found.or_else(|why| {
+                wider = serving.base.clone();
+                self.table_by_table(i, &mut wider, gains, facts, why)
+            });
+            match found {
+                Ok(found) => {
+                    serving.base = wider;
+                    serving.scoped.insert(i, found);
+                }
+                Err(why) => {
+                    if let Some(Err(known)) = serving.fits.get_mut(&i) {
+                        known.extend(why);
+                    }
+                }
             }
         }
     }
