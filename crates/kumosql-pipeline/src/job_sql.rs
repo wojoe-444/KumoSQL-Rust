@@ -803,6 +803,40 @@ pub struct ObservedJob {
     pub query: String,
     pub failed: bool,
     pub parent_job_id: String,
+    /// For a child job of a script: the line of the script that ran it (`startLine` of the last
+    /// of `statistics.scriptStatistics.stackFrames`, which is the frame of the script itself).
+    pub script_line: Option<usize>,
+}
+
+/// The line of the script in a child job's stack trace; `None` when the last frame is one of a
+/// procedure or there is no trace.
+fn script_line(record: &serde_json::Map<String, Value>) -> Option<usize> {
+    let held = |map: &serde_json::Map<String, Value>| {
+        ["script_statistics", "scriptStatistics"]
+            .iter()
+            .find_map(|key| map.get(*key).filter(|v| !v.is_null()).cloned())
+    };
+    let statistics = held(record).or_else(|| held(record.get("statistics")?.as_object()?))?;
+    let statistics = match statistics {
+        Value::String(text) => serde_json::from_str(&text).ok()?,
+        other => other,
+    };
+    let frames = statistics
+        .get("stackFrames")
+        .or_else(|| statistics.get("stack_frames"))?;
+    let script = frames.as_array()?.last()?;
+    let field = |names: [&str; 2]| names.iter().find_map(|n| script.get(*n));
+    if field(["procedureId", "procedure_id"])
+        .is_some_and(|id| !id.is_null() && id.as_str() != Some(""))
+    {
+        return None;
+    }
+    match field(["startLine", "start_line"])? {
+        Value::Number(n) => n.as_u64().and_then(|n| usize::try_from(n).ok()),
+        Value::String(text) => text.trim().parse().ok(),
+        _ => None,
+    }
+    .filter(|line| *line > 0)
 }
 
 fn flatten(record: &serde_json::Map<String, Value>) -> serde_json::Map<String, Value> {
@@ -961,6 +995,7 @@ impl ObservedJob {
 
     /// Build from a job-history export row or an API job resource (flattened first).
     pub fn from_record(record: &serde_json::Map<String, Value>) -> Self {
+        let script_line = script_line(record);
         let record = flatten(record);
         let pick = |names: &[&str]| -> Option<Value> {
             names.iter().find_map(|n| {
@@ -1006,6 +1041,7 @@ impl ObservedJob {
             query: text(&["query"]),
             failed,
             parent_job_id: text(&["parent_job_id"]),
+            script_line,
         }
     }
 }
@@ -5244,6 +5280,36 @@ pub fn job_files(paths: &[PathBuf]) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_line_of_the_script_is_that_of_the_last_frame() {
+        let line = |statistics: &str| {
+            let job = format!(r#"[{{"job_id": "c", "query": "SELECT 1", {statistics}}}]"#);
+            load_jobs_str(&job, "jobs.json", false).unwrap()[0].script_line
+        };
+        // the innermost frame comes first: a procedure called at line 9 of the script
+        let frames =
+            r#"{"stackFrames": [{"startLine": 2, "procedureId": "ops.p"}, {"startLine": 9}]}"#;
+        assert_eq!(line(&format!(r#""script_statistics": {frames}"#)), Some(9));
+        assert_eq!(
+            line(&format!(
+                r#""statistics": {{"scriptStatistics": {frames}}}"#
+            )),
+            Some(9)
+        );
+        // an export can hold the record as text, with numbers as text
+        let text = serde_json::to_string(&frames.replace('9', "\"9\"")).unwrap();
+        assert_eq!(line(&format!(r#""script_statistics": {text}"#)), Some(9));
+        for none in [
+            r#""script_statistics": null"#,
+            r#""script_statistics": {"stackFrames": []}"#,
+            r#""script_statistics": {"stackFrames": [{"startLine": 2, "procedureId": "ops.p"}]}"#,
+            r#""script_statistics": {"stackFrames": [{"startLine": 0}]}"#,
+            r#""script_statistics": "not json""#,
+        ] {
+            assert_eq!(line(none), None, "{none}");
+        }
+    }
 
     #[test]
     fn steps_are_read_from_the_script() {

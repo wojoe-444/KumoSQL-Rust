@@ -257,6 +257,17 @@ A measure is `SOURCE.MEASURE`, a metric name, or an entry `{measure (or metric),
 
 What a flat spec does not do yet: `--model` is still needed (the catalog's `paths.models` is not used for it); a measure whose formula is a `pick` or reads a joined source's cube has no value in the product SQL (it is reported with a reason); and a role binding or source mapping must be a path or one of the truncations above.
 
+## Plan a project's own models
+
+`kumosql cube-plan --project DIR --from-models` makes the request from the project. Each aggregate model that builds a table is an output, [read as a cube](#how-a-model-is-read-as-a-cube), with its full table name as its id. Models selected with `--existing-*` are the baseline and not outputs.
+
+```bash
+kumosql cube-plan --project . --from-models --emit-sqlx
+kumosql cube-plan --project . --from-models | jq .derived.request > request.json
+```
+
+`derived.request` is the request that was planned. It has no table sizes, so the costs are those of the [cost model](#cost-model)'s defaults: give `--stats`, or save the request, add `tables` and plan it again. `derived.not_outputs` lists each other model that builds a table with the `code` and `detail` that say why it is no output, with the codes of [`unread`](#existing-cubes-as-the-baseline).
+
 ## Existing cubes as the baseline
 
 Projects that already maintain shared aggregate models should not get new cubes that overlap them. `kumosql cube-plan REQUEST --project DIR --existing-schema agg_* ` reads the selected models of the Dataform project in `DIR` as existing cubes (fact table, joined dimensions, grain, row filters and measures parsed from the model's query), plans against them, and reports the plan as a delta. Selection is by **schema** glob (`--existing-schema`), **name** glob (`--existing-name`, matched against the model and table name) or **tag** (`--existing-tag`); a model matching any criterion is a cube. All three repeat, and the `existing_cubes` key of [`kumosql.yaml`](config.md) supplies them (`schemas`, `names`, `tags`) when the flags are absent. The project is read from local files; nothing is run, written or fetched. The cubes a request declares under `existing` are in the delta too.

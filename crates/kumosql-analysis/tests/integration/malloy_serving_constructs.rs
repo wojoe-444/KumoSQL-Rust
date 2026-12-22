@@ -44,6 +44,7 @@ fn field(name: &str, ty: &str) -> SchemaField {
         field_type: Some(ty.into()),
         mode: None,
         fields: Vec::new(),
+        default: None,
     }
 }
 

@@ -51,8 +51,9 @@ pub struct ChildJob {
     /// Creation time, used to order the children of one parent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub creation_time: Option<String>,
-    /// The line and column of the parent statement that ran it (from the job's script
-    /// statistics stack frame), when exported.
+    /// The line of the parent script that ran it and the column there (from the frame of the
+    /// primary script in the job's script statistics, the last of `stackFrames`), when exported.
+    /// A line inside a statement of the script, such as an `IF`, counts for that statement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub statement_line: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

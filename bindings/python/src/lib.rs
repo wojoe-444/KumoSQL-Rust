@@ -457,7 +457,12 @@ fn fix_sql(
 
 #[pyfunction]
 fn format_sql(py: Python<'_>, sql: String) -> (i32, String) {
-    run(py, Request::Format { sql }, None)
+    let request = Request::Format {
+        sql,
+        sqlfluff: None,
+        check: false,
+    };
+    run(py, request, None)
 }
 
 /// `kumosql rewrite`: `(exit_status, json_text)`.

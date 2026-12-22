@@ -8,8 +8,8 @@ use kumosql_cli::{read_parity_text, CliError, ErrorKind, FloatArg, Request};
 
 use super::shared_args::{
     ColumnGraphArg, CompiledArg, CongruenceArgs, EditAdmitArgs, EditTieArgs, FoldAdmitArgs,
-    OptionalProjectGraphArg, PatchGraphArg, ProjectGraphArg, RefactorAdmissionArgs, ReuseAdmitArgs,
-    SearchArgs, SnapshotGraphArgs,
+    OptionalProjectGraphArg, PatchGraphArg, PlanAdmissionArgs, ProjectGraphArg,
+    RefactorAdmissionArgs, ReuseAdmitArgs, SearchArgs, SnapshotGraphArgs,
 };
 use super::table_place_args::TablePlaceArgs;
 use super::{Common, SqlOutput};
@@ -151,9 +151,9 @@ pub struct StackSearchFlags {
 }
 
 impl StackFlags {
-    /// The arguments of one of the three requests. `admission` is `None` for `plan-refactor`,
-    /// which keeps only stages proved without assumed assertions. Every field of the API
-    /// structs is listed: a new one does not compile until this decides what these commands give.
+    /// The arguments of one of the three requests. `admission` makes the policy from whether
+    /// `--admit` authorizes declared facts. Every field of the API structs is listed: a new one
+    /// does not compile until this decides what these commands give.
     #[allow(clippy::too_many_arguments)]
     fn stack_args(
         self,
@@ -162,7 +162,7 @@ impl StackFlags {
         repo: Option<PathBuf>,
         compiled: Option<PathBuf>,
         head_compiled: Option<PathBuf>,
-        admission: Option<RefactorAdmissionArgs>,
+        admission: impl FnOnce(bool) -> kumosql_cli::RefactorAdmission,
         search: StackSearchFlags,
     ) -> Result<kumosql_cli::StackArgs, CliError> {
         let StackSearchFlags {
@@ -214,10 +214,7 @@ impl StackFlags {
             timeout_seconds: parse_float(timeout_seconds)?,
             stand_ins,
             logical_tables,
-            admission: match admission {
-                Some(flags) => flags.admission(None),
-                None => kumosql_cli::RefactorAdmission::without_assumed_assertions(admit.data),
-            },
+            admission: admission(admit.data),
             limits: kumosql_cli::StackLimits {
                 work_budget,
                 max_sql_bytes,
@@ -1470,6 +1467,8 @@ pub enum ParityAnalysis {
         )]
         suggest_tests_top: Option<usize>,
         #[command(flatten)]
+        admission: PlanAdmissionArgs,
+        #[command(flatten)]
         search: StackSearchFlags,
         #[command(flatten)]
         flags: StackFlags,
@@ -2594,7 +2593,7 @@ impl ParityAnalysis {
                         repo,
                         base_compiled,
                         head_compiled,
-                        Some(admission),
+                        |_| admission.admission(None),
                         StackSearchFlags::default(),
                     )?,
                     max_seconds: parse_float(max_seconds)?,
@@ -2631,7 +2630,7 @@ impl ParityAnalysis {
                             repo,
                             compiled.compiled,
                             None,
-                            Some(admission),
+                            |_| admission.admission(None),
                             search,
                         )?,
                         max_seconds: parse_float(max_seconds)?,
@@ -2656,6 +2655,7 @@ impl ParityAnalysis {
                 schedule,
                 suggest_tests,
                 suggest_tests_top,
+                admission,
                 search,
                 flags,
                 common,
@@ -2669,7 +2669,7 @@ impl ParityAnalysis {
                             repo,
                             compiled.compiled,
                             None,
-                            None,
+                            |admits_data| admission.admission(admits_data),
                             search,
                         )?,
                         cube_request,

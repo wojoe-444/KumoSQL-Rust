@@ -386,12 +386,25 @@ fn baseline_update_prints_what_improved_and_refuses_regressions() {
     assert_eq!(code, 0);
     assert_eq!(doc["written"], false);
 
-    // the duplicate mart is removed: improvements, and the file is refreshed
+    // the duplicate mart is removed: a dry run says what improved and writes nothing
     fs::remove_file(dir.0.join("shop/definitions/marts/fct_returns.sqlx")).unwrap();
+    let preview = ["baseline", "update", &project, "--baseline", &baseline];
+    let preview = [&preview[..], &["--dry-run"]].concat();
+    let (planned, err, code) = cli(&preview);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(planned["dry_run"], true);
+    assert_eq!(planned["written"], false);
+    assert_eq!(dir.read("baseline.json"), before);
+
+    // and the update refreshes the file
     let (doc, err, code) = cli(&["baseline", "update", &project, "--baseline", &baseline]);
     assert_eq!(code, 0, "{err}");
     assert_eq!(doc["schema"], "kumosql/baseline-update/v1");
     assert_eq!(doc["written"], true);
+    assert!(doc.get("dry_run").is_none());
+    for key in ["improved", "regressed", "findings_resolved"] {
+        assert_eq!(planned[key], doc[key], "{key}");
+    }
     let improved: Vec<&str> = doc["improved"]
         .as_array()
         .unwrap()
@@ -418,6 +431,12 @@ fn baseline_update_prints_what_improved_and_refuses_regressions() {
         err.starts_with("kumosql: gate baseline-update failed: "),
         "{err}"
     );
+    assert_eq!(dir.read("baseline.json"), refreshed);
+    // a dry run has the exit status the update would have
+    let (doc, _, code) = cli(&preview);
+    assert_eq!((code, &doc["dry_run"]), (3, &Value::Bool(true)));
+    let (doc, _, code) = cli(&[&preview[..], &["--accept-regressions"]].concat());
+    assert_eq!((code, &doc["written"]), (0, &Value::Bool(false)));
     assert_eq!(dir.read("baseline.json"), refreshed);
 
     // and is recorded on request

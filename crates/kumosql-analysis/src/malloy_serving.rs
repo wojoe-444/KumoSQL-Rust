@@ -2669,6 +2669,7 @@ impl Catalog<'_> {
                     field_type: Some(t.clone()),
                     mode: None,
                     fields: Vec::new(),
+                    default: None,
                 })
                 .collect(),
         )

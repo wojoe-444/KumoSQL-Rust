@@ -833,19 +833,27 @@ struct FileArgs {
     /// Replace each changed file in place. The only file these commands write.
     #[arg(long, conflicts_with = "check")]
     write: bool,
-    /// Exit with status 1 when any file would change. Writes nothing.
+    /// Exit with status 1 when any file, or the text given to `format`, would change. Writes
+    /// nothing.
     #[arg(long)]
     check: bool,
     /// Use this .sqlfluff for every path instead of the ones found from each file up to the
-    /// repository root.
+    /// repository root. `format` also takes it for text.
     #[arg(long, value_name = "FILE")]
     sqlfluff: Option<PathBuf>,
+    /// Also edit the .sql files of the folders. Without it `sql_files_not_read` counts them.
+    #[arg(long)]
+    include_sql: bool,
 }
 
 impl FileArgs {
     /// The paths to edit: `--path` values plus the SQL argument when it names a file or folder.
-    /// `None` when the arguments describe SQL text.
-    fn resolve(self, sql: &str) -> Result<Option<kumosql_api::FileOptions>, CliError> {
+    /// `None` when the arguments describe SQL text. `for_text` names the flags that text takes.
+    fn resolve(
+        self,
+        sql: &str,
+        for_text: &[&str],
+    ) -> Result<Option<kumosql_api::FileOptions>, CliError> {
         let mut paths = self.path;
         if !sql.contains(['\n', '\0'])
             && sql != "-"
@@ -855,10 +863,17 @@ impl FileArgs {
             paths.insert(0, PathBuf::from(sql));
         }
         if paths.is_empty() {
-            if self.write || self.check || self.sqlfluff.is_some() {
-                return Err(bad_args(
-                    "--write, --check and --sqlfluff need a file or folder",
-                ));
+            let given = [
+                ("--write", self.write),
+                ("--check", self.check),
+                ("--sqlfluff", self.sqlfluff.is_some()),
+                ("--include-sql", self.include_sql),
+            ];
+            if let Some((flag, _)) = given
+                .iter()
+                .find(|(flag, given)| *given && !for_text.contains(flag))
+            {
+                return Err(bad_args(&format!("{flag} needs a file or folder")));
             }
             return Ok(None);
         }
@@ -867,6 +882,7 @@ impl FileArgs {
             sqlfluff: self.sqlfluff,
             write: self.write,
             check: self.check,
+            include_sql: self.include_sql,
         }))
     }
 }
@@ -1567,7 +1583,7 @@ fn request(
                 .transpose()
                 .map_err(|_| bad_args("invalid unique keys"))?
                 .unwrap_or_default();
-            let request = match files.resolve(&query.sql)? {
+            let request = match files.resolve(&query.sql, &[])? {
                 Some(files) => Request::FixFiles {
                     files,
                     rules: rule,
@@ -1584,10 +1600,13 @@ fn request(
             (request, query.output.pretty)
         }
         Cmd::Format { query, files } => {
-            let request = match files.resolve(&query.sql)? {
+            let (sqlfluff, check) = (files.sqlfluff.clone(), files.check);
+            let request = match files.resolve(&query.sql, &["--check", "--sqlfluff"])? {
                 Some(files) => Request::FormatFiles { files },
                 None => Request::Format {
                     sql: read_sql(query.sql)?,
+                    sqlfluff,
+                    check,
                 },
             };
             (request, query.output.pretty)
@@ -1837,8 +1856,9 @@ fn request(
             cost,
             existing,
             output,
-        } if !outputs.is_empty()
-            || (request.is_none() && !semantic_paths(config).output_specs.is_empty()) =>
+        } if !existing.from_models
+            && (!outputs.is_empty()
+                || (request.is_none() && !semantic_paths(config).output_specs.is_empty())) =>
         {
             // output-spec mode: --outputs, else (no REQUEST) the configured output specs
             let semantic = kumosql_cli::resolve_semantic(
@@ -1863,6 +1883,22 @@ fn request(
             )
         }
         Cmd::CubePlan {
+            contracts,
+            policy,
+            cost,
+            existing,
+            output,
+            ..
+        } if existing.from_models => (
+            Request::CubePlanModels {
+                contracts,
+                policy,
+                cost: cost.options(),
+                existing: existing.options(),
+            },
+            output.pretty,
+        ),
+        Cmd::CubePlan {
             request,
             outputs: _,
             model,
@@ -1881,7 +1917,7 @@ fn request(
                 Some(request) => request,
                 None if cube_plan_flags || std::io::stdin().is_terminal() => {
                     return Err(bad_args(
-                        "give REQUEST (a cube-plan request file, or - to read one from standard input), or --outputs with --model (or semantic.output_specs and semantic.models in kumosql.yaml)",
+                        "give REQUEST (a cube-plan request file, or - to read one from standard input), --project with --from-models, or --outputs with --model (or semantic.output_specs and semantic.models in kumosql.yaml)",
                     ));
                 }
                 None => PathBuf::from("-"),

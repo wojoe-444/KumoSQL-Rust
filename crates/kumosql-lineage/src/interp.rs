@@ -108,6 +108,20 @@ pub(crate) struct Interp {
     pub own_statements: RefCell<Vec<Statement>>,
     /// How many `EXECUTE IMMEDIATE` statements run SQL that is not a literal.
     pub dynamic_sites: Cell<usize>,
+    /// The top-level statements of the running script by the lines they cover.
+    pub blocks: Vec<ScriptBlock>,
+}
+
+/// Top-level statements of a script on lines no other statement is on.
+#[derive(Debug, Clone)]
+pub struct ScriptBlock {
+    pub first_line: usize,
+    pub last_line: usize,
+    /// What they can run: themselves, the statements inside them, and those of the routines a
+    /// `CALL` among them can reach.
+    pub statements: Vec<Statement>,
+    /// How many `EXECUTE IMMEDIATE` statements among them run SQL that is not a literal.
+    pub dynamic_sites: usize,
 }
 
 impl Interp {
@@ -147,6 +161,7 @@ impl Interp {
             steps: Cell::new(0),
             own_statements: RefCell::new(Vec::new()),
             dynamic_sites: Cell::new(0),
+            blocks: Vec::new(),
         }
     }
 
@@ -1682,7 +1697,8 @@ impl Interp {
         })
     }
 
-    /// The SQL the child jobs of this script ran for the `EXECUTE IMMEDIATE` at `line`.
+    /// The SQL the child jobs of this script ran for the `EXECUTE IMMEDIATE` in the top-level
+    /// statement at `line`.
     fn child_job_texts(&self, line: usize) -> R<Vec<String>> {
         let parents: std::collections::BTreeSet<&str> = self
             .catalog
@@ -1708,30 +1724,42 @@ impl Interp {
             .iter()
             .filter(|c| c.parent_job_id == *job)
             .collect();
-        // by stack frame when exported
-        let framed: Vec<String> = children
+        let is_one_of = |query: &str, statements: &[Statement]| {
+            parse_any(query).is_some_and(|parsed| {
+                parsed.len() == 1 && statements.iter().any(|own| *own == parsed[0])
+            })
+        };
+        // by the line of the script when exported: the children of this top-level statement
+        // whose SQL is not one of the statements in it
+        let block = self
+            .blocks
             .iter()
-            .filter(|c| c.statement_line == Some(line))
-            .map(|c| c.query.clone())
-            .collect();
-        if !framed.is_empty() {
-            return Ok(framed);
-        }
-        // otherwise the children whose SQL is not one of the script's own statements
-        let own = self.own_statements.borrow();
-        let mut dynamic: Vec<String> = Vec::new();
-        for c in children.iter().filter(|c| c.statement_line.is_none()) {
-            let parsed = parse_any(&c.query);
-            let is_static = match &parsed {
-                Some(stmts) => stmts.len() == 1 && own.iter().any(|o| *o == stmts[0]),
-                None => false,
-            };
-            if !is_static {
-                dynamic.push(c.query.clone());
+            .find(|b| b.first_line <= line && line <= b.last_line);
+        if let Some(block) = block.filter(|b| b.dynamic_sites <= 1) {
+            let ran: Vec<String> = children
+                .iter()
+                .filter(|c| {
+                    c.statement_line
+                        .is_some_and(|at| block.first_line <= at && at <= block.last_line)
+                })
+                .filter(|c| !is_one_of(&c.query, &block.statements))
+                .map(|c| c.query.clone())
+                .collect();
+            if !ran.is_empty() {
+                return Ok(ran);
             }
         }
-        if !dynamic.is_empty() && self.dynamic_sites.get() <= 1 {
-            return Ok(dynamic);
+        // otherwise the children whose SQL is not one of the script's own statements
+        if self.dynamic_sites.get() <= 1 {
+            let own = self.own_statements.borrow();
+            let dynamic: Vec<String> = children
+                .iter()
+                .filter(|c| !is_one_of(&c.query, &own))
+                .map(|c| c.query.clone())
+                .collect();
+            if !dynamic.is_empty() {
+                return Ok(dynamic);
+            }
         }
         Err(Stop::Input(LineageError::MissingChildJobs {
             parent_job: job.clone(),

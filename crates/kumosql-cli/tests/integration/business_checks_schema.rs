@@ -148,5 +148,19 @@ fn the_calendar_example_matches_both_schemas() {
             .as_str()
             .unwrap()
             .starts_with("config {\n  type: \"assertion\""));
+        // the weeks each fiscal year has, for the reader of the start dates to compare
+        let years = &check["fiscal_years"];
+        if check["id"] == "weekly_sales_fiscal_weeks_are_continuous" {
+            let weeks: Vec<&Value> = years
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|y| &y["weeks"])
+                .collect();
+            assert_eq!(weeks, [52, 53, 52]);
+            assert_eq!(years[0]["start"], "2023-01-30");
+        } else {
+            assert!(years.is_null(), "{check}");
+        }
     }
 }

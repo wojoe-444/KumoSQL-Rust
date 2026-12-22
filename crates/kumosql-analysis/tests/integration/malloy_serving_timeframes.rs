@@ -40,6 +40,7 @@ fn schema() -> SchemaFile {
                 field_type: Some(ty.to_string()),
                 mode: None,
                 fields: Vec::new(),
+                default: None,
             })
             .collect::<Vec<_>>(),
     )])
@@ -763,7 +764,9 @@ fn a_quoted_unit_word_is_a_field_name() {
                 field_type: Some("INT64".into()),
                 mode: None,
                 fields: Vec::new(),
+                default: None,
             }],
+            default: None,
         }],
     )]);
     let mut input = ServingInput::new(

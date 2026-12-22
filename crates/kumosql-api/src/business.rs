@@ -19,7 +19,7 @@ use std::fmt;
 use std::io::Read;
 use std::path::Path;
 
-use kumosql_checks::calendar::{CalendarIntegrity, PeriodCalendar};
+use kumosql_checks::calendar::{CalendarIntegrity, FiscalYear, PeriodCalendar};
 use kumosql_checks::periods::PeriodOverlap;
 use kumosql_checks::reconciliation::{AmountType, InvoiceReconciliation, TotalsReading};
 use kumosql_checks::relational::{DisjointKeysCheck, JoinMatchCheck, RelationalError};
@@ -285,6 +285,10 @@ pub struct GeneratedCheck {
     /// totals are exactly equal, with what that rests on, or why not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exact_totals: Option<TotalsReading>,
+    /// For a `period_calendar` with `fiscal_year_starts`: each year and its number of weeks (52
+    /// or 53), as the dates give them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fiscal_years: Vec<FiscalYear>,
 }
 
 /// A Dataform assertion file for one generated check.
@@ -692,6 +696,13 @@ pub fn generate_business_checks(
             ),
             _ => None,
         };
+        let fiscal_years = match &named.check {
+            BusinessCheck::PeriodCalendar(c) => c
+                .calendar
+                .fiscal_years()
+                .map_err(|e| refused(Refusal::Typed(e)))?,
+            _ => Vec::new(),
+        };
         let name = assertion_name(&named.id);
         const CLASH: &str =
             "\"id\" gives the same Dataform assertion name as an earlier check's id";
@@ -732,6 +743,7 @@ pub fn generate_business_checks(
             assertion,
             assertion_error,
             exact_totals,
+            fiscal_years,
         });
     }
     Ok(Envelope::new(

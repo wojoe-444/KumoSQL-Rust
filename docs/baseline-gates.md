@@ -88,9 +88,11 @@ kumosql change-report origin/main HEAD --fail-on behavior_change --protect-schem
 
 `kumosql baseline write <project-dir> [--out FILE] [--force]` stores the baseline. Without `--out` the file is `kumosql-baseline.json` inside the project folder; for a git revision as `<project-dir>`, `--out` is required. An existing file is replaced only with `--force` (otherwise it is an input error that points to `baseline update`). It takes `--group-by`, `--usage`, `--compiled`, `--generated-tag` and `--generated-path` like `untangle`, and reads `kumosql.yaml` the same way.
 
-`kumosql baseline update <project-dir> --baseline FILE [--accept-regressions]` scores the project again and refreshes the file. The `kumosql/baseline-update/v1` document lists what `improved` (scores that fell, largest first), what `regressed`, and the findings that were `findings_resolved` or are `findings_new`. It keeps the groupings the file was written with.
+`kumosql baseline update <project-dir> --baseline FILE [--accept-regressions] [--dry-run]` scores the project again and refreshes the file. The `kumosql/baseline-update/v1` document lists what `improved` (scores that fell, largest first), what `regressed`, and the findings that were `findings_resolved` or are `findings_new`. It keeps the groupings the file was written with.
 
 An update **never silently accepts a regression**. When a score rose or a finding is new, nothing is written, the document is printed with `refused` set and the exit status is 3 (`kumosql: gate baseline-update failed: ...`). `--accept-regressions` records them anyway, for the case where a regression is a decision. When nothing changed, nothing is written (`written: false`).
+
+`--dry-run` prints the same document with `dry_run: true`, has the exit status that the update would have, and writes nothing.
 
 ## Exit status
 

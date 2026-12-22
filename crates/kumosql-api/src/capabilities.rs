@@ -997,6 +997,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "table-schema",
                 "usage-export",
                 "stand-in-contracts",
+                "contracts",
                 "request-json",
                 "conventions-file",
             ],

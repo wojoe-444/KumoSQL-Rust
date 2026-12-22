@@ -229,6 +229,10 @@ enum BaselineSub {
         /// Record regressions (a higher score, new findings) instead of refusing the update.
         #[arg(long = "accept-regressions")]
         accept_regressions: bool,
+        /// Print what would change and write nothing. The exit status is the one the update
+        /// would have.
+        #[arg(long)]
+        dry_run: bool,
         #[command(flatten)]
         common: Common,
     },
@@ -261,6 +265,7 @@ impl BaselineArgs {
                 scoring,
                 baseline,
                 accept_regressions,
+                dry_run,
                 common,
             } => {
                 if baseline.as_os_str().is_empty() {
@@ -274,6 +279,7 @@ impl BaselineArgs {
                         scoring: scoring.scoring(config),
                         baseline,
                         accept_regressions,
+                        dry_run,
                         schema: common.schema,
                     },
                     common.pretty,

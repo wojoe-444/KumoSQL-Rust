@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command as Process, Output, Stdio};
 
 use kumosql_cli::Command;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 const BIN: &str = env!("CARGO_BIN_EXE_kumosql");
 
@@ -296,6 +296,134 @@ fn child_jobs_say_what_dynamic_sql_ran() {
     }
     folder.refused(&["--jobs", "jobs.json", "--job-id", "x"], "--job-id");
     folder.refused(&[], "SCRIPT");
+}
+
+/// The job history of a script and its children: the SQL of each and the line that ran it, which
+/// `frames` makes the stack trace from.
+fn history(script: &str, children: &[(&str, usize)], frames: fn(usize) -> Value) -> String {
+    let job = |id: &str, query: &str| {
+        json!({"jobReference": {"projectId": "shop", "jobId": id},
+               "configuration": {"query": {"query": query}},
+               "statistics": {"creationTime": "1767225600000"}})
+    };
+    let mut jobs = vec![job("parent", script)];
+    for (n, (query, line)) in children.iter().enumerate() {
+        let mut child = job(&format!("child{n}"), query);
+        child["statistics"]["parentJobId"] = json!("parent");
+        child["statistics"]["scriptStatistics"] =
+            json!({"evaluationKind": "STATEMENT", "stackFrames": frames(*line)});
+        jobs.push(child);
+    }
+    json!(jobs).to_string()
+}
+
+#[test]
+fn stack_frames_tell_the_dynamic_statements_of_a_script_apart() {
+    let folder = Folder::new("frames");
+    let script = "DECLARE a STRING;\n\
+                  DECLARE b STRING;\n\
+                  SET a = (SELECT text FROM shop.ops.commands LIMIT 1);\n\
+                  SET b = (SELECT text FROM shop.ops.commands LIMIT 1);\n\
+                  EXECUTE IMMEDIATE a;\n\
+                  IF b IS NOT NULL THEN\n  \
+                  CREATE TABLE shop.mart.fixed AS SELECT id FROM shop.raw.late;\n  \
+                  EXECUTE IMMEDIATE b;\n\
+                  END IF;\n";
+    folder.write("two.sql", script);
+    let first = "CREATE TABLE shop.mart.first AS SELECT amount FROM shop.raw.orders";
+    let fixed = "CREATE TABLE shop.mart.fixed AS SELECT id FROM shop.raw.late";
+    let second = "CREATE TABLE shop.mart.second AS SELECT id FROM shop.raw.orders";
+    let args = [
+        "two.sql",
+        "--schema",
+        "schema.json",
+        "--jobs",
+        "two.json",
+        "--job-id",
+        "parent",
+    ];
+
+    let children = [(first, 5), (fixed, 7), (second, 8)];
+    let framed = |line| json!([{"startLine": line, "startColumn": 1}]);
+    folder.write("two.json", &history(script, &children, framed));
+    let document = folder.report(&args, 0);
+    assert_eq!(document["complete"], true, "{document:#}");
+    for (name, source) in [
+        ("shop.mart.first", "shop.raw.orders.amount"),
+        ("shop.mart.fixed", "shop.raw.late.id"),
+        ("shop.mart.second", "shop.raw.orders.id"),
+    ] {
+        // a table made in a branch can also be the one that was there
+        let column = &table(&document, name)["columns"][0];
+        let mut from = sources(column);
+        from.retain(|s| !s.starts_with(name));
+        assert_eq!(from, [source], "{name}: {document:#}");
+    }
+
+    // without the frames nothing says which statement ran which job; a last frame that is a
+    // procedure's is no line of this script
+    let foreign = |line| json!([{"startLine": line, "procedureId": "shop.ops.p"}]);
+    for frames in [(|_| json!([])) as fn(usize) -> Value, foreign] {
+        folder.write("two.json", &history(script, &children, frames));
+        let document = folder.report(&args, 0);
+        assert_eq!(document["complete"], false, "{document:#}");
+        assert_eq!(document["problem"]["reason"], "missing_child_jobs");
+    }
+}
+
+#[test]
+fn a_column_left_out_of_an_insert_gets_its_default() {
+    let folder = Folder::new("defaults");
+    folder.write(
+        "insert.sql",
+        "INSERT INTO shop.mart.log (id) SELECT id FROM shop.raw.late;",
+    );
+    folder.write(
+        "columns.csv",
+        "table_catalog,table_schema,table_name,column_name,ordinal_position,data_type,column_default\n\
+         shop,raw,late,id,1,INT64,NULL\n\
+         shop,mart,log,id,1,INT64,NULL\n\
+         shop,mart,log,loaded_at,2,TIMESTAMP,CURRENT_TIMESTAMP()\n\
+         shop,mart,log,note,3,STRING,NULL\n",
+    );
+    folder.write(
+        "tables.json",
+        r#"{"shop.raw.late": {"fields": [{"name": "id", "type": "INTEGER"}]},
+            "shop.mart.log": {"fields": [
+              {"name": "id", "type": "INTEGER"},
+              {"name": "loaded_at", "type": "TIMESTAMP", "defaultValueExpression": "CURRENT_TIMESTAMP()"},
+              {"name": "note", "type": "STRING"}]}}"#,
+    );
+    folder.write(
+        "tables.sql",
+        "CREATE TABLE shop.raw.late (id INT64);\n\
+         CREATE TABLE shop.mart.log (id INT64, loaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP(), \
+         note STRING DEFAULT NULL);\n",
+    );
+    for schema in ["columns.csv", "tables.json", "tables.sql"] {
+        let document = folder.report(&["insert.sql", "--schema", schema], 0);
+        assert_eq!(document["complete"], true, "{document:#}");
+        let columns = table(&document, "shop.mart.log")["columns"]
+            .as_array()
+            .unwrap();
+        let new = |name: &str| -> Vec<Value> {
+            let column = columns.iter().find(|c| c["column"] == name).unwrap();
+            let sources = column["sources"].as_array().unwrap().iter();
+            sources
+                .map(|s| s["origin"].clone())
+                .filter(|origin| origin["table"] != "shop.mart.log")
+                .collect()
+        };
+        assert_eq!(
+            new("loaded_at"),
+            [json!({"kind": "function", "name": "CURRENT_TIMESTAMP"})],
+            "{schema}: {document:#}"
+        );
+        assert!(
+            !new("note").iter().any(|o| o["kind"] == "function"),
+            "{schema}: {document:#}"
+        );
+    }
 }
 
 #[test]

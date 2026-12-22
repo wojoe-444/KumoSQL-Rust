@@ -15,6 +15,7 @@
     "sql": {"type": "string"},
     "changed": {"type": "boolean"},
     "unparsed_statements": {"description": "Statements that could not be parsed and stay as written.", "type": "integer", "minimum": 1},
+    "sql_files_not_read": {"description": "The .sql files of the folders, which are read only with --include-sql.", "type": "integer", "minimum": 1},
     "mode": {"enum": ["diff", "write", "check"]},
     "files": {"type": "array", "items": {"type": "object", "required": ["path", "status"], "additionalProperties": false, "properties": {"path": {"type": "string", "minLength": 1}, "status": {"enum": ["unchanged", "changed", "skipped"]}, "reason": {"type": "string"}, "line": {"description": "The first line that could not be read, when that is why the file was skipped.", "type": "integer", "minimum": 1}, "applied": {"type": "array", "items": {"type": "string"}}, "unparsed_statements": {"type": "integer", "minimum": 1}, "written": {"const": true}}}},
     "written": {"type": "integer", "minimum": 0},

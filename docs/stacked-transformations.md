@@ -119,6 +119,8 @@ A stage that does not prove as a whole is tried again in parts: one stand-in con
 
 ### Search limits and the proof cache
 
+`plan-refactor` assumes no assertion: a stage goes into the plan only when its proof needs none. `--assume-assertions` lets proofs rest on the enabled assertions, as `apply-plan` does by default. `--data` and `--contracts` (with `--now`) work as in [`reduce`](cli.md), and `fact_admission` says which policy ran.
+
 `apply-plan` and `plan-refactor` take four options of [`reduce`](cli.md) for their rewrite searches: `--work-budget UNITS` (a limit that does not depend on the machine), `--max-sql-bytes BYTES` (also the `max_sql_bytes` key of `kumosql.yaml`), `--include-generated` and `--migrate-assertions`. They and `verify` also take `--proof-cache DIR`, which remembers proofs across runs in a folder on this computer. The report then has `proof_cache` with the lookups, hits and stored proofs.
 
 ### What the usage exports did not match

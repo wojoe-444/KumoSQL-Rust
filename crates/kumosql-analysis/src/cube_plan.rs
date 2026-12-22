@@ -481,6 +481,18 @@ pub struct CubePlan {
     /// with `--emit-sqlx`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sqlx: Option<CubeSqlx>,
+    /// The request that was planned, when it was read from the models of a project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derived: Option<DerivedRequest>,
+}
+
+/// A request read from a project: every model that is one aggregate query is an output.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DerivedRequest {
+    /// The request, which `cube-plan` takes as it is.
+    pub request: CubePlanRequest,
+    /// The other models that build a table, and why each is no output.
+    pub not_outputs: Vec<crate::cube_existing::UnreadCube>,
 }
 
 impl CubePlan {
@@ -508,6 +520,7 @@ impl CubePlan {
             distinct_options: Vec::new(),
             delta: None,
             sqlx: None,
+            derived: None,
         }
     }
 }
@@ -3101,6 +3114,7 @@ impl Planner {
             distinct_options: Vec::new(),
             delta,
             sqlx: None,
+            derived: None,
         }
     }
 

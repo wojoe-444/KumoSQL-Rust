@@ -5,7 +5,7 @@ use clap::{value_parser, Arg, ArgMatches, Command};
 
 const NOW: &str = "contracts_now";
 
-const COMMANDS: [&str; 16] = [
+const COMMANDS: [&str; 17] = [
     "rewrite",
     "replay",
     "query-containment",
@@ -15,6 +15,7 @@ const COMMANDS: [&str; 16] = [
     "reduce",
     "verify",
     "apply-plan",
+    "plan-refactor",
     "cube-plan",
     "optimize",
     "canonicalize",

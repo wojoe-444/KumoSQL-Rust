@@ -68,6 +68,9 @@ pub struct ExistingCubeOptions {
     pub schema: Option<std::path::PathBuf>,
     /// Compiled Dataform graph (`dataform compile --json`) of `project`.
     pub compiled: Option<std::path::PathBuf>,
+    /// The outputs are the aggregate models of `project` (`--from-models`), so naming existing
+    /// cubes is optional.
+    pub from_models: bool,
 }
 
 /// What `--emit-sqlx` follows: the convention file, the documentation pages, the schema
@@ -125,8 +128,8 @@ impl ExistingCubeOptions {
                 "--existing-schema, --existing-name and --existing-tag need --project, the Dataform project folder",
             ));
         };
-        if selector.is_empty() && self.emit_sqlx.is_some() {
-            // the project is only there to write SQLX for
+        if selector.is_empty() && (self.emit_sqlx.is_some() || self.from_models) {
+            // the project is only there to write SQLX for, or to read the outputs from
             return Ok((Vec::new(), Vec::new()));
         }
         if selector.is_empty() {
@@ -765,6 +768,50 @@ pub fn cube_plan_with_options(
         cost,
         existing,
     )
+}
+
+/// `kumosql cube-plan --project DIR --from-models`: plan shared cubes for the aggregate models of a
+/// project. Every model that builds a table from one aggregate query is an output, except those
+/// that `existing` selects as existing cubes. The plan holds the request it made (`derived`), to
+/// save, edit and plan again. Reads the project; nothing is run or written.
+pub fn cube_plan_models_with_options(
+    contracts: Option<&Path>,
+    policy: Option<ContractPolicy>,
+    cost: &crate::CostOptions,
+    existing: &ExistingCubeOptions,
+) -> Result<Envelope<CubePlan>, CliError> {
+    let Some(project) = &existing.project else {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "--from-models needs --project, the Dataform project folder",
+        ));
+    };
+    require_dir(project, "project folder")?;
+    let pipeline = crate::load_project_with(project, None, existing.compiled.as_deref())?;
+    let derived = kumosql_refactor::project_reduction::cube_request_from_models(
+        &pipeline,
+        &existing.selector(),
+    );
+    drop(pipeline);
+    let mut plan = if derived.request.outputs.is_empty() {
+        let empty = CubePlan::empty(derived.request.cost.clone());
+        Envelope::new(Command::CubePlan, empty)
+    } else {
+        let existing = ExistingCubeOptions {
+            from_models: true,
+            ..existing.clone()
+        };
+        let context = cost.context()?;
+        plan_cube_request_with_cost(
+            &derived.request,
+            contracts,
+            policy,
+            context.as_ref(),
+            &existing,
+        )?
+    };
+    plan.report.derived = Some(derived);
+    Ok(plan)
 }
 
 /// The JSON Schema (draft 2020-12) of a `kumosql/output-spec/v1` document, as shipped in

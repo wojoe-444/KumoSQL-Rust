@@ -438,4 +438,11 @@ fn the_rules_are_listed() {
         .unwrap()
         .contains(&json!("merge_filter")));
     assert!(document["fix"].as_array().unwrap().contains(&json!("AM04")));
+    let format = document["format"].as_array().unwrap();
+    let keywords = format.iter().find(|r| r["code"] == "CP01").unwrap();
+    assert_eq!(keywords["name"], "capitalisation.keywords");
+    assert!(keywords["groups"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("core")));
 }

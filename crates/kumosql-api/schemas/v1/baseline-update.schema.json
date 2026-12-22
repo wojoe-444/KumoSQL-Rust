@@ -14,6 +14,7 @@
     "projects": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/projectLocation" } },
     "file": { "description": "The baseline file, by name only.", "type": "string", "minLength": 1 },
     "written": { "description": "Whether the file was rewritten.", "type": "boolean" },
+    "dry_run": { "description": "Present with --dry-run: nothing was written.", "const": true },
     "refused": { "description": "Present when a regression kept the update from being written (exit status 3).", "type": "string", "minLength": 1 },
     "before": { "$ref": "#/$defs/baselineSummary" },
     "after": { "$ref": "#/$defs/baselineSummary" },
