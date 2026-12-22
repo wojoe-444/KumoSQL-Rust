@@ -87,6 +87,10 @@ pub struct RunOptions {
     /// that is cut short is an unknown, never a verdict. `None`: no limit but the fixed ones of
     /// some commands.
     pub proof_timeout_seconds: Option<crate::FloatArg>,
+    /// The moment `--contracts` are judged at, as a Unix timestamp in seconds (`--now`), for the
+    /// commands whose request has no such field. A contract with an `expires_at` is used only when
+    /// this is given and is before it.
+    pub contracts_now: Option<i64>,
 }
 
 impl RunOptions {
@@ -106,6 +110,7 @@ impl RunOptions {
             views: config.view_paths(),
             metrics: config.settings.metrics.clone(),
             proof_timeout_seconds: None,
+            contracts_now: None,
         }
     }
 }
@@ -120,6 +125,8 @@ struct Scan {
     functions: Vec<std::path::PathBuf>,
     views: Vec<std::path::PathBuf>,
     metrics: crate::MetricsConfig,
+    contracts_now: Option<i64>,
+    unused_contracts: std::collections::BTreeSet<crate::UnusedContract>,
     loaded: Vec<ProjectLocation>,
 }
 
@@ -139,9 +146,40 @@ pub(crate) fn begin(options: &RunOptions) {
             functions: options.functions.clone(),
             views: options.views.clone(),
             metrics: options.metrics.clone(),
+            contracts_now: options.contracts_now,
+            unused_contracts: Default::default(),
             loaded: Vec::new(),
         });
     });
+}
+
+/// The moment this run judges contracts at.
+pub(crate) fn contracts_now() -> Option<i64> {
+    SCAN.with(|s| s.borrow().as_ref().and_then(|s| s.contracts_now))
+}
+
+/// Keep the contracts that this run left out for its report.
+pub(crate) fn note_unused(contracts: Vec<crate::UnusedContract>) {
+    SCAN.with(|s| {
+        if let Some(scan) = s.borrow_mut().as_mut() {
+            scan.unused_contracts.extend(contracts);
+        }
+    });
+}
+
+/// Print the contracts that this run left out as `unused_contracts`. Call it before [`finish`].
+pub(crate) fn attach_unused(output: crate::Output, pretty: bool) -> crate::Output {
+    let unused = SCAN.with(|s| {
+        let mut scan = s.borrow_mut();
+        let unused = scan
+            .as_mut()
+            .map(|s| std::mem::take(&mut s.unused_contracts));
+        unused.unwrap_or_default()
+    });
+    if unused.is_empty() {
+        return output;
+    }
+    crate::config::splice_member(output, "unused_contracts", &unused, pretty)
 }
 
 /// The projects loaded since [`begin`], in load order, without repeats.

@@ -108,6 +108,10 @@ pub enum ParityCore {
         max_age_seconds: Option<i64>,
         #[command(flatten)]
         evidence: ContractEvidenceArgs,
+        /// List the facts that no longer hold without this contract (its label or its fact id);
+        /// repeatable.
+        #[arg(long, value_name = "CONTRACT", requires = "contracts")]
+        without: Vec<String>,
         #[command(flatten)]
         compiled: CompiledArg,
         #[command(flatten)]
@@ -570,10 +574,12 @@ impl ParityCore {
                 now,
                 max_age_seconds,
                 evidence,
+                without,
                 compiled,
                 common,
             } => (
                 ParityCoreRequest::FactsPropagate {
+                    without,
                     project_dir,
                     compiled: compiled.compiled,
                     contracts,

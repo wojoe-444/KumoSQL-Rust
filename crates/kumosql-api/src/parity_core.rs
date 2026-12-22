@@ -1457,13 +1457,14 @@ pub(crate) fn admission_ctx(now: Option<i64>) -> AdmissionContext {
     }
 }
 
-pub(crate) fn excluded_contract_lines(bridge: &ProverBridge) -> Vec<String> {
+pub(crate) fn excluded_contract_lines(set: &ContractSet, bridge: &ProverBridge) -> Vec<String> {
     bridge
         .excluded()
         .iter()
         .map(|fact| {
             let codes: Vec<_> = fact.reasons.iter().map(|r| r.code.as_str()).collect();
-            format!("{} ({})", fact.fact, codes.join(", "))
+            let contract = crate::unused_contracts::stated(set.graph(), &fact.fact);
+            format!("{} ({}): {contract}", fact.fact, codes.join(", "))
         })
         .collect()
 }
@@ -1471,8 +1472,13 @@ pub(crate) fn excluded_contract_lines(bridge: &ProverBridge) -> Vec<String> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FactsPropagateOutput {
     pub policy: &'static str,
+    /// What each fact id of the report states: the facts assumed and those derived from them.
+    pub facts: BTreeMap<String, String>,
     pub assumed_facts: Vec<String>,
     pub excluded_contracts: Vec<String>,
+    /// With `without`: the facts that no longer hold when those contracts are dropped.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lost: Option<Vec<String>>,
     pub plan_fingerprint: Option<String>,
     pub steps: Vec<StepReport>,
     pub skipped: Vec<SkippedStep>,
@@ -1500,6 +1506,7 @@ pub fn facts_propagate(
         now,
         max_age_seconds,
         &ContractEvidence::default(),
+        &[],
         load_schema(schema)?.as_ref(),
     )
 }
@@ -1513,6 +1520,7 @@ pub(crate) fn facts_propagate_with_schema(
     now: Option<i64>,
     max_age_seconds: Option<i64>,
     evidence: &ContractEvidence,
+    without: &[String],
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<FactsPropagateOutput>, CliError> {
     let pipeline = load_project_with(project_dir, schema, compiled)?;
@@ -1524,7 +1532,7 @@ pub(crate) fn facts_propagate_with_schema(
     let bridge = ProverBridge::from_contracts(&set, sel_policy, &context);
     let mut graph = FactGraph::new();
     let mut assumed_facts = BTreeSet::new();
-    let mut excluded_contracts = excluded_contract_lines(&bridge);
+    let mut excluded_contracts = excluded_contract_lines(&set, &bridge);
     if sel_policy.kind == PolicyKind::Exploratory {
         for c in bridge.converted() {
             excluded_contracts.push(format!("{} (exploratory_policy)", c.fact));
@@ -1548,12 +1556,21 @@ pub(crate) fn facts_propagate_with_schema(
     }
     excluded_contracts.sort();
     let (plan, report) = propagate_pipeline(&pipeline, &mut graph, &Propagator::new());
+    let lost = match without {
+        [] => None,
+        names => Some(lost_facts(&set, &graph, names)?),
+    };
     Ok(Envelope::new(
         Command::FactsPropagate,
         FactsPropagateOutput {
             policy: policy.as_str(),
+            facts: graph
+                .ids()
+                .map(|id| (id.to_string(), crate::unused_contracts::stated(&graph, id)))
+                .collect(),
             assumed_facts: assumed_facts.into_iter().collect(),
             excluded_contracts,
+            lost,
             plan_fingerprint: report.plan_fingerprint,
             steps: report.steps,
             skipped: report.skipped,
@@ -1562,6 +1579,37 @@ pub(crate) fn facts_propagate_with_schema(
             resolution: pipeline.input_resolution(),
         },
     ))
+}
+
+/// The facts of `graph` that need one of the contracts `names` names (a label or a fact id).
+fn lost_facts(
+    set: &ContractSet,
+    graph: &FactGraph,
+    names: &[String],
+) -> Result<Vec<String>, CliError> {
+    let mut dropped: Vec<FactId> = Vec::new();
+    for name in names {
+        let named = |c: &&kumosql_contracts::Contract| {
+            c.label.as_deref() == Some(name.trim()) || c.fact.id().as_str() == name.trim()
+        };
+        let mut contracts = set.contracts().iter().filter(named).peekable();
+        if contracts.peek().is_none() {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "--without names no contract of the file",
+            ));
+        }
+        // a contract that was not admitted supports nothing
+        dropped.extend(
+            contracts
+                .map(|c| c.fact.id())
+                .filter(|id| graph.is_given(id)),
+        );
+    }
+    let lost = graph
+        .lost_without(&dropped)
+        .map_err(|_| CliError::internal("the facts could not be compared"))?;
+    Ok(lost.iter().map(ToString::to_string).collect())
 }
 
 // ================================================================================ 7. contracts-admit
@@ -1590,6 +1638,8 @@ fn carry_reason_label(reason: CarryReason) -> &'static str {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConvertedFactOutput {
     pub fact: String,
+    /// What the contract states: the kind, the table and the columns.
+    pub contract: String,
     pub support: &'static str,
     pub authorized: bool,
     pub labels: Vec<String>,
@@ -1602,6 +1652,7 @@ pub struct ConvertedFactOutput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CarriedFactOutput {
     pub fact: String,
+    pub contract: String,
     pub support: &'static str,
     pub authorized: bool,
     pub reason: &'static str,
@@ -1611,8 +1662,12 @@ pub struct CarriedFactOutput {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ExcludedFactOutput {
     pub fact: String,
+    pub contract: String,
+    pub labels: Vec<String>,
     pub status: Status,
     pub reason_codes: Vec<&'static str>,
+    /// The reasons in words.
+    pub reasons: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1714,6 +1769,7 @@ pub(crate) fn contracts_admit_loaded(
         .iter()
         .map(|f| ConvertedFactOutput {
             fact: f.fact.to_string(),
+            contract: crate::unused_contracts::stated(set.graph(), &f.fact),
             support: support_label(f.support),
             authorized: f.authorized,
             labels: f.labels.clone(),
@@ -1741,6 +1797,7 @@ pub(crate) fn contracts_admit_loaded(
         .iter()
         .map(|f| CarriedFactOutput {
             fact: f.id.to_string(),
+            contract: crate::unused_contracts::stated(set.graph(), &f.id),
             support: support_label(f.support),
             authorized: f.authorized,
             reason: carry_reason_label(f.reason),
@@ -1752,6 +1809,9 @@ pub(crate) fn contracts_admit_loaded(
         .iter()
         .map(|f| ExcludedFactOutput {
             fact: f.fact.to_string(),
+            contract: crate::unused_contracts::stated(set.graph(), &f.fact),
+            labels: crate::unused_contracts::labels(&set, &f.fact),
+            reasons: crate::UnusedContract::new(&set, f).reasons,
             status: f.status,
             reason_codes: {
                 let mut codes = Vec::new();
@@ -2010,8 +2070,11 @@ pub(crate) fn align_prover_schema_to_sqls(schema: &mut ProverSchema, sqls: &[&st
         *schema_lower_counts.entry(key.to_lowercase()).or_default() += 1;
     }
     let mut additions: Vec<(String, TableSchema)> = Vec::new();
+    // a table written as `${ref(...)}` is matched later, by its own rules
+    let mut described = referenced.is_empty() || sqls.iter().any(|sql| sql.contains("${"));
     for wanted in referenced {
         if schema.resolve_key(&wanted).is_some() {
+            described = true;
             continue;
         }
         let wanted_lower = wanted.to_lowercase();
@@ -2053,6 +2116,12 @@ pub(crate) fn align_prover_schema_to_sqls(schema: &mut ProverSchema, sqls: &[&st
         if let Some(table) = matched {
             additions.push((wanted, table));
         }
+    }
+    if !described && additions.is_empty() {
+        // Every table of the schema is another one: it says nothing about these queries. A schema
+        // without their tables would keep the prover from trying rows for them.
+        schema.tables.clear();
+        return;
     }
     for (name, table) in additions {
         schema.add_table(&name, table);
@@ -3633,6 +3702,8 @@ pub enum ParityCoreRequest {
         now: Option<i64>,
         max_age_seconds: Option<i64>,
         evidence: ContractEvidence,
+        /// List the facts that are lost without these contracts (a label or a fact id).
+        without: Vec<String>,
         schema: Option<PathBuf>,
     },
     ContractsAdmit {
@@ -3791,6 +3862,7 @@ impl ParityCoreRequest {
                 now,
                 max_age_seconds,
                 evidence,
+                without,
                 ..
             } => Output::document(
                 facts_propagate_with_schema(
@@ -3801,6 +3873,7 @@ impl ParityCoreRequest {
                     *now,
                     *max_age_seconds,
                     evidence,
+                    without,
                     schema,
                 ),
                 pretty,

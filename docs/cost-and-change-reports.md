@@ -2,7 +2,7 @@
 
 ## Workload and measured costs from inline SQL
 
-Pass named queries and observed jobs directly to the Rust APIs. These calls run locally in memory, without project files, a workspace, or warehouse access.
+For a Dataform project and an exported job history, use `kumosql workload`, `kumosql model-costs` and `kumosql measured-savings` (see [job history reports](cli.md#job-history-reports)). In Rust, pass named queries and observed jobs directly. These calls run locally in memory, without project files, a workspace, or warehouse access.
 
 ```rust
 use kumosql::refactor::{costs::{self, ObservedJob}, workload::workload_sql};

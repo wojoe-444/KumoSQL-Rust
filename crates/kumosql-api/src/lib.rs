@@ -30,7 +30,7 @@ pub use kumosql_prover::{AssumptionPolicy, CategorySet};
 pub use proofs::{
     checks, checks_with, facts, prove_assuming_assertions, prove_recording, prove_with_contracts,
     prove_with_policy, replay, Check, CheckNaming, ChecksOutput, FactsOutput, Generated,
-    ProofDetails, ProveTerms, ReplayOutput, ReplayReason, ReplayVerdict,
+    ProofDetails, ProveTerms, ReplayOutput, ReplayReason, ReplayVerdict, SkippedJoin,
 };
 
 /// An admission policy from the text of a flag: `admit` is a comma-separated list of assumption
@@ -246,7 +246,9 @@ mod parity_core;
 pub use parity_core::*;
 mod ci_render;
 mod parity_analysis;
+mod unused_contracts;
 pub use ci_render::{OutputFormat, RenderedRequest};
+pub use unused_contracts::UnusedContract;
 mod reduce_keep;
 mod refactor_admission;
 pub use refactor_admission::RefactorAdmission;
@@ -2560,6 +2562,7 @@ pub fn run_with_options(
             let _limit = kumosql_prover::deadline::each_attempt(limit);
             project_scan::begin(options);
             let output = run_inner(request, pretty, text);
+            let output = project_scan::attach_unused(output, pretty);
             project_scan::attach(output, &project_scan::finish(), pretty)
         }))
     };

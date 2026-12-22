@@ -47,6 +47,7 @@
     "timed_out": {"type": "boolean"},
     "applied_facts": {"type": "array", "items": {"type": "string", "pattern": "^fact1:[0-9a-f]{32}$"}},
     "contract_assumptions": {"type": "array", "items": {"type": "string"}},
+    "skipped_joins": {"description": "Joins that a column agreement contract could have removed, and why the proof kept them.", "type": "array", "minItems": 1, "items": {"type": "object", "required": ["side", "source", "reference", "reason"], "additionalProperties": false, "properties": {"side": {"enum": ["left", "right"]}, "source": {"type": "string"}, "reference": {"type": "string"}, "reason": {"type": "string"}}}},
     "excluded_contracts": {"type": "array", "items": {"type": "string"}},
     "record": {"$ref": "#/$defs/proofRecord"}
   },

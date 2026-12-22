@@ -211,6 +211,8 @@ Analysis has these limits:
 
 ## Gap reasons, table status and roots
 
+On the command line, `kumosql lineage --project DIR` takes `--root` and `--table-statuses`.
+
 A lineage table built from job history needs three answers for each column: why it is incomplete, what writes each table, and where lineage is meant to end. These APIs give them. They read the loaded pipeline only. Nothing contacts BigQuery.
 
 To get the whole table in one call, with one row per table, writer and column and one row per referenced table, ready to write as JSON, JSON lines or CSV, see [Warehouse column lineage from job history](warehouse-lineage.md). To compare a staged table of what jobs read (job, table, column, user, time) with the repository, see [Compare a job-lineage table with the repository](job-lineage-compare.md).
@@ -320,6 +322,8 @@ Cycles are found with Tarjan's algorithm and listed in a fixed order. A componen
 
 ## Every writer of a job-built table
 
+On the command line, use `kumosql lineage --project DIR --jobs FILE --writers TABLE`.
+
 A table loaded from job SQL can have several writers: two scheduled queries that append to it, a backfill, or a `CREATE OR REPLACE` followed by later `MERGE`s. `job_sql::with_jobs` traces every writer.
 
 - The table's model is built from one writer. A `CREATE`, a scheduled query's destination, or a copy comes first. Otherwise the writer with the latest run is used. The model's `job_id` and `job_step` name that writer.
@@ -368,6 +372,8 @@ Limits: an `UPDATE` with bare column names from its `FROM` tables resolves them 
 
 ## Production schedules
 
+On the command line, use `kumosql schedules`.
+
 Read Dataform API exports, or the same shape from YAML or JSON files, with `workflow_configs::parse_workflow_configs` and `workflow_configs::parse_release_configs`. Use `parse_release_configs_in` when the release names do not include their repository. These functions do not call Dataform. You fetch the records.
 
 `workflow_configs::scheduled_models` maps each model to the active production schedules that run it. It matches included targets against the keys the pipeline loaded. `workflow_configs::resolve_schedules` applies each schedule's release configuration first and returns a `ScheduleResolution`:
@@ -400,6 +406,8 @@ The pipeline is analysed as loaded. `git_commitish` reports the release's revisi
 Neither function lists an action with `disabled: true`, whether a schedule selects everything, names the action, tags it or reaches it through dependencies. Expansion passes through disabled actions because Dataform's dependency graph keeps them. If `c` reads disabled `b` and `b` reads `a`, a schedule that selects `c` with dependencies runs `a` and `c`. `disabled_skipped` lists the disabled actions a selection reached. A computed `disabled` value is read as enabled and listed in `disabled_unknown`.
 
 ## Policy tags
+
+On the command line, use `kumosql policy-tags`.
 
 `Model::policy_tags` holds the `bigqueryPolicyTags` declared in a model's `columns` config or in a compiled graph's `actionDescriptor.columns`. Each entry has a full field path, so `billing.email` and `shipping.email` stay separate. Use `Model::policy_tags_at(&["billing", "email"])` to inspect one path. A missing entry means nothing is declared. An entry with an empty `tags` list means the config declares an empty list.
 

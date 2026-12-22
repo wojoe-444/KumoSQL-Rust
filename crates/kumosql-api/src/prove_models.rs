@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kumosql_contracts::{ContractSet, ProverBridge, ProverFact};
-use kumosql_facts::admission::{AdmissionContext, SelectionPolicy};
+use kumosql_facts::admission::SelectionPolicy;
 use kumosql_pipeline::actions::{read_gaps, ActionUnknown};
 use kumosql_pipeline::{InputResolution, Pipeline, SchemaFile};
 use kumosql_prover::admission::{Admission, AdmissionCode, AdmissionPolicy, AdmissionReason};
@@ -33,7 +33,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::parity_analysis::{bad_args, bad_input, parse_timeout, FloatArg};
-use crate::project_scan::load_project_with;
+use crate::project_scan::load_project_and_views;
 use crate::{
     load_schema, CliError, Command, CongruenceArgs, Envelope, RefactorAdmission, SearchBounds,
 };
@@ -165,7 +165,7 @@ pub(crate) fn prove_models_with_schema(
     } else {
         (Vec::new(), Vec::new())
     };
-    let pipeline = load_project_with(project_dir, schema, compiled.as_deref())?;
+    let pipeline = load_project_and_views(project_dir, schema, compiled.as_deref())?;
     let declared = in_project(&pipeline, declared);
     let left = resolve(&pipeline, left)?;
     let right = resolve(&pipeline, right)?;
@@ -334,7 +334,7 @@ fn contract_facts(
     } else {
         SelectionPolicy::contractual()
     };
-    let bridge = ProverBridge::from_contracts(set, policy, &AdmissionContext::new());
+    let bridge = ProverBridge::from_contracts(set, policy, &crate::unused_contracts::context());
     if !assume {
         return bridge;
     }

@@ -12,7 +12,7 @@ use kumosql_contracts::{
     prove_equivalent_with_bridge, prove_statements_with_bridge, ApplyReport, Contract, ContractSet,
     ProverBridge, MAX_MANIFEST_BYTES,
 };
-use kumosql_facts::{AdmissionContext, Fact, FactId, Origin, SelectionPolicy};
+use kumosql_facts::{Fact, FactId, Origin, SelectionPolicy};
 use kumosql_pipeline::actions::{read_gaps, ActionUnknown};
 use kumosql_pipeline::{InputResolution, SchemaFile};
 use kumosql_prover::schema::TableFactsSpec;
@@ -155,11 +155,11 @@ pub(crate) fn facts_with_schema(
 
 /// A saved report of `facts` or `mine-facts` is only a container. Only its strict manifest supplies evidence.
 pub(crate) fn load_contracts(path: &Path) -> Result<ContractSet, CliError> {
-    let invalid = || {
-        CliError::new(
-            ErrorKind::BadInput,
-            "expected a valid kumosql/contracts/v1 manifest or facts report",
-        )
+    const EXPECTED: &str = "expected a valid kumosql/contracts/v1 manifest or facts report";
+    let invalid = || CliError::new(ErrorKind::BadInput, EXPECTED);
+    // the message names the place and the problem, never a value of the file
+    let refused = |e: kumosql_contracts::ManifestError| {
+        CliError::new(ErrorKind::BadInput, format!("{EXPECTED}: {e}"))
     };
     let text = read_text_file(
         path,
@@ -177,18 +177,18 @@ pub(crate) fn load_contracts(path: &Path) -> Result<ContractSet, CliError> {
                 .ok_or_else(invalid)?
                 .take()
                 .to_string();
-            return ContractSet::from_json(&manifest).map_err(|_| invalid());
+            return ContractSet::from_json(&manifest).map_err(refused);
         }
-        return ContractSet::from_json(&text).map_err(|_| invalid());
+        return ContractSet::from_json(&text).map_err(refused);
     }
     let is_json = path
         .extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("json"));
     if is_json {
-        return Err(invalid());
+        return ContractSet::from_json(&text).map_err(refused);
     }
-    ContractSet::from_yaml(&text).map_err(|_| invalid())
+    ContractSet::from_yaml(&text).map_err(refused)
 }
 
 /// Evidence available to the prover is separate from the assumptions of its particular proof.
@@ -200,6 +200,19 @@ pub struct ProofDetails {
     pub applied_facts: Vec<FactId>,
     pub contract_assumptions: Vec<String>,
     pub excluded_contracts: Vec<String>,
+    /// Joins that a column agreement contract could have removed, and why it did not.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped_joins: Vec<SkippedJoin>,
+}
+
+/// A join to a table whose columns the source also holds, by contract, that a proof kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SkippedJoin {
+    /// `left` or `right`: the query the join is in.
+    pub side: &'static str,
+    pub source: String,
+    pub reference: String,
+    pub reason: String,
 }
 
 // Parser errors, normalization diagnostics and counterexample rows can contain input literals.
@@ -249,9 +262,10 @@ fn exclusions(
             }
         }
         lines.push(format!(
-            "{} was not admitted ({})",
+            "{} was not admitted ({}): {}",
             fact.fact,
-            codes.join(", ")
+            codes.join(", "),
+            crate::unused_contracts::stated(set.graph(), &fact.fact)
         ));
     }
     for fact in bridge.carried() {
@@ -259,8 +273,10 @@ fn exclusions(
             continue;
         }
         lines.push(format!(
-            "{} could not be represented in the proof schema ({:?})",
-            fact.id, fact.reason
+            "{} could not be represented in the proof schema ({:?}): {}",
+            fact.id,
+            fact.reason,
+            crate::unused_contracts::stated(set.graph(), &fact.id)
         ));
     }
     for fact in &applied.unresolved {
@@ -430,14 +446,16 @@ pub(crate) fn prove_recording_with_schema(
     search: crate::SearchBounds,
     terms: &ProveTerms,
 ) -> Result<Envelope<crate::ProofOutput<EquivalenceStatus>>, CliError> {
+    // `replay` takes the moment itself
     let recorded = ProveTerms {
+        now: None,
         counterexample: false,
         ..terms.clone()
     };
     if record.is_some() && recorded != ProveTerms::default() {
         return Err(CliError::new(
             ErrorKind::BadArguments,
-            "a proof record holds two queries, the contracts and the schema: leave out --record, or --statements, --facts and --now",
+            "a proof record holds two queries, the contracts and the schema: leave out --record, or --statements and --facts",
         ));
     }
     if record.is_some() && !search.is_default() {
@@ -823,6 +841,16 @@ fn prove_core(
                 applied_facts,
                 contract_assumptions: bridged.notes.assumptions,
                 excluded_contracts,
+                skipped_joins: bridged
+                    .skipped_shortcuts
+                    .into_iter()
+                    .map(|s| SkippedJoin {
+                        side: s.side,
+                        source: s.source,
+                        reference: s.reference,
+                        reason: s.reason,
+                    })
+                    .collect(),
             }),
             method: result.proof_method,
             assumptions: listed,
@@ -1010,9 +1038,17 @@ pub(crate) fn replay_with_schema(
         None,
         false,
         Default::default(),
-        &ReadTerms::default(),
+        &ReadTerms {
+            now: crate::project_scan::contracts_now(),
+            ..Default::default()
+        },
     )?;
 
+    // for the report: the proof above admits only the contracts of its tables
+    crate::unused_contracts::admit(
+        &relevant_contracts(&inputs.left_sql, &inputs.right_sql, &set),
+        SelectionPolicy::contractual(),
+    );
     let declared: std::collections::BTreeSet<String> = set
         .contracts()
         .iter()
@@ -1272,11 +1308,7 @@ pub fn checks_with(
 /// --contracts` does. Nothing a manifest says is
 /// checked here: the caller decides whether to authorize the result.
 pub(crate) fn apply_contracts(set: &ContractSet, schema: &mut ProverSchema) {
-    let bridge = ProverBridge::from_contracts(
-        set,
-        SelectionPolicy::contractual(),
-        &AdmissionContext::new(),
-    );
+    let bridge = crate::unused_contracts::admit(set, SelectionPolicy::contractual());
     bridge.apply(schema);
 }
 
@@ -1338,7 +1370,7 @@ mod tests {
         let bridge = ProverBridge::from_contracts(
             &reloaded,
             SelectionPolicy::contractual(),
-            &AdmissionContext::new(),
+            &admission_ctx(None),
         );
         let left = "SELECT o.order_id, c.region, c.subregion FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id";
         let right = "SELECT o.order_id, o.sales_region AS region, o.sales_subregion AS subregion FROM orders o";

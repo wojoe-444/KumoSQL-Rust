@@ -4,7 +4,8 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use clap::Command;
+use clap::builder::ArgPredicate;
+use clap::{Arg, Command};
 use kumosql_cli::{CliError, ErrorKind, LoadedConfig};
 
 /// `--config FILE` and `--no-config`, read from the raw arguments (the file must be known before
@@ -58,24 +59,13 @@ pub fn load(explicit: Option<&Path>, none: bool) -> Result<Option<LoadedConfig>,
     }
 }
 
-/// Subcommands whose `--schema` the file's `schema` key fills in.
-const SCHEMA_COMMANDS: [&str; 15] = [
-    "actions",
-    "transforms",
-    "untangle",
-    "facts",
-    "assertions",
-    "serve",
-    "rewrite",
-    "optimize",
-    "types",
-    "check",
-    "cube-plan",
-    "suggest-tests",
-    "shared-core",
-    "report-map",
-    "mcp call",
-];
+/// Commands with a `--schema` that the file's `schema` key does not fill in: `replay` has the
+/// schema of its record, and `mcp serve` reads the key itself.
+const WITHOUT_SCHEMA_KEY: [&str; 2] = ["replay", "mcp serve"];
+
+/// Commands with a `--compiled` that the file's `compiled` key does not fill in: `mcp serve` reads
+/// the key itself.
+const WITHOUT_COMPILED_KEY: [&str; 1] = ["mcp serve"];
 
 /// Subcommands whose `--strict-admission` the file's `refactor_admission: strict` turns on.
 const REFACTOR_COMMANDS: [&str; 6] = [
@@ -104,75 +94,13 @@ const COST_COMMANDS: [&str; 9] = [
     "model-costs",
 ];
 
-/// The argument of each project command that takes the compiled graph (`change-report` takes the
-/// head project's). A flag beats the file's `compiled` key.
-fn compiled_arg(command: &str) -> Option<&'static str> {
+/// The argument of a command that takes the compiled graph of the project the file is about
+/// (`change-report` takes the head project's). A flag beats the file's `compiled` key.
+fn compiled_arg(command: &str) -> &'static str {
     match command {
-        "actions"
-        | "transforms"
-        | "untangle"
-        | "reduce"
-        | "apply-plan"
-        | "plan-refactor"
-        | "suggest-tests"
-        | "shared-core"
-        | "shared-models"
-        | "overlap"
-        | "rollups"
-        | "consolidate"
-        | "prove-models"
-        | "view-candidates"
-        | "repeated-work"
-        | "advisor"
-        | "table-profile"
-        | "duplicate-drift"
-        | "metric-candidates"
-        | "metric-diff"
-        | "incremental"
-        | "find-expression"
-        | "definition-conflicts"
-        | "policy-tags"
-        | "boundary"
-        | "shared-logic"
-        | "filter-pushdown"
-        | "report-map"
-        | "table-usage"
-        | "workload"
-        | "model-costs"
-        | "measured-savings"
-        | "fd-contracts"
-        | "stand-ins"
-        | "semantic-coverage"
-        | "suggest"
-        | "facts"
-        | "facts-propagate"
-        | "assertions"
-        | "pipeline-graph"
-        | "impact"
-        | "schema-change"
-        | "project-checks"
-        | "column-docs"
-        | "coverage"
-        | "infer-schema"
-        | "duplicates"
-        | "metric-definition"
-        | "metric-proof"
-        | "metrics consistency"
-        | "metrics acknowledge"
-        | "job-lineage-compare"
-        | "warehouse-lineage"
-        | "fingerprint-sql"
-        | "check-malloy"
-        | "serve"
-        | "to-sqlx"
-        | "cube-plan"
-        | "types"
-        | "check"
-        | "snapshot-check"
-        | "mcp call" => Some("compiled"),
-        "verify" => Some("base_compiled"),
-        "change-report" | "ci-check" => Some("head_compiled"),
-        _ => None,
+        "verify" => "base_compiled",
+        "change-report" | "ci-check" => "head_compiled",
+        _ => "compiled",
     }
 }
 
@@ -180,11 +108,13 @@ fn compiled_arg(command: &str) -> Option<&'static str> {
 /// is the last required positional) becomes optional, `--schema` and `--usage` of the commands
 /// that read them take the file's values.
 pub fn apply(command: Command, config: &LoadedConfig) -> Command {
-    walk(command, config, 0)
+    walk(command, config, 0, "")
 }
 
-fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
+/// `parent` is the command that `command` belongs to, empty for the commands of one word.
+fn walk(command: Command, config: &LoadedConfig, depth: usize, parent: &str) -> Command {
     let name = command.get_name().to_string();
+    let path = format!("{parent} {name}").trim().to_string();
     if depth > 0 && (name == "config" || name == "schema") {
         return command;
     }
@@ -224,16 +154,16 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
                 return arg.required(false).default_value(leak(value));
             }
         }
-        if top && SCHEMA_COMMANDS.contains(&name.as_str()) {
+        if !WITHOUT_SCHEMA_KEY.contains(&path.as_str()) && !arg.is_positional() {
             if let (Some(schema), "schema") = (&settings.schema, id.as_str()) {
                 let value = config.resolve_path(schema).to_string_lossy().into_owned();
-                return arg.default_value(leak(value));
+                return project_default(arg, &path, value);
             }
         }
-        if top && compiled_arg(&name) == Some(id.as_str()) {
+        if !WITHOUT_COMPILED_KEY.contains(&path.as_str()) && compiled_arg(&path) == id {
             if let Some(compiled) = &settings.compiled {
                 let value = config.resolve_path(compiled).to_string_lossy().into_owned();
-                return arg.default_value(leak(value));
+                return project_default(arg, &path, value);
             }
         }
         if top && KNOWN_DIFFERENCES_COMMANDS.contains(&name.as_str()) && id == "known_differences" {
@@ -442,7 +372,7 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
                     | "suggest-tests"
                     | "consolidate"
                     | "metric-candidates"
-                    | "consistency"
+                    | "metrics consistency"
             )
             && id == "usage"
             && !settings.usage.is_empty()
@@ -456,8 +386,18 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
         }
         arg
     });
-    command = command.mut_subcommands(|sub| walk(sub, config, depth + 1));
+    let parent = if depth == 0 { "" } else { path.as_str() };
+    command = command.mut_subcommands(|sub| walk(sub, config, depth + 1, parent));
     command
+}
+
+/// The file's `schema` or `compiled` as the default of `arg`. They describe the project, so a
+/// command that reads one only with `--project` gets them only then.
+fn project_default(arg: Arg, command: &str, value: String) -> Arg {
+    if command == "catalog check" {
+        return arg.default_value_if("project", ArgPredicate::IsPresent, leak(value));
+    }
+    arg.default_value(leak(value))
 }
 
 /// Defaults must outlive the parser; the process parses once and exits.

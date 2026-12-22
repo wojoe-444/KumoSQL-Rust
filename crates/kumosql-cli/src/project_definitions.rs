@@ -10,9 +10,9 @@ use kumosql_cli::LoadedConfig;
 const FUNCTIONS: &str = "project_functions";
 const VIEWS: &str = "project_views";
 
-/// The commands that take `--functions`. The `functions` key of `kumosql.yaml` reaches every
+/// The commands that take these flags. The `functions` key of `kumosql.yaml` reaches every
 /// command that loads a project.
-const COMMANDS: [&str; 14] = [
+const COMMANDS: [&str; 16] = [
     "lineage",
     "impact",
     "unused-columns",
@@ -25,6 +25,8 @@ const COMMANDS: [&str; 14] = [
     "metric-diff",
     "metric-candidates",
     "metrics consistency",
+    "metric-proof",
+    "prove-models",
     "mcp serve",
     "mcp call",
 ];
@@ -32,6 +34,9 @@ const COMMANDS: [&str; 14] = [
 /// The one of [`COMMANDS`] that does not take `--views` (and does not read the `views` key): it
 /// compares the project's own reads with the jobs that ran.
 const WITHOUT_VIEWS: &str = "job-lineage-compare";
+
+/// The ones that prove queries equal. A proof does not open the body of a function.
+const WITHOUT_FUNCTIONS: [&str; 2] = ["metric-proof", "prove-models"];
 
 /// Add the flags to each of their commands.
 pub fn add(root: Command) -> Command {
@@ -84,6 +89,9 @@ fn flags(command: &str) -> Vec<Arg> {
     ];
     if command == WITHOUT_VIEWS {
         flags.pop();
+    }
+    if WITHOUT_FUNCTIONS.contains(&command) {
+        flags.remove(0);
     }
     flags
 }

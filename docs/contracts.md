@@ -322,7 +322,7 @@ What it keeps and what it shows:
 Both call `ProverBridge::apply`, so they give the prover identical premises:
 
 * **Pipeline prover.** `ProveModelsOptions::contracts = Some(Arc<ProverBridge>)`, or `kumosql_refactor::pipeline_equivalence::prover_schema_with_contracts(&pipeline, &bridge)`. A result's `assumptions` include the residual assumptions of the contract facts; `PipelineResult::excluded_contracts` lists what was left out and why.
-* **`compare_queries` (MCP).** `Inputs::contracts = Some(Arc<ProverBridge>)`. Foreign keys now appear as needed facts of an `equivalent` answer (`rests_on`, with `standalone contract ... (admitted under the <policy> policy)` as origin and, where nothing checks it, the query that counts violations), and `contract_facts_not_used` lists the rest. No server flag reads a manifest yet.
+* **`compare_queries` (MCP).** `Inputs::contracts = Some(Arc<ProverBridge>)`. Foreign keys now appear as needed facts of an `equivalent` answer (`rests_on`, with `standalone contract ... (admitted under the <policy> policy)` as origin and, where nothing checks it, the query that counts violations), and `contract_facts_not_used` lists the rest. On the command line, give the manifest to `kumosql mcp serve --contracts` or `kumosql mcp call --contracts`.
 
 ### The models' own config facts
 
@@ -432,7 +432,7 @@ Every query reports one row per violation with the key and a `violation_reason`:
 
 ## Unsupported
 
-* Manifest v1 has no derivations (every contract is given), a single evidence record per contract (write two contracts with the same fact for more), values beyond `NULL`, `BOOL`, `INT64` and `STRING`, and no YAML or TOML.
+* Manifest v1 has no derivations (every contract is given), a single evidence record per contract (write two contracts with the same fact for more), values beyond `NULL`, `BOOL`, `INT64` and `STRING`, and no TOML.
 * A manifest's `observations`, `enforcement` and `origin` are its author's statements. Enforcement and passing checks count only when the caller authorizes them; nothing here queries the warehouse or runs a check, and an authorization is the caller's word. `origin: warehouse` is provenance only: it grants nothing. Produce evidence with your own checks.
 * An authorization is judged with the moment the caller passes (`as_of`), not a clock: a wrong `as_of` lets a future-dated pass through. The admission context's `now` is still used by the policy for expiry and age limits.
 * A passing observation with `population` omitted or `unknown` never counts, even when authorized. Admission itself treats an unknown population as non-vacuous; this adapter is stricter because a manifest cannot be audited.

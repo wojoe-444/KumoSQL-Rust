@@ -27,10 +27,10 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["fact", "support", "authorized", "labels"],
+        "required": ["fact", "contract", "support", "authorized", "labels"],
         "additionalProperties": false,
         "properties": {
-          "fact": {"type": "string"},
+          "fact": {"type": "string"}, "contract": {"description": "What the contract states: the kind, the table and the columns.", "type": "string"},
           "support": {"enum": ["enforced", "verified", "contract", "derived"]},
           "authorized": {"type": "boolean"},
           "labels": {"type": "array", "items": {"type": "string"}},
@@ -48,10 +48,10 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["fact", "support", "authorized", "reason", "labels"],
+        "required": ["fact", "contract", "support", "authorized", "reason", "labels"],
         "additionalProperties": false,
         "properties": {
-          "fact": {"type": "string"},
+          "fact": {"type": "string"}, "contract": {"description": "What the contract states: the kind, the table and the columns.", "type": "string"},
           "support": {"enum": ["enforced", "verified", "contract", "derived"]},
           "authorized": {"type": "boolean"},
           "reason": {
@@ -73,12 +73,14 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["fact", "status", "reason_codes"],
+        "required": ["fact", "contract", "labels", "status", "reason_codes", "reasons"],
         "additionalProperties": false,
         "properties": {
-          "fact": {"type": "string"},
+          "fact": {"type": "string"}, "contract": {"description": "What the contract states: the kind, the table and the columns.", "type": "string"},
           "status": {"enum": ["admitted", "excluded", "withheld"]},
-          "reason_codes": {"type": "array", "items": {"type": "string"}}
+          "labels": {"type": "array", "items": {"type": "string"}},
+          "reason_codes": {"type": "array", "items": {"type": "string"}},
+          "reasons": {"description": "The reasons in words.", "type": "array", "items": {"type": "string"}}
         }
       }
     },

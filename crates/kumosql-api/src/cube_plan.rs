@@ -27,8 +27,8 @@ use kumosql_analysis::cube_plan::{
 use kumosql_analysis::cube_semantic::{
     load_output_spec, parse_output_spec, translate_output_spec_with_schema, OutputSpec,
 };
-use kumosql_contracts::{ContractSet, ProverBridge, ProverFact, Support};
-use kumosql_facts::{AdmissionContext, Fact, FactId, Matching, PolicyKind};
+use kumosql_contracts::{ContractSet, ProverFact, Support};
+use kumosql_facts::{Fact, FactId, Matching, PolicyKind};
 
 use crate::proofs::load_contracts;
 use crate::{display_name, require_dir, require_file, CliError, Command, Envelope, ErrorKind};
@@ -209,8 +209,7 @@ fn extract_shortcuts(
     set: &ContractSet,
     policy: ContractPolicy,
 ) -> (Vec<JoinShortcut>, Vec<SkippedJoinShortcut>) {
-    let bridge =
-        ProverBridge::from_contracts(set, policy.to_selection_policy(), &AdmissionContext::new());
+    let bridge = crate::unused_contracts::admit(set, policy.to_selection_policy());
     let authorized = bridge.policy().kind != PolicyKind::Exploratory;
 
     let mut labels_by_fact: BTreeMap<FactId, Vec<String>> = BTreeMap::new();
