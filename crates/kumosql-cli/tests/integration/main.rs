@@ -35,6 +35,7 @@ mod semantic_parity;
 mod shared_api;
 mod untangle;
 mod untangle_expressions;
+mod verify_cycles;
 mod verify_reason;
 
 mod analysis_cache;
@@ -56,6 +57,7 @@ mod near_duplicate_shapes;
 mod parity_analysis;
 mod proof_tiers;
 mod shared_core;
+mod shared_core_mirrors;
 mod shared_core_ranking;
 mod shared_model_conventions;
 mod stack;

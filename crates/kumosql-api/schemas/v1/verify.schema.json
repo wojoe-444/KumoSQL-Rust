@@ -62,6 +62,7 @@
     "timed_out": { "description": "Some proof attempt reached --timeout-seconds and counted as not proved.", "type": "boolean" },
     "evidence": { "type": "string" },
     "stand_in_rewrites": { "description": "Readers rewritten onto a canonical table under a stand-in contract in the base the verdicts rest on (--stand-ins with --admit data). Left out when none.", "type": "array", "items": { "$ref": "#/$defs/stand_in_rewrite" } },
+    "skipped_cycles": {"description": "Dependency cycles no kept output reads. There is no output of them to prove, so they are left out of the proofs and listed here; one the head touches (status unknown) makes the verdict unknown. Left out when none.", "type": "array", "items": { "type": "object", "required": ["models", "status", "changed", "reason"], "additionalProperties": false, "properties": { "models": { "type": "array", "items": { "type": "string" } }, "status": { "enum": ["unchanged", "removed", "unknown"] }, "changed": { "description": "The actions on the cycle, or upstream of it, that differ between the two states.", "type": "array", "items": { "type": "string" } }, "reason": { "type": "string" } } } },
     "stand_in_checks": { "description": "Stand-in rewrites refused or left unverified, each with typed reasons and the contract's read-only check SQL. Left out when none.", "type": "array", "items": { "$ref": "#/$defs/stand_in_check" } }
   },
   "$defs": {

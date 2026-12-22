@@ -44,7 +44,9 @@ use std::sync::OnceLock;
 use indexmap::IndexMap;
 use kumosql_analysis::incremental::{self, IncrementalModel, CONTRACTS};
 use kumosql_analysis::sqlutil;
+use kumosql_pipeline::sqlx_config::project_files;
 use kumosql_sql::ast::*;
+use kumosql_sql::catalog::{volatility, Volatility};
 use kumosql_sql::sqlx::{parse_sqlx_config, split_sqlx_sections, SqlxSectionKind};
 use regex::Regex;
 use serde_json::{json, Value as Json};
@@ -334,36 +336,11 @@ impl Action {
     }
 }
 
-fn sqlx_files(base: &Path, out: &mut Vec<std::path::PathBuf>) {
-    let Ok(entries) = kumosql_core::fs_paths::read_dir(base) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            sqlx_files(&path, out);
-        } else if path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("sqlx"))
-        {
-            out.push(path);
-        }
-    }
-}
-
 /// The project's actions by lower-case name, in file order, with `${ref()}` resolved to the bare
 /// table name.
 pub fn read_project(root: &Path) -> IndexMap<String, Action> {
-    let base = if root.join("definitions").is_dir() {
-        root.join("definitions")
-    } else {
-        root.to_path_buf()
-    };
-    let mut files = Vec::new();
-    sqlx_files(&base, &mut files);
-    files.sort();
     let mut actions = IndexMap::new();
-    for path in files {
+    for (relative, path) in project_files(root, &[]).0 {
         let Ok(bytes) = kumosql_core::fs_paths::read(&path) else {
             continue;
         };
@@ -390,11 +367,6 @@ pub fn read_project(root: &Path) -> IndexMap<String, Action> {
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_default()
             });
-        let relative = path
-            .strip_prefix(root)
-            .unwrap_or(&path)
-            .to_string_lossy()
-            .replace('\\', "/");
         let mut action = Action {
             name: name.clone(),
             kind: kind.clone(),
@@ -2155,18 +2127,16 @@ fn patterns(
     (base.clone(), blockers)
 }
 
+/// A value no rerun repeats: per row, or by who runs it.
 fn is_random(f: &Function) -> bool {
     matches!(
-        sqlutil::base_function_name(f).as_str(),
-        "RAND" | "GENERATE_UUID"
+        volatility(&f.upper_name()),
+        Some(Volatility::PerRow | Volatility::User)
     )
 }
 
 fn is_clock(f: &Function) -> bool {
-    matches!(
-        sqlutil::base_function_name(f).as_str(),
-        "CURRENT_TIMESTAMP" | "CURRENT_DATE" | "CURRENT_DATETIME" | "CURRENT_TIME"
-    )
+    volatility(&f.upper_name()) == Some(Volatility::Clock)
 }
 
 fn query_blockers(q: &Query) -> (Vec<Blocker>, Vec<String>) {

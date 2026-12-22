@@ -233,6 +233,10 @@ pub struct VerifyOutput {
     /// With `--stand-ins`: every rewrite refused, with typed reasons and the check SQL.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub stand_in_checks: Vec<Value>,
+    /// Dependency cycles no kept output reads, each `{models, status, changed, reason}`. They are
+    /// not proved; one the head touches makes the verdict `unknown`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped_cycles: Vec<Value>,
 }
 
 /// Re-prove every kept output of `head` against `base`. Each side is a project folder or a git
@@ -286,8 +290,17 @@ pub(crate) fn verify_with_schema(
             evidence: EVIDENCE.to_string(),
             stand_in_rewrites: verification.stand_in_rewrites.clone(),
             stand_in_checks: verification.stand_in_checks.clone(),
+            skipped_cycles: skipped_cycles_json(&verification),
         },
     ))
+}
+
+fn skipped_cycles_json(verification: &Verification) -> Vec<Value> {
+    verification
+        .skipped_cycles
+        .iter()
+        .map(|c| c.to_json())
+        .collect()
 }
 
 // ------------------------------------------------------------------------------- apply-plan
@@ -330,6 +343,9 @@ pub struct ApplyPlanOutput {
     pub stand_in_rewrites: Vec<Value>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub timed_out: bool,
+    /// Dependency cycles no kept output reads, as for [`VerifyOutput::skipped_cycles`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skipped_cycles: Vec<Value>,
     /// The `--max-seconds` budget ran out: the result is partial (a step was skipped or cut
     /// short, or the final proof was; a proof cut short counts as not proved). Left out when the
     /// run finished within its budget.
@@ -443,6 +459,7 @@ pub(crate) fn apply_plan_with_schema(
             stand_in_checks: run.stand_in_checks.clone(),
             stand_in_rewrites: run.stand_in_rewrites.clone(),
             timed_out: verification.timed_out,
+            skipped_cycles: skipped_cycles_json(verification),
             budget_exhausted: run.budget_exhausted,
             skipped_steps: run.skipped_steps.clone(),
             evidence: EVIDENCE.to_string(),

@@ -35,6 +35,7 @@ use kumosql_sql::ast::{
     BinaryOperator, Expr, Function, FunctionArg, GroupBy, GroupByItem, Literal, ObjectName, Query,
     Select, SelectItem, SetExpr, TableFactor, TableName,
 };
+use kumosql_sql::catalog::{volatility, Volatility};
 use kumosql_sql::token::quoted_end;
 use kumosql_sql::{expr_to_sql, parse_expr};
 use regex::Regex;
@@ -176,7 +177,7 @@ fn constant(node: &Expr) -> bool {
                 let name = function_name(f);
                 if f.over.is_some()
                     || crate::signatures::is_aggregate(&name)
-                    || name == "RAND"
+                    || volatility(&name) == Some(Volatility::PerRow)
                     || f.args.iter().any(|a| matches!(a, FunctionArg::Wildcard))
                 {
                     found = false;

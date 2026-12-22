@@ -116,7 +116,7 @@ impl Facts<'_> {
     }
 }
 
-pub(super) fn is_own_id(table: &str, column: &str) -> bool {
+pub(crate) fn is_own_id(table: &str, column: &str) -> bool {
     let strip = |name: &str| -> Vec<String> {
         crate::stand_in_discovery::tokens(name)
             .into_iter()
@@ -155,6 +155,55 @@ pub(super) fn may_repeat(nodes: &[Node], node: usize, facts: &Facts<'_>) -> bool
 
 fn short(table: &str) -> &str {
     last_part(table)
+}
+
+/// The columns of node `node` that `rel` reads anywhere.
+pub(super) fn node_columns(rel: &Rel, node: usize) -> BTreeSet<String> {
+    let steps = rel.nodes.iter().filter_map(|n| n.step.as_ref());
+    let exprs = rel
+        .columns
+        .iter()
+        .map(|(_, e)| e)
+        .chain(&rel.filters)
+        .chain(rel.group.iter().flatten())
+        .chain(&rel.having)
+        .chain(&rel.qualify)
+        .chain(
+            rel.nodes
+                .iter()
+                .flat_map(|n| n.filters.iter().chain(&n.qualify)),
+        )
+        .chain(steps.flat_map(|s| {
+            let on = s.on.iter().flat_map(|(a, b)| [a, b]);
+            on.chain(&s.extra)
+        }));
+    let mut out = BTreeSet::new();
+    for e in exprs {
+        visit_columns(e, &mut |c| {
+            if let Some((n, path)) = column_of(c) {
+                if n == node {
+                    out.extend(path.first().map(|p| p.value.to_lowercase()));
+                }
+            }
+        });
+    }
+    out
+}
+
+/// Whether two reads differ only by unfiltered copies of one source that carry `columns`.
+fn same_rows(a: &Node, b: &Node, columns: &BTreeSet<String>) -> bool {
+    fn source(n: &Node) -> &str {
+        n.mirror
+            .as_ref()
+            .map_or(n.read.as_str(), |m| m.root.as_str())
+    }
+    let mut copies = [a, b]
+        .into_iter()
+        .filter_map(|n| n.mirror.as_deref())
+        .peekable();
+    copies.peek().is_some()
+        && source(a) == source(b)
+        && copies.all(|m| m.unfiltered && columns.iter().all(|c| m.carries(c)))
 }
 
 /// Place `rel` in `base`, or say why it does not fit.
@@ -261,7 +310,8 @@ pub(super) fn fit(rel: &Rel, base: &Base, facts: &Facts<'_>) -> Result<Fit, BTre
             ));
         }
         if node.read != theirs_node.read {
-            if (facts.in_repo)(&node.read) || (facts.in_repo)(&theirs_node.read) {
+            let mirrored = same_rows(node, theirs_node, &node_columns(rel, i));
+            if !mirrored && ((facts.in_repo)(&node.read) || (facts.in_repo)(&theirs_node.read)) {
                 refused.insert(format!(
                     "reads {} where the base reads {}",
                     node.read, theirs_node.read

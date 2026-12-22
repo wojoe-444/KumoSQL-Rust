@@ -13,6 +13,8 @@
 mod plan;
 mod trace;
 
+pub(crate) use plan::is_own_id;
+
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
@@ -26,8 +28,8 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use crate::model_overlap::{canonicalize_source, deadline_passed, resolve_key, EquivalenceMap};
-use crate::stand_in_discovery::{detect_thin_wrappers, last_part, round3};
-use plan::{check_sql, fit, may_repeat, row_level_parts, thin, Base, Facts, Fit};
+use crate::stand_in_discovery::{detect_thin_wrappers, last_part, round3, WrapperInfo};
+use plan::{check_sql, fit, may_repeat, node_columns, row_level_parts, thin, Base, Facts, Fit};
 use trace::{
     below_aggregate, column_of, is_calendar, is_date_bucket, joins_of, nodes_of, plain_text,
     renumber, unresolved, Naming, Node, Own, Rel, Step, Tracer,
@@ -497,6 +499,7 @@ struct JoinShape {
 
 struct Engine<'a> {
     pipeline: &'a Pipeline,
+    wrappers: &'a BTreeMap<String, WrapperInfo>,
     models: Vec<Traced<'a>>,
     /// Stand-in pairs' kept side, by the table both count as.
     preferred: BTreeMap<String, String>,
@@ -521,14 +524,18 @@ impl<'a> Engine<'a> {
         self.joins[i].get_or_init(|| self.models[i].all_joins())
     }
 
+    /// The declared unique keys of a table, or of the source a wrapper copies.
+    fn unique_keys(&self, table: &str) -> Option<&Vec<Vec<String>>> {
+        let keys = &self.pipeline.source_unique_keys;
+        keys.get(table)
+            .or_else(|| keys.get(&self.wrappers.get(table)?.root))
+    }
+
     fn declared_unique(&self, table: &str, columns: &BTreeSet<String>) -> bool {
-        self.pipeline
-            .source_unique_keys
-            .get(table)
-            .is_some_and(|keys| {
-                keys.iter()
-                    .any(|k| !k.is_empty() && k.iter().all(|c| columns.contains(&c.to_lowercase())))
-            })
+        self.unique_keys(table).is_some_and(|keys| {
+            keys.iter()
+                .any(|k| !k.is_empty() && k.iter().all(|c| columns.contains(&c.to_lowercase())))
+        })
     }
 
     /// The tables a node reads.
@@ -619,10 +626,13 @@ impl<'a> Engine<'a> {
                 conditions.entry(text.join("\n")).or_insert((0, n)).0 += 1;
             }
         }
-        let read = self
-            .preferred
-            .get(table)
-            .cloned()
+        let preferred = self.preferred.get(table);
+        // a copy of the preferred table has its rows too, so it may be read in its place
+        let mirror = self.mirror_read(table, members).filter(|read| {
+            preferred.is_none_or(|p| self.wrappers.get(read).is_some_and(|w| w.root == *p))
+        });
+        let read = mirror
+            .or_else(|| preferred.cloned())
             .or_else(|| {
                 reads
                     .iter()
@@ -638,9 +648,15 @@ impl<'a> Engine<'a> {
             }
             _ => (Vec::new(), Vec::new()),
         };
+        let mirror = members
+            .iter()
+            .flat_map(|&i| &self.models[i].rel.nodes)
+            .find(|n| n.table == table && n.read == read)
+            .and_then(|n| n.mirror.clone());
         Node {
             table: table.to_string(),
             read,
+            mirror,
             filters,
             qualify,
             step: None,
@@ -650,6 +666,38 @@ impl<'a> Engine<'a> {
                 .find(|n| n.table == table)
                 .and_then(|n| n.derived.clone()),
         }
+    }
+
+    /// The unfiltered copy of `table` some member reads, when it has every column the members
+    /// read from the source itself: it has the copy's own columns besides.
+    fn mirror_read(&self, table: &str, members: &[usize]) -> Option<String> {
+        let uses = || {
+            members.iter().flat_map(|&i| {
+                let rel = &self.models[i].rel;
+                let nodes = rel.nodes.iter().enumerate();
+                nodes
+                    .filter(|(_, n)| n.table == table)
+                    .map(move |(at, n)| (rel, at, n))
+            })
+        };
+        let needed: BTreeSet<String> = uses()
+            .filter(|(_, _, n)| n.mirror.is_none())
+            .flat_map(|(rel, at, _)| node_columns(rel, at))
+            .collect();
+        let mut reads: BTreeMap<&str, usize> = BTreeMap::new();
+        for (_, _, n) in uses() {
+            let full = n
+                .mirror
+                .as_ref()
+                .is_some_and(|m| m.unfiltered && needed.iter().all(|c| m.carries(c)));
+            if full {
+                *reads.entry(n.read.as_str()).or_default() += 1;
+            }
+        }
+        reads
+            .into_iter()
+            .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(a.0)))
+            .map(|(k, _)| k.to_string())
     }
 
     /// Outer join the core joins `base` lacks, as long as they cannot repeat its rows
@@ -1378,7 +1426,7 @@ impl<'a> Engine<'a> {
             .unwrap_or(0);
         let grain_node = base.nodes.get(grain_table);
         let grain = grain_node
-            .and_then(|n| self.pipeline.source_unique_keys.get(&n.read))
+            .and_then(|n| self.unique_keys(&n.read))
             .and_then(|keys| keys.iter().find(|k| !k.is_empty()))
             .map(|k| k.iter().map(|c| c.to_lowercase()).collect())
             .unwrap_or_default();
@@ -1567,7 +1615,7 @@ pub fn find_shared_cores(pipeline: &Pipeline, options: &SharedCoreOptions<'_>) -
     let wrappers = detect_thin_wrappers(pipeline);
     let eq = EquivalenceMap::new(options.stand_in_equivalences, pipeline);
     let canonical = |key: &str| canonicalize_source(key, &wrappers, &eq);
-    let mut tracer = Tracer::new(pipeline, options.schema, &canonical);
+    let mut tracer = Tracer::new(pipeline, options.schema, &wrappers, &canonical);
     let mut models: Vec<Traced<'_>> = Vec::new();
     let mut order: Vec<&String> = pipeline.topological_order().iter().collect();
     let listed: BTreeSet<&String> = order.iter().copied().collect();
@@ -1637,6 +1685,7 @@ pub fn find_shared_cores(pipeline: &Pipeline, options: &SharedCoreOptions<'_>) -
         .collect();
     let engine = Engine {
         pipeline,
+        wrappers: &wrappers,
         joins: models.iter().map(|_| OnceCell::new()).collect(),
         models,
         preferred,
@@ -1677,5 +1726,7 @@ fn rank(clusters: &mut [SharedCoreCluster]) {
     });
 }
 
+#[cfg(test)]
+mod mirror_tests;
 #[cfg(test)]
 mod tests;
