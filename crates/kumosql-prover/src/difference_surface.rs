@@ -110,6 +110,7 @@ pub fn find_difference_surface(
         search: opts.search,
         ..SmtOptions::default()
     };
+    let _limit = crate::deadline::attempt(opts.timeout);
     if static_proof(&l, &r, smt.schema, &smt).proven {
         return None;
     }

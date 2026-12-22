@@ -23,6 +23,8 @@ use kumosql_contracts::contract_files::{
     document_shape, read_fd_document, read_stand_in_document, DocumentShape, LoadedFdContract,
 };
 use kumosql_contracts::fd::FdKind;
+use kumosql_contracts::stand_in::StandInContract;
+use kumosql_contracts::ContractAssertion;
 use kumosql_mcp::tools::semantic_contracts::{
     catalog_to_snapshot, facts_for_written_table, malloy_sources_of, parse_dashboards,
     project_tie_facts, read_catalog, spec_refs, split_contract_docs, MAX_FILE_CONTRACTS,
@@ -167,6 +169,26 @@ pub struct RelatedOwnerCheck {
     pub sql: String,
 }
 
+/// A contract's check as a Dataform assertion, to save in the project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AssertionFile {
+    pub name: String,
+    /// Such as `fd_customer_name.sqlx`. The usual folder is `definitions/assertions`.
+    pub file_name: String,
+    /// The text of the file.
+    pub source: String,
+}
+
+impl From<ContractAssertion> for AssertionFile {
+    fn from(assertion: ContractAssertion) -> Self {
+        Self {
+            name: assertion.name,
+            file_name: assertion.file_name,
+            source: assertion.source,
+        }
+    }
+}
+
 /// One FD contract.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FdContractState {
@@ -185,6 +207,8 @@ pub struct FdContractState {
     /// A read-only query that returns the rows that break the contract.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub check_sql: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assertion: Option<AssertionFile>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub related_owner_checks: Vec<RelatedOwnerCheck>,
     /// The models that read a dependent column.
@@ -271,6 +295,7 @@ pub fn fd_contracts(
             ties,
             usable_in_proofs: contract.kind == FdKind::Entity && contract.to_prover_fd().is_ok(),
             check_sql: checked.violation_sql().ok(),
+            assertion: checked.dataform_assertion(None).ok().map(Into::into),
             related_owner_checks: checked
                 .related_owner_checks()
                 .unwrap_or_default()
@@ -366,12 +391,43 @@ pub struct StandInNote {
     pub note: String,
 }
 
+/// How to check one stand-in contract on the data. KumoSQL does not run it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StandInCheck {
+    pub contract_id: String,
+    pub stand_in: String,
+    pub canonical: String,
+    /// A read-only query that returns the rows that break the contract, each with its key and a
+    /// `violation_reason`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check_sql: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assertion: Option<AssertionFile>,
+    /// Why there is no check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+fn stand_in_check(contract: &StandInContract) -> StandInCheck {
+    let sql = contract.violation_sql();
+    StandInCheck {
+        contract_id: contract.id.clone(),
+        stand_in: contract.stand_in.clone(),
+        canonical: contract.canonical.clone(),
+        assertion: contract.dataform_assertion(None).ok().map(Into::into),
+        error: sql.as_ref().err().map(|e| e.to_string()),
+        check_sql: sql.ok(),
+    }
+}
+
 /// The report of [`stand_ins`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct StandInsReport {
     #[serde(flatten)]
     pub compliance: StandInComplianceReport,
     pub tables: Vec<StandInTable>,
+    /// One entry per contract.
+    pub checks: Vec<StandInCheck>,
     pub errors: Vec<ContractDocumentError>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<StandInNote>,
@@ -468,6 +524,7 @@ pub fn stand_ins(
         StandInsReport {
             compliance,
             tables,
+            checks: contracts.iter().map(stand_in_check).collect(),
             errors,
             notes,
             skipped_documents,

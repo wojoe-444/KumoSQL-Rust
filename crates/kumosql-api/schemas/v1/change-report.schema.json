@@ -405,6 +405,18 @@
         "definition_changed": { "$ref": "#/$defs/strings" },
         "class": { "$ref": "#/$defs/changeClass" },
         "class_evidence": { "$ref": "#/$defs/classEvidence" },
+        "except_when": {
+          "description": "For an unproven change: a condition that covers every difference, when one was found that class_evidence does not state. Rows that satisfy it may still be equal.",
+          "type": "object",
+          "required": ["sql", "tables", "exact", "description"],
+          "additionalProperties": false,
+          "properties": {
+            "sql": { "type": "string" },
+            "tables": { "$ref": "#/$defs/strings" },
+            "exact": { "description": "Whether every row that satisfies the condition differs.", "type": "boolean" },
+            "description": { "type": "string" }
+          }
+        },
         "overlaps": {
           "description": "With --overlaps, for an added or modified model: the other tables of the head that already compute what it computes, and the tables this change removes that did. At most 25 models are compared.",
           "type": "object",

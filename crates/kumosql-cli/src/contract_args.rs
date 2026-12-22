@@ -45,7 +45,7 @@ pub struct ContractsWithdraw {
     #[command(flatten)]
     evidence: crate::shared_args::ContractEvidenceArgs,
     /// The time limit of each proof, in seconds.
-    #[arg(long, value_name = "SECONDS")]
+    #[arg(long, visible_alias = "timeout-seconds", value_name = "SECONDS")]
     timeout: Option<f64>,
     #[command(flatten)]
     search: crate::shared_args::SearchArgs,

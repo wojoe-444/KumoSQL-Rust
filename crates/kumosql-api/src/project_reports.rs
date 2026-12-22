@@ -586,7 +586,7 @@ pub fn report_map(
         top,
         schema: project.schema,
         malloy_ignore: &ignore,
-        proof_timeout: DEFAULT_PROOF_TIMEOUT,
+        proof_timeout: kumosql_prover::deadline::attempt_limit().unwrap_or(DEFAULT_PROOF_TIMEOUT),
     };
     let mapped = report_mapping(&pipeline, report, models, &options).map_err(|e| match e {
         ReportMappingError::Map(ReportMapError::ZeroTop) => bad_args("--top must be at least 1"),

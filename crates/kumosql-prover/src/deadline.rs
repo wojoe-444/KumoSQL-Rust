@@ -11,6 +11,10 @@
 //! [`scope`] installs a deadline for the current thread (nested scopes keep the earlier of the
 //! two) and [`hit`] tells whether any check has seen it pass. Without a scope every check is a
 //! single thread-local read.
+//!
+//! [`each_attempt`] sets a limit for every proof attempt of the thread that has none of its own
+//! ([`crate::ProveOptions::timeout`]), so a caller can bound the proofs of code that does not pass
+//! its options on.
 
 use std::cell::Cell;
 use std::marker::PhantomData;
@@ -35,6 +39,7 @@ const CHECK_EVERY: u32 = 32;
 
 thread_local! {
     static LIMIT: Cell<Option<Instant>> = const { Cell::new(None) };
+    static ATTEMPT: Cell<Option<Duration>> = const { Cell::new(None) };
     static HIT: Cell<bool> = const { Cell::new(false) };
     static TICKS: Cell<u32> = const { Cell::new(0) };
 }
@@ -91,6 +96,39 @@ pub fn scope(timeout: Option<Duration>) -> Scope {
         previous_hit,
         _thread_bound: PhantomData,
     }
+}
+
+/// Keeps the limit of [`each_attempt`]; dropping it restores the previous one.
+#[must_use = "the limit ends when this is dropped"]
+pub struct AttemptLimit {
+    previous: Option<Duration>,
+    _thread_bound: PhantomData<*const ()>,
+}
+
+/// Limit every proof attempt of this thread that names no limit of its own. `None` removes the
+/// limit.
+pub fn each_attempt(limit: Option<Duration>) -> AttemptLimit {
+    AttemptLimit {
+        previous: ATTEMPT.replace(limit),
+        _thread_bound: PhantomData,
+    }
+}
+
+impl Drop for AttemptLimit {
+    fn drop(&mut self) {
+        ATTEMPT.set(self.previous);
+    }
+}
+
+/// The limit of [`each_attempt`], if one is set.
+pub fn attempt_limit() -> Option<Duration> {
+    ATTEMPT.get()
+}
+
+/// The scope of one proof attempt: its own `timeout`, or else the limit of [`each_attempt`]. An
+/// attempt within an attempt ends with the outer one.
+pub(crate) fn attempt(timeout: Option<Duration>) -> Scope {
+    scope(timeout.or_else(attempt_limit))
 }
 
 impl Drop for Scope {
@@ -151,6 +189,24 @@ pub fn remaining() -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_attempt_without_a_limit_takes_the_one_of_the_thread() {
+        {
+            let _each = each_attempt(Some(Duration::ZERO));
+            assert!(!expired());
+            {
+                let _attempt = attempt(None);
+                assert!(expired());
+            }
+            assert!(!expired());
+            let _own = attempt(Some(Duration::from_secs(60)));
+            assert!(!expired());
+        }
+        assert_eq!(attempt_limit(), None);
+        let _attempt = attempt(None);
+        assert_eq!(remaining(), None);
+    }
 
     #[test]
     fn parses_only_whole_millisecond_counts_in_range() {

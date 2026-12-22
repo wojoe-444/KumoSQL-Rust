@@ -227,8 +227,20 @@ pub fn check_containment_with_ties(
     search: &SearchConfig,
     same_tie_breaking: bool,
 ) -> ContainmentResult {
+    let _limit = crate::deadline::attempt(None);
     let mut result =
         check_containment_inner(narrow, broad, schema, semantics, search, same_tie_breaking);
+    // a counterexample was checked in full, so it stands
+    let timed_out = result.status != ContainmentStatus::NotContained && crate::deadline::expired();
+    if timed_out {
+        result = ContainmentResult::unknown(
+            semantics,
+            format!(
+                "{}the time limit was reached before the containment was proven or refuted",
+                crate::deadline::TIMED_OUT_PREFIX
+            ),
+        );
+    }
     if result.status == ContainmentStatus::Unknown && result.unknown_reason.is_none() {
         let parse = |text: &str| {
             let masked = crate::sqlx::Input::new(text).ok()?;
@@ -238,6 +250,7 @@ pub fn check_containment_with_ties(
         result.unknown_reason = Some(crate::verdict_reason::derive(
             &crate::verdict_reason::Signals {
                 unsupported: result.unsupported,
+                timed_out,
                 ..crate::verdict_reason::Signals::text(&result.reason)
             },
             pair.as_ref().map(|(n, b)| (n, b)),
@@ -965,8 +978,8 @@ pub struct ContainmentAssessment {
     pub method: Option<String>,
     /// The premises the proof consumed, with how each stands for this claim.
     pub premises: Vec<Premise>,
-    /// Set for [`ProofOutcome::Unresolved`]. Containment has no time budget, so it is never
-    /// [`UnresolvedCause::TimedOut`].
+    /// Set for [`ProofOutcome::Unresolved`]. It is [`UnresolvedCause::TimedOut`] only under a
+    /// limit of the thread ([`crate::deadline`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unresolved: Option<UnresolvedCause>,
     /// Neither query's rows depend on how tied rows are broken, judged without declared keys.
@@ -1049,6 +1062,9 @@ pub fn assess_containment(
         ContainmentStatus::NotContained => (ProofOutcome::WitnessedDifference, None),
         ContainmentStatus::Unknown if result.unsupported => {
             (ProofOutcome::Unresolved, Some(UnresolvedCause::Unsupported))
+        }
+        ContainmentStatus::Unknown if crate::deadline::is_timeout_reason(&result.reason) => {
+            (ProofOutcome::Unresolved, Some(UnresolvedCause::TimedOut))
         }
         ContainmentStatus::Unknown => (
             ProofOutcome::Unresolved,

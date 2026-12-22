@@ -290,10 +290,24 @@ pub struct ModelChange {
     /// affected columns and rows with the predicate diff, or the typed `unknown_reason`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class_evidence: Option<Value>,
+    /// A condition that covers every difference of an unproven change, when one was found that the
+    /// class evidence does not state: rows that satisfy it may still be equal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub except_when: Option<ExceptWhen>,
     /// With `--overlaps`: the tables of the head that already compute what this added or modified
     /// model computes, as `kumosql overlap` reports them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlaps: Option<Value>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ExceptWhen {
+    /// The condition, over the columns of `tables`.
+    pub sql: String,
+    pub tables: Vec<String>,
+    /// Whether every row that satisfies the condition differs.
+    pub exact: bool,
+    pub description: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -386,6 +400,7 @@ pub(crate) fn change_report_with_schema(
             [&head_side.pipeline, &base_side.pipeline],
         )?,
         cost_inputs: cost_context.as_ref(),
+        explain_differences: true,
         ..Default::default()
     };
     let (base, head) = (base_side.pipeline, head_side.pipeline);
@@ -397,8 +412,15 @@ pub(crate) fn change_report_with_schema(
     // Use diagnostic codes from both pipelines instead of the free-form messages.
     // A masked Dataform expression can be on either side, so each side names its own.
     let changes = head.restore_masked(base.restore_masked(report["changes"].take()));
-    let changes: Vec<ModelChange> = serde_json::from_value(changes)
+    let mut changes: Vec<ModelChange> = serde_json::from_value(changes)
         .map_err(|_| CliError::internal("the change report has an unexpected shape"))?;
+    for change in &mut changes {
+        // an exact condition is part of the evidence for the class
+        let stated = change.class_evidence.as_ref();
+        if stated.is_some_and(|evidence| evidence.get("difference_surface").is_some()) {
+            change.except_when = None;
+        }
+    }
     let unmatched_external_consumers = report["unmatched_external_consumers"]
         .take()
         .as_array()

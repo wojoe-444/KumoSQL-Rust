@@ -8,7 +8,7 @@ use kumosql_cli::{
     MetricConsistencyParams, Request,
 };
 
-use super::shared_args::CompiledArg;
+use super::shared_args::{CompiledArg, SearchArgs};
 use super::Common;
 
 /// What `metrics consistency` prints.
@@ -94,12 +94,14 @@ enum MetricsSub {
         #[arg(long, value_enum, default_value = "json")]
         format: ConsistencyFormatArg,
         /// Also try to prove each pair that differs by definition (the `metric-proof` verdict);
-        /// an `unknown` stays `unknown`. Each proof is limited to 30 seconds.
+        /// an `unknown` stays `unknown`. Each proof is limited to 30 seconds, or --timeout-seconds.
         #[arg(long)]
         prove: bool,
         /// Maximum number of pairs to prove when --prove is set (default 25; 0 = unlimited).
         #[arg(long = "max-proofs", value_name = "N")]
         max_proofs: Option<usize>,
+        #[command(flatten)]
+        search: SearchArgs,
         /// A link to the JSON document, written into the Markdown report.
         #[arg(long = "json-link", value_name = "URL")]
         json_link: Option<String>,
@@ -190,6 +192,7 @@ impl MetricsArgs {
                 format,
                 prove,
                 max_proofs,
+                search,
                 json_link,
                 baseline,
                 fail_on,
@@ -234,6 +237,7 @@ impl MetricsArgs {
                             min_score,
                             prove,
                             max_proofs,
+                            search: search.bounds(),
                             max_age_days,
                             as_of,
                             baseline,

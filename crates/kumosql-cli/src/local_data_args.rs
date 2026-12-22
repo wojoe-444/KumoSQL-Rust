@@ -216,12 +216,17 @@ pub enum LocalData {
         /// Key mapping to the joined table as key_column=other_column (repeatable).
         #[arg(long = "on", requires = "join")]
         on: Vec<String>,
+        /// Count the rows that find no partner by the values of one column of the table
+        /// (left:COL) or of the joined table (right:COL). The values are shown.
+        #[arg(long, value_name = "SIDE:COL", requires = "join")]
+        split: Option<String>,
         #[command(flatten)]
         rows: Rows,
         /// Show the key values of the largest repeating groups.
         #[arg(long)]
         include_samples: bool,
-        /// How many of the largest repeating groups are listed (1 to 100).
+        /// How many of the largest repeating groups, and of the values of --split, are listed (1 to
+        /// 100).
         #[arg(long, default_value_t = 5)]
         top: usize,
         /// Exit with status 3 when the gate trips.
@@ -385,6 +390,7 @@ impl LocalData {
                 keys,
                 join,
                 on,
+                split,
                 rows,
                 include_samples,
                 top,
@@ -396,6 +402,7 @@ impl LocalData {
                     keys,
                     join,
                     on,
+                    split,
                     include_samples,
                     top,
                     from: rows.tables()?,

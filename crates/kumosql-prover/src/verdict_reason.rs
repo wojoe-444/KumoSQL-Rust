@@ -292,7 +292,8 @@ pub fn derive(signals: &Signals<'_>, pair: Option<(&Query, &Query)>, scope: &str
             unit("whole proof attempt"),
             Resolution {
                 kind: ResolutionKind::RaiseLimit,
-                detail: "raise the time limit (ProveOptions::timeout), or compare smaller queries"
+                detail: "raise the time limit (--timeout-seconds, in the library \
+                         ProveOptions::timeout), or compare smaller queries"
                     .into(),
                 rule_family: None,
             },

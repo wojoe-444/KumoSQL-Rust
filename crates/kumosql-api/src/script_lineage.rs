@@ -4,7 +4,7 @@
 //! ([`kumosql_lineage`]). The answer is the whole lineage or the one record that is missing;
 //! there is no partial result. Only the files named are read, and nothing is written.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use kumosql_analysis::baseline::GateResult;
@@ -56,8 +56,9 @@ pub struct ScriptLineageArgs {
     pub definitions: Vec<PathBuf>,
     /// The columns of files a `LOAD DATA` reads without a schema: a JSON object by URI.
     pub file_columns: Option<PathBuf>,
-    /// A job history, for the SQL that child jobs ran.
-    pub jobs: Option<PathBuf>,
+    /// Job histories, for the SQL that child jobs ran. A job that several of them hold counts
+    /// once.
+    pub jobs: Vec<PathBuf>,
     /// The job that ran the script.
     pub job_id: Option<String>,
     pub project: Option<String>,
@@ -626,18 +627,23 @@ pub fn script_lineage(args: &ScriptLineageArgs) -> Result<Envelope<ScriptLineage
     }
     let mut catalog = Catalog::with_defaults(args.project.as_deref(), args.dataset.as_deref());
 
-    let jobs = match &args.jobs {
-        Some(path) => {
-            require_file(path, "--jobs file")?;
-            load_jobs(path).map_err(|_| {
-                bad_input(format!(
-                    "--jobs {} is not a job history (JSON, JSON lines or CSV)",
-                    display_name(path)
-                ))
-            })?
-        }
-        None => Vec::new(),
-    };
+    let mut jobs = Vec::new();
+    let mut seen = BTreeSet::new();
+    for path in &args.jobs {
+        require_file(path, "--jobs file")?;
+        let read = load_jobs(path).map_err(|_| {
+            bad_input(format!(
+                "--jobs {} is not a job history (JSON, JSON lines or CSV)",
+                display_name(path)
+            ))
+        })?;
+        // overlapping exports repeat a job, and one of them may lack its query text
+        jobs.extend(read.into_iter().filter(|job| {
+            job.query.trim().is_empty()
+                || job.job_id.is_empty()
+                || seen.insert((job.project.clone(), job.job_id.clone()))
+        }));
+    }
 
     let mut scripts: Vec<ScriptInput> = Vec::new();
     for source in &args.scripts {
@@ -675,7 +681,7 @@ pub fn script_lineage(args: &ScriptLineageArgs) -> Result<Envelope<ScriptLineage
             ));
         }
         (Some(id), []) => {
-            if args.jobs.is_none() {
+            if args.jobs.is_empty() {
                 return Err(bad_args("--job-id without a SCRIPT needs --jobs"));
             }
             let job = jobs

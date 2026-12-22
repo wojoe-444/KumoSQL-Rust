@@ -167,7 +167,7 @@ evidence to classify, never a verdict by itself.
 | `SmtStatus::ProvenConditionally` | `conditionally_proven()` identifies the implication. Read all `conditions` together and retain `assumptions`. The public adapter maps it to `EquivalenceStatus::Unknown`, copies conditions and moves the assumptions to `conditional_assumptions` (see [Admission in Rust](#admission-in-rust)) |
 | Either `NotEquivalent` | Inspect the checked `counterexample` or a statically established schema discrepancy (arity or known names can differ without a database). Check witness validity, types, premises and observable difference. Conditions can coexist with a witness |
 | Either `Unknown` | Read `unknown_reason` first (typed code, location, resolution; see [Why a pair is unknown](#why-a-pair-is-unknown)). Then check `timed_out` (false can be omitted in JSON), then conditional evidence, unsupported cases and remaining causes. `unsupported` marks unsupported or unreadable input. Preserve `reason` and `diagnostics`. Do not infer a proof from free text |
-| `ContainmentResult.status` | `Contained`, `NotContained` with witness, or `Unknown`, for the specified direction and `semantics` (`Bag` by default or `Set`). Comparison ignores names and row order. Retain `method` and `assumptions`. There is no timeout flag or conditions field here |
+| `ContainmentResult.status` | `Contained`, `NotContained` with witness, or `Unknown`, for the specified direction and `semantics` (`Bag` by default or `Set`). Comparison ignores names and row order. Retain `method` and `assumptions`. There is no `timed_out` flag or conditions field here |
 
 The public `proof_method` corresponds to SMT `method`.
 `normalized_left/right` and public fingerprints help explain matching.
@@ -320,7 +320,10 @@ says nothing about a boundary only another checks. Read at `e9cc5cc`.
 
 Containment (`check_containment`) is a separate API with these boundaries.
 
-* It has no timeout option and no `timed_out` or `conditions` field. It
+* It has no timeout option and no `timed_out` or `conditions` field. A
+  limit set with `deadline::each_attempt` (the `--timeout-seconds` of
+  `kumosql query-containment`) applies, and the reason of a check that it cut
+  short starts with `timed out: `. It
   ignores output names and, like the native prover, does not compare output
   types. Its `assumptions` list only what the path recorded.
 * Since #139 the `stronger filter over the same rows` method declines a root

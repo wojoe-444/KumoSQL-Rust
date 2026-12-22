@@ -82,6 +82,11 @@ pub struct RunOptions {
     /// How metrics are compared (`metrics:` of `kumosql.yaml`): `change-report` reads it. The
     /// metric commands take theirs in their request.
     pub metrics: crate::MetricsConfig,
+    /// Stop each proof attempt after this many seconds (`--timeout-seconds`), above 0 and at most
+    /// 3600. It reaches every proof of the run that its request gives no limit of its own. A proof
+    /// that is cut short is an unknown, never a verdict. `None`: no limit but the fixed ones of
+    /// some commands.
+    pub proof_timeout_seconds: Option<crate::FloatArg>,
 }
 
 impl RunOptions {
@@ -100,6 +105,7 @@ impl RunOptions {
             functions: config.function_paths(),
             views: config.view_paths(),
             metrics: config.settings.metrics.clone(),
+            proof_timeout_seconds: None,
         }
     }
 }
