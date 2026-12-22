@@ -21,8 +21,8 @@ use serde_json::{json, Value};
 
 use crate::{
     analysis_options, architectural_plans, assumption_policy, call_and_proof_options, commands,
-    compiled_input, parity_analysis, prove_models, refactor_admission, reuse_side_lookups,
-    rewrite_admit, rewrite_inputs, shared_flags, stand_in_moves, tie_breaking,
+    compiled_input, parity_analysis, proof_project, prove_models, refactor_admission,
+    reuse_side_lookups, rewrite_admit, rewrite_inputs, shared_flags, stand_in_moves, tie_breaking,
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_kumosql");
@@ -166,7 +166,7 @@ const PROVING: &[Row] = &[
             Absent(NO_CONGRUENCE_ROUTE),
             Absent(NO_CONGRUENCE_ROUTE),
             case(&["prove", BARE, QUALIFIED], SCHEMA, "/status", "unknown", "proven"),
-            Absent(NO_PROJECT),
+            Tested(proof_project::a_compiled_graph_states_the_columns_of_a_star),
         ],
     },
     Row {
@@ -177,7 +177,7 @@ const PROVING: &[Row] = &[
             Absent("containment is not an equivalence, which is what congruence proves"),
             Absent("containment is not an equivalence, which is what congruence proves"),
             Tested(shared_flags::query_containment_reads_a_schema),
-            Absent(NO_PROJECT),
+            Tested(proof_project::a_compiled_graph_states_the_columns_of_a_star),
         ],
     },
     Row {
@@ -241,7 +241,7 @@ const PROVING: &[Row] = &[
             ),
             Absent("a rewrite keeps admitted steps only, and a proof resting on a shared choice is never admitted"),
             Tested(rewrite_inputs::schema_flag_stdin_and_config_file_all_reach_the_prover),
-            Absent(NO_PROJECT),
+            Tested(proof_project::a_compiled_graph_states_the_columns_of_a_star),
         ],
     },
     Row {
@@ -402,7 +402,7 @@ const PROVING: &[Row] = &[
             Absent(NO_CONGRUENCE_ROUTE),
             Absent(NO_CONGRUENCE_ROUTE),
             case(&["optimize", NESTED_BARE], SCHEMA, "/changed", "false", "true"),
-            Absent(NO_PROJECT),
+            Tested(proof_project::a_compiled_graph_states_the_columns_of_a_star),
         ],
     },
     Row {
@@ -425,7 +425,7 @@ const PROVING: &[Row] = &[
                 "not_found",
                 "equivalent",
             ),
-            Absent(NO_PROJECT),
+            Tested(proof_project::a_compiled_graph_states_the_columns_of_a_star),
         ],
     },
     Row {
@@ -454,7 +454,7 @@ const PROVING: &[Row] = &[
                 "unknown",
                 "proven",
             ),
-            Absent(NO_PROJECT),
+            Tested(proof_project::a_compiled_graph_states_the_columns_of_a_star),
         ],
     },
     Row {
@@ -563,7 +563,7 @@ const OTHERS: &[(&str, &[&str])] = &[
     ("eval", &[]),
     ("facts-propagate", &["--schema", "--compiled"]),
     ("contracts-admit", &["--schema"]),
-    ("simplify-fd", &["--schema"]),
+    ("simplify-fd", &["--schema", "--compiled"]),
     ("ties", &["--schema"]),
     ("pipeline-graph", &["--schema", "--compiled"]),
     ("impact", &["--schema", "--compiled"]),
@@ -614,7 +614,7 @@ const OTHERS: &[(&str, &[&str])] = &[
     ("sqlx-config edit", &[]),
     ("sqlx-config show", &[]),
     ("asof-check", &[]),
-    ("canonicalize", &["--schema"]),
+    ("canonicalize", &["--schema", "--compiled"]),
     ("certificate", &["--schema"]),
     ("contracts-check", &[]),
     ("mine-facts", &[]),
@@ -622,14 +622,14 @@ const OTHERS: &[(&str, &[&str])] = &[
     ("model-costs", &["--schema", "--compiled"]),
     ("report-dependencies", &[]),
     ("rewrite-rules", &[]),
-    ("sample-check", &["--schema"]),
-    ("sample-data", &["--schema"]),
+    ("sample-check", &["--schema", "--compiled"]),
+    ("sample-data", &["--schema", "--compiled"]),
     ("snapshot-check", &["--compiled"]),
     ("table-usage", &["--schema", "--compiled"]),
     ("types", &["--schema", "--compiled"]),
     ("unused-columns", &["--schema", "--compiled"]),
     ("workload", &["--schema", "--compiled"]),
-    ("contracts-withdraw", &["--schema"]),
+    ("contracts-withdraw", &["--schema", "--compiled"]),
     ("fd-contracts", &["--schema", "--compiled"]),
     ("semantic-coverage", &["--schema", "--compiled"]),
     ("stand-ins", &["--schema", "--compiled"]),
@@ -1075,6 +1075,12 @@ const DECLARED_ELSEWHERE: &[(&str, &str, usize, &str)] = &[
         "inputs of `simplify-fd` and `ties`",
     ),
     ("existing_args.rs", "schema", 1, "an input of `cube-plan`"),
+    (
+        "proof_project.rs",
+        "compiled",
+        1,
+        "the graph of --project of the proof commands",
+    ),
     ("dataform_args.rs", "compiled", 1, "an input of `schedules`"),
     (
         "contract_args.rs",

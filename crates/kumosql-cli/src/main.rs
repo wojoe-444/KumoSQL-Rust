@@ -33,7 +33,7 @@ use project_definitions::Definitions;
 use shared_args::{
     AdmissionArgs, CompiledArg, ConfigSchemaArg, CongruenceArgs, ContainmentArgs, EditTieArgs,
     OptionalProjectGraphArg, ProveTermsArgs, RewriteAdmitArgs, RewriteCongruenceArg, SchemaArg,
-    SearchArgs, TieArgs,
+    SearchArgs, TableKnowledgeArgs, TieArgs,
 };
 
 mod baseline_args;
@@ -46,8 +46,10 @@ mod parity_core_args;
 mod project_definitions;
 mod project_report_args;
 mod proof_limit;
+mod proof_project;
 mod query_tool_args;
 mod script_lineage_args;
+mod table_place_args;
 mod type_tool_args;
 
 const ABOUT: &str =
@@ -164,6 +166,8 @@ enum Cmd {
         models_root: Option<PathBuf>,
         #[command(flatten)]
         compiled: OptionalProjectGraphArg,
+        #[command(flatten)]
+        knowledge: TableKnowledgeArgs,
         #[command(flatten)]
         common: Common,
     },
@@ -1399,6 +1403,7 @@ fn request(
             project,
             compiled,
             models_root,
+            knowledge,
             common,
         } => {
             let semantic = semantic_paths(config);
@@ -1411,8 +1416,12 @@ fn request(
             (
                 Request::CheckMalloy {
                     path,
+                    inputs: Box::new(kumosql_cli::McpCallInputs {
+                        // a configured graph is one of the project
+                        compiled: compiled.compiled.filter(|_| project.is_some()),
+                        ..knowledge.inputs()
+                    }),
                     project,
-                    compiled: compiled.compiled,
                     models_root,
                     schema: common.schema,
                 },
@@ -2174,6 +2183,7 @@ fn cli_main() -> ExitCode {
     let (explicit, no_config) = config_args::scan_flags(&args);
     let loaded = config_args::load(explicit.as_deref(), no_config);
     let parser = contract_clock::add(project_definitions::add(Cli::command()));
+    let parser = proof_project::add(parser);
     let mut parser = proof_limit::add(parser);
     if let Ok(Some(config)) = &loaded {
         parser = config_args::apply(parser, config);
@@ -2184,10 +2194,11 @@ fn cli_main() -> ExitCode {
             Definitions::given(&matches),
             proof_limit::given(&matches),
             contract_clock::given(&matches),
+            proof_project::given(&matches),
         );
         Cli::from_arg_matches(&matches).map(|cli| (cli, given))
     });
-    let (mut cli, (cube_plan_flags, definitions, proof_limit, contracts_now)) = match parsed {
+    let (mut cli, given) = match parsed {
         Ok(parsed) => parsed,
         Err(e) => {
             if matches!(
@@ -2217,6 +2228,7 @@ fn cli_main() -> ExitCode {
             return emit(&Output::error(&error, pretty));
         }
     };
+    let (cube_plan_flags, definitions, proof_limit, contracts_now, proof_project) = given;
     #[cfg(feature = "lsp")]
     if matches!(cli.command, Cmd::Lsp) {
         return match kumosql_cli::lsp::serve(std::io::stdin().lock(), std::io::stdout()) {
@@ -2303,6 +2315,7 @@ fn cli_main() -> ExitCode {
                     .unwrap_or_default(),
                 proof_timeout_seconds,
                 contracts_now,
+                proof_project,
             };
             let output = run_with_options(&request, pretty, schema.as_deref(), &options);
             if let Some(cache) = &cache {

@@ -116,6 +116,37 @@ impl ProjectKnowledgeArgs {
     }
 }
 
+/// What `check-malloy` reads about the keys and columns of the tables.
+#[derive(Args, Debug, Clone, Default)]
+pub(crate) struct TableKnowledgeArgs {
+    /// With --project: assume that these columns identify a row of TABLE; repeatable.
+    #[arg(long, value_name = "TABLE=COL[,COL]", requires = "project")]
+    assume_grain: Vec<String>,
+    /// With --project: units, scales and time zones of columns kept outside it, a JSON or YAML
+    /// object such as {"orders.amount": {"unit": "EUR"}}.
+    #[arg(long, value_name = "FILE", requires = "project")]
+    column_attributes: Option<PathBuf>,
+    /// With --project: a folder of Markdown docs that describe tables, their keys and columns;
+    /// repeatable.
+    #[arg(long, value_name = "DIR", requires = "project")]
+    docs: Vec<PathBuf>,
+    /// A folder of saved data profiles (`data-profile --save`): they say which keys repeat.
+    #[arg(long, value_name = "DIR")]
+    profiles: Option<PathBuf>,
+}
+
+impl TableKnowledgeArgs {
+    pub(crate) fn inputs(self) -> kumosql_api::McpCallInputs {
+        kumosql_api::McpCallInputs {
+            assume_grain: self.assume_grain,
+            column_attributes: self.column_attributes,
+            docs: self.docs,
+            profiles_dir: self.profiles,
+            ..Default::default()
+        }
+    }
+}
+
 /// `--base-compiled` and `--head-compiled` (also `--compiled`) of `ci-check`.
 #[derive(Args, Debug, Clone, Default)]
 pub(crate) struct SnapshotGraphArgs {

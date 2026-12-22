@@ -15,6 +15,13 @@
     "projects": { "description": "Several project folders were read (a comparison): one entry per folder, in load order.", "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/projectLocation" } },
     "executed": { "const": false },
     "tables": { "type": "array", "items": { "$ref": "#/$defs/table" } },
+    "one_query": {
+      "description": "With --one-query: the same checksums for every table in one query, which compare-outputs also reads.",
+      "type": "object",
+      "required": ["before_sql", "after_sql", "compare_sql"],
+      "additionalProperties": false,
+      "properties": { "before_sql": { "type": "string" }, "after_sql": { "type": "string" }, "compare_sql": { "type": "string" } }
+    },
     "diagnostics": { "type": "array", "items": { "$ref": "#/$defs/diagnostic" } },
     "unmatched": { "$ref": "#/$defs/strings" }
   },
@@ -67,11 +74,12 @@
     },
     "diagnostic": {
       "type": "object",
-      "required": ["model", "code"],
+      "required": ["model", "code", "message"],
       "additionalProperties": false,
       "properties": {
         "model": { "type": "string" },
-        "code": { "type": "string" }
+        "code": { "type": "string" },
+        "message": { "type": "string" }
       }
     }
   }

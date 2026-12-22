@@ -139,7 +139,7 @@ If you have already loaded a pipeline, call `LineageTable::from_pipeline(&pipeli
 
 ### Writing files
 
-`write_columns(format, writer)` and `write_tables(format, writer)` write to any `std::io::Write` you open. `write_columns_file(path)` and `write_tables_file(path)` create or replace exactly that file and pick the format from its suffix: `.csv` is CSV, `.jsonl` or `.ndjson` is JSON lines, and any other suffix is a JSON array. Nothing else is written. `LineageTable::to_json` returns the whole table with `inputs`, `columns`, `tables` and `summary`.
+`write_columns(format, writer)` and `write_tables(format, writer)` write to any `std::io::Write` you open. `write_columns_file(path)` and `write_tables_file(path)` create or replace exactly that file and pick the format from its suffix: `.csv` is CSV, `.jsonl` or `.ndjson` is JSON lines, and any other suffix is a JSON array. Nothing else is written. `kumosql warehouse-lineage --columns-out FILE --tables-out FILE` writes the same two files beside its report, and `written` in the report gives the number of rows of each. A target must not be an input file, and its folder must exist. `LineageTable::to_json` returns the whole table with `inputs`, `columns`, `tables` and `summary`.
 
 - **JSON lines** keep nested values nested, so BigQuery can load them into `RECORD` and `REPEATED` columns.
 - **CSV** keeps one row per line. Lists and records are JSON text in their cell. A value that is not present is an empty cell. Booleans are `true` or `false`.

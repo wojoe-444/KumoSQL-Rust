@@ -18,6 +18,7 @@
     "plan_text": { "type": "string" },
     "plan": { "$ref": "#/$defs/node" },
     "optimized_sql": { "type": ["string", "null"] },
+    "not_rewritten": { "description": "Why optimized_sql is null, although there is a plan.", "type": "string" },
     "collected": {
       "description": "The statistics collected from the --table files. Absent with --stats.",
       "type": "object",

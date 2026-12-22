@@ -142,6 +142,9 @@ pub struct ContractRowCheck {
     pub status: RowVerdict,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<UncheckedReason>,
+    /// What went wrong when its query did not run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
     /// With `violated`: how many keys, or groups of rows, break it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub violating_groups: Option<u64>,
@@ -182,13 +185,14 @@ pub fn contracts_check(
             .into_iter()
             .any(|relation| !data.can_read(relation.as_str()));
         let query = violation_sql(fact, &options);
+        let mut detail = None;
         let checked = match &query {
             _ if missing => Err(UncheckedReason::TableNotGiven),
             Err(_) => Err(UncheckedReason::NoCheckQuery),
-            Ok(query) => data
-                .profiler()
-                .run(&query.sql)
-                .map_err(|_| UncheckedReason::QueryFailed),
+            Ok(query) => data.profiler().run(&query.sql).map_err(|error| {
+                detail = crate::eval_reasons::safe_text(&error.to_string(), &query.sql);
+                UncheckedReason::QueryFailed
+            }),
         };
         let mut check = ContractRowCheck {
             id: contract.label.clone().unwrap_or_default(),
@@ -198,6 +202,7 @@ pub fn contracts_check(
             description: fact.to_string(),
             status: RowVerdict::NotChecked,
             reason: None,
+            detail,
             violating_groups: None,
             violating_rows: None,
             sql: None,

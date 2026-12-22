@@ -6,8 +6,8 @@ use clap::{Args, Subcommand};
 use kumosql_cli::{
     read_bounded_json, AdmitPolicy, CliError, ColumnDocsInputs, CoverageEvidence, ErrorKind,
     ImpactKind, ImpactSampleArgs, ImpactView, JsonInput, ParityCoreRequest, RecordFormat,
-    RepresentativeKind, Request, WarehouseChains, WarehouseFormat, WarehouseOutputOptions,
-    WarehouseRowView,
+    RepresentativeKind, Request, WarehouseChains, WarehouseFiles, WarehouseFormat,
+    WarehouseOutputOptions, WarehouseRowView,
 };
 
 use super::shared_args::{
@@ -81,6 +81,13 @@ pub enum ParityCore {
         /// Inline tables/params JSON object.
         #[arg(long, value_name = "JSON", allow_hyphen_values = true)]
         tables_json: Option<String>,
+        /// The rows of one table in a data file (.csv, .tsv, .json or .jsonl); repeatable. Each
+        /// column has the type that all its values fit.
+        #[arg(long = "table", value_name = "NAME=FILE")]
+        table_files: Vec<String>,
+        /// A file with CREATE TABLE FUNCTION statements that the query calls; repeatable.
+        #[arg(long = "table-function", value_name = "FILE")]
+        table_functions: Vec<PathBuf>,
         /// Session time zone (default: UTC).
         #[arg(long, value_name = "TZ")]
         time_zone: Option<String>,
@@ -290,6 +297,10 @@ pub enum ParityCore {
         /// Updated schema snapshot file.
         #[arg(long, value_name = "FILE")]
         after: PathBuf,
+        /// A column that was renamed (repeatable). Without it a rename is a dropped column and an
+        /// added one, and every reader breaks.
+        #[arg(long = "rename", value_name = "TABLE.OLD=NEW")]
+        renames: Vec<String>,
         #[command(flatten)]
         compiled: CompiledArg,
         /// Run offline (the only mode).
@@ -422,6 +433,13 @@ pub enum ParityCore {
         /// Job ids a table's detail lists before "and K more" (default 10; 0 gives a count).
         #[arg(long, value_name = "N")]
         detail_job_ids: Option<usize>,
+        /// Also write the column rows to FILE: CSV for .csv, JSON lines for .jsonl or .ndjson, a
+        /// JSON array for any other suffix. An existing file is replaced.
+        #[arg(long, value_name = "FILE")]
+        columns_out: Option<PathBuf>,
+        /// Also write the table rows to FILE, in the same formats.
+        #[arg(long, value_name = "FILE")]
+        tables_out: Option<PathBuf>,
         #[command(flatten)]
         compiled: OptionalProjectGraphArg,
         #[command(flatten)]
@@ -551,6 +569,8 @@ impl ParityCore {
                 sql,
                 tables,
                 tables_json,
+                table_files,
+                table_functions,
                 time_zone,
                 now_micros,
             } => {
@@ -563,6 +583,10 @@ impl ParityCore {
                         tables,
                         time_zone,
                         now_micros,
+                        files: kumosql_cli::EvalFiles {
+                            tables: table_files,
+                            table_functions,
+                        },
                     },
                     sql.pretty,
                 )
@@ -745,6 +769,7 @@ impl ParityCore {
                 project_dir,
                 before,
                 after,
+                renames,
                 compiled,
                 pretty,
                 ..
@@ -754,6 +779,7 @@ impl ParityCore {
                     compiled: compiled.compiled,
                     before,
                     after,
+                    renames,
                 },
                 pretty,
             ),
@@ -852,6 +878,8 @@ impl ParityCore {
                 chains,
                 compact,
                 detail_job_ids,
+                columns_out,
+                tables_out,
                 compiled,
                 common,
             } => (
@@ -873,6 +901,10 @@ impl ParityCore {
                         detail_job_ids,
                     },
                     procedures,
+                    files: WarehouseFiles {
+                        columns: columns_out,
+                        tables: tables_out,
+                    },
                 },
                 common.pretty,
             ),

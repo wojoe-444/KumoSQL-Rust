@@ -209,6 +209,9 @@ pub enum ProjectReports {
         /// has wins (default: target, then action_target).
         #[arg(long = "label", value_name = "KEY")]
         labels: Vec<String>,
+        /// How many of the jobs that no table is charged for to list, the most expensive first.
+        #[arg(long, value_name = "N", default_value_t = 20)]
+        unattributed_jobs: usize,
         #[command(flatten)]
         pricing: crate::cost_args::PricingFlags,
     },
@@ -552,6 +555,7 @@ impl ProjectReports {
                 jobs,
                 window,
                 labels,
+                unattributed_jobs,
                 pricing,
             } => (
                 project,
@@ -559,6 +563,7 @@ impl ProjectReports {
                     jobs: window.history(jobs),
                     pricing: pricing.args(None),
                     labels,
+                    list_unattributed: unattributed_jobs,
                 }),
             ),
             Self::MeasuredSavings {

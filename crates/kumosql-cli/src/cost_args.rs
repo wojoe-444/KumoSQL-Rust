@@ -135,6 +135,7 @@ impl OptionalJobCosts {
             jobs: self.window.history(self.jobs),
             pricing: pricing.args(None),
             labels: self.labels,
+            list_unattributed: 0,
         })
     }
 }

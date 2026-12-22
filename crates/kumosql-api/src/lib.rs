@@ -133,6 +133,8 @@ pub use cube_plan::{
 mod config;
 pub use config::*;
 mod equivalence;
+mod eval_reasons;
+mod json_place;
 pub use equivalence::*;
 mod untangle_options;
 pub use kumosql_analysis::untangle_groups::GroupBy;
@@ -153,6 +155,7 @@ pub use project_scan::{
     discover_project, discovery_error, find_project, Discovery, IgnoredEntry, IgnoredFolders,
     ProjectLocation, RunOptions,
 };
+pub use proof_project::ProofProject;
 mod column_impact;
 mod lineage;
 mod records;
@@ -246,6 +249,7 @@ mod parity_core;
 pub use parity_core::*;
 mod ci_render;
 mod parity_analysis;
+mod proof_project;
 mod unused_contracts;
 pub use ci_render::{OutputFormat, RenderedRequest};
 pub use unused_contracts::UnusedContract;
@@ -256,6 +260,7 @@ mod shared_core;
 mod stack;
 mod stand_ins;
 mod suggest_tests;
+pub use kumosql_analysis::fingerprint::Location as TableLocation;
 pub use parity_analysis::*;
 pub use reduce_keep::{MoveAxes, ReduceKeepArgs};
 pub use shared_core::{shared_core, SharedCoreArgs, SharedCoreOutput};
@@ -979,7 +984,7 @@ pub fn check_malloy(
     check_malloy_with_schema(
         path,
         project,
-        None,
+        &McpCallInputs::default(),
         load_schema(schema)?.as_ref(),
         models_root,
     )
@@ -1008,7 +1013,7 @@ fn resolve_import_root(
 fn check_malloy_with_schema(
     path: &Path,
     project: Option<&Path>,
-    compiled: Option<&Path>,
+    inputs: &McpCallInputs,
     schema: Option<&SchemaFile>,
     models_root: Option<&Path>,
 ) -> Result<Envelope<CheckMalloyOutput>, CliError> {
@@ -1019,18 +1024,21 @@ fn check_malloy_with_schema(
         ));
     }
     let effective_root = resolve_import_root(path, models_root, project)?;
-    let pipeline = match project {
-        Some(dir) => Some(load_project_with(dir, schema, compiled)?),
-        None => None,
+    let read = match project {
+        Some(dir) => local::call_project(dir, schema, &SemanticPaths::default(), inputs)?,
+        None => local::project_less(inputs)?,
     };
     let snapshot = schema.map(|s| s.to_snapshot("schema"));
-    let evidence = kumosql_pipeline::malloy_check::Evidence {
-        pipeline: pipeline.as_ref(),
-        project_label: project.map(display_name),
-        snapshot: snapshot.as_ref(),
-        surface: "cli".into(),
-        ..Default::default()
-    };
+    let observations = read.key_observations();
+    let ratio = kumosql_mcp::context::ratio_context(&read);
+    let mut evidence = kumosql_mcp::tools::malloy::project_evidence(&read, &observations, &ratio);
+    if project.is_none() {
+        evidence.pipeline = None;
+        evidence.ratio_context = None;
+    }
+    evidence.project_label = project.map(display_name);
+    evidence.snapshot = snapshot.as_ref();
+    evidence.surface = "cli".into();
     let malloy_ignore = crate::project_scan::configured_malloy_ignore();
     let report = kumosql_pipeline::malloy_check::check_path_with_root_ignoring(
         path,
@@ -1576,10 +1584,12 @@ pub enum Request {
     CheckMalloy {
         path: PathBuf,
         project: Option<PathBuf>,
-        /// Compiled Dataform graph (`dataform compile --json`) of the project.
-        compiled: Option<PathBuf>,
         models_root: Option<PathBuf>,
         schema: Option<PathBuf>,
+        /// What else says how the tables are keyed: the compiled graph of the project, assumed
+        /// grains, column attributes, docs and saved profiles. Only the saved profiles are read
+        /// without a project. The other fields are not used.
+        inputs: Box<McpCallInputs>,
     },
     Actions {
         project_dir: PathBuf,
@@ -2793,14 +2803,14 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         Request::CheckMalloy {
             path,
             project,
-            compiled,
             models_root,
+            inputs,
             ..
         } => Output::document(
             check_malloy_with_schema(
                 path,
                 project.as_deref(),
-                compiled.as_deref(),
+                inputs,
                 schema,
                 models_root.as_deref(),
             ),

@@ -458,6 +458,13 @@ pub(crate) fn prove_recording_with_schema(
             "a proof record holds two queries, the contracts and the schema: leave out --record, or --statements and --facts",
         ));
     }
+    if record.is_some() && crate::proof_project::given() {
+        // the record would name facts that a replay cannot read again
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "a proof record holds the schema and the contracts, not a project: leave out --record or --project",
+        ));
+    }
     if record.is_some() && !search.is_default() {
         // a replay searches with the default bounds, so it could not repeat this answer
         return Err(CliError::new(
@@ -658,6 +665,7 @@ fn prove_core(
     } else {
         build_prover_schema(schema, &terms.facts)
     };
+    crate::proof_project::add_tables(&mut tables, schema)?;
     crate::parity_core::align_prover_schema_to_sqls(&mut tables, &[&l, &r]);
     let relevant = relevant_contracts(&l, &r, set);
     let bridge = ProverBridge::from_contracts(

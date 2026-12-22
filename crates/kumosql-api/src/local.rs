@@ -1085,6 +1085,30 @@ pub(crate) fn call_project(
     ))
 }
 
+/// The inputs of a call that has no project: the saved profiles.
+pub(crate) fn project_less(inputs: &McpCallInputs) -> Result<Project, CliError> {
+    let given = McpCallInputs {
+        profiles_dir: inputs.profiles_dir.clone(),
+        data_dir: inputs.data_dir.clone(),
+        ..Default::default()
+    };
+    if *inputs != given {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "--compiled, --assume-grain, --column-attributes and --docs need --project",
+        ));
+    }
+    let mut options = given.serve_options(Path::new(""), &crate::SemanticPaths::default());
+    options.project = None;
+    let (settings, _, mcp_inputs) = crate::mcp_serve::session_parts(&options)?;
+    Ok(Project::for_one_call(
+        kumosql_pipeline::Pipeline::default(),
+        settings,
+        mcp_inputs,
+        given.reads_data_folder(),
+    ))
+}
+
 /// Refuse an assumed key that no table would use: the server only logs it. A name with a dataset
 /// may be a warehouse table outside the project.
 fn check_assumed_grain(

@@ -30,6 +30,7 @@
       "$ref": "#/$defs/version"
     },
     "unused_contracts": {"description": "Contracts of --contracts that were not used, and why. A contract with an expires_at needs --now.", "type": "array", "minItems": 1, "items": {"type": "object", "required": ["fact", "labels", "contract", "reasons"], "additionalProperties": false, "properties": {"fact": {"type": "string"}, "labels": {"type": "array", "items": {"type": "string"}}, "contract": {"description": "What it states: the kind, the table and the columns.", "type": "string"}, "reasons": {"type": "array", "minItems": 1, "items": {"type": "string"}}}}},
+    "project": { "description": "With --project: where the project was found.", "$ref": "#/$defs/projectLocation" },
     "config": {
       "type": "object",
       "required": [
@@ -251,6 +252,33 @@
     }
   },
   "$defs": {
+    "projectLocation": {
+      "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
+      "type": "object",
+      "required": ["folder", "ignored"],
+      "additionalProperties": false,
+      "properties": {
+        "folder": { "description": "The project folder relative to the given folder, forward slashes; '.' is the given folder itself.", "type": "string", "minLength": 1 },
+        "ignored": {
+          "type": "object",
+          "required": ["count", "folders"],
+          "additionalProperties": false,
+          "properties": {
+            "count": { "type": "integer", "minimum": 0 },
+            "folders": {
+              "description": "Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["path", "reason"],
+                "additionalProperties": false,
+                "properties": { "path": { "type": "string", "minLength": 1 }, "reason": { "type": "string", "minLength": 1 } }
+              }
+            }
+          }
+        }
+      }
+    },
     "version": {
       "type": "string",
       "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"

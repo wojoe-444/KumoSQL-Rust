@@ -37,6 +37,15 @@ pub(crate) fn syntax_error(source: &str) -> Option<String> {
     parse_query(source).err().as_ref().and_then(error_place)
 }
 
+/// The line of `source` that keeps it from being one query, in a file that may hold SQLX blocks.
+pub(crate) fn syntax_error_line(source: &str) -> Option<usize> {
+    let masked = mask_sqlx(source).ok()?.masked;
+    match parse_query(&masked).err()? {
+        SqlError::Lex { line, .. } | SqlError::Parse { line, .. } => usize::try_from(line).ok(),
+        _ => None,
+    }
+}
+
 /// What the parser expected and where. The word it found instead is part of the SQL, so it is
 /// left out.
 pub(crate) fn error_place(error: &SqlError) -> Option<String> {
@@ -117,6 +126,13 @@ pub(crate) fn query_body(sql: &str) -> Result<Cow<'_, str>, CliError> {
 pub struct FormatOutput {
     pub sql: String,
     pub changed: bool,
+    /// Statements that the formatter could not parse and left as written.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub unparsed_statements: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// The ordered column lists of a schema file as a type catalog.
@@ -231,6 +247,7 @@ pub fn format_sql(sql: &str) -> Result<Envelope<FormatOutput>, CliError> {
         FormatOutput {
             changed: out != sql,
             sql: out,
+            unparsed_statements: outcome.kept_statements,
         },
     ))
 }
@@ -326,11 +343,13 @@ pub(crate) fn rewrite_with_inputs(
     let table_facts = crate::parity_core::parse_table_facts(facts)?;
     let contract_set = contracts.map(crate::proofs::load_contracts).transpose()?;
     let mut prover_schema = crate::parity_core::build_prover_schema(schema, &table_facts);
+    crate::proof_project::add_tables(&mut prover_schema, schema)?;
     if let Some(set) = &contract_set {
         crate::proofs::apply_contracts(set, &mut prover_schema);
     }
     let (mut policy, admit_execution) = crate::edit_policy(authority.admit);
-    policy.authorized_facts |= facts.is_some() || contracts.is_some();
+    policy.authorized_facts |=
+        facts.is_some() || contracts.is_some() || crate::proof_project::given();
     let options = kumosql_rewrite::IncrementalOptions {
         prove: kumosql_prover::ProveOptions::for_caller(
             (!prover_schema.is_empty()).then_some(prover_schema),
@@ -681,12 +700,13 @@ pub(crate) fn query_containment_with_schema(
     let (n, b) = comparison_pair(["LEFT", "RIGHT"], narrow, broad)?;
     let search = terms.search.config()?;
     let mut tables = prover_schema_from_schema(schema);
+    crate::proof_project::add_tables(&mut tables, schema)?;
     if let Some(path) = &terms.contracts {
         crate::proofs::apply_contracts(&crate::proofs::load_contracts(path)?, &mut tables);
     }
     // execution is no premise of a containment: a tie-dependent result is never admitted
     let (mut admission, _) = crate::edit_policy(terms.admit);
-    admission.authorized_facts |= terms.contracts.is_some();
+    admission.authorized_facts |= terms.contracts.is_some() || crate::proof_project::given();
     crate::parity_core::align_prover_schema_to_sqls(&mut tables, &[&n, &b]);
     let tables = (!tables.is_empty()).then_some(tables);
     let result = check_containment_with_ties(

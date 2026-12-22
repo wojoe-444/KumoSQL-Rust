@@ -15,6 +15,7 @@
     "unattributed",
     "nodes",
     "unattributed_reasons",
+    "unattributed_jobs",
     "reads",
     "excluded",
     "missing_fields",
@@ -209,6 +210,24 @@
               }
             }
           }
+        }
+      }
+    },
+    "unattributed_jobs": {
+      "description": "The most expensive jobs that no table is charged for (--unattributed-jobs, 20 by default). Jobs without an id are left out.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["job_id", "reason", "cost", "jobs", "bytes_billed", "bytes_processed", "slot_ms"],
+        "additionalProperties": false,
+        "properties": {
+          "job_id": { "type": "string", "minLength": 1 },
+          "reason": { "description": "One of the reasons of unattributed_reasons.", "type": "string" },
+          "cost": { "type": "number", "minimum": 0 },
+          "jobs": { "type": "integer", "minimum": 0 },
+          "bytes_billed": { "type": "integer", "minimum": 0 },
+          "bytes_processed": { "type": "integer", "minimum": 0 },
+          "slot_ms": { "type": "integer", "minimum": 0 }
         }
       }
     },

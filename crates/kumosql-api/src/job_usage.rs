@@ -229,6 +229,8 @@ pub struct ModelCostsArgs {
     /// Job labels whose value names the table a job is for, in order (default: `target` and
     /// `action_target`).
     pub labels: Vec<String>,
+    /// How many of the jobs that no table is charged for are listed, the most expensive first.
+    pub list_unattributed: usize,
 }
 
 impl ModelCostsArgs {
@@ -294,6 +296,15 @@ pub struct UnattributedCost {
     pub measured: MeasuredCost,
 }
 
+/// A job that no table is charged for.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct UnattributedJob {
+    pub job_id: String,
+    pub reason: String,
+    #[serde(flatten)]
+    pub measured: MeasuredCost,
+}
+
 /// A read the job history shows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ObservedEdge {
@@ -321,6 +332,8 @@ pub struct ModelCostsReport {
     pub nodes: Vec<ModelCost>,
     /// Why the other jobs have no table, the most expensive reason first.
     pub unattributed_reasons: Vec<UnattributedCost>,
+    /// The most expensive of those jobs, as many as asked for.
+    pub unattributed_jobs: Vec<UnattributedJob>,
     /// The reads that builds of a table made.
     pub reads: Vec<ObservedEdge>,
     /// Jobs left out, by reason.
@@ -368,6 +381,27 @@ pub fn model_costs(
         })
         .collect();
     reasons.sort_by(|a, b| b.measured.cost.total_cmp(&a.measured.cost));
+    let costs: BTreeMap<&str, Cost> = jobs
+        .iter()
+        .filter_map(|job| Some((job.job_id.as_str(), job.cost().ok()?)))
+        .collect();
+    let mut unattributed_jobs: Vec<UnattributedJob> = found
+        .attributions
+        .iter()
+        .filter(|a| a.node.is_none() && !a.job_id.is_empty())
+        .filter_map(|a| {
+            Some(UnattributedJob {
+                job_id: a.job_id.clone(),
+                reason: a.reason.clone()?,
+                measured: measured(costs.get(a.job_id.as_str())?),
+            })
+        })
+        .collect();
+    unattributed_jobs.sort_by(|a, b| {
+        let by_cost = b.measured.cost.total_cmp(&a.measured.cost);
+        by_cost.then_with(|| a.job_id.cmp(&b.job_id))
+    });
+    unattributed_jobs.truncate(args.list_unattributed);
     let report = ModelCostsReport {
         unit: pricing.unit(),
         pricing: pricing.to_json(),
@@ -377,6 +411,7 @@ pub fn model_costs(
         unattributed: measured(&found.unattributed),
         nodes,
         unattributed_reasons: reasons,
+        unattributed_jobs,
         reads: found
             .edges
             .iter()
@@ -529,6 +564,21 @@ fn nodes_of(pipeline: &Pipeline, job: &ObservedJob) -> BTreeSet<String> {
         .collect()
 }
 
+/// Where a change log cannot be read: the place of a syntax error, or the first record that is no
+/// change.
+fn bad_change(path: &std::path::Path) -> String {
+    let Ok(text) = kumosql_pipeline::fs_paths::read_to_string(path) else {
+        return String::new();
+    };
+    match kumosql_refactor::costs::parse_records_text(&text) {
+        Ok(records) => records
+            .iter()
+            .position(|record| Change::from_json(record).is_err())
+            .map_or(String::new(), |n| format!(" (record {})", n + 1)),
+        Err(_) => crate::json_place::json_place(&text),
+    }
+}
+
 /// What each deployed change saved: the cost per day of the jobs that write or read its tables,
 /// in equal windows before and after it. With predictions in the change log, how good they were.
 pub fn measured_savings(
@@ -546,8 +596,9 @@ pub fn measured_savings(
     require_file(&args.changes, "--changes file")?;
     let mut changes: Vec<Change> = backtest::load_changes(&args.changes).map_err(|_| {
         bad_input(format!(
-            "--changes {} is not a change log: give records with id, deployed_at (a time) and nodes (table names), as JSON or JSON lines",
-            display_name(&args.changes)
+            "--changes {} is not a change log{}: give records with id, deployed_at (a time) and nodes (table names), as JSON or JSON lines",
+            display_name(&args.changes),
+            bad_change(&args.changes)
         ))
     })?;
     let ids: BTreeSet<&str> = changes.iter().map(|c| c.id.as_str()).collect();

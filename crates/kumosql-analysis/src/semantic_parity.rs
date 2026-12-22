@@ -4048,6 +4048,17 @@ fn derivation_detail(kind: DerivationKind, col: &str, sources: &[String]) -> Str
 
 // ================================================================================ reconciliation SQL
 
+fn options_not_applied(error: &kumosql_prover::ReconcileSqlError) -> String {
+    let why = match error {
+        // there is no option for the columns here: the schema gives them
+        kumosql_prover::ReconcileSqlError::UnknownColumns(side) => format!(
+            "the {side} query's output columns are not all known (SELECT * or a pipe query): name them in the query, or supply a schema of its tables"
+        ),
+        other => other.to_string(),
+    };
+    format!("reconciliation SQL options were not applied: {why}")
+}
+
 fn build_reconciliation_sql(
     projected_legacy_sql: &str,
     inlined_v_sql: &str,
@@ -4064,7 +4075,7 @@ fn build_reconciliation_sql(
         ) {
             Ok(out) => Some(out.sql),
             Err(e) => {
-                unknown.push(format!("reconciliation SQL options were not applied: {e}"));
+                unknown.push(options_not_applied(&e));
                 None
             }
         };
@@ -4115,7 +4126,7 @@ fn build_reconciliation_sql(
         Some(pin) => match pin.pin_query(&sql) {
             Ok(pinned) => format!("-- snapshot: {}\n{}", pin.clause(), pinned.sql),
             Err(e) => {
-                unknown.push(format!("reconciliation SQL options were not applied: {e}"));
+                unknown.push(options_not_applied(&e));
                 return None;
             }
         },

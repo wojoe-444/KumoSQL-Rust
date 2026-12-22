@@ -188,6 +188,7 @@ pub fn contracts_withdraw(
         args.evidence
             .admission(&mut contracts, args.policy, args.now, args.max_age_seconds)?;
     let mut tables = prover_schema_from_schema(schema.as_ref());
+    crate::proof_project::add_tables(&mut tables, schema.as_ref())?;
     let sqls: Vec<&str> = comparisons
         .iter()
         .flat_map(|c| [c.left.as_str(), c.right.as_str()])

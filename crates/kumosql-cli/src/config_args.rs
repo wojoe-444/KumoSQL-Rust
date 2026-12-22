@@ -394,7 +394,9 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize, parent: &str) -> 
 /// The file's `schema` or `compiled` as the default of `arg`. They describe the project, so a
 /// command that reads one only with `--project` gets them only then.
 fn project_default(arg: Arg, command: &str, value: String) -> Arg {
-    if command == "catalog check" {
+    if command == "catalog check"
+        || (arg.get_id() == "compiled" && crate::proof_project::COMMANDS.contains(&command))
+    {
         return arg.default_value_if("project", ArgPredicate::IsPresent, leak(value));
     }
     arg.default_value(leak(value))

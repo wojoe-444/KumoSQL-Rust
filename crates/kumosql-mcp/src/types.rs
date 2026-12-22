@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use kumosql_refactor::pipeline_equivalence::{listed_tables, source_table_key};
 use kumosql_types::{infer_ast, GType, TypeCatalog};
 
 use crate::project::Project;
@@ -56,8 +57,11 @@ impl ColumnTypes {
                 add(&mut out, key, cols, "declared");
             }
         }
-        // declared columns of tables the project reads but neither builds nor declares
-        for (key, declared) in &pipeline.source_schema {
+        // declared columns of tables the project reads but neither builds nor declares,
+        // under the name the project reads the table by, where the schema leaves out its project
+        let listed = listed_tables(pipeline);
+        for (name, declared) in &pipeline.source_schema {
+            let key = &source_table_key(pipeline, name, &listed);
             if !out.columns.contains_key(key) && !pipeline.models.contains_key(key) {
                 let cols = declared
                     .iter()
