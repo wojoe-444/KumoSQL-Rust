@@ -774,7 +774,15 @@ const AUDITED: &[(&str, &str, usize)] = &[
         "EquivalenceStatus::Proven",
         5,
     ),
+    // Decided by `proven`, which offers the SQL as an answer only when the proof is admitted.
+    (
+        "kumosql-analysis/src/model_reuse/side_lookups.rs",
+        "EquivalenceStatus::Proven",
+        1,
+    ),
     ("kumosql-api/src/proofs.rs", "EquivalenceStatus::Proven", 1),
+    // Asks whether a proof is missing, to try the layout-only reading; `assess` decides after it.
+    ("kumosql-api/src/proofs.rs", ".proven()", 1),
     // Reports the prover verdict of a metric pair as `equivalent` (with the facts it used); it
     // applies no change.
     (
