@@ -488,13 +488,7 @@ pub(super) fn verify_with_premises(
     };
     let first = verify_loaded(original, projected, keep, &projection_options)?;
     let (premised, readers_of) = apply_premises(&original.files, premises, true, options)?;
-    let premised = load_project_with_graph(
-        premised,
-        None,
-        options.compiled_graph.as_ref(),
-        options.generated_marker.as_deref(),
-        options.generated_header_lines,
-    )?;
+    let premised = load_project_as(premised, None, options)?;
     let second = verify_loaded(&premised, head.clone(), keep, options)?;
 
     // which premises each model of the original rests on: it is a rewritten reader, or reads one

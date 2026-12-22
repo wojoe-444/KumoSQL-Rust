@@ -184,6 +184,8 @@ fn admit(contracts: PathBuf, policy: AdmitPolicy, data: Option<&str>) -> Value {
         now: None,
         max_age_seconds: None,
         data: data.map(str::to_string),
+        nonempty: Vec::new(),
+        fail_on_conflicts: false,
         schema: None,
     }))
 }
@@ -253,6 +255,8 @@ fn contracts_admit_under_active_assertions_excludes_declarations_disabled_and_fa
         now: None,
         max_age_seconds: None,
         data: Some("authorize".into()),
+        nonempty: Vec::new(),
+        fail_on_conflicts: false,
         schema: None,
     });
     assert_eq!(error_kind(&bad), "bad_arguments");

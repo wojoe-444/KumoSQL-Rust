@@ -425,42 +425,8 @@ pub fn mine_report(
     min_support: usize,
     max_tables: usize,
 ) -> Mined {
-    let mut candidates: BTreeMap<Shape, Candidate> = BTreeMap::new();
-    let mut skips = Vec::new();
-    let short_index = short_table_index(schema);
-    for (name, sql) in queries {
-        let statements = match kumosql_sql::parse_statements(sql) {
-            Ok(s) => s,
-            Err(_) => {
-                skips.push(Skip {
-                    query: name.clone(),
-                    code: "parse_error".to_string(),
-                });
-                continue;
-            }
-        };
-        let Ok([Statement::Query(q)]) = <[Statement; 1]>::try_from(statements) else {
-            skips.push(Skip {
-                query: name.clone(),
-                code: "not_a_single_query".to_string(),
-            });
-            continue;
-        };
-        let options = narrow_options(&q, &short_index);
-        let read = match read_for_mining_query(*q, &options).map_err(skip_code) {
-            Ok(read) => read,
-            Err(code) => {
-                skips.push(Skip {
-                    query: name.clone(),
-                    code: code.to_string(),
-                });
-                continue;
-            }
-        };
-        let graphs: Vec<Graph> = read.units.into_iter().map(graph_from).collect();
-        record_graphs(&mut candidates, name, &graphs, &read.features, max_tables);
-    }
-    finalize_mined(candidates, skips, queries.len(), min_support)
+    let entries: Vec<(&String, &String)> = queries.iter().collect();
+    mine_report_parsed(&entries, &BTreeMap::new(), schema, min_support, max_tables)
 }
 
 /// [`mine_report`] reusing already-parsed queries when available.

@@ -38,7 +38,9 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql rewrite [SQL] [--rule NAME]... [--schema FILE] [--facts FILE] [--contracts FILE] [--admit CATEGORIES]` | Verified `sql`, `changed`, verification `status`, the ordered `rules`, the `applied_rules` that were kept and the `skipped_rules` that were not, each with its typed reason ([rewrite with declared inputs](rewrite-rules.md#rewrite-with-declared-inputs-and-per-rule-verification)) |
 | `kumosql prove LEFT RIGHT [--contracts FILE] [--schema FILE] [--record FILE] [--as-of TIMESTAMP]` | Query equivalence as `proven`, `not_equivalent`, or `unknown`, with a `record` of what produced it; an `unknown` carries an `unknown_reason` (typed code, location, resolution), see [Why a pair is unknown](equivalence-contract.md#why-a-pair-is-unknown), and identical text is always `proven` |
 | `kumosql replay RECORD [--contracts FILE] [--schema FILE]` | Whether a [proof record](proof-records.md) still holds: `still_holds` or `invalidated` |
-| `kumosql check [SQL]` | Static BigQuery `findings`, check `gaps`, and tie-dependent sites in `ties` |
+| `kumosql check [SQL] [--schema FILE] [--fail-on GATE]...` | Static BigQuery `findings`, check `gaps`, and tie-dependent sites in `ties`; see [checking a query against a schema](#checking-a-query-against-a-schema) |
+| `kumosql types [SQL] [--schema FILE] [--functions FILE]... [--qualify]` | The output columns of a query with their types, and its type errors |
+| `kumosql snapshot-check FILE [--max-age-days N]` | What an `INFORMATION_SCHEMA.COLUMNS` export holds, and how old it is |
 | `kumosql lineage [SQL]` | Input `tables`, output `columns` and their sources, and columns used in row `conditions` |
 | `kumosql query-containment NARROW BROAD [--set] [--schema FILE]` | Whether every row in the first result appears at least as often in the second. `--set` ignores duplicates. |
 | `kumosql lineage --project DIR` or `--compiled-graph FILE [--jobs PATH] [--model X [--column C] [--depth N]] [--summary] [--format ndjson]` | Trace output columns through a Dataform project, or its compiled actions, and optional scheduled jobs; one node's neighborhood, counts or one record per edge: [targeted lineage](targeted-lineage.md) |
@@ -68,6 +70,17 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql policy-tags <project-dir> [--table NAME]...` | The BigQuery policy tags the project declares per column and nested field |
 | `kumosql boundary <project-dir> --file FILE [--table T [--column C]]` | Who builds the project's sources and who reads its tables outside the repository, from a boundary file |
 | `kumosql shared-logic <project-dir> [--jobs FILE]...` | SELECTs repeated, exactly or nearly, across models, each as a proposed shared model with its proof |
+| `kumosql table-usage <project-dir> --jobs FILE [--table NAME]...` | How the readers in a job history use each table: join side, join keys, grouped, aggregated and selected columns; see [job history reports](#job-history-reports) |
+| `kumosql workload <project-dir> --jobs FILE [--table NAME]...` | How often each table is built and read, and the queries that cost the most |
+| `kumosql measured-savings <project-dir> --jobs FILE --changes FILE` | What each deployed change saved per day, and how good its prediction was |
+| `kumosql asof-check --table T --key PROBE=ENTITY --start C --end C --probe-time C [--runs FILE]` | Whether an as-of join can match several periods; see [as-of joins](#as-of-joins) |
+| `kumosql optimize [SQL] [--schema FILE] [--facts FILE] [--contracts FILE] [--candidates]` | A simpler form of a query that is proven to return the same rows; see [comparing and simplifying queries](#comparing-and-simplifying-queries) |
+| `kumosql canonicalize [SQL] [--schema FILE]` | The prover's canonical form of a query, with a fingerprint |
+| `kumosql difference LEFT RIGHT [--schema FILE]` | The predicate that covers every row on which two queries differ |
+| `kumosql sample-check LEFT RIGHT [--seed N]...` | Two queries run on generated rows, with a counterexample when they differ |
+| `kumosql sample-data [SQL] [--schema FILE] [--seed N] [--rows N]` | Generated rows for `eval --tables` |
+| `kumosql prove-backend LEFT RIGHT --backend NAME` | One named prover's answer: `algebraic`, `congruence`, `shared-templates`, `auto`, `sqlsolver` or `z3` |
+| `kumosql rewrite-rules` | The rules of `rewrite`, `optimize` and `fix` |
 | `kumosql filter-pushdown <project-dir> [--jobs FILE]...` | Filters every reader of a model applies, so the model could apply them once |
 | `kumosql report-map <project-dir> --report MODEL [--models DIR]` | The columns of a SQL report mapped onto the fields of a Malloy model, with a draft Malloy query and one query comparing it with the report. See [report-map](report-map.md) |
 | `kumosql equivalence list [--table T] [--column C] [--status S]` | The saved crosswalk: tables and columns that are equal, differ on purpose or have no counterpart |
@@ -104,7 +117,11 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql ties [SQL]` | Tie-dependent operations in a query |
 | `kumosql simplify-fd [SQL]` | A query simplified with functional dependencies and unique keys; wildcards expand from the schema first, see [wildcards in simplify-fd](functional-dependencies.md#wildcards-in-simplify-fd) |
 | `kumosql semantic-parity <legacy-sql> [replacement-sql]` | Whether a replacement query or star specification keeps the information of a legacy query, optionally masked to the columns consumers read |
-| `kumosql contracts-admit <contracts>` | A JSON or YAML contract manifest, or a saved facts report, admitted under a policy |
+| `kumosql contracts-admit <contracts> [--nonempty TABLE]...` | A JSON or YAML contract manifest, or a saved facts report, admitted under a policy, and the contracts that contradict each other |
+| `kumosql contracts-withdraw <contracts> --contract LABEL` | Which proofs are lost without one contract: see [checking contracts](#checking-contracts) |
+| `kumosql fd-contracts <project-dir> [--contracts PATH]...` | Functional dependency contracts: their tables, tie-breakers, readers and check SQL |
+| `kumosql stand-ins <project-dir> [--contracts PATH]...` | The readers of stand-in tables, and whether they could read the canonical table |
+| `kumosql semantic-coverage <project-dir>` | How much of the project its Malloy models, output specs and catalog cover |
 | `kumosql facts-propagate <project-dir>` | Admitted contract facts propagated through a Dataform pipeline |
 | `kumosql pipeline-graph <project-dir>` | The project DAG: nodes, edges, topological layers, roots, leaves and cycles |
 | `kumosql impact <project-dir> --table TABLE [--column C] [--usage FILE] [--jobs PATH]` (or `--target TABLE.COLUMN`) | The downstream blast radius of a table or column change, with the [readers outside the project](external-consumers.md) a usage export names. For a column, every [downstream column and reader](targeted-lineage.md) with the transform of each hop |
@@ -514,6 +531,8 @@ Each entry of `checks` (additively in `kumosql/reduce/v1`) of a proved output ha
 
 Both reports count every rejected move by reason in `rejections`: `{total, by_reason: [{code, count}]}`, most frequent first and then by code, so equal inputs give an equal histogram. `total` equals `rejected` and the sum of the counts, whereas `rejected_moves` keeps its short list of examples with their text. A code holds no SQL, name or data: `sql_too_large`, `table_missing`, `reads_missing_table`, `ambiguous_names`, `output_columns_changed`, `name_captured`, `could_not_expand`, or `proof_` plus the admission code of a proof that was not found or not admitted (`proof_witness`, `proof_inconclusive`, `proof_timed_out`, `proof_external_premise`, ...). A resumed state saved before reasons were counted adds its earlier rejections as `unclassified`. In Rust the options are `MinimizeOptions::max_sql_bytes` and `ReduceOptions::max_sql_bytes`; in Python `max_sql_bytes=` of `minimize` and `reduce`.
 
+**What `reduce` could not prove.** A move tried from the answer that the prover neither proved nor refuted (`proof_inconclusive`), or proved without admission, is not applied, but is listed under `unproven`: its `moves` text, `unproved` (each output and why), the `files` and `diff` it would add on top of the patch, and `checks`, one query per unproven output whose `violations` is 0 when that output has the same rows before and after. At most five moves are listed, none over 64 KiB. A refuted move, one refused for any other reason, and one tried from tables the search has since changed are not listed. Rewrites left out because the patched project did not re-prove are listed there too.
+
 ### Reduce and minimize: execution admission
 
 Whether a model's SQL is nondeterministic is read from the parsed query, not from its text: a column, alias, string or comment that only spells `rand`, `current_date`, `uuid` or `tablesample` does not pin a table. A model that calls a per-row volatile function (`RAND`, `GENERATE_UUID`, `NEWID`, `UUID`), samples (`TABLESAMPLE`), reads a system variable (`@@...`), aggregates approximately (`APPROX_*`), picks an arbitrary row (`ANY_VALUE`), calls `AI.*`, `KEYS.*` or `AEAD.ENCRYPT`, aggregates in an order nothing decides (`ARRAY_AGG` or `STRING_AGG` without an `ORDER BY` on its argument), or limits rows without a total order is never moved, folded, factored or rewritten. `ARRAY_AGG(x ORDER BY x)` and `STRING_AGG(s, ',' ORDER BY s)` are decided by their ordering, as the prover decides them, and move like any other query.
@@ -898,6 +917,113 @@ Several scripts run one after another, each in its own session. A folder runs it
 | `--project NAME`, `--dataset NAME` | The project and dataset of names written without them |
 
 A table that no record describes is read as a table with its own columns. That includes a view that is not in `--definitions`: its lineage stops at the view. The report can include constants written in the SQL.
+
+### Job history reports
+
+```sh
+kumosql table-usage . --jobs jobs.json --table mart.orders
+kumosql workload . --jobs jobs.json
+kumosql measured-savings . --jobs jobs.json --changes changes.json --window-days 14 --fail-on regression
+```
+
+These three read a saved `INFORMATION_SCHEMA.JOBS` export (JSON, JSON lines or CSV). They print counts, table names and column names. Query text, job ids and the names of people stay out of the reports.
+
+- `table-usage` counts readers, not runs: a person, a `reader` label or a destination table counts once. `confidence` is `low` with few readers or when most of them could not be examined. `not_read` lists the tables that no record reads, which is not proof that nothing reads them.
+- `workload` splits jobs into builds of a table and reads of it, per day. Reads with the same query text are one entry of `templates`. `excluded` counts the jobs left out: cache hits, dry runs, failed jobs, scripts whose child jobs are present and jobs without a measurement.
+- `measured-savings` compares the cost per day of the jobs that write or read a change's tables, in equal windows before and after it. A window ends early at a revert or at the next change to the same tables. Everything else that changed in the window counts too, so read a small saving with care. A change log is a list of records:
+
+```json
+[{"id": "c1", "title": "Prune columns", "deployed_at": "2026-11-06T00:00:00Z", "nodes": ["mart.orders"], "predicted_saving": 500000000}]
+```
+
+With `predicted_saving` (per day, in `--unit`), `prediction_score` says how well the predictions ranked and sized the measured savings. `--fail-on regression` exits with status 3 when a change costs more after than before.
+
+### As-of joins
+
+```sh
+kumosql asof-check --table proj.pricing.prices --key product_id --start valid_from --end valid_to --probe-time ordered_at
+```
+
+An as-of join (`p.valid_from <= o.ordered_at AND o.ordered_at < p.valid_to`) returns one version per row only when the periods of an entity do not overlap. `overlap_check.sql` is the query that checks it. Run it yourself, then record the result in a file and pass it with `--runs`:
+
+```json
+[{"check": {"table": "proj.pricing.prices", "entity": ["product_id"], "start": "valid_from", "end": "valid_to", "null_start": "invalid", "null_end": "unbounded"},
+  "result": "passed", "snapshot": null, "observed_at": "2026-11-01T06:00:00Z"}]
+```
+
+`check` repeats `overlap_check.check` of the report. With a passing run of the same rule, `matches` is `at_most_one`, and a `LEFT` as-of join keeps exactly one row per joined row. A run on live data counts for `--max-age-seconds` (a day by default); with `--snapshot ID` only runs on that snapshot count. A row can still match no period, so `coverage` is never established. `--fail-on unknown` exits with status 3 without a conclusion.
+
+### Checking contracts
+
+[Contracts](contracts.md) are files in your repository that state facts about your tables. These commands check the files against the project and say what each contract is worth. None of them reads a warehouse.
+
+```sh
+kumosql fd-contracts . --fail-on invalid --fail-on unresolved --fail-on ties
+kumosql stand-ins . --fail-on non-compliant
+kumosql semantic-coverage . --min-coverage sqlx_to_malloy=0.8 --fail-on catalog
+kumosql contracts-admit manifest.json --policy contractual --nonempty shop.orders --fail-on conflicts
+kumosql contracts-withdraw manifest.json --contract orders_key --schema schema.sql --pairs pairs.json
+```
+
+- `fd-contracts` finds the tables of each contract in the project and lists the models that read a column it covers. For a `pick` contract, `ties` says whether the tie-breaker always picks the same row, from the unique keys of the project and `--facts`. `check_sql` returns the rows that break the contract. KumoSQL prints the query and does not run it.
+- `stand-ins` lists every model that reads a stand-in table. A reader is `compliant` when the contract covers each column it reads, and `reduce --stand-ins` can then rewrite it.
+- `semantic-coverage` gives a covered share per layer, such as `sqlx_to_malloy`. `--min-coverage LAYER=RATIO` sets the least share of a layer, and `--fail-on catalog` fails when the catalog names a table or metric that does not exist.
+- `contracts-admit --nonempty TABLE` says that a table has rows. Contracts that no row can satisfy together are then `conflicts`. Without it they are `only_when_empty`, because an empty table satisfies them. The search covers common contradictions only, so an empty list does not prove that the contracts agree.
+- `contracts-withdraw` proves each pair of queries twice, with all contracts and without the named one. `changed` means that the verdict rests on the contract. `--pairs` takes a JSON list of `{"name", "left", "right"}`, at most 16. For one pair, use `--left` and `--right`.
+
+`fd-contracts`, `stand-ins` and `semantic-coverage` take their files from the `semantic` section of [`kumosql.yaml`](config.md) when you give none. A document of another kind in the same folder is skipped and counted.
+
+### Checking a query against a schema
+
+```sh
+kumosql types - --schema schema.sql --functions udfs.sql < query.sql
+kumosql check - --schema columns.csv --fail-on findings --fail-on ties < query.sql
+kumosql snapshot-check columns.csv --max-age-days 7
+```
+
+`types` lists each output column with its GoogleSQL type and `required` (true when it can never be NULL). `findings` are errors that BigQuery would raise, such as an unknown column or operands without a common type. What the schema does not settle is listed under `unknown` and never guessed. `--qualify` also prints the query with a table alias on every column.
+
+With `--schema` or `--functions`, `check` adds the same result as `types` and knows more in its own checks:
+
+- which columns can be NULL, for `NOT IN`;
+- which columns a table has, for name clashes;
+- how a table is partitioned, for filters that BigQuery cannot use to skip partitions. Partitioning is read from `PARTITION BY` in DDL, from `is_partitioning_column` in a column export, or from `tables.get` answers.
+
+A table that the schema lacks is a gap. With `--complete-schema` it is an `unknown_table` error. `--functions` takes `CREATE FUNCTION` statements, so calls to your own functions have a type.
+
+`check` and `types` exit with status 0 when they find something. `--fail-on findings` makes that status 3, and `check --fail-on ties` does the same for results that depend on ties.
+
+`snapshot-check` counts the tables and columns of a column export, the rows it skips and the types it cannot read. The age comes from an `exported_at` column, or else from the file's modification time. `--max-age-days` fails the `stale` gate when the export is older or its age is not known.
+
+### Comparing and simplifying queries
+
+```sh
+kumosql optimize - --schema schema.sql --facts facts.json < query.sql
+kumosql difference "SELECT id FROM t WHERE x > 10" "SELECT id FROM t WHERE x > 20"
+kumosql sample-check - "$(cat new.sql)" --schema schema.sql < old.sql
+kumosql sample-data --schema schema.sql --rows 50 > rows.json
+kumosql eval "SELECT COUNT(*) FROM mart.orders" --tables rows.json
+```
+
+- `optimize` proposes simpler forms with relational rules and single deletions, and the prover decides. `sql` is the query as given unless a form is proven. `--facts` and `--contracts` are your word that the keys hold, so a proof may rest on them. `rewrite` applies the named, layout-preserving rules instead.
+- `canonicalize` prints the form that the prover compares. Equal `fingerprint` values mean equal rows, up to `assumptions`. Different ones mean nothing.
+- `difference` answers "the same, except on rows where P holds". `surface.predicate_sql` is verified: without such a row the queries agree. `surface.check_sql` counts these rows; run it yourself. `rule` is the predicate as a known-difference rule, and `--save-rule FILE` writes it to a new file for `reconcile --rules`.
+- `sample-check` runs both queries with the built-in evaluator on tables made from a seed. `different` is a real counterexample. `equivalent` means only that the samples agreed, so `proof` is always false.
+- `sample-data` prints the rows themselves. The same seed gives the same rows, and declared keys, NOT NULL columns and foreign keys hold in them. It makes `INT64`, `FLOAT64`, `NUMERIC`, `STRING`, `BOOL` and `DATE` columns and arrays of them.
+- `prove-backend` asks one prover. `prove` remains the command that decides whether a change is admitted.
+
+| `--backend` | What it does |
+| --- | --- |
+| `algebraic` (default) | The built-in constraint prover, with `--exact-arithmetic` and `--extended-syntax` |
+| `congruence` | Matches the unchanged parts and proves only the changed ones, listed in `congruence.subtrees` |
+| `shared-templates` | Reads a SQLX expression spelled the same on both sides as one unknown value |
+| `z3` | Runs your `z3` program (`KUMOSQL_Z3`, or `z3` on `PATH`) |
+| `sqlsolver` | Runs your SQLSolver JAR (`KUMOSQL_SQLSOLVER_HOME`) with your Java |
+| `auto` | `algebraic`, then `sqlsolver` when that decides nothing |
+
+`z3`, `sqlsolver` and `auto` start a program on this computer and give it both queries in a temporary folder that is removed afterwards. Nothing is downloaded. When the program is missing, the status is `unknown` and `reason` says so.
+
+These reports hold your queries, or rows with constants from them. `prove` leaves both out, so use `prove` where a log is shared.
 
 ### Config blocks and schedules
 

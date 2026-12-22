@@ -25,7 +25,7 @@ use kumosql_sql::ast::*;
 use serde_json::{json, Value};
 
 use crate::pipeline_equivalence::{
-    opaque, prove_models, resolve_model, Admission, AdmissionCode, AdmissionPolicy,
+    may_be_off, opaque, prove_models, resolve_model, Admission, AdmissionCode, AdmissionPolicy,
     AdmissionReason, Authority, ProveModelsOptions,
 };
 use crate::project_reduction::keep_set::{usage_matches, UsageRef};
@@ -88,7 +88,7 @@ impl ConsolidationErrorKind {
                 "name at least one table distinct from the target to fold into it"
             }
             Self::Generated => "a model in the fold is generated from a spec",
-            Self::UnsupportedModelKind => "only table, view, and sql models can be folded",
+            Self::UnsupportedModelKind => "only enabled table, view, and sql models can be folded",
             Self::OpaqueQuery => "a model could not be read as a plain SQL query",
             Self::HasOperations => "a model runs pre or post operations that folding would drop",
             Self::StillReadOutside => "a table to fold is still read by a model outside the fold",
@@ -316,6 +316,12 @@ fn check_models(
             return Err(ConsolidationError::new(
                 ConsolidationErrorKind::HasOperations,
                 format!("{key} runs pre or post operations, which folding would drop"),
+            ));
+        }
+        if may_be_off(model) {
+            return Err(ConsolidationError::new(
+                ConsolidationErrorKind::UnsupportedModelKind,
+                format!("{key} is disabled, or may be: Dataform does not rebuild its table"),
             ));
         }
     }

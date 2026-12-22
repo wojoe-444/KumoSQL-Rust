@@ -28,6 +28,7 @@
 //!
 //! The result always states how many tables were compared and how many were skipped and why.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use kumosql_pipeline::Pipeline;
@@ -298,21 +299,32 @@ pub fn find_overlaps(
     find_overlaps_with_profiles(pipeline, &profiles, target, options)
 }
 
-pub(crate) fn find_overlaps_with_profiles(
-    pipeline: &Pipeline,
+/// The target and the candidates of one overlap or roll-up comparison.
+pub(crate) struct Scan<'p, 'r> {
+    pub(crate) target: TableProfile,
+    pub(crate) roles: Cow<'r, BTreeMap<String, TableRole>>,
+    /// The models to compare: every one in scope but the target itself.
+    pub(crate) keys: Vec<&'p String>,
+    pub(crate) skipped: BTreeMap<String, usize>,
+}
+
+/// Read the target (`target_profile` stands for the profile of a SQL target the caller already
+/// has), infer roles unless given and pick the candidates.
+pub(crate) fn scan<'p, 'r>(
+    pipeline: &'p Pipeline,
     profiles: &BTreeMap<String, TableProfile>,
     target: OverlapTarget<'_>,
-    options: &OverlapOptions<'_>,
-) -> Result<OverlapResult, OverlapError> {
-    let empty = DeclaredGrains::new();
-    let declared = options.declared_grain.unwrap_or(&empty);
-    let (target_key, target_profile) = match target {
+    target_profile: Option<&TableProfile>,
+    declared: Option<&DeclaredGrains>,
+    roles: Option<&'r BTreeMap<String, TableRole>>,
+    scope: Option<&BTreeSet<String>>,
+) -> Result<Scan<'p, 'r>, OverlapError> {
+    let (target_key, target) = match target {
         OverlapTarget::Sql(sql) => (
             None,
-            options
-                .target_profile
-                .cloned()
-                .unwrap_or_else(|| profile_query(pipeline, sql, declared)),
+            target_profile.cloned().unwrap_or_else(|| {
+                profile_query(pipeline, sql, declared.unwrap_or(&DeclaredGrains::new()))
+            }),
         ),
         OverlapTarget::Model(model) => {
             let key = pipeline.resolve(model).unwrap_or_else(|| model.to_string());
@@ -323,30 +335,52 @@ pub(crate) fn find_overlaps_with_profiles(
             (Some(key), profile)
         }
     };
-    let inferred;
-    let roles = match options.roles {
-        Some(r) => r,
-        None => {
-            inferred = infer_roles(pipeline, &RoleOptions::default());
-            &inferred
-        }
+    let roles = match roles {
+        Some(r) => Cow::Borrowed(r),
+        None => Cow::Owned(infer_roles(pipeline, &RoleOptions::default())),
     };
-    let min_coverage = clamp_coverage(options.min_coverage, DEFAULT_MIN_COVERAGE);
-    let prep = TargetPrep::new(&target_profile, min_coverage);
     let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
-    let mut candidate_keys: Vec<&String> = Vec::new();
+    let mut keys: Vec<&String> = Vec::new();
     for key in pipeline.models.keys() {
         if Some(key) == target_key.as_ref() {
             continue;
         }
-        if let Some(keep) = options.scope {
-            if !keep.contains(key) {
-                *skipped.entry("outside_scope".into()).or_default() += 1;
-                continue;
-            }
+        if scope.is_some_and(|keep| !keep.contains(key)) {
+            *skipped.entry("outside_scope".into()).or_default() += 1;
+            continue;
         }
-        candidate_keys.push(key);
+        keys.push(key);
     }
+    Ok(Scan {
+        target,
+        roles,
+        keys,
+        skipped,
+    })
+}
+
+pub(crate) fn find_overlaps_with_profiles(
+    pipeline: &Pipeline,
+    profiles: &BTreeMap<String, TableProfile>,
+    target: OverlapTarget<'_>,
+    options: &OverlapOptions<'_>,
+) -> Result<OverlapResult, OverlapError> {
+    let Scan {
+        target: target_profile,
+        roles,
+        keys: candidate_keys,
+        mut skipped,
+    } = scan(
+        pipeline,
+        profiles,
+        target,
+        options.target_profile,
+        options.declared_grain,
+        options.roles,
+        options.scope,
+    )?;
+    let min_coverage = clamp_coverage(options.min_coverage, DEFAULT_MIN_COVERAGE);
+    let prep = TargetPrep::new(&target_profile, min_coverage);
     let in_scope = candidate_keys.len();
     let per_candidate = kumosql_core::parallel::par_map_ordered(&candidate_keys, 16, |key| {
         let mut m = compare_prepared(&prep, &target_profile, &profiles[*key], key, min_coverage)?;

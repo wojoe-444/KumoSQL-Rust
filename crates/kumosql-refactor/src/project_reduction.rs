@@ -59,6 +59,7 @@ pub use stand_in::{
     codes as stand_in_codes, merge_stand_in_contracts, stand_in_assumption, STAND_IN_CATEGORY,
 };
 
+use crate::pipeline_equivalence::may_be_off;
 use crate::sqltools::{cte_names, print, single_query};
 use crate::table_minimizer::{
     effective_max_sql_bytes, minimize_tables, verify_tables, MinimizeOptions, Rejections,
@@ -800,41 +801,45 @@ fn load_project(
     files: BTreeMap<String, String>,
     pipeline: Option<Pipeline>,
 ) -> Result<Project, ReductionError> {
-    load_project_with_graph(files, pipeline, None, None, None)
+    load_project_as(files, pipeline, &ReduceOptions::default())
 }
 
-/// [`load_project`], giving a pipeline loaded here the dependencies and declarations of a compiled
-/// graph. The models keep their raw SQLX text: a patch still edits it, `${...}` and `js` blocks
-/// untouched.
-fn load_project_with_graph(
+/// The pipeline `files` load as under `options`. With a compiled graph it has the graph's
+/// dependencies and declarations (the models keep their raw SQLX text: a patch still edits it,
+/// `${...}` and `js` blocks untouched), returned with what the graph reads outside them.
+fn load_pipeline(
+    files: &BTreeMap<String, String>,
+    options: &ReduceOptions,
+) -> Result<(Pipeline, BTreeSet<String>), ReductionError> {
+    let mut loaded = kumosql_pipeline::loader::load_from_files_with(
+        files,
+        &kumosql_pipeline::LoadOptions {
+            generated_marker: options.generated_marker.clone(),
+            generated_header_lines: options.generated_header_lines,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| ReductionError(e.to_string()))?;
+    let outside_reads = options.compiled_graph.as_ref().map(|graph| {
+        kumosql_pipeline::compiled_input::adopt_structure(
+            &mut loaded,
+            graph,
+            &kumosql_pipeline::LoadOptions::default(),
+        )
+    });
+    Ok((loaded, outside_reads.unwrap_or_default()))
+}
+
+/// [`load_project`] under the load settings of `options`; a `pipeline` already loaded is taken
+/// as it is.
+fn load_project_as(
     files: BTreeMap<String, String>,
     pipeline: Option<Pipeline>,
-    graph: Option<&Value>,
-    generated_marker: Option<&str>,
-    generated_header_lines: Option<usize>,
+    options: &ReduceOptions,
 ) -> Result<Project, ReductionError> {
-    let mut outside_reads = BTreeSet::new();
-    let pipeline = match pipeline {
-        Some(p) => p,
-        None => {
-            let mut loaded = kumosql_pipeline::loader::load_from_files_with(
-                &files,
-                &kumosql_pipeline::LoadOptions {
-                    generated_marker: generated_marker.map(str::to_string),
-                    generated_header_lines,
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| ReductionError(e.to_string()))?;
-            if let Some(graph) = graph {
-                outside_reads = kumosql_pipeline::compiled_input::adopt_structure(
-                    &mut loaded,
-                    graph,
-                    &kumosql_pipeline::LoadOptions::default(),
-                );
-            }
-            loaded
-        }
+    let (pipeline, outside_reads) = match pipeline {
+        Some(p) => (p, BTreeSet::new()),
+        None => load_pipeline(&files, options)?,
     };
     let includes: BTreeSet<String> = files
         .keys()
@@ -1061,6 +1066,10 @@ fn fixed_reason(project: &Project, leave: &BTreeMap<String, String>, key: &str) 
     }
     if !model.pre_operations.is_empty() || !model.post_operations.is_empty() {
         return "has pre or post operations".into();
+    }
+    // nothing reads the rows an assertion returns, so a switched-off one changes no table
+    if model.kind != ModelKind::Assertion && may_be_off(model) {
+        return "is disabled, or may be: Dataform does not rebuild its table".into();
     }
     if !project.movable[key] {
         return "uses Dataform expressions that depend on the file they are written in".into();
@@ -1970,6 +1979,10 @@ pub struct ReduceOptions {
     /// declarations complete what the raw files name; the patch still edits the original `.sqlx`
     /// text, and `ProjectReduction::resolution` counts the actions it covered.
     pub compiled_graph: Option<Value>,
+    /// The same output for the head of [`verify::verify_states`], which alone reads it
+    /// ([`Self::compiled_graph`] is then the base's). With it, both sides are compared as their
+    /// graphs compile them.
+    pub head_compiled_graph: Option<Value>,
     /// Allow edits to generated files (see [`kumosql_pipeline::generated_files`]). By default a
     /// file whose header marks it as generated from a spec stays as written: it is never
     /// rewritten, deleted or folded away, and every table it reads is kept. Findings about it
@@ -2063,6 +2076,7 @@ impl Default for ReduceOptions {
             withheld_facts: Vec::new(),
             fact_check_sql: false,
             compiled_graph: None,
+            head_compiled_graph: None,
             include_generated: false,
             generated_marker: None,
             generated_header_lines: None,
@@ -2202,13 +2216,7 @@ pub fn stand_in_refusals(
     contracts: &[StandInContract],
     options: &ReduceOptions,
 ) -> Result<Vec<Value>, ReductionError> {
-    let project = load_project_with_graph(
-        files,
-        pipeline,
-        options.compiled_graph.as_ref(),
-        options.generated_marker.as_deref(),
-        options.generated_header_lines,
-    )?;
+    let project = load_project_as(files, pipeline, options)?;
     Ok(stand_in::run(&project, contracts, options).checks)
 }
 
@@ -2219,13 +2227,7 @@ pub fn reduce_files(
     options: &ReduceOptions,
 ) -> Result<ProjectReduction, ReductionError> {
     let started = Instant::now();
-    let project = load_project_with_graph(
-        files,
-        None,
-        options.compiled_graph.as_ref(),
-        options.generated_marker.as_deref(),
-        options.generated_header_lines,
-    )?;
+    let project = load_project_as(files, None, options)?;
     run_reduction(&project, keep, options, started, false)
 }
 
@@ -2388,6 +2390,7 @@ fn reduce_state(
             withheld_facts: _,
             fact_check_sql: _,
             compiled_graph: _,
+            head_compiled_graph: _, // only `verify` reads it
             include_generated: _,
             generated_marker: _,
             generated_header_lines: _,
@@ -2558,6 +2561,22 @@ fn reduce_state(
         };
     }
     refuse_removed_reads(project, &plan, &final_sql, &mut result);
+    // the rejected moves start from the search's answer, so only when that answer is the patch
+    if let Some(m) = minimized
+        .as_ref()
+        .filter(|_| result.verified && result.unproven.is_empty())
+    {
+        salvage::offer_rejected_moves(
+            project,
+            &mut plan,
+            m,
+            &mut result,
+            &options.new_table_type,
+            &notes,
+            options.timeout,
+            in_memory_pipeline,
+        );
+    }
     if let (true, Some(limit)) = (result.timed_out, options.timeout) {
         result.notes.push(format!(
             "at least one proof attempt reached the {} ms time limit and counted as not proved",

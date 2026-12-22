@@ -20,7 +20,7 @@ pub struct InputFormat {
 }
 
 /// The input formats a command can read, by [`InputFormat::id`].
-pub const INPUT_FORMATS: [InputFormat; 41] = [
+pub const INPUT_FORMATS: [InputFormat; 44] = [
     InputFormat {
         id: "sql",
         description: "SQL or SQLX text, a local file, or - for stdin",
@@ -134,6 +134,10 @@ pub const INPUT_FORMATS: [InputFormat; 41] = [
         description: "kumosql/stand-in/v1 contracts (YAML or JSON, one per file) or header-less equivalence files (version: 1 and a contracts list), as files or folders: a stand-in table, its canonical table, keys and mapped columns (names or expressions), with optional scopes, grouping, pivot or a stand-in function",
     },
     InputFormat {
+        id: "fd-contracts",
+        description: "kumosql/fd-contract/v1 contracts (YAML or JSON) or header-less functional dependency specs, as files or folders",
+    },
+    InputFormat {
         id: "boundary-file",
         description: "A YAML or JSON file naming the producers and consumers outside the repository, with the local files that hold their SQL, Malloy or other text (paths relative to the file)",
     },
@@ -180,6 +184,14 @@ pub const INPUT_FORMATS: [InputFormat; 41] = [
     InputFormat {
         id: "file-columns",
         description: "The columns of loaded files: a JSON object of file URIs, each with a list of columns",
+    },
+    InputFormat {
+        id: "change-log",
+        description: "Deployed changes (JSON or JSON lines): id, deployed_at, nodes and optionally title, kind, reverted_at and predicted_saving",
+    },
+    InputFormat {
+        id: "overlap-runs",
+        description: "Recorded runs of a period overlap check (JSON): check, result, snapshot and observed_at",
     },
     InputFormat {
         id: "reconcile-rules",
@@ -311,7 +323,12 @@ fn entry(command: Command) -> Option<Entry> {
             "kumosql_prover",
             &["sql", "contracts", "table-schema"],
         ),
-        Command::Check => e("check", "check", "kumosql_types", &["sql"]),
+        Command::Check => e(
+            "check",
+            "check_query",
+            "kumosql_types",
+            &["sql", "table-schema"],
+        ),
         Command::Lineage => e(
             "lineage",
             "lineage",
@@ -1041,6 +1058,143 @@ fn entry(command: Command) -> Option<Entry> {
                 "sql-definitions",
                 "file-columns",
                 "job-history",
+            ],
+        ),
+        Command::TableUsage => e(
+            "table-usage",
+            "table_usage",
+            "kumosql_refactor::observed_usage",
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "job-history",
+            ],
+        ),
+        Command::Workload => e(
+            "workload",
+            "workload_report",
+            "kumosql_refactor::workload",
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "job-history",
+            ],
+        ),
+        Command::MeasuredSavings => e(
+            "measured-savings",
+            "measured_savings",
+            "kumosql_refactor::backtest",
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "job-history",
+                "change-log",
+            ],
+        ),
+        Command::AsofCheck => e(
+            "asof-check",
+            "asof_check",
+            "kumosql_checks::asof",
+            &["overlap-runs"],
+        ),
+        Command::Optimize => e(
+            "optimize",
+            "optimize_sql",
+            "kumosql_rewrite::query_optimizer",
+            &["sql", "table-schema", "json-input", "contracts"],
+        ),
+        Command::Canonicalize => e(
+            "canonicalize",
+            "canonicalize",
+            "kumosql_prover::canonical",
+            &["sql", "table-schema", "json-input", "contracts"],
+        ),
+        Command::Difference => e(
+            "difference",
+            "difference",
+            "kumosql_prover::difference_surface",
+            &["sql", "table-schema", "json-input", "contracts"],
+        ),
+        Command::SampleCheck => e(
+            "sample-check",
+            "sample_check",
+            "kumosql_prover::synthetic",
+            &["sql", "table-schema", "json-input", "contracts"],
+        ),
+        Command::SampleData => e(
+            "sample-data",
+            "sample_data",
+            "kumosql_prover::synthetic",
+            &["sql", "table-schema", "json-input", "contracts"],
+        ),
+        Command::ProveBackend => e(
+            "prove-backend",
+            "prove_backend",
+            "kumosql_prover",
+            &["sql", "table-schema", "json-input", "contracts"],
+        ),
+        Command::RewriteRules => e(
+            "rewrite-rules",
+            "rewrite_rules",
+            "kumosql_rewrite::engine",
+            &[],
+        ),
+        Command::Types => e(
+            "types",
+            "query_types",
+            "kumosql_types::infer",
+            &["sql", "table-schema"],
+        ),
+        Command::SnapshotCheck => e(
+            "snapshot-check",
+            "snapshot_check",
+            "kumosql_types::schema_snapshot",
+            &["table-schema"],
+        ),
+        Command::ContractsWithdraw => e(
+            "contracts-withdraw",
+            "contracts_withdraw",
+            "kumosql_contracts::withdrawal",
+            &["contracts", "sql", "table-schema", "json-input"],
+        ),
+        Command::FdContracts => e(
+            "fd-contracts",
+            "fd_contracts",
+            "kumosql_analysis::semantic_contracts",
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "fd-contracts",
+                "json-input",
+            ],
+        ),
+        Command::StandIns => e(
+            "stand-ins",
+            "stand_ins",
+            "kumosql_analysis::semantic_contracts",
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "stand-in-contracts",
+            ],
+        ),
+        Command::SemanticCoverage => e(
+            "semantic-coverage",
+            "semantic_coverage",
+            "kumosql_analysis::semantic_coverage",
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "malloy-dir",
+                "output-spec",
+                "semantic-catalog",
+                "json-input",
             ],
         ),
         Command::CatalogImport => e(

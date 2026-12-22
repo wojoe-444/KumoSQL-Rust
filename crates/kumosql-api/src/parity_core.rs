@@ -16,7 +16,10 @@ use kumosql_eval::datetime::{parse_date, parse_datetime, parse_time, parse_times
 use kumosql_eval::numeric::{BigNumeric, Numeric};
 use kumosql_eval::{evaluate, Database, EvalFailure, EvalOptions, EvalType, Table, Value};
 use kumosql_facts::propagation::{Propagator, SkippedStep, StepReport};
-use kumosql_facts::{AdmissionContext, FactGraph, PolicyKind, SelectionPolicy, Status, Timestamp};
+use kumosql_facts::{
+    AdmissionContext, FactGraph, FactId, PolicyKind, Relation, Scope, SelectionPolicy, Status,
+    Timestamp,
+};
 use kumosql_pipeline::actions::{read_gaps, ActionUnknown};
 use kumosql_pipeline::coverage::{Coverage, Thresholds};
 use kumosql_pipeline::fact_propagation::propagate_pipeline;
@@ -101,7 +104,7 @@ impl AdmitPolicy {
         }
     }
 
-    fn to_selection_policy(
+    pub(crate) fn to_selection_policy(
         self,
         max_age_seconds: Option<i64>,
     ) -> Result<SelectionPolicy, CliError> {
@@ -312,7 +315,7 @@ pub const WAREHOUSE_LINEAGE_RECORDS_SCHEMA: &str =
 pub const WAREHOUSE_LINEAGE_RECORDS_SCHEMA_ID: &str = "kumosql/warehouse-lineage-records/v1";
 
 /// Source for bounded JSON payloads (inline text or a local file path).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum JsonInput {
     File(PathBuf),
     Text(String),
@@ -1238,7 +1241,15 @@ pub fn eval_sql(
         None => EvalSpec::default(),
         Some(input) => {
             let text = load_json_input(input, "tables JSON")?;
-            serde_json::from_str(&text).map_err(|_| {
+            // A saved `sample-data` report holds the document under `data`.
+            let read = |text: &str| {
+                let mut doc: JsonValue = serde_json::from_str(text)?;
+                if doc["schema"] == Command::SampleData.schema_id() {
+                    doc = doc["data"].take();
+                }
+                serde_json::from_value(doc)
+            };
+            read(&text).map_err(|_: serde_json::Error| {
                 CliError::new(
                     ErrorKind::BadInput,
                     "expected tables JSON object with tables/params/time_zone/now_micros/max_recursion",
@@ -1337,7 +1348,7 @@ pub fn eval_sql(
 
 // ================================================================================ 6. facts-propagate
 
-fn admission_ctx(now: Option<i64>) -> AdmissionContext {
+pub(crate) fn admission_ctx(now: Option<i64>) -> AdmissionContext {
     let ctx = AdmissionContext::new();
     match now {
         Some(secs) => ctx.at(Timestamp::from_unix_seconds(secs)),
@@ -1494,7 +1505,7 @@ pub struct ExcludedFactOutput {
     pub reason_codes: Vec<&'static str>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ContractsAdmitOutput {
     pub policy: &'static str,
     pub now: Option<i64>,
@@ -1503,6 +1514,25 @@ pub struct ContractsAdmitOutput {
     pub carried: Vec<CarriedFactOutput>,
     pub excluded: Vec<ExcludedFactOutput>,
     pub claims: Vec<String>,
+    /// Facts that cannot all hold for a table known to have rows.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<ContractConflictOutput>,
+    /// Facts that hold only while a table has no rows.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub only_when_empty: Vec<ContractConflictOutput>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gates: Vec<kumosql_analysis::baseline::GateResult>,
+}
+
+/// Facts of a manifest that contradict each other.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ContractConflictOutput {
+    pub facts: Vec<String>,
+    pub labels: Vec<String>,
+    /// The table, with the filter that both facts share.
+    pub scope: String,
+    /// The columns and facts involved, never a value.
+    pub detail: String,
 }
 
 /// Admit a JSON/YAML contract manifest (or saved facts report) under the chosen policy.
@@ -1534,6 +1564,7 @@ pub fn contracts_admit_with(
         now,
         max_age_seconds,
         check_sql,
+        &[],
     )
 }
 
@@ -1555,10 +1586,15 @@ pub(crate) fn contracts_admit_loaded(
     now: Option<i64>,
     max_age_seconds: Option<i64>,
     check_sql: bool,
+    nonempty: &[String],
 ) -> Result<Envelope<ContractsAdmitOutput>, CliError> {
     use kumosql_contracts::ProverFact;
     let sel_policy = policy.to_selection_policy(max_age_seconds)?;
-    let bridge = ProverBridge::from_contracts(set, sel_policy, &admission_ctx(now));
+    let mut ctx = admission_ctx(now);
+    for table in nonempty {
+        ctx = ctx.with_nonempty(Scope::all(Relation::new(table)));
+    }
+    let bridge = ProverBridge::from_contracts(set, sel_policy, &ctx);
     let converted = bridge
         .converted()
         .iter()
@@ -1616,6 +1652,28 @@ pub(crate) fn contracts_admit_loaded(
         })
         .collect();
     let claims = set.claims().iter().map(|c| c.summary()).collect();
+    let clash = |facts: &[FactId], scope: &Scope, detail: &str| ContractConflictOutput {
+        facts: facts.iter().map(ToString::to_string).collect(),
+        labels: set
+            .contracts()
+            .iter()
+            .filter(|c| facts.contains(&c.fact.id()))
+            .filter_map(|c| c.label.clone())
+            .collect(),
+        scope: scope.to_string(),
+        detail: detail.to_string(),
+    };
+    let consistency = &bridge.admission().consistency;
+    let conflicts = consistency
+        .conflicts
+        .iter()
+        .map(|c| clash(&c.facts, &c.scope, &c.detail))
+        .collect();
+    let only_when_empty = consistency
+        .vacuities
+        .iter()
+        .map(|v| clash(&v.facts, &v.scope, &v.detail))
+        .collect();
     Ok(Envelope::new(
         Command::ContractsAdmit,
         ContractsAdmitOutput {
@@ -1626,6 +1684,9 @@ pub(crate) fn contracts_admit_loaded(
             carried,
             excluded,
             claims,
+            conflicts,
+            only_when_empty,
+            gates: Vec::new(),
         },
     ))
 }
@@ -2783,6 +2844,10 @@ pub enum ParityCoreRequest {
         max_age_seconds: Option<i64>,
         /// `require_check_sql`: give the check SQL of each converted fact not authorized.
         data: Option<String>,
+        /// Tables known to have rows.
+        nonempty: Vec<String>,
+        /// Fail the `conflicts` gate when facts contradict each other.
+        fail_on_conflicts: bool,
         schema: Option<PathBuf>,
     },
     SimplifyFd {
@@ -2915,13 +2980,30 @@ impl ParityCoreRequest {
                 now,
                 max_age_seconds,
                 data,
+                nonempty,
+                fail_on_conflicts,
                 ..
-            } => Output::document(
+            } => crate::gates::gated(
                 contracts_admit_data(data.as_deref()).and_then(|check_sql| {
-                    crate::proofs::load_contracts(contracts).and_then(|set| {
-                        contracts_admit_loaded(&set, *policy, *now, *max_age_seconds, check_sql)
-                    })
+                    let set = crate::proofs::load_contracts(contracts)?;
+                    let mut admitted = contracts_admit_loaded(
+                        &set,
+                        *policy,
+                        *now,
+                        *max_age_seconds,
+                        check_sql,
+                        nonempty,
+                    )?;
+                    if *fail_on_conflicts {
+                        admitted.report.gates = vec![crate::gates::count_gate(
+                            "conflicts",
+                            admitted.report.conflicts.len(),
+                            "contradiction(s) between contracts",
+                        )];
+                    }
+                    Ok(admitted)
                 }),
+                |report| &report.gates,
                 pretty,
             ),
             ParityCoreRequest::SimplifyFd {

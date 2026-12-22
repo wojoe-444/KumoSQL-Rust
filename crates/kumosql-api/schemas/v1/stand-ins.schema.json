@@ -1,0 +1,469 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/stand-ins.schema.json",
+  "title": "kumosql stand-ins",
+  "description": "The readers of stand-in tables, and whether they could read the canonical table.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "contracts_checked",
+    "compliant_consumers",
+    "non_compliant_consumers",
+    "unknown_consumers",
+    "findings",
+    "tables",
+    "errors",
+    "skipped_documents",
+    "unread",
+    "resolution"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/stand-ins/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "project": {
+      "$ref": "#/$defs/projectLocation"
+    },
+    "projects": {
+      "description": "Several project folders were read (a comparison): one entry per folder, in load order.",
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "$ref": "#/$defs/projectLocation"
+      }
+    },
+    "contracts_checked": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "compliant_consumers": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "non_compliant_consumers": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "unknown_consumers": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "contract_id",
+          "stand_in",
+          "canonical",
+          "consumer_model",
+          "status",
+          "uses_select_star"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "contract_id": {
+            "type": "string"
+          },
+          "stand_in": {
+            "type": "string"
+          },
+          "canonical": {
+            "type": "string"
+          },
+          "consumer_model": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "compliant",
+              "non_compliant",
+              "unknown"
+            ]
+          },
+          "columns_read": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "unmapped_columns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "uses_select_star": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "invalid_contracts": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "excluded_consumers": {
+      "description": "Models that build the canonical table.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "contract_id",
+          "model",
+          "reason"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "contract_id": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "column_issues": {
+      "description": "Contract columns that the project's model does not output.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "contract_id",
+          "side",
+          "model",
+          "column"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "contract_id": {
+            "type": "string"
+          },
+          "side": {
+            "enum": [
+              "stand_in",
+              "canonical"
+            ]
+          },
+          "model": {
+            "type": "string"
+          },
+          "column": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "tables": {
+      "description": "What each contract table is in the project.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "contract_id",
+          "side",
+          "name",
+          "status"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "contract_id": {
+            "type": "string"
+          },
+          "side": {
+            "enum": [
+              "stand_in",
+              "canonical"
+            ]
+          },
+          "name": {
+            "description": "The name as the contract writes it.",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "resolved",
+              "ambiguous",
+              "unresolved"
+            ]
+          },
+          "key": {
+            "description": "The table in the project.",
+            "type": "string"
+          },
+          "method": {
+            "enum": [
+              "project",
+              "dataform_naming",
+              "unqualified"
+            ]
+          },
+          "logical_table": {
+            "description": "The table that a logical name stands for.",
+            "type": "string"
+          },
+          "candidates": {
+            "description": "The tables an ambiguous name fits.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "errors": {
+      "description": "Documents that are not valid contracts.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "file",
+          "field",
+          "error"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "file": {
+            "type": "string",
+            "minLength": 1
+          },
+          "field": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "contract_id",
+          "note"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "contract_id": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "skipped_documents": {
+      "description": "Documents of another kind among the files.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "gates": {
+      "description": "With --fail-on. A failed gate sets exit status 3.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/gateResult"
+      }
+    },
+    "unread": {
+      "description": "Actions the project loader could not read.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/unread"
+      }
+    },
+    "resolution": {
+      "description": "How many actions were resolved from a compiled graph (--compiled) and how many from raw files.",
+      "type": "object",
+      "required": [
+        "from_compiled_graph",
+        "from_sqlx",
+        "assertions"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "from_compiled_graph": {
+          "description": "Actions whose SQL, target, dependencies or declaration came from the compiled Dataform graph (--compiled).",
+          "type": "integer",
+          "minimum": 0
+        },
+        "from_sqlx": {
+          "description": "Actions read from the raw SQLX, SQL or JavaScript files.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "assertions": {
+          "description": "The assertions among those actions: the part of both counts above that is assertions, so the models and declarations are the difference.",
+          "type": "object",
+          "required": [
+            "from_compiled_graph",
+            "from_sqlx"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "from_compiled_graph": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "from_sqlx": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "projectLocation": {
+      "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
+      "type": "object",
+      "required": [
+        "folder",
+        "ignored"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "folder": {
+          "description": "The project folder relative to the given folder, forward slashes; '.' is the given folder itself.",
+          "type": "string",
+          "minLength": 1
+        },
+        "ignored": {
+          "type": "object",
+          "required": [
+            "count",
+            "folders"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "folders": {
+              "description": "Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "path",
+                  "reason"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "unread": {
+      "type": "object",
+      "required": [
+        "file",
+        "code",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "gateResult": {
+      "type": "object",
+      "required": [
+        "gate",
+        "passed",
+        "measured",
+        "threshold",
+        "offenders",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "gate": {
+          "enum": [
+            "invalid",
+            "unresolved",
+            "non-compliant",
+            "unknown"
+          ]
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "measured": {
+          "type": "number"
+        },
+        "threshold": {
+          "type": "number"
+        },
+        "offenders": {"type": "array", "maxItems": 0},
+        "message": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

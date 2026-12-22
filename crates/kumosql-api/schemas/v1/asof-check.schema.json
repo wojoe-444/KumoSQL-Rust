@@ -1,0 +1,351 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/asof-check.schema.json",
+  "title": "kumosql asof-check",
+  "description": "Whether each row of an as-of join matches at most one period, from recorded runs of the overlap check. Nothing is run.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "join",
+    "context",
+    "diagnosis",
+    "left_join_preserves_rows",
+    "overlap_check"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/asof-check/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "join": {
+      "type": "object",
+      "required": [
+        "table",
+        "keys",
+        "start",
+        "end",
+        "probe_time",
+        "lower",
+        "upper",
+        "null_bounds"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "table": {
+          "type": "string",
+          "minLength": 1
+        },
+        "keys": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "probe",
+              "entity"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "probe": {
+                "type": "string",
+                "minLength": 1
+              },
+              "entity": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        },
+        "start": {
+          "type": "string",
+          "minLength": 1
+        },
+        "end": {
+          "type": "string",
+          "minLength": 1
+        },
+        "probe_time": {
+          "type": "string",
+          "minLength": 1
+        },
+        "lower": {
+          "$ref": "#/$defs/edge"
+        },
+        "upper": {
+          "$ref": "#/$defs/edge"
+        },
+        "null_bounds": {
+          "enum": [
+            "no_match",
+            "unbounded"
+          ]
+        }
+      }
+    },
+    "context": {
+      "type": "object",
+      "required": [
+        "snapshot",
+        "now",
+        "max_age_seconds"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "snapshot": {
+          "description": "The snapshot the join reads; null for live data.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "now": {
+          "type": "integer"
+        },
+        "max_age_seconds": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "diagnosis": {
+      "type": "object",
+      "required": [
+        "matches",
+        "coverage",
+        "admitted_run",
+        "assumptions",
+        "reasons",
+        "model"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "matches": {
+          "description": "How many periods one row can match.",
+          "enum": [
+            "at_most_one",
+            "unknown"
+          ]
+        },
+        "coverage": {
+          "description": "A row can still match no period.",
+          "const": "not_established"
+        },
+        "admitted_run": {
+          "description": "The run the conclusion rests on.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "assumptions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "kind",
+              "observed_at"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "kind": {
+                "const": "unchanged_since_run"
+              },
+              "observed_at": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "code",
+              "run",
+              "message"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "enum": [
+                  "closed_interval",
+                  "repeated_entity",
+                  "no_evidence",
+                  "other_rule",
+                  "different_snapshot",
+                  "stale",
+                  "from_future",
+                  "inconclusive",
+                  "failed",
+                  "no_applicable_pass"
+                ]
+              },
+              "run": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "minimum": 0
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "model": {
+          "description": "The Lean theorems behind the conclusion.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "left_join_preserves_rows": {
+      "description": "Whether a LEFT as-of join returns exactly one row per joined row.",
+      "type": "boolean"
+    },
+    "overlap_check": {
+      "type": "object",
+      "required": [
+        "check",
+        "description",
+        "sql"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "check": {
+          "description": "The rule, as check of a run record repeats it.",
+          "type": "object",
+          "required": [
+            "table",
+            "entity",
+            "start",
+            "end",
+            "null_start",
+            "null_end"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "table": {
+              "type": "string",
+              "minLength": 1
+            },
+            "entity": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "start": {
+              "type": "string",
+              "minLength": 1
+            },
+            "end": {
+              "type": "string",
+              "minLength": 1
+            },
+            "null_start": {
+              "enum": [
+                "invalid",
+                "unbounded"
+              ]
+            },
+            "null_end": {
+              "enum": [
+                "invalid",
+                "unbounded"
+              ]
+            }
+          }
+        },
+        "description": {
+          "type": "string"
+        },
+        "sql": {
+          "description": "Zero rows means that no two periods of an entity overlap.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "gates": {
+      "description": "With --fail-on. A failed gate sets exit status 3.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/gateResult"
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "edge": {
+      "enum": [
+        "inclusive",
+        "exclusive"
+      ]
+    },
+    "gateResult": {
+      "type": "object",
+      "required": [
+        "gate",
+        "passed",
+        "measured",
+        "threshold",
+        "offenders",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "gate": {
+          "const": "unknown"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "measured": {
+          "type": "number"
+        },
+        "threshold": {
+          "type": "number"
+        },
+        "offenders": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

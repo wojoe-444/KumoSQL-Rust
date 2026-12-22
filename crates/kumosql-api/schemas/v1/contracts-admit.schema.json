@@ -81,6 +81,9 @@
         }
       }
     },
-    "claims": {"type": "array", "items": {"type": "string"}}
+    "claims": {"type": "array", "items": {"type": "string"}},
+    "conflicts": {"description": "With --nonempty: facts that cannot all hold for a table that has rows.", "type": "array", "items": {"type": "object", "required": ["facts", "labels", "scope", "detail"], "additionalProperties": false, "properties": {"facts": {"type": "array", "items": {"type": "string"}}, "labels": {"type": "array", "items": {"type": "string"}}, "scope": {"description": "The table, with the filter that the facts share.", "type": "string"}, "detail": {"type": "string"}}}},
+    "only_when_empty": {"description": "Facts that hold only while a table has no rows.", "type": "array", "items": {"type": "object", "required": ["facts", "labels", "scope", "detail"], "additionalProperties": false, "properties": {"facts": {"type": "array", "items": {"type": "string"}}, "labels": {"type": "array", "items": {"type": "string"}}, "scope": {"description": "The table, with the filter that the facts share.", "type": "string"}, "detail": {"type": "string"}}}},
+    "gates": {"description": "With --fail-on conflicts. A failed gate sets exit status 3.", "type": "array", "items": {"type": "object", "required": ["gate", "passed", "measured", "threshold", "offenders", "message"], "additionalProperties": false, "properties": {"gate": {"const": "conflicts"}, "passed": {"type": "boolean"}, "measured": {"type": "number"}, "threshold": {"type": "number"}, "offenders": {"type": "array", "maxItems": 0}, "message": {"type": "string"}}}}
   }
 }

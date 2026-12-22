@@ -34,9 +34,9 @@
 //!   shared-choice assumption and data-quality findings for unchanged unstable clauses;
 //! * [`containment`]: query containment (bags and sets);
 //! * [`sqlsolver`]: the optional external SQLSolver stage (standalone Java/JAR, bounded timeout, safe
-//!   refusal of what it cannot translate), run only by `kumosql prove-sql-sqlsolver`;
+//!   refusal of what it cannot translate), run only by `kumosql prove-backend --backend sqlsolver` or `auto`;
 //! * [`z3`]: the optional external `z3` executable (SMT-LIB, bounded timeout, narrow single-`SELECT`
-//!   fragment, never required), run only by `kumosql prove-sql-sqlsolver --backend z3`;
+//!   fragment, never required), run only by `kumosql prove-backend --backend z3`;
 //! * [`synthetic`]: seeded synthetic datasets and a pluggable [`QueryRunner`] so an executing
 //!   evaluator (`kumosql-eval`) can confirm or refute results;
 //! * [`eval`], [`search`]: the bounded evaluator and the counterexample search they rest on.

@@ -258,6 +258,9 @@ pub struct TableMinimization {
     pub tried: usize,
     pub rejected: usize,
     pub rejected_moves: Vec<Value>,
+    /// Moves from the answer the search could neither prove nor refute, or proved without
+    /// admission. None of them is applied.
+    pub(crate) unproved_moves: Vec<UnprovedMove>,
     /// Every rejected move by reason (`rejected_moves` keeps only a few examples).
     pub rejections: Rejections,
     /// The cap on one table's SQL the search ran under, in bytes.
@@ -2256,6 +2259,83 @@ fn proved_provenance(
         method: method.into(),
         chain: entries,
     }
+}
+
+/// A move from the answer that was rejected only for want of an admitted proof.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct UnprovedMove {
+    pub(crate) label: String,
+    /// `(protected table, why)` for each one the move left unproven.
+    pub(crate) failing: Vec<(String, String)>,
+    /// The tables as they would be with the move, and the ones it adds.
+    pub(crate) tables: BTreeMap<String, String>,
+    pub(crate) added: Vec<String>,
+}
+
+/// The most unproven moves one state keeps.
+const MAX_UNPROVED_MOVES: usize = 5;
+
+/// Whether a rejection leaves a move worth offering unproven: the prover neither proved nor
+/// refuted it, or proved it and the policy does not admit the proof.
+fn unproved_only(code: Option<RejectionCode>, why: &str) -> bool {
+    match code {
+        Some(RejectionCode::Proof(AdmissionCode::Inconclusive)) => true,
+        Some(RejectionCode::Proof(
+            AdmissionCode::UnmetCondition
+            | AdmissionCode::ExternalPremise
+            | AdmissionCode::OutOfScope,
+        )) => why.contains(NOT_ADMITTED),
+        _ => false,
+    }
+}
+
+/// The moves of `offers` as tables, each with the protected tables it leaves unproven. A move
+/// that any protected table refutes, or rejects for another reason, is not offered.
+fn unproved_moves(
+    setup: &Setup,
+    offers: &[(String, BTreeMap<String, String>)],
+    table_map: &BTreeMap<String, String>,
+    order: &[String],
+    deadline: Option<Instant>,
+) -> Vec<UnprovedMove> {
+    let mut out = Vec::new();
+    for (label, candidate) in offers {
+        let mut failing = Vec::new();
+        let mut offered = true;
+        for key in &setup.protected {
+            let (ok, _, why, _) =
+                check(setup, candidate, Some(std::slice::from_ref(key)), deadline);
+            if ok {
+                continue;
+            }
+            offered &= unproved_only(setup.rejection.take(), &why);
+            let why = setup.label(&why);
+            let name = setup.user_name(key);
+            let why = why
+                .strip_prefix(&format!("{name}: "))
+                .map(str::to_string)
+                .unwrap_or(why);
+            failing.push((name, why));
+        }
+        if !offered || failing.is_empty() {
+            continue;
+        }
+        let (tables, _) = render(setup, candidate, table_map, order);
+        if !holds_together(setup, candidate, &tables) {
+            continue;
+        }
+        out.push(UnprovedMove {
+            label: setup.label(label),
+            failing,
+            tables,
+            added: candidate
+                .keys()
+                .filter(|k| !setup.original.contains_key(*k))
+                .map(|k| setup.user_name(k))
+                .collect(),
+        });
+    }
+    out
 }
 
 /// The marker [`refusal_of`] puts in a reason.
@@ -4300,6 +4380,7 @@ pub(crate) fn preview_plan(
         tried: 0,
         rejected: 0,
         rejected_moves: Vec::new(),
+        unproved_moves: Vec::new(),
         rejections: Rejections::default(),
         max_sql_bytes: setup.max_sql_bytes,
         tie_check_sql: Vec::new(),
@@ -4322,6 +4403,7 @@ pub(crate) fn preview_plan(
             tried: 0,
             rejected: 0,
             rejected_moves: Vec::new(),
+            offers: BTreeMap::new(),
             rejection_counts: BTreeMap::new(),
             added_tables: Vec::new(),
             assumed: BTreeMap::new(),
@@ -4362,6 +4444,11 @@ pub fn minimize_tables(
     let mut tried = 0usize;
     let mut rejected = 0usize;
     let mut rejected_moves: Vec<Value> = Vec::new();
+    // moves worth offering unproven, by the state they were tried from: a state the search left
+    // drops out, so what remains for the answer's state is what could still apply to it
+    type Offers = Vec<(String, BTreeMap<String, String>)>;
+    let offers: RefCell<BTreeMap<String, Offers>> = RefCell::default();
+    let state_key = search_state::state_digest;
     // every rejected move by reason (a cell: the search closures and the fold check share it)
     let rejection_counts: RefCell<BTreeMap<String, usize>> = RefCell::default();
     let mut steps = 0usize;
@@ -4404,6 +4491,7 @@ pub fn minimize_tables(
     let refused: RefCell<Vec<RefusedMove>> = RefCell::new(Vec::new());
     let assumed: RefCell<BTreeMap<String, Vec<String>>> = RefCell::new(BTreeMap::new());
     if let Some(saved) = &options.resume {
+        *offers.borrow_mut() = saved.offers.clone();
         *assumed.borrow_mut() = saved.assumed.clone();
         *refused.borrow_mut() = saved.refused.clone();
     }
@@ -4456,6 +4544,7 @@ pub fn minimize_tables(
             .is_some_and(|limit| tried as u64 >= limit)
     };
     let mut attempt = |label: &str,
+                       state: &BTreeMap<String, String>,
                        candidate: &BTreeMap<String, String>,
                        tried: &mut usize,
                        rejected: &mut usize|
@@ -4464,10 +4553,19 @@ pub fn minimize_tables(
         let (ok, assumptions, why, _) = check(&setup, candidate, None, search_deadline);
         if ok {
             assumed.borrow_mut().insert(label.to_string(), assumptions);
+            offers.borrow_mut().remove(&state_key(state));
         }
         if !ok {
             *rejected += 1;
-            count_rejection(setup.rejection.take());
+            let code = setup.rejection.take();
+            count_rejection(code);
+            if unproved_only(code, &why) {
+                let mut offers = offers.borrow_mut();
+                let list = offers.entry(state_key(state)).or_default();
+                if list.len() < MAX_UNPROVED_MOVES && !list.iter().any(|(l, _)| l == label) {
+                    list.push((label.to_string(), candidate.clone()));
+                }
+            }
             if rejected_moves.len() < 20 && !rejected_moves.iter().any(|m| m["move"] == label) {
                 rejected_moves
                     .push(json!({"move": label, "why": why.chars().take(200).collect::<String>()}));
@@ -4577,7 +4675,7 @@ pub fn minimize_tables(
                 if refuses_move(&state, &label, &candidate) {
                     continue;
                 }
-                if attempt(&label, &candidate, tried, rejected) {
+                if attempt(&label, &state, &candidate, tried, rejected) {
                     *steps += 1;
                     if let Some(progress) = &options.progress {
                         progress(&format!(
@@ -4706,6 +4804,7 @@ pub fn minimize_tables(
         tried,
         rejected,
         rejected_moves: rejected_moves.clone(),
+        offers: offers.borrow().clone(),
         rejection_counts: rejection_counts.borrow().clone(),
         added_tables: search_state::added_tables(&setup),
         assumed: assumed.borrow().clone(),
@@ -4743,6 +4842,12 @@ pub fn minimize_tables(
     } else {
         pipeline_score(&out)
     };
+    let offered = offers
+        .borrow()
+        .get(&state_key(&result_state))
+        .cloned()
+        .unwrap_or_default();
+    let unproved_moves = unproved_moves(&setup, &offered, &table_map, &order, search_deadline);
     let mut removed: Vec<String> = setup
         .original
         .keys()
@@ -4834,6 +4939,7 @@ pub fn minimize_tables(
             .iter()
             .map(|m| json!({"move": setup.label(m["move"].as_str().unwrap_or("")), "why": setup.label(m["why"].as_str().unwrap_or(""))}))
             .collect(),
+        unproved_moves,
         rejections,
         max_sql_bytes: setup.max_sql_bytes,
         tie_check_sql: setup.blocked_tie_checks(),
@@ -5325,5 +5431,38 @@ mod deadline_tests {
         let r = minimize_tables(&input, &["proj.ds.report".to_string()], &options).unwrap();
         assert_eq!(r.stopped, "time limit");
         assert!(r.moves.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod unproved_move_tests {
+    use super::*;
+
+    /// Only a proof that was not found, or found and not admitted, leaves a move to offer: never
+    /// a refuted move, nor one refused for another reason.
+    #[test]
+    fn only_unproved_or_unadmitted_moves_are_offered() {
+        let code = |c| Some(RejectionCode::Proof(c));
+        let refusal = format!("t: proved, but {NOT_ADMITTED} the proof: a premise");
+        assert!(unproved_only(
+            code(AdmissionCode::Inconclusive),
+            "t: differ"
+        ));
+        assert!(unproved_only(
+            code(AdmissionCode::ExternalPremise),
+            &refusal
+        ));
+        assert!(unproved_only(code(AdmissionCode::OutOfScope), &refusal));
+        for refused in [
+            AdmissionCode::Witness,
+            AdmissionCode::Refused,
+            AdmissionCode::Unsupported,
+            AdmissionCode::TimedOut,
+        ] {
+            assert!(!unproved_only(code(refused), "t: no"), "{refused:?}");
+            assert!(!unproved_only(code(refused), &refusal), "{refused:?}");
+        }
+        assert!(!unproved_only(Some(RejectionCode::SqlTooLarge), "t: large"));
+        assert!(!unproved_only(None, &refusal));
     }
 }

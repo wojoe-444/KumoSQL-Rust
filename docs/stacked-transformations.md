@@ -37,6 +37,8 @@ A dependency cycle (an incremental table that reads `${self()}`, or actions that
 
 `--keep` takes names, `auto`, a `--keep-file`, `--usage` exports (or `usage` in `kumosql.yaml`), and `--protect-schema` / `--protect-name` (or `protected` in `kumosql.yaml`), as in `reduce` — any one is enough without `--keep`. `--schema`, `--compiled` (the base's compiled graph) and `--timeout-seconds` are as in `reduce`.
 
+`--base-compiled FILE` (also `--compiled`) and `--head-compiled FILE` give the `dataform compile --json` of each side. With `--head-compiled`, each side that has a graph is compared as its graph compiles it, so an edit inside an include file is seen as what it compiles to; a setting of an action that differs between the two states (its operations, its incremental run, whether it is disabled) leaves the outputs that read it `unknown`. With one graph only, what the other side's files leave unevaluated stays unknown (see [what is not evaluated is not known](pipeline-analysis.md#what-is-not-evaluated-is-not-known)). Stand-in contracts are not applied together with `--head-compiled`.
+
 `--stand-ins PATH --admit data` lets a head whose readers already read a canonical table in place of a stand-in be proved: an output that does not hold against the base is proved against the base with those readers rewritten under the [stand-in contracts](cli.md#reduce-verify-and-apply-plan-stand-in-contracts), and is `proven_with_assumptions` with the contract in its `assumptions`. Without `--admit data` it is not, and `stand_in_checks` says why and gives the check SQL.
 
 ## Plans and apply-plan

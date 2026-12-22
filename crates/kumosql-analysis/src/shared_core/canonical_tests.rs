@@ -1,6 +1,8 @@
 //! Canonical tables deeper in the graph as the base: lineage through unions and large models,
 //! grouped and deduplicated bases, and grain.
 
+use std::collections::BTreeMap;
+
 use kumosql_pipeline::{Model, ModelKind, Pipeline, SourceSchema, Target};
 
 use super::*;
@@ -142,14 +144,16 @@ fn a_union_fact_read_by_a_dimension_is_the_base_of_stop_level_reports() {
         .columns_to_add
         .iter()
         .all(|a| !a.needed_by.is_empty()));
-    assert!(
-        c.base
-            .notes
-            .iter()
-            .any(|n| n.contains("p.raw.stops can be joined")),
-        "{:?}",
-        c.base.notes
-    );
+    // the model keeps its own query, and what it lacks is joined to it
+    let sql = c.base.sql.as_deref().expect("sql");
+    assert!(sql.contains("UNION ALL"), "{sql}");
+    assert!(sql.contains("LEFT JOIN `p.raw.stops`"), "{sql}");
+    for consumer in &c.consumers {
+        if consumer.model != "p.core.dim_route" {
+            assert!(consumer.rewrite_sql.is_some(), "{consumer:?}");
+            assert!(consumer.check_sql.is_some(), "{consumer:?}");
+        }
+    }
 }
 
 #[test]
@@ -320,4 +324,43 @@ fn a_union_of_entities_with_null_placeholders_keeps_its_joins() {
     for held in ["p.raw.orders.order_id", "p.raw.routes.route_name"] {
         assert!(!columns.contains(&held), "{held}: {columns:?}");
     }
+}
+
+#[test]
+fn a_star_over_one_source_of_unknown_columns_keeps_its_join_keys() {
+    let branch = |kind: &str| format!("SELECT * FROM p.raw.stops WHERE stop_kind {kind} 'bus'");
+    let fact = format!(
+        "WITH spine AS ({} UNION ALL {}) SELECT sp.stop_id, r.route_name FROM spine AS sp JOIN p.raw.routes AS r ON sp.route_id = r.route_id",
+        branch("="),
+        branch("!=")
+    );
+    let pipeline = Pipeline::new(
+        [Model::new(
+            Target::new("p", "core", "stop_fact"),
+            ModelKind::Table,
+            fact,
+        )],
+        [
+            Target::new("p", "raw", "stops"),
+            Target::new("p", "raw", "routes"),
+        ],
+        SourceSchema::new(),
+    );
+    let canonical = |key: &str| key.to_string();
+    let wrappers = BTreeMap::new();
+    let mut tracer = Tracer::new(&pipeline, None, &wrappers, &canonical);
+    let model = &pipeline.models["p.core.stop_fact"];
+    let query = kumosql_sql::parse_query(&model.sql).unwrap();
+    let (rel, _) = tracer.model("p.core.stop_fact", &query);
+    let joins: Vec<String> = trace::joins_behind(&rel.nodes)
+        .into_iter()
+        .map(|(_, join)| join)
+        .collect();
+    assert_eq!(
+        joins,
+        vec!["p.raw.routes.route_id = p.raw.stops.route_id".to_string()]
+    );
+    let origins = trace::column_origins(&rel);
+    let stop_id = origins[0].as_ref().unwrap();
+    assert_eq!(stop_id.iter().next().unwrap().text, "p.raw.stops.stop_id");
 }
