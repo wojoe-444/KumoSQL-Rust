@@ -79,6 +79,7 @@ pub mod job_reads;
 pub mod job_sql;
 pub mod join_types;
 pub mod js_project;
+mod js_regex;
 pub mod js_tokens;
 pub mod lineage;
 pub mod lineage_filters;
