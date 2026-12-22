@@ -22,6 +22,7 @@ kumosql-contracts.workspace = true
 kumosql-duckdb.workspace = true
 kumosql-eval.workspace = true
 kumosql-facts.workspace = true
+kumosql-lineage.workspace = true
 kumosql-prover = { workspace = true, features = ["types"] }
 kumosql-rewrite.workspace = true
 kumosql-sql.workspace = true

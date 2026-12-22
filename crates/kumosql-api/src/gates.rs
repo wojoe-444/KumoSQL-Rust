@@ -7,8 +7,9 @@
 //! [`trip`], so the status and the line look the same everywhere.
 
 use kumosql_analysis::baseline::GateResult;
+use serde::Serialize;
 
-use crate::{Output, EXIT_GATE};
+use crate::{CliError, Envelope, Output, EXIT_GATE};
 
 /// The stderr line of one tripped gate.
 pub(crate) fn line(gate: &str, detail: &str) -> String {
@@ -30,6 +31,21 @@ pub(crate) fn trip(mut output: Output, failures: &[(String, String)]) -> Output 
             .join("\n"),
     );
     output
+}
+
+/// The printed document, tripped by the failed ones of the gates it holds.
+pub(crate) fn gated<T: Serialize>(
+    result: Result<Envelope<T>, CliError>,
+    gates: impl Fn(&T) -> &[GateResult],
+    pretty: bool,
+) -> Output {
+    match result {
+        Ok(document) => {
+            let failed = failures(gates(&document.report));
+            trip(Output::document(Ok(document), pretty), &failed)
+        }
+        Err(error) => Output::error(&error, pretty),
+    }
 }
 
 /// The failed gates of a list of results as `(gate, message)` pairs.
