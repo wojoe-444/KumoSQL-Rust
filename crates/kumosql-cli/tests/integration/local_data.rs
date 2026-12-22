@@ -109,9 +109,11 @@ fn a_profile_feeds_containment_and_is_saved_only_on_request() {
     assert_eq!(region["null_count"], 1);
     assert_eq!(region["values"], json!(["EU", "US"]));
     assert_eq!(document["profiles"][1]["table"], "shop.regions");
-    assert_eq!(
-        document["key_candidates"][0]["columns"],
-        json!(["id"]),
+    let candidates = document["key_candidates"].as_array().unwrap();
+    assert!(
+        candidates
+            .iter()
+            .any(|key| key["table"] == "old" && key["columns"] == json!(["id"])),
         "{document:#}"
     );
     assert!(document.get("saved").is_none());
