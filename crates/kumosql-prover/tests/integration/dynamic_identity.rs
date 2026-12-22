@@ -30,6 +30,7 @@ fn dynamic_success_discloses_the_compile_premise_and_cannot_authorize_a_rewrite(
                 let policy = AdmissionPolicy {
                     authorized_facts,
                     accept_error_scope,
+                    authorized_column_types: false,
                 };
                 assert!(!decide(&report, &policy).permitted);
             }
@@ -138,6 +139,7 @@ fn masked_identical_statements_disclose_the_compile_premise() {
                 let policy = AdmissionPolicy {
                     authorized_facts,
                     accept_error_scope,
+                    authorized_column_types: false,
                 };
                 assert!(!decide(&report, &policy).permitted, "{sql}");
             }

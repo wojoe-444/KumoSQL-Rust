@@ -119,7 +119,8 @@ pub use admission::{
     Observation, Premise, PremiseKind, ProofAssessment, ProofOutcome, UnresolvedCause,
 };
 pub use assumption_sql::{
-    assumption_checks, AssumptionCheck, CheckExpectation, CheckTarget, ContractFactCheck,
+    assumption_checks, using_type_check, AssumptionCheck, CheckExpectation, CheckTarget,
+    ContractFactCheck,
 };
 pub use assumptions::{
     assess_assumptions, classify_text, Assumption, AssumptionCategory, AssumptionPolicy,

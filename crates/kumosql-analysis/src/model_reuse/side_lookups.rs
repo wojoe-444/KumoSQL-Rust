@@ -47,6 +47,7 @@ pub(super) fn answer(
         admission: AdmissionPolicy {
             authorized_facts: true,
             accept_error_scope: true,
+            authorized_column_types: options.admission.authorized_column_types,
         },
         ..options.clone()
     };

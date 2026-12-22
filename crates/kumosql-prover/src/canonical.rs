@@ -46,6 +46,7 @@ mod reshape;
 mod union_rules;
 mod unnest;
 mod unread_outputs;
+mod using_types;
 
 use join_rules::JoinNeed;
 
@@ -73,6 +74,13 @@ pub const ERRORS_ASSUMPTION: &str =
     "runtime errors (division by zero, overflow, failed casts) are not modeled";
 /// Assumption recorded when a `USING` join becomes an `ON` join.
 pub const USING_ASSUMPTION: &str = "columns joined with USING have the same type on both sides";
+
+/// Whether `text` is the `USING` type premise: [`USING_ASSUMPTION`], alone or followed by the
+/// column it is about.
+pub fn is_using_premise(text: &str) -> bool {
+    text.strip_prefix(USING_ASSUMPTION)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(": "))
+}
 /// Assumption recorded when `x.c` is read as column `c` of the table aliased `x` in an
 /// enclosing query although a nearer table's columns are not known.
 pub const QUALIFIED_ASSUMPTION: &str =
@@ -777,6 +785,8 @@ struct Canon<'a> {
     aliases: HashMap<String, AliasInfo>,
     orig_aliases: HashSet<String>,
     unresolved: Vec<String>,
+    /// The resolved subquery behind each derived-table alias.
+    derived: HashMap<String, Query>,
 }
 
 impl<'a> Canon<'a> {
@@ -791,6 +801,7 @@ impl<'a> Canon<'a> {
             aliases: HashMap::new(),
             orig_aliases: HashSet::new(),
             unresolved: Vec::new(),
+            derived: HashMap::new(),
         }
     }
 
@@ -1155,6 +1166,7 @@ impl<'a> Canon<'a> {
                     }
                     let mut conjuncts = Vec::new();
                     let mut merged = Vec::new();
+                    let mut premises = Vec::new();
                     for col in columns.iter() {
                         let c = col.value.to_lowercase();
                         let owner: Expr = if let Some((_, o)) =
@@ -1177,6 +1189,7 @@ impl<'a> Canon<'a> {
                             }
                         };
                         let right_column = compound(&right[0].alias, &c);
+                        premises.extend(self.using_premises(&c, &owner, &right_column)?);
                         conjuncts.push(Expr::binary(
                             owner.clone(),
                             BinaryOperator::Eq,
@@ -1216,7 +1229,9 @@ impl<'a> Canon<'a> {
                         None => JoinConstraint::None,
                     };
                     self.step("USING (k) to ON l.k = r.k");
-                    self.assume(USING_ASSUMPTION);
+                    for premise in premises {
+                        self.assume(premise);
+                    }
                 }
                 JoinConstraint::None => {}
             }
@@ -1282,6 +1297,10 @@ impl<'a> Canon<'a> {
                 result?;
                 let columns = output_columns(subquery);
                 self.bind_derived(alias, columns);
+                if let Some(alias) = alias {
+                    self.derived
+                        .insert(alias.value.clone(), (**subquery).clone());
+                }
                 Ok(())
             }
             TableFactor::Pivot { .. } | TableFactor::Unpivot { .. } => self.resolve_reshape(factor),

@@ -424,6 +424,14 @@ pub(crate) fn column_type_premise(column: &str, ty: &str) -> String {
     format!("{column} holds {ty} values (declared type)")
 }
 
+/// The declared type a `USING` join rests on: both of its sides are declared this type. A
+/// declared type of any kind, unlike [`column_type_premise`].
+pub(crate) fn using_type_fact(column: &str, ty: &str) -> String {
+    format!("{column} holds {ty} values{USING_TYPE_SUFFIX}")
+}
+
+pub(crate) const USING_TYPE_SUFFIX: &str = " (declared type of a USING column)";
+
 /// What a proof assumes about a column whose type does not say how `DISTINCT`, `GROUP BY` and
 /// `PARTITION BY` compare its values: no type is declared, or the declared type is not classified.
 /// A recorded premise reads `<column> ` followed by this text. Admission does not recognize it, so

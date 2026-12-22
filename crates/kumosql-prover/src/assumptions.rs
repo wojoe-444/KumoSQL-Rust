@@ -22,8 +22,8 @@ use crate::admission::{
     PremiseKind, ProofAssessment, ProofOutcome,
 };
 use crate::canonical::{
-    ERRORS_ASSUMPTION, FLOAT_AGGREGATION_ASSUMPTION, NAN_ASSUMPTION, QUALIFIED_ASSUMPTION,
-    ROUTINE_ASSUMPTION, USING_ASSUMPTION,
+    is_using_premise, ERRORS_ASSUMPTION, FLOAT_AGGREGATION_ASSUMPTION, NAN_ASSUMPTION,
+    QUALIFIED_ASSUMPTION, ROUTINE_ASSUMPTION, USING_ASSUMPTION,
 };
 use crate::equivalence::{EquivalenceResult, ProveOptions};
 use crate::error_preservation::{analyze, ErrorPreservation, PRESERVED_REASON};
@@ -194,7 +194,7 @@ pub fn classify_text(text: &str) -> Assumption {
         PremiseKind::Routine
     } else if crate::volatile::is_stable_query_assumption(text) {
         PremiseKind::StableQuery
-    } else if text == USING_ASSUMPTION || text == QUALIFIED_ASSUMPTION {
+    } else if is_using_premise(text) || text == QUALIFIED_ASSUMPTION {
         PremiseKind::NameResolution
     } else if is_prover_data_note(text) || star_columns_subject(text).is_some() {
         PremiseKind::DeclaredFact
@@ -222,7 +222,12 @@ fn code_and_subject(kind: PremiseKind, text: &str) -> (&'static str, Option<Stri
         PremiseKind::Routine => ("deterministic_routines", None),
         PremiseKind::ExactArithmetic => ("exact_arithmetic", None),
         PremiseKind::StableQuery => ("stable_query", None),
-        PremiseKind::NameResolution if text == USING_ASSUMPTION => ("using_column_types", None),
+        PremiseKind::NameResolution if is_using_premise(text) => (
+            "using_column_types",
+            text.strip_prefix(USING_ASSUMPTION)
+                .and_then(|rest| rest.strip_prefix(": "))
+                .map(str::to_string),
+        ),
         PremiseKind::NameResolution => ("qualified_name_resolution", None),
         PremiseKind::Unrecognized => match crate::shared_templates::assumption_subject(text) {
             Some(expression) => ("shared_template", Some(expression)),
@@ -237,7 +242,9 @@ fn code_and_subject(kind: PremiseKind, text: &str) -> (&'static str, Option<Stri
                 ("declared_columns", before(" has exactly"))
             } else if text.contains(" holds exact NUMERIC values") {
                 ("exact_numeric_type", before(" holds "))
-            } else if text.ends_with(" values (declared type)") {
+            } else if text.ends_with(" values (declared type)")
+                || text.ends_with(crate::schema::USING_TYPE_SUFFIX)
+            {
                 ("declared_type", before(" holds "))
             } else if text.ends_with(" is NOT NULL (declared)") {
                 ("not_null", before(" is NOT NULL"))

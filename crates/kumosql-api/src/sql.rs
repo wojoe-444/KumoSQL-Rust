@@ -699,6 +699,7 @@ pub(crate) fn query_containment_with_schema(
             admission: kumosql_prover::admission::AdmissionPolicy {
                 authorized_facts: false,
                 accept_error_scope: false,
+                authorized_column_types: false,
             },
         },
     );

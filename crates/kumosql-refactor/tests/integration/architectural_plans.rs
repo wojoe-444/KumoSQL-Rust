@@ -91,6 +91,7 @@ fn options(data: bool, usage: bool) -> ReduceOptions {
         admission: AdmissionPolicy {
             authorized_facts: data,
             accept_error_scope: true,
+            authorized_column_types: false,
         },
         keep_policy: KeepPolicy {
             usage: if usage {

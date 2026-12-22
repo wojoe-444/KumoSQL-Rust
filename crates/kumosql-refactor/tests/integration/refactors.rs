@@ -263,6 +263,7 @@ fn consolidation_previews_a_proved_fold_and_refuses_outside_readers() {
             admission: kumosql_prover::admission::AdmissionPolicy {
                 authorized_facts: false,
                 accept_error_scope: true,
+                authorized_column_types: false,
             },
             ..ConsolidateOptions::default()
         },
@@ -916,6 +917,7 @@ fn consolidation_is_unknown_when_its_proof_times_out() {
         admission: kumosql_prover::admission::AdmissionPolicy {
             authorized_facts: false,
             accept_error_scope: true,
+            authorized_column_types: false,
         },
         ..ConsolidateOptions::default()
     };

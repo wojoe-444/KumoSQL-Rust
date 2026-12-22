@@ -50,6 +50,7 @@ fn options(work_budget: Option<u64>) -> ReduceOptions {
         admission: kumosql_prover::admission::AdmissionPolicy {
             authorized_facts: false,
             accept_error_scope: true,
+            authorized_column_types: false,
         },
         ..ReduceOptions::default()
     }
