@@ -1037,11 +1037,14 @@ pub fn pair_options(
 ) -> ProveOptions {
     ProveOptions {
         compare_names: false,
-        schema: Some(schema.clone()),
         counterexamples: false,
         conditional,
         timeout,
-        ..ProveOptions::default()
+        ..ProveOptions::for_caller(
+            Some(schema.clone()),
+            false,
+            kumosql_prover::SearchConfig::default(),
+        )
     }
 }
 
@@ -1750,10 +1753,11 @@ pub fn prove_queries(
     if left.trim().is_empty() || right.trim().is_empty() {
         return Err("paste both queries".into());
     }
-    let options = ProveOptions {
-        schema: schema.cloned(),
-        ..ProveOptions::default()
-    };
+    let options = ProveOptions::for_caller(
+        schema.cloned(),
+        false,
+        kumosql_prover::SearchConfig::default(),
+    );
     let result = prove_equivalent_shared(left, right, &options);
     let status = match result.status {
         EquivalenceStatus::Proven => "proven_equivalent",

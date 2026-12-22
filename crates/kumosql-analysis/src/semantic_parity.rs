@@ -1256,33 +1256,11 @@ fn prove_candidate(
 ) -> ParityReport {
     let projected_legacy_sql = &comparison.projected_legacy_sql;
     // Run formal equivalence prover on V(N) vs projected L.
-    // every prover option is listed: a new one does not compile until it is placed
-    let ProveOptions {
-        ignore_row_order: _,
-        compare_names: _,
-        schema: _,
-        counterexamples,
-        conditional,
-        search,
-        oracle,
-        oracle_seeds,
-        extended_syntax,
-        timeout,
-        same_tie_breaking: _,
-    } = ProveOptions::default();
-    let prove_options = ProveOptions {
-        ignore_row_order: true,
-        compare_names: true,
-        schema: request.schema.clone(),
-        counterexamples,
-        conditional,
-        search,
-        oracle,
-        oracle_seeds,
-        extended_syntax,
-        timeout,
-        same_tie_breaking: request.same_tie_breaking,
-    };
+    let prove_options = ProveOptions::for_caller(
+        request.schema.clone(),
+        request.same_tie_breaking,
+        kumosql_prover::SearchConfig::default(),
+    );
     // Congruence mode proves a changed subtree and an identical context; when it does not apply
     // its result is the whole-query proof, so the proof below is made once either way.
     let (eq_result, congruence) = if request.congruence {

@@ -292,34 +292,12 @@ pub(crate) fn rewrite_with_inputs(
     }
     let (mut policy, admit_execution) = crate::edit_policy(authority.admit);
     policy.authorized_facts |= facts.is_some() || contracts.is_some();
-    // every prover option is listed: a new one does not compile until it is placed
-    let kumosql_prover::ProveOptions {
-        ignore_row_order,
-        compare_names,
-        schema: _,
-        counterexamples,
-        conditional,
-        search,
-        oracle,
-        oracle_seeds,
-        extended_syntax,
-        timeout,
-        same_tie_breaking: _, // the caller's
-    } = kumosql_prover::ProveOptions::default();
     let options = kumosql_rewrite::IncrementalOptions {
-        prove: kumosql_prover::ProveOptions {
-            ignore_row_order,
-            compare_names,
-            schema: (!prover_schema.is_empty()).then_some(prover_schema),
-            counterexamples,
-            conditional,
-            search,
-            oracle,
-            oracle_seeds,
-            extended_syntax,
-            timeout,
-            same_tie_breaking: authority.same_tie_breaking,
-        },
+        prove: kumosql_prover::ProveOptions::for_caller(
+            (!prover_schema.is_empty()).then_some(prover_schema),
+            authority.same_tie_breaking,
+            kumosql_prover::SearchConfig::default(),
+        ),
         policy,
         admit_execution,
         congruence: authority.congruence,

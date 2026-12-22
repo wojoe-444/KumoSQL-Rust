@@ -73,7 +73,7 @@ fn an_unadmitted_inlining_is_shown_with_its_premise_and_check() {
 }
 
 #[test]
-fn admit_universal_makes_the_same_sql_the_proven_output() {
+pub(crate) fn admit_universal_makes_the_same_sql_the_proven_output() {
     let candidate = run(DIVIDE, &[])["unadmitted"]["sql"].clone();
     let doc = run(DIVIDE, &["--admit", "universal"]);
     assert_eq!(doc["status"], "proven");

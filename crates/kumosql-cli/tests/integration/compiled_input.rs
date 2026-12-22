@@ -183,7 +183,7 @@ fn project_commands_accept_the_graph_and_count_actions() {
 }
 
 #[test]
-fn every_project_command_accepts_the_graph_and_counts_actions() {
+pub(crate) fn every_project_command_accepts_the_graph_and_counts_actions() {
     let dir = project("everywhere");
     let root = dir.path("");
     let graph = dir.path("graph.json");

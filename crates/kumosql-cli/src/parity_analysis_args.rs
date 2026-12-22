@@ -7,8 +7,8 @@ use clap::{Args, Subcommand, ValueEnum};
 use kumosql_cli::{read_parity_text, CliError, ErrorKind, FloatArg, Request};
 
 use super::shared_args::{
-    ColumnGraphArg, CompiledArg, CongruenceArgs, EditAdmitArgs, EditTieArgs, PatchGraphArg,
-    ProjectGraphArg, RefactorAdmissionArgs, SearchArgs,
+    ColumnGraphArg, CompiledArg, CongruenceArgs, EditAdmitArgs, EditTieArgs, FoldAdmitArgs,
+    PatchGraphArg, ProjectGraphArg, RefactorAdmissionArgs, ReuseAdmitArgs, SearchArgs,
 };
 use super::{Common, SqlOutput};
 
@@ -363,12 +363,8 @@ pub enum ParityAnalysis {
         /// JSON object mapping table names to lists of NOT NULL column names.
         #[arg(long)]
         not_null: Option<String>,
-        /// Assumption categories to admit, comma-separated: universal (accept a proof that holds
-        /// wherever both sides succeed) and data (authorize every declared key and NOT NULL
-        /// column). Enabled assertions are assumed to pass whatever this says, unless
-        /// --strict-admission.
-        #[arg(long, value_name = "CATEGORIES")]
-        admit: Option<String>,
+        #[command(flatten)]
+        admit: ReuseAdmitArgs,
         #[command(flatten)]
         admission: RefactorAdmissionArgs,
         #[command(flatten)]
@@ -617,13 +613,8 @@ pub enum ParityAnalysis {
         timeout_seconds: Option<f64>,
         #[command(flatten)]
         compiled: CompiledArg,
-        /// Assumption categories to admit, comma-separated: universal (accept a proof that holds
-        /// wherever both sides succeed), data (authorize every declared key and NOT NULL column)
-        /// and execution (stable-per-query calls such as CURRENT_DATE() and float aggregation
-        /// order, as reduce admits them; the premise is listed in assumptions). Enabled assertions
-        /// are assumed to pass whatever this says, unless --strict-admission.
-        #[arg(long, value_name = "CATEGORIES")]
-        admit: Option<String>,
+        #[command(flatten)]
+        admit: FoldAdmitArgs,
         #[command(flatten)]
         ties: EditTieArgs,
         #[command(flatten)]
@@ -1593,7 +1584,7 @@ impl ParityAnalysis {
                 identity,
                 unique_keys,
                 not_null,
-                admit,
+                admit: ReuseAdmitArgs { admit },
                 admission,
                 common,
             } => {
@@ -1905,7 +1896,7 @@ impl ParityAnalysis {
                 include_generated,
                 timeout_seconds,
                 compiled,
-                admit,
+                admit: FoldAdmitArgs { admit },
                 ties,
                 admission,
                 migrate_assertions,

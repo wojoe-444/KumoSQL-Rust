@@ -150,7 +150,7 @@ fn a_key_dependent_rule_is_skipped_until_facts_or_contracts_are_given() {
 }
 
 #[test]
-fn schema_flag_stdin_and_config_file_all_reach_the_prover() {
+pub(crate) fn schema_flag_stdin_and_config_file_all_reach_the_prover() {
     let dir = Dir::new("schema");
     let marker = "exactly its declared columns";
     let args = ["rewrite", STAR, "--rule", "remove_trivial_predicates"];

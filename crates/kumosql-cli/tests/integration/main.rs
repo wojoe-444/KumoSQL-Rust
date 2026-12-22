@@ -44,6 +44,7 @@ mod untangle_expressions;
 mod using_types;
 mod verify_cycles;
 mod verify_reason;
+mod wiring_parity;
 
 mod analysis_cache;
 mod analysis_options;

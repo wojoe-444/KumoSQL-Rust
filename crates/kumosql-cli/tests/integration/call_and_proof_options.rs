@@ -315,7 +315,7 @@ fn a_larger_search_finds_a_difference_the_default_bound_misses() {
 }
 
 #[test]
-fn a_containment_is_admitted_only_on_the_terms_the_caller_states() {
+pub(crate) fn a_containment_is_admitted_only_on_the_terms_the_caller_states() {
     let folder = Folder::new("containment");
     folder.write("schema.sql", "CREATE TABLE t (id INT64, a INT64);\n");
     let admission = |narrow: &str, broad: &str, more: &[&str]| {
