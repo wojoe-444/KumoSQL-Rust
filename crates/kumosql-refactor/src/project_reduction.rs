@@ -30,6 +30,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use kumosql_pipeline::cycles::cyclic_components;
 use kumosql_pipeline::{ModelKind, Pipeline, Target};
 use kumosql_sql::ast::*;
 use kumosql_sql::split_sqlx_sections;
@@ -2859,7 +2860,12 @@ fn plan_in(
     // Pin any models that participate in a genuine dependency cycle (e.g. incremental self-reads
     // or mutual cycles) so the minimizer treats them as fixed leaves and still reduces the
     // acyclic remainder of the project instead of aborting the whole run.
-    for key in cyclic_models(&needed, &fixed_why, project) {
+    let unfixed: BTreeSet<String> = needed
+        .iter()
+        .filter(|k| !fixed_why.contains_key(*k))
+        .cloned()
+        .collect();
+    for key in model_cycles(&unfixed, &project.reads, &project.sql).concat() {
         fixed_why.insert(key, "part of a dependency cycle; stays as written".into());
     }
     // The search only sees the tables a model's SQL names, so it must not remove or fold what it
@@ -3017,132 +3023,26 @@ fn fact_admission_json(plan: &Plan) -> Value {
     })
 }
 
-/// Every non-fixed model in `needed` that participates in a dependency cycle (either a self-loop
-/// or a mutual cycle). Pinning these models lets `minimize_tables` reduce the acyclic remainder of
-/// the project instead of aborting the whole run.
-fn cyclic_models(
-    needed: &BTreeSet<String>,
-    fixed_why: &BTreeMap<String, String>,
-    project: &Project,
-) -> Vec<String> {
-    cyclic_components(needed, fixed_why, project)
-        .into_iter()
-        .flatten()
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
-}
-
-/// The dependency cycles among the models of `needed` that are not already fixed: each strongly
-/// connected component of more than one model, or one model that reads itself.
-fn cyclic_components(
-    needed: &BTreeSet<String>,
-    fixed_why: &BTreeMap<String, String>,
-    project: &Project,
+/// The dependency cycles among `active` (a self-read or a mutual loop), through the reads the
+/// project declares and the tables its SQL names. Pinning their members lets `minimize_tables`
+/// reduce the acyclic remainder of a project instead of aborting the whole run.
+pub(crate) fn model_cycles(
+    active: &BTreeSet<String>,
+    reads: &BTreeMap<String, BTreeSet<String>>,
+    sql: &BTreeMap<String, String>,
 ) -> Vec<Vec<String>> {
-    let active: BTreeSet<String> = needed
+    let upstream: BTreeMap<String, BTreeSet<String>> = active
         .iter()
-        .filter(|k| !fixed_why.contains_key(*k))
-        .cloned()
+        .map(|key| {
+            let mut read = reads.get(key).cloned().unwrap_or_default();
+            if let Some(q) = sql.get(key).and_then(|s| crate::sqltools::single_query(s)) {
+                read.extend(crate::sqltools::physical_reads(&q));
+            }
+            read.retain(|r| active.contains(r));
+            (key.clone(), read)
+        })
         .collect();
-    if active.is_empty() {
-        return Vec::new();
-    }
-    let mut adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for key in &active {
-        let entry = adj.entry(key.clone()).or_default();
-        if let Some(reads) = project.reads.get(key) {
-            for r in reads {
-                if active.contains(r) {
-                    entry.insert(r.clone());
-                }
-            }
-        }
-        if let Some(sql) = project.sql.get(key) {
-            if let Some(q) = crate::sqltools::single_query(sql) {
-                for table in crate::sqltools::physical_reads(&q) {
-                    if active.contains(&table) {
-                        entry.insert(table);
-                    }
-                }
-            }
-        }
-    }
-    // Tarjan's strongly connected components.
-    struct Tarjan<'a> {
-        adj: &'a BTreeMap<String, BTreeSet<String>>,
-        index: usize,
-        indices: BTreeMap<String, usize>,
-        lowlink: BTreeMap<String, usize>,
-        stack: Vec<String>,
-        on_stack: BTreeSet<String>,
-        cyclic: Vec<Vec<String>>,
-    }
-    impl<'a> Tarjan<'a> {
-        fn visit(&mut self, v: &str) {
-            let idx = self.index;
-            self.index += 1;
-            self.indices.insert(v.to_string(), idx);
-            self.lowlink.insert(v.to_string(), idx);
-            self.stack.push(v.to_string());
-            self.on_stack.insert(v.to_string());
-            let neighbors: Vec<String> = self
-                .adj
-                .get(v)
-                .map(|s| s.iter().cloned().collect())
-                .unwrap_or_default();
-            for w in neighbors {
-                if !self.indices.contains_key(&w) {
-                    self.visit(&w);
-                    let low_w = self.lowlink[&w];
-                    let low_v = self.lowlink.get_mut(v).expect("visited");
-                    if low_w < *low_v {
-                        *low_v = low_w;
-                    }
-                } else if self.on_stack.contains(&w) {
-                    let idx_w = self.indices[&w];
-                    let low_v = self.lowlink.get_mut(v).expect("visited");
-                    if idx_w < *low_v {
-                        *low_v = idx_w;
-                    }
-                }
-            }
-            if self.lowlink[v] == self.indices[v] {
-                let mut component = Vec::new();
-                while let Some(w) = self.stack.pop() {
-                    self.on_stack.remove(&w);
-                    let done = w == v;
-                    component.push(w);
-                    if done {
-                        break;
-                    }
-                }
-                let self_loop = component.len() == 1
-                    && self
-                        .adj
-                        .get(&component[0])
-                        .is_some_and(|n| n.contains(&component[0]));
-                if component.len() > 1 || self_loop {
-                    self.cyclic.push(component);
-                }
-            }
-        }
-    }
-    let mut t = Tarjan {
-        adj: &adj,
-        index: 0,
-        indices: BTreeMap::new(),
-        lowlink: BTreeMap::new(),
-        stack: Vec::new(),
-        on_stack: BTreeSet::new(),
-        cyclic: Vec::new(),
-    };
-    for v in &active {
-        if !t.indices.contains_key(v) {
-            t.visit(v);
-        }
-    }
-    t.cyclic
+    cyclic_components(&upstream)
 }
 
 fn removal_reasons(moves: &[String]) -> BTreeMap<String, String> {

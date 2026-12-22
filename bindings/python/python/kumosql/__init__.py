@@ -2620,8 +2620,8 @@ def shared_core(
 ) -> dict[str, Any]:
     """Find models that repeat one core of joins and derived columns, and the base they could share.
 
-    Returns a ``kumosql/shared-core/v1`` document: ``clusters`` ranked by repeated logic removed,
-    each with the proposed base, what every consumer keeps (filters, date ranges, grain and extra
+    Returns a ``kumosql/shared-core/v1`` document: ``clusters`` actionable ones first and then by
+    repeated logic removed, each with the proposed base, what every consumer keeps (filters, date ranges, grain and extra
     columns are residuals, never blockers), a rewrite, and a check that compares the rewrite with
     that model's own old query. Every cluster is an unverified hypothesis. Strictly offline: never
     runs a query and never writes a file.

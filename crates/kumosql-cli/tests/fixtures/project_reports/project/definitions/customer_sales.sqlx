@@ -1,0 +1,8 @@
+config { type: "table", schema: "reports" }
+SELECT
+  customer_id,
+  SUM(amount - discount) AS revenue,
+  MAX(CASE WHEN amount >= 100 THEN 'large' WHEN amount >= 25 THEN 'medium' ELSE 'small' END) AS top_size
+FROM ${ref("staging", "stg_orders")}
+WHERE status = 'paid'
+GROUP BY customer_id

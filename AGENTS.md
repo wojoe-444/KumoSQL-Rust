@@ -29,7 +29,7 @@ No feature, option or fix is complete until it is wired through `kumosql-api` an
 
 ## Local testing
 
-Pull request CI does not run every test target, so test locally before pushing. For each crate you touched, run its unit tests (`--lib`) **and** its integration tests (`--tests`), then the `kumosql-cli` integration test for the commands you changed:
+Pull request CI runs library unit tests and the `kumosql-cli` and `kumosql-api` integration tests, not the other crates' integration tests, so test locally before pushing. For each crate you touched, run its unit tests (`--lib`) **and** its integration tests (`--tests`), then the `kumosql-cli` integration test for the commands you changed:
 
 ```sh
 cargo test --locked -p kumosql-api --lib --tests

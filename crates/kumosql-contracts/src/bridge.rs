@@ -77,6 +77,9 @@ use kumosql_prover::schema::normalize_table_key;
 use kumosql_prover::{
     FunctionalDependency, ProverSchema, RowCondition, ScopedUniqueKey, TableSchema,
 };
+use kumosql_sql::{
+    quote_backtick_ident_escaped, quote_backtick_ident_strict, quote_string_literal,
+};
 
 /// A fact in the prover's own vocabulary: table names dotted as the prover keys them (letter
 /// case kept), column names lower case.
@@ -912,7 +915,7 @@ impl PredicateSqlFormat for ScopeSqlFormat {
         if n.is_empty() || n.chars().any(char::is_control) {
             return Err(());
         }
-        Ok(format!("`{}`", n.replace('\\', "\\\\").replace('`', "\\`")))
+        Ok(quote_backtick_ident_escaped(n))
     }
 
     fn value(&self, v: &Value) -> Result<String, Self::Error> {
@@ -920,22 +923,14 @@ impl PredicateSqlFormat for ScopeSqlFormat {
             Value::Null => Ok("NULL".to_owned()),
             Value::Bool(b) => Ok(if *b { "TRUE" } else { "FALSE" }.to_owned()),
             Value::Int(i) => Ok(i.to_string()),
-            Value::Str(s) => {
-                let mut out = String::from("'");
-                for c in s.chars() {
-                    match c {
-                        '\\' => out.push_str("\\\\"),
-                        '\'' => out.push_str("\\'"),
-                        '\n' => out.push_str("\\n"),
-                        '\r' => out.push_str("\\r"),
-                        '\t' => out.push_str("\\t"),
-                        c if c.is_control() => return Err(()),
-                        c => out.push(c),
-                    }
-                }
-                out.push('\'');
-                Ok(out)
+            // line breaks and tabs are escaped; any other control character is refused
+            Value::Str(s)
+                if s.chars()
+                    .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) =>
+            {
+                Err(())
             }
+            Value::Str(s) => Ok(quote_string_literal(s)),
         }
     }
 
@@ -1098,10 +1093,8 @@ fn predicate_sql(p: &Predicate) -> Result<String, String> {
 }
 
 fn quote_column(name: &str) -> Result<String, String> {
-    if name.is_empty() || name.chars().any(char::is_control) || name.contains('`') {
-        return Err("a column name the prover does not read".to_owned());
-    }
-    Ok(format!("`{name}`"))
+    quote_backtick_ident_strict(name)
+        .map_err(|_| "a column name the prover does not read".to_owned())
 }
 
 fn value_sql(v: &Value) -> Result<String, String> {
@@ -1114,7 +1107,7 @@ fn value_sql(v: &Value) -> Result<String, String> {
             if s.chars().any(char::is_control) {
                 return Err("a string literal with a control character".to_owned());
             }
-            format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
+            quote_string_literal(s)
         }
     })
 }
@@ -1447,5 +1440,18 @@ fn write(schema: &mut ProverSchema, fact: &ProverFact) {
     // a parent the schema did not know becomes a table with unknown columns
     if let ProverFact::ForeignKey { parent, .. } = fact {
         schema.add_table(parent, TableSchema::default());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prover_predicates_refuse_names_that_would_change_inside_backticks() {
+        assert_eq!(quote_column("order_id").as_deref(), Ok("`order_id`"));
+        for name in ["", "a`b", r"a\b", "a\nb"] {
+            assert!(quote_column(name).is_err(), "{name:?}");
+        }
     }
 }

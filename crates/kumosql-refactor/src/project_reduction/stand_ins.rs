@@ -136,10 +136,6 @@ fn not_found_detail(pipeline: &Pipeline, contract: &StandInContract) -> String {
     parts.join("; ")
 }
 
-fn quote(ident: &str) -> String {
-    format!("`{}`", ident.replace('`', ""))
-}
-
 const SOURCE_MARKER: &str = "kumo_stand_in_source";
 
 /// The derived table a reader reads instead of `stand_in`: its projection onto the contract's
@@ -162,7 +158,11 @@ fn derived(contract: &StandInContract) -> Result<Query, String> {
         .collect::<Vec<_>>();
     for column in named.into_iter().chain(contract.covered_stand_in_columns()) {
         if seen.insert(column.to_lowercase()) {
-            items.push(format!("{} AS {}", quote(&column), quote(&column)));
+            items.push(format!(
+                "{} AS {}",
+                kumosql_sql::quote_backtick_ident_escaped(&column),
+                kumosql_sql::quote_backtick_ident_escaped(&column)
+            ));
         }
     }
     crate::sqltools::query_or_error(&format!("SELECT {} FROM {SOURCE_MARKER}", items.join(", ")))

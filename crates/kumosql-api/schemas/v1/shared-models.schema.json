@@ -54,12 +54,13 @@
       "additionalProperties": false,
       "properties": {
         "id": { "description": "near- and a digest of the variants' fingerprints.", "type": "string", "pattern": "^near-[0-9a-f]{12}$" },
-        "kind": { "description": "The cluster kind from duplicates: the four a superset can absorb, or mixed.", "enum": ["extra_columns", "extra_filters", "extra_columns_and_filters", "literal_parameters", "mixed"] },
+        "kind": { "description": "The cluster kind from duplicates, naming how the variants differ. mixed: other clauses differ, so nothing is planned.", "enum": ["extra_columns", "extra_filters", "extra_columns_and_filters", "literal_parameters", "conflicting_columns", "distinct_rows", "grouped_filters", "unabsorbable_filters", "mixed"] },
         "name": { "description": "The name the shared superset model is proposed under.", "type": "string", "minLength": 1 },
         "status": { "description": "proven: every caller is proved and admitted. proven_with_assumptions: every caller is proved, one is not admitted. unproven: a caller is not proved. unsupported: no superset was planned.", "enum": ["proven", "proven_with_assumptions", "unproven", "unsupported"] },
-        "reason_code": { "description": "Why a group is not proven.", "enum": ["mixed", "dataform_expression", "volatile", "not_readable", "not_planned", "too_few_variants", "not_single_select", "has_with", "ordered", "not_filterable", "different_sources", "grouped_filters", "unnamed_column", "conflicting_column", "unsupported_filter", "identical", "not_admitted", "differs", "not_proved"] },
+        "reason_code": { "description": "Why a group is not proven.", "enum": ["mixed", "dataform_expression", "volatile", "not_readable", "not_planned", "too_few_variants", "not_single_select", "has_with", "ordered", "not_filterable", "different_sources", "grouped_filters", "mixed_aggregation", "unnamed_column", "conflicting_column", "unsupported_filter", "identical", "not_admitted", "differs", "not_proved"] },
         "reason": { "description": "Empty for a proven group. Names no SQL.", "type": "string" },
         "shared_sql": { "description": "The shared superset model. Only for a proven group.", "type": ["string", "null"] },
+        "candidate_shared_sql": { "description": "For a group that is not proven and where no caller differs: the shared model the candidate callers read. NOT proved safe.", "type": "string" },
         "columns": { "description": "The superset's columns: the union of the variants' columns and the columns their own filters read. Empty unless proven.", "$ref": "#/$defs/strings" },
         "widened_filter": { "description": "The disjunction of the variants' own filters the superset keeps, when every variant has one (a literal_parameters cluster). Only for a proven group.", "type": "string" },
         "callers": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/near_duplicate_caller" } }
@@ -75,6 +76,8 @@
         "status": { "enum": ["proven", "proven_with_assumptions", "differs", "unknown"] },
         "sql": { "description": "The thin caller, reading the superset by its name. Only for a proven group.", "type": ["string", "null"] },
         "residual_filters": { "description": "The variant's own filters as the caller writes them. Empty unless the group is proven.", "$ref": "#/$defs/strings" },
+        "candidate_sql": { "description": "For a group that is not proven: the thin caller over candidate_shared_sql. NOT proved safe.", "type": "string" },
+        "check_sql": { "description": "One row, violations: how many distinct rows the variant and the candidate caller do not return equally often. 0 means they agree on the data it ran on.", "type": "string" },
         "assumptions": { "$ref": "#/$defs/strings" },
         "admission": {
           "type": "object",

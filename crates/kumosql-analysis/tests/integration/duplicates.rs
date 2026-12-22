@@ -172,7 +172,12 @@ fn extra_filter_after_aggregation_gets_no_shared_sql() {
         ),
     ]);
     assert_eq!(clusters.len(), 1);
-    assert_eq!(clusters[0].kind, "mixed");
+    assert_eq!(clusters[0].kind, "grouped_filters");
+    assert!(
+        clusters[0].reason.contains("aggregate"),
+        "{}",
+        clusters[0].reason
+    );
     assert!(clusters[0].shared_sql.is_none());
     assert!(clusters[0].variants.iter().any(|v| v
         .differences
@@ -187,7 +192,7 @@ fn filter_on_a_column_hidden_by_an_output_name_gets_no_shared_sql() {
         ("b", format!("{BASE} AND c.id > 10")),
     ]);
     assert_eq!(clusters.len(), 1);
-    assert_eq!(clusters[0].kind, "mixed");
+    assert_eq!(clusters[0].kind, "unabsorbable_filters");
     assert!(clusters[0].shared_sql.is_none());
 }
 

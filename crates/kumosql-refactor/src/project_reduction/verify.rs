@@ -613,6 +613,7 @@ fn verify_base(
         }
     }
     fail_readers_of(&mut out, &stale, &plan, project, reloaded);
+    fail_new_readers_of_cycles(&mut out, reloaded);
     let proof_notes: BTreeMap<String, Vec<String>> = out
         .outputs
         .iter()
@@ -660,6 +661,24 @@ fn fail_readers_of(
                 "unknown",
                 &why(model),
             ));
+        }
+    }
+}
+
+/// Withdraw the verdict of every output that reads an action on a skipped cycle. No output of the
+/// base does, so the head added the read, and nothing was established about what it reads.
+fn fail_new_readers_of_cycles(out: &mut Verification, head: &Project) {
+    let skipped: BTreeSet<&String> = out.skipped_cycles.iter().flat_map(|c| &c.models).collect();
+    for verdict in &mut out.outputs {
+        if !verdict.holds() {
+            continue;
+        }
+        if let Some(read) = upstream(head, &verdict.model)
+            .iter()
+            .find(|m| skipped.contains(m))
+        {
+            let why = format!("it now reads {read}, on a dependency cycle that is not proved");
+            *verdict = OutputVerdict::plain(&verdict.model, verdict.role, "unknown", &why);
         }
     }
 }
@@ -714,7 +733,7 @@ fn skipped_cycles(
 ) -> Vec<SkippedCycle> {
     let cycles = |project: &Project| {
         let all = project.pipeline.models.keys().cloned().collect();
-        cyclic_components(&all, &BTreeMap::new(), project)
+        model_cycles(&all, &project.reads, &project.sql)
     };
     // one entry for actions that share a cycle in either state
     let mut groups: Vec<BTreeSet<String>> = Vec::new();
