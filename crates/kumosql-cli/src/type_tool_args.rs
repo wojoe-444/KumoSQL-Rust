@@ -1,14 +1,15 @@
-//! Argument parsing for the commands that read a query against a schema file: `types`, `check`
-//! and `snapshot-check`.
+//! Argument parsing for the commands that read a query against a schema file: `types`, `check`,
+//! `query-cost` and `snapshot-check`.
 
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand, ValueEnum};
 use kumosql_cli::{
-    CheckArgs, CliError, ErrorKind, McpCallInputs, QueryProject, Request, SnapshotCheckArgs,
-    SnapshotProject, TypeSources, TypeTool, TypesArgs,
+    CheckArgs, CliError, ErrorKind, McpCallInputs, QueryCostArgs, QueryProject, Request,
+    SnapshotCheckArgs, SnapshotProject, TypeSources, TypeTool, TypesArgs,
 };
 
+use crate::cost_args::CostArgs;
 use crate::parity_core_args::{check_single_stdin, is_stdin, resolve_json_input};
 use crate::shared_args::{OptionalProjectGraphArg, ProjectKnowledgeArgs};
 
@@ -56,7 +57,11 @@ impl Sources {
         if project.is_none() && (schema_snapshot.is_some() || self_table.is_some()) {
             return Err(CliError::new(
                 ErrorKind::BadArguments,
-                "--schema-snapshot and --self-table need --project",
+                if schema_snapshot.is_some() {
+                    "--schema-snapshot needs --project"
+                } else {
+                    "--self-table needs --project"
+                },
             ));
         }
         Ok(TypeSources {
@@ -114,7 +119,7 @@ pub enum SnapshotFailOn {
     Missing,
 }
 
-/// `types`, `check` and `snapshot-check`.
+/// `types`, `check`, `query-cost` and `snapshot-check`.
 #[derive(Debug, Subcommand)]
 #[allow(clippy::large_enum_variant)]
 pub enum TypeTools {
@@ -160,6 +165,35 @@ pub enum TypeTools {
         fail_on: Vec<CheckFailOn>,
         #[command(flatten)]
         knowledge: ProjectKnowledgeArgs,
+        #[command(flatten)]
+        printing: Printing,
+    },
+    /// Estimate the bytes, slot time and money of one query from table sizes that you saved.
+    ///
+    /// The bytes are an upper bound, reduced by filters on a partition column. Nothing is run and
+    /// BigQuery is not asked; a figure that the files do not settle names what is missing.
+    QueryCost {
+        /// SQL or SQLX text. Omit or pass - to read UTF-8 from stdin.
+        #[arg(default_value = "-")]
+        sql: String,
+        #[command(flatten)]
+        cost: CostArgs,
+        /// Table schema file. Same formats as `prove --schema`. Only its partitioning is used.
+        #[arg(long, value_name = "FILE")]
+        schema: Option<PathBuf>,
+        /// A Dataform project (or a folder of .sql files) whose tables the query reads: ref()
+        /// names its tables, and their partitioning is used.
+        #[arg(long, value_name = "DIR")]
+        project: Option<PathBuf>,
+        #[command(flatten)]
+        compiled: OptionalProjectGraphArg,
+        /// With --project: the table that ${self()} stands for.
+        #[arg(long, value_name = "TABLE")]
+        self_table: Option<String>,
+        /// Exit with status 3 when the query reads more bytes than this, or the bytes are not
+        /// known.
+        #[arg(long, value_name = "BYTES")]
+        max_bytes: Option<u64>,
         #[command(flatten)]
         printing: Printing,
     },
@@ -237,6 +271,35 @@ impl TypeTools {
                         fail_on_findings: fail_on.contains(&CheckFailOn::Findings),
                         fail_on_ties: fail_on.contains(&CheckFailOn::Ties),
                         fail_on_cautions: fail_on.contains(&CheckFailOn::Cautions),
+                    }),
+                    printing,
+                )
+            }
+            TypeTools::QueryCost {
+                sql,
+                cost,
+                schema,
+                project,
+                compiled,
+                self_table,
+                max_bytes,
+                printing,
+            } => {
+                let sources = Sources {
+                    schema,
+                    functions: Vec::new(),
+                    complete_schema: false,
+                    project,
+                    compiled,
+                    schema_snapshot: None,
+                    self_table,
+                };
+                (
+                    TypeTool::QueryCost(QueryCostArgs {
+                        sql: crate::read_sql(sql)?,
+                        sources: sources.into_sources(McpCallInputs::default())?,
+                        cost: cost.options(),
+                        max_bytes,
                     }),
                     printing,
                 )

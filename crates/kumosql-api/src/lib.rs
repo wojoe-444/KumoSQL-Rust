@@ -178,12 +178,16 @@ mod local;
 pub use local::*;
 mod local_data;
 pub use local_data::*;
+mod profile_sql;
+pub use profile_sql::*;
 mod dataform_files;
 pub use dataform_files::*;
 mod query_tools;
 pub use query_tools::*;
 mod type_tools;
 pub use type_tools::*;
+mod query_cost;
+pub use query_cost::*;
 mod unused_columns;
 pub use unused_columns::*;
 mod contract_tools;
@@ -437,6 +441,7 @@ define_commands! {
     EquivalenceRemove => ("equivalence-remove", false),
     EquivalenceSuggest => ("equivalence-suggest", false),
     DataProfile => ("data-profile", false),
+    ProfileSql => ("profile-sql", false),
     KeyCheck => ("key-check", false),
     Reconcile => ("reconcile", false),
     RulesCheck => ("rules-check", false),
@@ -473,6 +478,7 @@ define_commands! {
     ProveBackend => ("prove-backend", true),
     RewriteRules => ("rewrite-rules", false),
     Types => ("types", true),
+    QueryCost => ("query-cost", true),
     SnapshotCheck => ("snapshot-check", false),
     ContractsWithdraw => ("contracts-withdraw", true),
     ContractsCheck => ("contracts-check", false),

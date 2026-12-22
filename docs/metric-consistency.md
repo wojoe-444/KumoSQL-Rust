@@ -533,6 +533,8 @@ The baseline is a complete list of the divergences of its run, so the gate does 
 
 `kumosql metric-candidates` and `kumosql metrics consistency` take `--malloy DIR` (repeatable): the measures of the `.malloy` files in the folder are compared with the warehouse columns and with each other, as external members named by file, source and measure. `malloy` in the report counts the files and measures, and `not_read` lists what could not be read. Files that `malloy_ignore` of `kumosql.yaml` names are left out.
 
+A measure is compared at the table that its source reads. When that table is a model of the project, the measure is not traced through the model to the raw columns, so it can match a warehouse column of the same meaning by name only.
+
 Library callers can lower parsed Malloy measures (`MalloySources` or `MalloyModel`) into canonical `MetricDefinition`s via `kumosql_analysis::metrics::lower_malloy_measures_for_pipeline` (and `metric_consistency_with_malloy`). Supported forms include method-style and SQL-style `sum`, `count`, `count_distinct`, `avg`, `min`, and `max`, ratio measures (`a / b`, `SAFE_DIVIDE(a, b)`, trailing/leading scale factors such as `* 100`), sibling measure references (a `{ where: ... }` on a reference adds to the measure's own filters), measure-level `{ where: ... }` predicates, and source-level `where:` filters normalized against the pipeline's resolved table names. As in Malloy, `count(x)` and `x.count()` count distinct values. Filters follow Malloy's NULL handling: `!=` and `not` keep NULL rows. Unrecognized expressions remain visible with an `unresolved` reason.
 
 ### Limits

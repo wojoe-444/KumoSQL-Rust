@@ -1172,6 +1172,12 @@ fn entry(command: Command) -> Option<Entry> {
             "kumosql_analysis::data_profile",
             &["data-file", "duckdb-database", "profiles-json"],
         ),
+        Command::ProfileSql => e(
+            "profile-sql",
+            "profile_sql",
+            "kumosql_analysis::data_profile",
+            &["table-schema"],
+        ),
         Command::KeyCheck => e(
             "key-check",
             "key_check",
@@ -1520,6 +1526,19 @@ fn entry(command: Command) -> Option<Entry> {
                 "sql",
                 "table-schema",
                 "sql-definitions",
+                "dataform-project",
+                "compiled-graph-json",
+            ],
+        ),
+        Command::QueryCost => e(
+            "query-cost",
+            "query_cost",
+            "kumosql_analysis::cost",
+            &[
+                "sql",
+                "cost-stats",
+                "dry-run-bytes",
+                "table-schema",
                 "dataform-project",
                 "compiled-graph-json",
             ],

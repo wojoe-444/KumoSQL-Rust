@@ -115,6 +115,7 @@ schema` name is the first column.
 | `equivalence-remove` | `kumosql equivalence remove` | `kumosql_api::equivalence_remove` | `kumosql_analysis::equivalences` | `kumosql/equivalence-remove/v1` |
 | `equivalence-suggest` | `kumosql equivalence suggest` | `kumosql_api::equivalence_suggest` | `kumosql_analysis::crosswalk` | `kumosql/equivalence-suggest/v1` |
 | `data-profile` | `kumosql data-profile` | `kumosql_api::data_profile` | `kumosql_analysis::data_profile` | `kumosql/data-profile/v1` |
+| `profile-sql` | `kumosql profile-sql` | `kumosql_api::profile_sql` | `kumosql_analysis::data_profile` | `kumosql/profile-sql/v1` |
 | `key-check` | `kumosql key-check` | `kumosql_api::key_check` | `kumosql_analysis::key_check` | `kumosql/key-check/v1` |
 | `contracts-check` | `kumosql contracts-check` | `kumosql_api::contracts_check` | `kumosql_checks` | `kumosql/contracts-check/v1` |
 | `mine-facts` | `kumosql mine-facts` | `kumosql_api::mine_facts` | `kumosql_analysis::assertion_facts` | `kumosql/mine-facts/v1` |
@@ -154,6 +155,7 @@ schema` name is the first column.
 | `prove-backend` | `kumosql prove-backend` | `kumosql_api::prove_backend` | `kumosql_prover` | `kumosql/prove-backend/v1` |
 | `rewrite-rules` | `kumosql rewrite-rules` | `kumosql_api::rewrite_rules` | `kumosql_rewrite::engine` | `kumosql/rewrite-rules/v1` |
 | `types` | `kumosql types` | `kumosql_api::query_types` | `kumosql_types::infer` | `kumosql/types/v1` |
+| `query-cost` | `kumosql query-cost` | `kumosql_api::query_cost` | `kumosql_analysis::cost` | `kumosql/query-cost/v1` |
 | `snapshot-check` | `kumosql snapshot-check` | `kumosql_api::snapshot_check` | `kumosql_types::schema_snapshot` | `kumosql/snapshot-check/v1` |
 | `contracts-withdraw` | `kumosql contracts-withdraw` | `kumosql_api::contracts_withdraw` | `kumosql_contracts::withdrawal` | `kumosql/contracts-withdraw/v1` |
 | `fd-contracts` | `kumosql fd-contracts` | `kumosql_api::fd_contracts` | `kumosql_analysis::semantic_contracts` | `kumosql/fd-contracts/v1` |
@@ -238,12 +240,12 @@ means adding a command or writing down why not.
 | `kumosql_analysis::assertion_facts` | `facts`, `mine-facts` | |
 | `kumosql_analysis::audit_columns` | `audit-columns`, `compare-outputs`, `reconcile` | |
 | `kumosql_analysis::baseline` | `baseline-write`, `baseline-update`, `untangle` | |
-| `kumosql_analysis::cost` | `change-report`, `untangle`, `cube-plan` | |
+| `kumosql_analysis::cost` | `change-report`, `untangle`, `cube-plan`, `query-cost` | |
 | `kumosql_analysis::crosswalk` | `equivalence-suggest` | |
 | `kumosql_analysis::cube_existing` | `cube-plan` | |
 | `kumosql_analysis::cube_plan` | `cube-plan` | |
 | `kumosql_analysis::cube_semantic` | `cube-plan` | |
-| `kumosql_analysis::data_profile` | `data-profile` | |
+| `kumosql_analysis::data_profile` | `data-profile`, `profile-sql` | |
 | `kumosql_analysis::duckdb_executor` | `data-profile`, `key-check`, `reconcile`, `rules-check`, `contracts-check` | |
 | `kumosql_analysis::duplicates` | `duplicates` | |
 | `kumosql_analysis::equivalences` | `equivalence-list`, `equivalence-add`, `equivalence-remove` | |
@@ -322,7 +324,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::procedures` | | Support module: stored procedure bodies for lineage. |
 | `kumosql_pipeline::project_checks` | `project-checks` | |
 | `kumosql_pipeline::project_discovery` | | Support module: finds the Dataform project under a repository root and the folders skipped. |
-| `kumosql_pipeline::schema_types` | | Support module: column types and partitioning of a schema file, for `check` and `types`. |
+| `kumosql_pipeline::schema_types` | | Support module: column types and partitioning of a schema file, for `check`, `types`, `query-cost` and `profile-sql`. |
 | `kumosql_pipeline::ratios` | `check`, `project-checks` | |
 | `kumosql_pipeline::schema_change` | `schema-change` | |
 | `kumosql_pipeline::schema_file` | | Support module: the parser behind `--schema`. |

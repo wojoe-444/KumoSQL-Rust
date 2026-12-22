@@ -83,7 +83,7 @@ fn named_file(text: &str) -> (Option<&str>, &Path) {
 }
 
 /// Comma-separated or repeated names, each once.
-fn split_names(values: &[String]) -> Vec<String> {
+pub(crate) fn split_names(values: &[String]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for name in values.iter().flat_map(|v| v.split(',')).map(str::trim) {
         if !name.is_empty() && !names.iter().any(|n| n == name) {
@@ -311,7 +311,7 @@ fn data_error(error: &ProfileError, file: &Path, role: &str) -> CliError {
 }
 
 /// What a failed check says. Anything that can hold a value or a column name is replaced.
-fn failure(error: impl std::fmt::Display) -> CliError {
+pub(crate) fn failure(error: impl std::fmt::Display) -> CliError {
     const SAFE: [&str; 8] = [
         "--key ",
         "--top ",
@@ -1023,6 +1023,8 @@ pub fn audit_columns(
 pub enum LocalDataRequest {
     /// [`data_profile`].
     Profile(Box<DataProfileArgs>),
+    /// [`crate::profile_sql`].
+    ProfileSql(Box<crate::ProfileSqlArgs>),
     /// [`key_check`].
     KeyCheck(Box<KeyCheckArgs>),
     /// [`reconcile`].
@@ -1045,6 +1047,7 @@ impl LocalDataRequest {
         let checked = |result| gated(result, |o: &LocalCheckOutput| o.gates.as_slice(), pretty);
         match self {
             Self::Profile(args) => Output::document(data_profile(args), pretty),
+            Self::ProfileSql(args) => Output::document(crate::profile_sql(args), pretty),
             Self::KeyCheck(args) => checked(key_check(args)),
             Self::Reconcile(args) => checked(reconcile(args)),
             Self::RulesCheck(args) => checked(rules_check(args)),

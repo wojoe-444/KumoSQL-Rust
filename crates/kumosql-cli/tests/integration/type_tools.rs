@@ -1,4 +1,4 @@
-//! `types`, `check` with a schema or a gate, and `snapshot-check`, through the binary.
+//! `types`, `check` with a schema or a gate, `query-cost` and `snapshot-check`, through the binary.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -489,6 +489,98 @@ fn project_checks_take_one_check_and_can_fail_on_findings() {
     assert_eq!(one("defined_twice", 0)["gates"][0]["passed"], true);
     let text = folder.refused(&["project-checks", ".", "--check", "secret"]);
     assert!(text.contains("loader_diagnostics"), "{text}");
+}
+
+#[test]
+fn query_cost_prices_one_query_from_saved_files() {
+    let folder = Folder::new("query-cost");
+    let write = |name: &str, text: &str| fs::write(folder.0.join(name), text).unwrap();
+    const TIB: u64 = 1 << 40;
+    write(
+        "sizes.csv",
+        &format!(
+            "table_schema,table_name,table_type,total_logical_bytes\n\
+             shop,orders,BASE TABLE,{}\nshop,live,VIEW,0\n",
+            2 * TIB
+        ),
+    );
+    write(
+        "partitions.csv",
+        &format!(
+            "table_schema,table_name,partition_id,total_logical_bytes\n\
+             shop,orders,20260101,{TIB}\nshop,orders,20260102,{TIB}\n"
+        ),
+    );
+    let cost = |code, args: &[&str]| folder.report(Command::QueryCost, code, args);
+    let whole = "SELECT id FROM shop.orders";
+    let sizes = ["--stats", "sizes.csv", "--usd-per-tb", "5"];
+    let plain = cost(0, &[&[whole][..], &sizes].concat());
+    assert_eq!(plain["bytes"]["value"], 2 * TIB);
+    assert_eq!(plain["money"]["value"], 10.0);
+    assert!(plain["slot_ms"]["missing"].is_string());
+
+    // the schema says how the table is partitioned
+    let day = "SELECT id FROM shop.orders WHERE ts = TIMESTAMP '2026-01-01'";
+    let parts = [&[day][..], &sizes, &["--stats", "partitions.csv"]].concat();
+    assert_eq!(cost(0, &parts)["bytes"]["value"], 2 * TIB);
+    let pruned = [&parts[..], &["--schema", "schema.sql"]].concat();
+    let document = cost(0, &pruned);
+    assert_eq!(document["bytes"]["value"], TIB, "{document:#}");
+    assert_eq!(document["reads"][0]["partitions"]["matched"], 1);
+
+    // so does a project, whose tables ref() names
+    fs::create_dir_all(folder.0.join("p/definitions")).unwrap();
+    write("p/workflow_settings.yaml", "defaultDataset: shop\n");
+    write(
+        "p/definitions/orders.sqlx",
+        "config { type: \"table\", bigquery: { partitionBy: \"DATE(ts)\" } }\n\
+         SELECT 1 AS id, CURRENT_TIMESTAMP() AS ts",
+    );
+    let drafted = day.replace("shop.orders", "${ref(\"orders\")}");
+    let project = [&[drafted.as_str()][..], &parts[1..], &["--project", "p"]].concat();
+    assert_eq!(cost(0, &project)["bytes"]["value"], TIB);
+    let mine = [
+        &["SELECT 1 FROM ${self()}"][..],
+        &sizes,
+        &["--project", "p"],
+    ]
+    .concat();
+    folder.refused(&[&["query-cost"], &mine[..]].concat());
+    let named = cost(0, &[&mine[..], &["--self-table", "orders"]].concat());
+    assert_eq!(named["bytes"]["value"], 2 * TIB);
+
+    // a view has no size of its own, and an unknown size fails the gate
+    let live = ["SELECT * FROM shop.live", "--stats", "sizes.csv"];
+    let unknown = cost(3, &[&live[..], &["--max-bytes", "10"]].concat());
+    assert!(unknown["bytes"]["missing"]
+        .as_str()
+        .unwrap()
+        .contains("shop.live"));
+    let most = (2 * TIB).to_string();
+    let gate = |code, most: &str| {
+        let args = [&[whole][..], &sizes, &["--max-bytes", most]].concat();
+        cost(code, &args)["gates"][0]["passed"].clone()
+    };
+    assert_eq!(gate(0, &most), true);
+    assert_eq!(gate(3, "10"), false);
+
+    // the hash is the key of a dry-run file, which wins over the statistics
+    let hash = plain["sql_hash"].as_str().unwrap();
+    write("dry.json", &json!({ hash: 1234 }).to_string());
+    let measured = cost(0, &[whole, "--dry-run-bytes", "dry.json"]);
+    assert_eq!(measured["bytes"]["value"], 1234);
+    assert_eq!(measured["bytes"]["source"], "dry_run");
+
+    // the rates of kumosql.yaml count
+    write("kumosql.yaml", "cost_rates: { usd_per_tb: 3 }\n");
+    let configured = cost(0, &[whole, "--stats", "sizes.csv"]);
+    assert_eq!(configured["money"]["value"], 6.0);
+
+    let text = folder.refused(&["query-cost", "SELECT 1"]);
+    assert!(text.contains("--stats"), "{text}");
+    folder.refused(&["query-cost", "SELECT secret FROM", "--stats", "sizes.csv"]);
+    let text = folder.refused(&[&["query-cost"], &live[..], &["--self-table", "secret"]].concat());
+    assert!(text.contains("--self-table needs --project"), "{text}");
 }
 
 #[test]

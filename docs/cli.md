@@ -40,6 +40,7 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql replay RECORD [--contracts FILE] [--schema FILE]` | Whether a [proof record](proof-records.md) still holds: `still_holds` or `invalidated` |
 | `kumosql check [SQL] [--schema FILE] [--project DIR] [--facts FILE] [--fail-on GATE]...` | Static BigQuery `findings`, joins that repeat rows, `cautions`, check `gaps`, and tie-dependent sites in `ties`; see [checking a query against a schema](#checking-a-query-against-a-schema) |
 | `kumosql types [SQL] [--schema FILE] [--project DIR] [--functions FILE]... [--qualify]` | The output columns of a query with their types, and its type errors |
+| `kumosql query-cost [SQL] --stats FILE... [--project DIR] [--max-bytes N]` | The bytes, slot time and money of one query, estimated from table sizes that you saved; see [cost estimates](cost-estimates.md#one-query) |
 | `kumosql snapshot-check FILE [--max-age-days N] [--project DIR]` | What an `INFORMATION_SCHEMA.COLUMNS` export holds, and how old it is; with `--project`, how each deployed table differs from its model |
 | `kumosql lineage [SQL]` | Input `tables`, output `columns` and their sources, and columns used in row `conditions` |
 | `kumosql query-containment NARROW BROAD [--set] [--schema FILE] [--columns-by-position]` | Whether every row in the first result appears at least as often in the second. `--set` ignores duplicates. |
@@ -146,6 +147,7 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql fingerprint-sql` | Read-only before and after output fingerprint SQL (never run); `--model` and `--ignore-column` narrow it, `--where` limits the rows, `--key` adds the query that lists the rows that differ, and `--after-project` compares two states of a project |
 | `kumosql key-check-sql <table> --key KEYS` | Read-only key uniqueness and optional join fan-out check SQL (never run) |
 | `kumosql data-profile FILE...` | Rows and, per column, nulls, distinct values, range and most common values of local data files; see [checks on local rows](#checks-on-local-rows) |
+| `kumosql profile-sql TABLE... --schema FILE` | The read-only queries of `data-profile` for a warehouse table (never run) |
 | `kumosql contracts-check --contracts FILE --table NAME=FILE... [--fail-on violated\|not-checked]` | Whether local rows break the contracts of a manifest |
 | `kumosql mine-facts [SQL]` | The facts that a check query states, as a contract manifest |
 | `kumosql key-check FILE --key KEYS [--join FILE]` | Whether a key is unique and never NULL in local rows, and how far a join on it fans out |
@@ -885,6 +887,12 @@ kumosql reconcile --duckdb warehouse.duckdb --left main.orders_v1 --right main.o
 **Which rows find no partner.** `key-check --join` counts the rows without a match on each side. `--split left:COLUMN` groups the unmatched rows of the first table by one of its columns, and `right:COLUMN` those of the joined table. `join.split.unmatched` lists the values with the most unmatched rows, `--top` of them (5 by default), each with the number of its rows and how many of those have no match.
 
 **Profiles.** The document can be given to `kumosql containment` as it is: `kumosql data-profile orders.csv customers.csv > profiles.json`, then `kumosql containment profiles.json orders.customer_id customers.id`. `--save` writes each profile as `TABLE.json` in `data-profiles` of the KumoSQL data folder, or in `--profiles DIR`, where [`kumosql mcp serve`](mcp-server.md) finds it.
+
+**Profiles of a warehouse table.** `kumosql profile-sql PROJECT.DATASET.TABLE --schema columns.csv` writes the queries of `data-profile` for you to run. Nothing is run. The schema file lists the columns, for example an `INFORMATION_SCHEMA.COLUMNS` export. The options that choose columns, rows and values are those of `data-profile`, and `--approximate` counts distinct values with `APPROX_COUNT_DISTINCT`. Write the table name as BigQuery spells it, because its table names are case-sensitive.
+
+- A `statistics` query returns one row: `rows_total` and the figures of each column, such as `c0_n` (values that are not NULL), `c0_d` (distinct values), `c0_min` and `c0_max`. The number is the `index` of the column in `columns`.
+- A `common_values` query returns the most common values: `kumo_col` (the `index`), `kumo_v` (the value) and `kumo_n` (its rows).
+- A table that requires a partition filter needs `--where`. `--sample-percent` reads fewer bytes. Views cannot be sampled.
 
 **Differences you expect.** `--known-differences` takes the [same file](known-differences.md) as `reconcile-sql`. `--rules` takes named rules, and the first one that holds explains a row:
 

@@ -584,6 +584,7 @@ const OTHERS: &[(&str, &[&str])] = &[
     ("equivalence remove", &[]),
     ("equivalence suggest", &["--schema", "--compiled"]),
     ("data-profile", &[]),
+    ("profile-sql", &["--schema"]),
     ("key-check", &[]),
     ("reconcile", &[]),
     ("rules-check", &[]),
@@ -624,6 +625,7 @@ const OTHERS: &[(&str, &[&str])] = &[
     ("rewrite-rules", &[]),
     ("sample-check", &["--schema", "--compiled"]),
     ("sample-data", &["--schema", "--compiled"]),
+    ("query-cost", &["--schema", "--compiled"]),
     ("snapshot-check", &["--compiled"]),
     ("table-usage", &["--schema", "--compiled"]),
     ("types", &["--schema", "--compiled"]),
@@ -1050,10 +1052,17 @@ const DECLARED_ELSEWHERE: &[(&str, &str, usize, &str)] = &[
          which takes no facts",
     ),
     (
-        "type_tool_args.rs",
+        "local_data_args.rs",
         "schema",
         1,
-        "`Sources` of `types` and `check`, beside --complete-schema",
+        "the tables that `profile-sql` writes queries for",
+    ),
+    (
+        "type_tool_args.rs",
+        "schema",
+        2,
+        "`Sources` of `types` and `check`, beside --complete-schema; the partitioning that \
+         `query-cost` uses",
     ),
     (
         "local_args.rs",

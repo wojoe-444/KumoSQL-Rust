@@ -1,0 +1,287 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/query-cost.schema.json",
+  "title": "kumosql query-cost",
+  "description": "The bytes, slot time and money of one query, from saved table sizes or a saved dry run. Nothing was run.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "sql_hash",
+    "bytes",
+    "slot_ms",
+    "money"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/query-cost/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "project": {
+      "$ref": "#/$defs/projectLocation"
+    },
+    "sql_hash": {
+      "description": "The key of this query in a --dry-run-bytes file.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "bytes": {
+      "$ref": "#/$defs/cost_u64"
+    },
+    "slot_ms": {
+      "$ref": "#/$defs/cost_u64"
+    },
+    "money": {
+      "$ref": "#/$defs/cost_f64"
+    },
+    "reads": {
+      "description": "The tables read, when the estimate comes from their sizes.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/cost_read"
+      }
+    },
+    "gates": {
+      "description": "With --max-bytes.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/gateResult"
+      }
+    }
+  },
+  "$defs": {
+    "cost_source": {
+      "enum": [
+        "stats",
+        "dry_run",
+        "estimate"
+      ]
+    },
+    "cost_u64": {
+      "description": "A figure with its source, or the input that is missing. Never null.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "value",
+            "source",
+            "basis"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "value": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "source": {
+              "$ref": "#/$defs/cost_source"
+            },
+            "basis": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "missing"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "missing": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ]
+    },
+    "cost_f64": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "value",
+            "source",
+            "basis"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "value": {
+              "type": "number",
+              "minimum": 0
+            },
+            "source": {
+              "$ref": "#/$defs/cost_source"
+            },
+            "basis": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "missing"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "missing": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ]
+    },
+    "cost_read": {
+      "type": "object",
+      "required": [
+        "table"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "table": {
+          "type": "string"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "partitions": {
+          "type": "object",
+          "required": [
+            "matched",
+            "total"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "matched": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "total": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
+    "gateResult": {
+      "type": "object",
+      "required": [
+        "gate",
+        "passed",
+        "measured",
+        "threshold",
+        "offenders",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "gate": {
+          "const": "max-bytes"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "measured": {
+          "description": "The estimated bytes, or 0 when they are not known.",
+          "type": "number",
+          "minimum": 0
+        },
+        "threshold": {
+          "type": "number"
+        },
+        "offenders": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "projectLocation": {
+      "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
+      "type": "object",
+      "required": [
+        "folder",
+        "ignored"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "folder": {
+          "description": "The project folder relative to the given folder, forward slashes; '.' is the given folder itself.",
+          "type": "string",
+          "minLength": 1
+        },
+        "ignored": {
+          "type": "object",
+          "required": [
+            "count",
+            "folders"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "folders": {
+              "description": "Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "path",
+                  "reason"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

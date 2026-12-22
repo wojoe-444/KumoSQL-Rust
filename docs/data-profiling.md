@@ -2,7 +2,7 @@
 
 In brief: KumoSQL can summarize values in a local file, check whether a set of columns makes a reliable key, and compare rows between versions of a table.
 
-From the command line, `kumosql data-profile`, `key-check` and `reconcile` run these on local files; see [checks on local rows](cli.md#checks-on-local-rows). The rest of this page is about the library.
+From the command line, `kumosql data-profile`, `key-check` and `reconcile` run these on local files; see [checks on local rows](cli.md#checks-on-local-rows). `profile-sql` and `key-check-sql` write the same queries for a warehouse table. The rest of this page is about the library.
 
 Use `LocalExecutor::load_text` to profile a UTF-8 string in memory. The executor infers types from the rows and runs the profile locally. Saving a result requires a separate call to `data_profile::save_profile`.
 

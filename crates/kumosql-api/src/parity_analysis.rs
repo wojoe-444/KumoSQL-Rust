@@ -546,7 +546,7 @@ fn classify_input_spec(spec: &str) -> Result<InputSpec<'_>, CliError> {
     }
 }
 
-fn ensure_readonly_output(sql: &str, role: &str) -> Result<(), CliError> {
+pub(crate) fn ensure_readonly_output(sql: &str, role: &str) -> Result<(), CliError> {
     let chars = sql.chars().count();
     let max = kumosql_sql::validation::MAX_GENERATED_READONLY_QUERY_CHARS;
     if chars > max {
