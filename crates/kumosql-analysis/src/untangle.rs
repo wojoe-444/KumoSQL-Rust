@@ -1226,20 +1226,6 @@ fn query_source_aliases(query: &Query) -> BTreeSet<String> {
     out
 }
 
-fn split_conjuncts(expr: &Expr, out: &mut Vec<String>) {
-    match expr.unnested() {
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::And,
-            right,
-        } => {
-            split_conjuncts(left, out);
-            split_conjuncts(right, out);
-        }
-        other => out.push(expr_to_sql(other)),
-    }
-}
-
 fn normalize_filter_conjuncts(
     condition: &str,
     aliases: &BTreeSet<String>,
@@ -1252,9 +1238,11 @@ fn normalize_filter_conjuncts(
                 Some(expr) => {
                     let canon =
                         canonical_root(&expr, &|name, parts| aliases.contains(name) || parts == 1);
-                    let mut parts = Vec::new();
-                    split_conjuncts(&canon, &mut parts);
-                    parts
+                    canon
+                        .split_conjuncts()
+                        .into_iter()
+                        .map(expr_to_sql)
+                        .collect()
                 }
                 None => vec![fallback_normalize_sql(condition)],
             },

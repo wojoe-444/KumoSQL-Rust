@@ -591,47 +591,15 @@ pub(crate) fn uses_pipe_syntax(statement: &Statement) -> bool {
     p.0
 }
 
-/// Split an `AND` chain (through parentheses) into its conjuncts.
+/// Split an `AND` chain into its conjuncts, as written.
 pub(crate) fn conjuncts(expr: &Expr) -> Vec<Expr> {
-    match expr {
-        Expr::Nested(inner) => match inner.as_ref() {
-            Expr::BinaryOp {
-                op: BinaryOperator::And,
-                ..
-            }
-            | Expr::Nested(_) => conjuncts(inner),
-            _ => vec![expr.clone()],
-        },
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::And,
-            right,
-        } => {
-            let mut out = conjuncts(left);
-            out.extend(conjuncts(right));
-            out
-        }
-        _ => vec![expr.clone()],
-    }
+    let parts = expr.split_chain_as_written(BinaryOperator::And);
+    parts.into_iter().cloned().collect()
 }
 
 /// `a AND b AND ...`, parenthesizing `OR` operands, or `None` for no conjuncts.
 pub(crate) fn and_all(items: Vec<Expr>) -> Option<Expr> {
-    let mut out: Option<Expr> = None;
-    for item in items {
-        let item = match item {
-            e @ Expr::BinaryOp {
-                op: BinaryOperator::Or,
-                ..
-            } => Expr::Nested(Box::new(e)),
-            e => e,
-        };
-        out = Some(match out {
-            None => item,
-            Some(left) => Expr::binary(left, BinaryOperator::And, item),
-        });
-    }
-    out
+    Expr::and_all(items.into_iter().map(Expr::parenthesized_if_or))
 }
 
 /// Whether an expression holds a function call whose value changes between evaluations or
