@@ -185,6 +185,7 @@
         "label": { "description": "proven: proved equal to the base. proven_with_assumptions: proved, resting on the assumptions listed. unchanged: its SQL and everything it reads are as in the base. unknown: nothing is claimed, see reason. missing: the head has no such action.", "enum": ["proven", "proven_with_assumptions", "unchanged", "unknown", "missing"] },
         "reason": { "type": "string" },
         "assumptions": { "$ref": "#/$defs/strings" },
+        "tie_check_sql": { "description": "Left unproven only because rows can tie: one read-only query per unchanged tie-dependent window, returning tied_groups (0 when none tie). --same-tie-breaking assumes ties are broken alike. Left out otherwise.", "type": "array", "items": { "type": "string" } },
         "record": { "description": "With a proved output: what produced the proof (see output_record). Opt-in files are not written; this is part of the report.", "$ref": "#/$defs/output_record" },
         "proof": { "description": "How a proved output was proved: direct (one proof against the base) or composed (local proofs of each edited model joined by congruence, see chain).", "enum": ["direct", "composed"] },
         "chain": {

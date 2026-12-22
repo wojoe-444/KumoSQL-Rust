@@ -50,6 +50,8 @@ fn request(sql: &str, rules: &[&str], inputs: &Inputs) -> Request {
         facts: inputs.facts.clone(),
         contracts: inputs.contracts.clone(),
         admit: Default::default(),
+        same_tie_breaking: false,
+        congruence: false,
     }
 }
 

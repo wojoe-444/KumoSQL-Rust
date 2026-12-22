@@ -39,6 +39,8 @@ fn refactor_admission(
         admit,
         data,
         contracts,
+        same_tie_breaking: false,
+        congruence: false,
     }
 }
 
@@ -558,6 +560,8 @@ fn minimize(
             proof_cache,
             max_sql_bytes,
             admit,
+            same_tie_breaking: false,
+            congruence: false,
             schema,
         },
         schema_text,

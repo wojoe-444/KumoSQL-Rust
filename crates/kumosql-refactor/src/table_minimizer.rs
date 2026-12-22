@@ -19,15 +19,17 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use kumosql_pipeline::cycles::cyclic_components;
-use kumosql_prover::{work, EquivalenceStatus, ProofCache, ProverSchema, TableSchema};
+use kumosql_prover::{
+    work, EquivalenceStatus, ProofCache, ProveOptions, ProverSchema, TableSchema,
+};
 use kumosql_sql::ast::*;
 use regex::Regex;
 use serde_json::{json, Map, Value};
 
 use crate::minimizer_identity::{ambiguous, fresh_catalogs, internal_name};
 use crate::pipeline_equivalence::{
-    all_of, decide_proof, pair_options, prove_pair_cached, refusal_of, Admission, AdmissionCode,
-    AdmissionPolicy, AdmissionReason, Authority,
+    all_of, decide_proof, refusal_of, Admission, AdmissionCode, AdmissionPolicy, AdmissionReason,
+    Authority,
 };
 use crate::sqltools::{alias_of, cte_names, print, single_query, ReplaceError};
 
@@ -162,6 +164,9 @@ pub struct ProtectedProof {
     /// For a `proved` table: what produced the proof and the fingerprints of the two texts it
     /// relates (see [`kumosql_prover::output_record`]). `None` for the other statuses.
     pub record: Option<Value>,
+    /// For a table left unproven only for lack of `--same-tie-breaking`: one read-only query per
+    /// tie-dependent window, counting the groups of rows that tie. Empty otherwise.
+    pub tie_check_sql: Vec<String>,
 }
 
 impl ProtectedProof {
@@ -182,7 +187,18 @@ impl ProtectedProof {
             assumptions,
             provenance: Provenance::default(),
             record: None,
+            tie_check_sql: Vec::new(),
         }
+    }
+
+    fn with_tie_checks(mut self, checks: Vec<String>) -> Self {
+        if !checks.is_empty() {
+            self.reason.push_str(
+                "; its tie-dependent windows are unchanged: --same-tie-breaking assumes tied rows are broken alike (tie_check_sql counts the tied groups)",
+            );
+        }
+        self.tie_check_sql = checks;
+        self
     }
 
     fn with_record(mut self, record: Value) -> Self {
@@ -208,6 +224,9 @@ impl ProtectedProof {
     pub fn to_json(&self) -> Value {
         let mut out = json!({"table": self.table, "status": self.status, "reason": self.reason,
                "assumptions": self.assumptions, "admission": self.admission});
+        if !self.tie_check_sql.is_empty() {
+            out["tie_check_sql"] = json!(self.tie_check_sql);
+        }
         if !self.provenance.method.is_empty() {
             out["proof"] = json!(self.provenance.method);
             out["chain"] = json!(self.provenance.chain);
@@ -243,6 +262,10 @@ pub struct TableMinimization {
     pub rejections: Rejections,
     /// The cap on one table's SQL the search ran under, in bytes.
     pub max_sql_bytes: usize,
+    /// When rewrites were rejected because rows can tie and same tie-breaking was not assumed:
+    /// one read-only query per tie-dependent window of the given tables, counting the groups of
+    /// rows that tie. Empty otherwise.
+    pub tie_check_sql: Vec<String>,
     pub stopped: String,
     pub seconds: f64,
     pub unscored: usize,
@@ -267,7 +290,7 @@ impl TableMinimization {
     }
 
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut out = json!({
             "tables": self.tables, "protected": self.protected,
             "proofs": self.proofs.iter().map(|(k, v)| (k.clone(), v.to_json())).collect::<Map<_, _>>(),
             "score": self.score, "original_score": self.original_score, "moves": self.moves,
@@ -277,7 +300,11 @@ impl TableMinimization {
             "stopped": self.stopped, "seconds": crate::util::round_to(self.seconds, 2),
             "complexity_unscored_tables": self.unscored,
             "evidence": "proof: every changed protected table is proved equal to its original by the prover",
-        })
+        });
+        if !self.tie_check_sql.is_empty() {
+            out["tie_check_sql"] = json!(self.tie_check_sql);
+        }
+        out
     }
 }
 
@@ -354,6 +381,11 @@ pub struct MinimizeOptions {
     /// `GENERATE_UUID()`), sampling, unordered or approximate aggregates, `ANY_VALUE`, `LIMIT`
     /// and the like keep a table fixed either way.
     pub admit_execution: bool,
+    /// `--same-tie-breaking` (also implied by [`MinimizeOptions::admit_execution`]): a proof may
+    /// assume that tied rows are broken the same way before and after. It holds only for an edit
+    /// that leaves every tie-dependent window and `LIMIT` as it was, and lists the assumption. A
+    /// table holding such a window stays as written. Off by default.
+    pub same_tie_breaking: bool,
     /// Moves the search must not take, by id (see [`move_id`]) or by the exact text of the move.
     /// The search goes on from the state before such a move and takes the best remaining one.
     pub exclude_moves: Vec<String>,
@@ -461,6 +493,9 @@ struct Setup {
     reads_cache: RefCell<HashMap<String, (BTreeSet<String>, BTreeSet<String>)>>,
     parsed_cache: RefCell<HashMap<String, Option<std::rc::Rc<Query>>>>,
     volatile_cache: RefCell<HashMap<String, bool>>,
+    tie_sites_cache: RefCell<HashMap<String, Vec<(String, String)>>>,
+    /// Some check was rejected because rows can tie.
+    tie_blocked: std::cell::Cell<bool>,
     original_columns: RefCell<Option<BTreeMap<String, Vec<String>>>>,
     new_tables: RefCell<BTreeMap<String, String>>,
     /// How the last successful check proved each table it proved (see [`Provenance`]).
@@ -487,6 +522,50 @@ impl Setup {
     /// Whether a pre-parsed query stays out of edits.
     fn volatile_query(&self, query: &Query) -> bool {
         crate::sqltools::query_volatility(query).blocks(self.authority.admit_execution)
+    }
+
+    /// Whether `sql`, though volatile, may still be rewritten: only its windows' ties make it so,
+    /// and same tie-breaking is assumed. Every proof of it states that assumption, and
+    /// [`duplicated_tie_window`] keeps a window from being evaluated a second time.
+    fn movable_under_ties(&self, sql: &str) -> bool {
+        self.authority.ties_allowed()
+            && self.parse_query(sql).is_some_and(|q| {
+                crate::sqltools::only_window_ties(&q, self.authority.admit_execution)
+            })
+    }
+
+    /// The queries counting the tied groups of the original tables' windows, when a check was
+    /// rejected because rows can tie and same tie-breaking was not assumed.
+    fn blocked_tie_checks(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if !self.tie_blocked.get() || self.authority.ties_allowed() {
+            return out;
+        }
+        for sql in self.original.values() {
+            if let Some(query) = self.parse_query(sql) {
+                for check in kumosql_prover::tie_check_sql(&query) {
+                    crate::util::push_unique(&mut out, self.label(&check));
+                }
+            }
+        }
+        out
+    }
+
+    /// The tie-dependent sites of one model's SQL, as `(function, description)`.
+    fn tie_sites(&self, sql: &str) -> Vec<(String, String)> {
+        if let Some(hit) = self.tie_sites_cache.borrow().get(sql) {
+            return hit.clone();
+        }
+        let sites: Vec<(String, String)> =
+            kumosql_prover::check_tie_determinism_with(sql, &Default::default())
+                .findings
+                .into_iter()
+                .map(|f| (f.function, f.detail))
+                .collect();
+        self.tie_sites_cache
+            .borrow_mut()
+            .insert(sql.to_string(), sites.clone());
+        sites
     }
 
     /// Whether `sql` stays out of edits: nondeterministic (see [`crate::sqltools::volatile`]),
@@ -519,6 +598,11 @@ impl Setup {
 
     /// A rejection of the candidate being checked, with its code and reason text.
     fn reject(&self, code: RejectionCode, why: String) -> (bool, Vec<String>, String) {
+        if why.contains(kumosql_prover::smt::UNSTABLE_SELECTION_REASON)
+            || why.contains(kumosql_prover::admission::TIE_REFUSAL)
+        {
+            self.tie_blocked.set(true);
+        }
         self.rejection.set(Some(code));
         (false, Vec::new(), why)
     }
@@ -967,6 +1051,7 @@ fn prepare(
             congruence: options.congruence,
             shared_choice: options.shared_choice,
             admit_execution: options.admit_execution,
+            same_tie_breaking: options.same_tie_breaking,
             ..Authority::from(options.admission)
         },
         timeout: options.timeout,
@@ -978,6 +1063,8 @@ fn prepare(
         reads_cache: RefCell::default(),
         parsed_cache: RefCell::default(),
         volatile_cache: RefCell::default(),
+        tie_sites_cache: RefCell::default(),
+        tie_blocked: std::cell::Cell::new(false),
         original_columns: RefCell::default(),
         new_tables: RefCell::default(),
         provenance: RefCell::default(),
@@ -1033,7 +1120,7 @@ fn prepare(
         setup
             .original
             .iter()
-            .filter(|(_, sql)| setup.volatile(sql))
+            .filter(|(_, sql)| setup.volatile(sql) && !setup.movable_under_ties(sql))
             .map(|(k, _)| k.clone()),
     );
     setup.pinned = pinned;
@@ -1654,8 +1741,8 @@ impl ProveSnapshot {
             return (hit.clone(), None, false);
         }
         let timeout = self.effective_timeout(deadline);
-        let mut result =
-            prove_pair_cached(&left, &right, schema, false, timeout, self.cache.as_deref());
+        let options = self.authority.prove_options(schema, false, timeout);
+        let mut result = prove_with_cache(&left, &right, &options, self.cache.as_deref());
         if !result.timed_out
             && result.status != EquivalenceStatus::Proven
             && self.authority.congruence
@@ -1666,7 +1753,9 @@ impl ProveSnapshot {
                 &right,
                 &kumosql_prover::CongruenceOptions::new(kumosql_prover::ProveOptions {
                     compare_names: true,
-                    ..pair_options(schema, false, self.effective_timeout(deadline))
+                    ..self
+                        .authority
+                        .prove_options(schema, false, self.effective_timeout(deadline))
                 })
                 .with_shared_choice(self.authority.shared_choice),
             );
@@ -1675,15 +1764,7 @@ impl ProveSnapshot {
             }
         }
         let timed_out = result.timed_out;
-        let decision = decide_proof(
-            key,
-            &left,
-            &right,
-            &result,
-            &pair_options(schema, false, timeout),
-            self.authority,
-            true,
-        );
+        let decision = decide_proof(key, &left, &right, &result, &options, self.authority, true);
         let proved = result.status == EquivalenceStatus::Proven;
         let outcome = if proved && decision.admission.permitted {
             let mut assumptions = schema.notes();
@@ -1783,14 +1864,8 @@ fn prove_expanded(
         .collect();
     let schema = schema_for(setup, &columns);
     let timeout = effective_timeout(setup, deadline);
-    let mut result = prove_pair_cached(
-        &left,
-        &right,
-        &schema,
-        false,
-        timeout,
-        setup.cache.as_deref(),
-    );
+    let options = setup.authority.prove_options(&schema, false, timeout);
+    let mut result = prove_with_cache(&left, &right, &options, setup.cache.as_deref());
     if !result.timed_out
         && result.status != EquivalenceStatus::Proven
         && setup.authority.congruence
@@ -1802,7 +1877,9 @@ fn prove_expanded(
             &right,
             &kumosql_prover::CongruenceOptions::new(kumosql_prover::ProveOptions {
                 compare_names: true,
-                ..pair_options(&schema, false, effective_timeout(setup, deadline))
+                ..setup
+                    .authority
+                    .prove_options(&schema, false, effective_timeout(setup, deadline))
             })
             .with_shared_choice(setup.authority.shared_choice),
         );
@@ -1815,15 +1892,7 @@ fn prove_expanded(
     }
     // `check` compared the output columns before proving (or narrowed both sides to the same
     // columns), so the positional proof covers the names
-    let decision = decide_proof(
-        key,
-        &left,
-        &right,
-        &result,
-        &pair_options(&schema, false, timeout),
-        setup.authority,
-        true,
-    );
+    let decision = decide_proof(key, &left, &right, &result, &options, setup.authority, true);
     let proved = result.status == EquivalenceStatus::Proven;
     let outcome = if proved && decision.admission.permitted {
         let mut assumptions = schema.notes();
@@ -1853,6 +1922,50 @@ fn prove_expanded(
         setup.proofs.borrow_mut().insert(signature, outcome.clone());
     }
     outcome
+}
+
+fn prove_with_cache(
+    left: &str,
+    right: &str,
+    options: &ProveOptions,
+    cache: Option<&kumosql_prover::ProofCache>,
+) -> kumosql_prover::EquivalenceResult {
+    match cache {
+        Some(cache) => cache.prove(left, right, options),
+        None => kumosql_prover::work::prove_equivalent(left, right, options),
+    }
+}
+
+/// When `key` is left unproven because its rows can tie (`why`), and the edit leaves every
+/// tie-dependent window as it was: the queries counting the tied groups of those windows (see
+/// [`kumosql_prover::tie_check_sql`]). Empty otherwise, and when same tie-breaking is already
+/// assumed.
+fn tie_checks(
+    setup: &Setup,
+    state: &BTreeMap<String, String>,
+    key: &str,
+    why: &str,
+) -> Vec<String> {
+    let about_ties = why.contains(kumosql_prover::smt::UNSTABLE_SELECTION_REASON)
+        || why.contains(kumosql_prover::admission::TIE_REFUSAL);
+    if !about_ties || setup.authority.ties_allowed() || kumosql_prover::deadline::expired() {
+        return Vec::new();
+    }
+    let none = BTreeSet::new();
+    let (Ok(left), Ok(right)) = (
+        expanded(setup, &setup.original, key, &none, &[]),
+        expanded(setup, state, key, &none, &[]),
+    ) else {
+        return Vec::new();
+    };
+    let facts = kumosql_prover::TieFacts {
+        types: schema_for(setup, &BTreeMap::new()).tie_facts().types,
+        ..Default::default()
+    };
+    if !kumosql_prover::same_tie_sites(&print(&left), &print(&right), &facts) {
+        return Vec::new();
+    }
+    kumosql_prover::tie_check_sql(&left)
 }
 
 /// `(admitted, assumptions, why not, admission)` of one protected table or a set of them.
@@ -2069,6 +2182,33 @@ fn check_proved(
     )
 }
 
+/// A tie-dependent window of the checked tables that `state` evaluates in more places than the
+/// original did: two evaluations may break ties differently from each other, which assuming that
+/// each edit breaks them as before does not cover.
+fn duplicated_tie_window(setup: &Setup, state: &BTreeMap<String, String>) -> Option<String> {
+    if !setup.authority.ties_allowed() {
+        return None;
+    }
+    let count = |tables: &BTreeMap<String, String>| {
+        let mut models: BTreeMap<String, String> = BTreeMap::new();
+        for root in setup.protected.iter().chain(&setup.checked) {
+            models.extend(setup.closure(tables, root));
+        }
+        let mut sites: BTreeMap<(String, String), usize> = BTreeMap::new();
+        for sql in models.values() {
+            for site in setup.tie_sites(sql) {
+                *sites.entry(site).or_default() += 1;
+            }
+        }
+        sites
+    };
+    let before = count(&setup.original);
+    count(state)
+        .into_iter()
+        .find(|(site, n)| before.get(site).is_some_and(|m| n > m))
+        .map(|((_, detail), _)| detail)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn finish_check_keys(
     setup: &Setup,
@@ -2082,6 +2222,15 @@ fn finish_check_keys(
     admissions: &mut Vec<Admission>,
     deadline: Option<Instant>,
 ) -> (bool, Vec<String>, String) {
+    if let Some(site) = duplicated_tie_window(setup, state) {
+        return setup.reject(
+            RejectionCode::Proof(AdmissionCode::Refused),
+            format!(
+                "{}: the edit evaluates a tie-dependent window in one more place than before, and the two could break ties differently: {site}",
+                keys.first().map_or("", String::as_str)
+            ),
+        );
+    }
     for key in keys {
         if unchanged_keys.contains(key) {
             continue;
@@ -4281,6 +4430,7 @@ pub(crate) fn preview_plan(
         rejected_moves: Vec::new(),
         rejections: Rejections::default(),
         max_sql_bytes: setup.max_sql_bytes,
+        tie_check_sql: Vec::new(),
         stopped: "preview".into(),
         seconds: started.elapsed().as_secs_f64(),
         unscored,
@@ -4814,6 +4964,7 @@ pub fn minimize_tables(
             .collect(),
         rejections,
         max_sql_bytes: setup.max_sql_bytes,
+        tie_check_sql: setup.blocked_tie_checks(),
         stopped: stop,
         seconds: started.elapsed().as_secs_f64(),
         unscored,
@@ -5234,6 +5385,7 @@ pub fn verify_tables(
                                 Vec::new(),
                             )
                             .with_admission(outcome.3)
+                            .with_tie_checks(tie_checks(&setup, &state, &key, &outcome.2))
                         };
                         results.insert(user, proof);
                     }
@@ -5282,6 +5434,7 @@ pub fn verify_tables(
         } else {
             ProtectedProof::new(&user, "unknown", setup.label(&why), Vec::new())
                 .with_admission(admission)
+                .with_tie_checks(tie_checks(&setup, &state, &key, &why))
         };
         results.insert(user, proof);
     }

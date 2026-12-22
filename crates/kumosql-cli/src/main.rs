@@ -141,8 +141,26 @@ impl RefactorAdmissionArgs {
             admit,
             data: self.data,
             contracts: self.contracts,
+            same_tie_breaking: false,
+            congruence: false,
         }
     }
+}
+
+/// Opt-in proof modes of the commands that prove an edit (`rewrite`, `minimize`, `reduce`,
+/// `verify`, `apply-plan`, `plan-refactor`, `consolidate`).
+#[derive(Args, Debug, Clone, Copy, Default)]
+pub(crate) struct ProofModeArgs {
+    /// Assume rows that tie on an ordering are broken the same way before and after (also
+    /// implied by --admit execution). An edit that leaves every tie-dependent window and LIMIT as
+    /// it was may then be proven, and lists the assumption; one that changes such a clause is
+    /// not.
+    #[arg(long = "same-tie-breaking")]
+    pub(crate) same_tie_breaking: bool,
+    /// When the whole-query proof fails, prove each changed subtree (a CTE body, derived table or
+    /// set operation branch) and require the rest to be identical.
+    #[arg(long)]
+    pub(crate) congruence: bool,
 }
 
 /// Flags for commands that accept a table schema.
@@ -371,6 +389,8 @@ enum Cmd {
         /// rewrite that is found but not admitted is reported under `unadmitted`, never as `sql`.
         #[arg(long, value_name = "CATEGORIES")]
         admit: Option<String>,
+        #[command(flatten)]
+        modes: ProofModeArgs,
     },
     /// Prove equivalence of two queries.
     Prove {
@@ -1493,6 +1513,7 @@ fn request(
             facts,
             contracts,
             admit,
+            modes,
         } => {
             let admit = kumosql_api::project_edit_admission(admit.as_deref())?;
             (
@@ -1503,6 +1524,8 @@ fn request(
                     facts: facts.map(kumosql_api::JsonInput::File),
                     contracts,
                     admit,
+                    same_tie_breaking: modes.same_tie_breaking,
+                    congruence: modes.congruence,
                 },
                 query.output.pretty,
             )

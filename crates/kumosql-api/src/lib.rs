@@ -1538,6 +1538,11 @@ pub enum Request {
         /// The assumption categories a kept step may rest on (`--admit`, see
         /// [`project_edit_admission`]).
         admit: CategorySet,
+        /// `--same-tie-breaking`: a step may assume tied rows are broken alike, when it leaves
+        /// every tie-dependent window and `LIMIT` as it was.
+        same_tie_breaking: bool,
+        /// `--congruence`: prove the changed subtrees plus an identical context when needed.
+        congruence: bool,
     },
     Prove {
         left: String,
@@ -1949,6 +1954,10 @@ pub enum Request {
         /// [`project_edit_admission`]). With `execution`, tables whose only nondeterminism is
         /// stable-per-query calls may be rewritten, resting on the `stable_query` assumption.
         admit: CategorySet,
+        /// `--same-tie-breaking` (see [`RefactorAdmission::same_tie_breaking`]).
+        same_tie_breaking: bool,
+        /// `--congruence` (see [`RefactorAdmission::congruence`]).
+        congruence: bool,
         schema: Option<PathBuf>,
     },
     Reduce {
@@ -2576,6 +2585,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             facts,
             contracts,
             admit,
+            same_tie_breaking,
+            congruence,
             ..
         } => Output::document(
             sql::rewrite_with_inputs(
@@ -2584,7 +2595,11 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 schema,
                 facts.as_ref(),
                 contracts.as_deref(),
-                *admit,
+                sql::RewriteAuthority {
+                    admit: *admit,
+                    same_tie_breaking: *same_tie_breaking,
+                    congruence: *congruence,
+                },
             ),
             pretty,
         ),
@@ -3171,6 +3186,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             proof_cache,
             max_sql_bytes,
             admit,
+            same_tie_breaking,
+            congruence,
             ..
         } => Output::document(
             parity_analysis::minimize_with_schema(
@@ -3187,6 +3204,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                     work_budget: *work_budget,
                     proof_cache: proof_cache.clone(),
                     admit: *admit,
+                    same_tie_breaking: *same_tie_breaking,
+                    congruence: *congruence,
                 },
                 *max_sql_bytes,
                 schema,

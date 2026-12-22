@@ -262,6 +262,7 @@ fn proof_options(
             ..Default::default()
         },
         admit_execution: false,
+        congruence: false,
     })
 }
 

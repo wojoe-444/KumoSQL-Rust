@@ -145,6 +145,8 @@ fn options(
     Ok(ReduceOptions {
         admission: admission.policy,
         admit_execution: admission.execution,
+        same_tie_breaking: admission.same_tie_breaking,
+        congruence: admission.congruence,
         assume_assertions: admission.assume,
         withheld_facts: admission.withheld,
         fact_check_sql: admission.check_sql,

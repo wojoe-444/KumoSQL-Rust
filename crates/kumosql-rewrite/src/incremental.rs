@@ -34,7 +34,7 @@ use serde::Serialize;
 use crate::engine::{default_registry, RegistryError, RewriteRule, RuleOutput, RuleRegistry};
 use crate::rewrite::{
     canonical_rule_order, combine_steps, result_from_output_authorized, verify_rewrite_admitting,
-    PipelineResult, RewriteResult, Verification,
+    Authorized, PipelineResult, RewriteResult, Verification,
 };
 
 /// The most passes of the canonical order one call runs.
@@ -49,6 +49,12 @@ pub struct IncrementalOptions {
     pub policy: AdmissionPolicy,
     /// Admit the execution assumptions too (`--admit execution`).
     pub admit_execution: bool,
+    /// Also try to prove a step by congruence when the whole-statement proof fails
+    /// (`--congruence`, see [`kumosql_prover::prove_by_congruence`]).
+    ///
+    /// Same tie-breaking (`--same-tie-breaking`) is [`ProveOptions::same_tie_breaking`] of
+    /// [`prove`](Self::prove); [`admit_execution`](Self::admit_execution) implies it.
+    pub congruence: bool,
 }
 
 /// Why a rule's output was not kept.
@@ -214,7 +220,10 @@ fn apply_checked(rule: &dyn RewriteRule, sql: &str, options: &IncrementalOptions
         output,
         &options.prove,
         &options.policy,
-        options.admit_execution,
+        Authorized {
+            execution: options.admit_execution,
+            congruence: options.congruence,
+        },
     )
 }
 
@@ -265,6 +274,7 @@ pub fn unadmitted_rewrite<S: AsRef<str>>(
     }
     // steps that are each unproven must not add up to a refuted change
     let whole = verify_rewrite_admitting(sql, &current, None, &options.prove, &options.policy);
+    // (a refutation needs no execution assumption or congruence, so neither is passed)
     if whole.details.iter().any(|d| d.contains(": refuted:")) {
         return Ok(None);
     }

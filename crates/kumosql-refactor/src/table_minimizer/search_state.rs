@@ -116,6 +116,9 @@ pub(super) fn problem_digest(setup: &Setup, options: &MinimizeOptions) -> String
     if options.admit_execution {
         description["admit_execution"] = json!(true);
     }
+    if options.same_tie_breaking {
+        description["same_tie_breaking"] = json!(true);
+    }
     // only with exclusions, so a state saved without any stays valid
     let excluded = super::exclusions::Exclusions::new(&options.exclude_moves).ids();
     if !excluded.is_empty() {

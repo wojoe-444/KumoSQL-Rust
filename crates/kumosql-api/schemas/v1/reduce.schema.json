@@ -93,6 +93,7 @@
     "tried": { "type": "integer", "minimum": 0 },
     "rejected": { "type": "integer", "minimum": 0 },
     "rejections": { "$ref": "#/$defs/rejections" },
+    "tie_check_sql": { "description": "Rewrites were rejected because rows can tie: one read-only query per tie-dependent window of the tables read, returning tied_groups (0 when none tie). --same-tie-breaking assumes ties are broken alike. Left out otherwise.", "type": "array", "items": { "type": "string" } },
     "max_sql_bytes": { "description": "The most bytes of SQL one table may reach in the rewrite search (--max-sql-bytes; 200000 unless set): a move that makes a table longer is rejected as sql_too_large.", "type": "integer", "minimum": 1, "maximum": 67108864 },
     "column_sources": { "$ref": "#/$defs/column_sources" },
     "files": { "type": "array", "items": { "$ref": "#/$defs/file_action" } },
@@ -556,6 +557,7 @@
         "label": { "type": "string" },
         "reason": { "type": "string" },
         "assumptions": { "$ref": "#/$defs/strings" },
+        "tie_check_sql": { "description": "Left unproven only because rows can tie: one read-only query per unchanged tie-dependent window, returning tied_groups (0 when none tie). --same-tie-breaking assumes ties are broken alike. Left out otherwise.", "type": "array", "items": { "type": "string" } },
         "record": { "description": "With a proved output: what produced the proof (see output_record). Opt-in files are not written; this is part of the report.", "$ref": "#/$defs/output_record" },
         "proof": { "description": "How a proved output was proved: direct (one proof of the output against its original, inlining what it reads) or composed (a proof of each edited model against its previous version over equal inputs, joined by congruence; see chain). Left out for an unchanged output.", "enum": ["direct", "composed"] },
         "chain": {

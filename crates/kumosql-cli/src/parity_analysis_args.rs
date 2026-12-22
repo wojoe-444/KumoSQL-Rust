@@ -461,6 +461,8 @@ pub enum ParityAnalysis {
         #[arg(long, value_name = "CATEGORIES")]
         admit: Option<String>,
         #[command(flatten)]
+        modes: crate::ProofModeArgs,
+        #[command(flatten)]
         admission: crate::RefactorAdmissionArgs,
         /// Settle the inline `assertions` (uniqueKey, nonNull, rowConditions) of each folded
         /// table as `reduce --migrate-assertions` does: subsumed by the target, moved into its
@@ -564,6 +566,8 @@ pub enum ParityAnalysis {
         /// APPROX_* and LIMIT stay refused. user is refused. Default: none.
         #[arg(long, value_name = "CATEGORIES")]
         admit: Option<String>,
+        #[command(flatten)]
+        modes: crate::ProofModeArgs,
         /// Local JSON output of `dataform compile --json` (also --compiled-graph): the columns it
         /// resolves for the tables the given tables read, when --schema does not list them
         /// (names only: never a key or NOT NULL column). The output counts the origin of each
@@ -707,6 +711,8 @@ pub enum ParityAnalysis {
         /// APPROX_* and LIMIT stay refused. user is refused. Default: none.
         #[arg(long, value_name = "CATEGORIES")]
         admit: Option<String>,
+        #[command(flatten)]
+        modes: crate::ProofModeArgs,
         /// A kumosql/stand-in/v1 contract file (JSON or YAML) or a folder of them (repeatable;
         /// config `stand_ins` and the stand-in contracts among `semantic.contracts`). A reader of
         /// a contract's stand_in table that reads only its keys and column_map columns is
@@ -963,6 +969,8 @@ pub enum ParityAnalysis {
         /// APPROX_* and LIMIT stay refused. user is refused. Default: none.
         #[arg(long, value_name = "CATEGORIES")]
         admit: Option<String>,
+        #[command(flatten)]
+        modes: crate::ProofModeArgs,
         /// A kumosql/stand-in/v1 contract file (JSON or YAML) or a folder of them (repeatable;
         /// config `stand_ins` and the stand-in contracts among `semantic.contracts`). A reader of
         /// a contract's stand_in table that reads only its keys and column_map columns is
@@ -1044,6 +1052,8 @@ pub enum ParityAnalysis {
         /// APPROX_* and LIMIT stay refused. user is refused. Default: none.
         #[arg(long, value_name = "CATEGORIES")]
         admit: Option<String>,
+        #[command(flatten)]
+        modes: crate::ProofModeArgs,
         /// A kumosql/stand-in/v1 contract file or folder that every replace_stand_in and reduce
         /// step reads (repeatable; default: `stand_ins` of kumosql.yaml, and the stand-in
         /// contracts among `semantic.contracts`). Applied only with --admit data; the final proof
@@ -1112,6 +1122,8 @@ pub enum ParityAnalysis {
         /// apply-plan. user is refused. Default: none.
         #[arg(long, value_name = "CATEGORIES")]
         admit: Option<String>,
+        #[command(flatten)]
+        modes: crate::ProofModeArgs,
         /// A kumosql/stand-in/v1 contract file or folder (repeatable; default: `stand_ins` of
         /// kumosql.yaml). The plan's replace_stand_in step names these paths.
         #[arg(long = "stand-ins", value_name = "PATH")]
@@ -1740,6 +1752,7 @@ impl ParityAnalysis {
                 timeout_seconds,
                 compiled,
                 admit,
+                modes,
                 admission,
                 migrate_assertions,
                 usage,
@@ -1754,7 +1767,7 @@ impl ParityAnalysis {
                     stable_selection,
                     include_generated,
                     timeout_seconds: parse_float(timeout_seconds)?,
-                    admission: admission.admission(admit),
+                    admission: with_modes(admission.admission(admit), modes),
                     migrate_assertions,
                     usage,
                     allow_delete,
@@ -1800,6 +1813,7 @@ impl ParityAnalysis {
                 proof_cache,
                 max_sql_bytes,
                 admit,
+                modes,
                 compiled,
                 common,
             } => {
@@ -1824,6 +1838,8 @@ impl ParityAnalysis {
                         proof_cache,
                         max_sql_bytes,
                         admit,
+                        same_tie_breaking: modes.same_tie_breaking,
+                        congruence: modes.congruence,
                         schema: common.schema,
                     },
                     common.pretty,
@@ -1859,6 +1875,7 @@ impl ParityAnalysis {
                 max_axis_worsening,
                 allow_worsening,
                 admit,
+                modes,
                 stand_ins,
                 cost,
                 admission,
@@ -1899,7 +1916,7 @@ impl ParityAnalysis {
                         admit: kumosql_api::project_edit_admission(admit.as_deref())?,
                         stand_ins,
                     },
-                    admission: admission.admission(None),
+                    admission: with_modes(admission.admission(None), modes),
                     schema: common.schema,
                 },
                 common.pretty,
@@ -2065,6 +2082,7 @@ impl ParityAnalysis {
                 base_compiled,
                 timeout_seconds,
                 admit,
+                modes,
                 admission,
                 stand_ins,
                 logical_tables,
@@ -2089,7 +2107,7 @@ impl ParityAnalysis {
                         timeout_seconds: parse_float(timeout_seconds)?,
                         stand_ins,
                         logical_tables,
-                        admission: admission.admission(None),
+                        admission: with_modes(admission.admission(None), modes),
                     },
                     schema: common.schema,
                 },
@@ -2110,6 +2128,7 @@ impl ParityAnalysis {
                 max_seconds,
                 write,
                 admit,
+                modes,
                 stand_ins,
                 logical_tables,
                 admission,
@@ -2141,7 +2160,7 @@ impl ParityAnalysis {
                             timeout_seconds: parse_float(timeout_seconds)?,
                             stand_ins,
                             logical_tables,
-                            admission: admission.admission(None),
+                            admission: with_modes(admission.admission(None), modes),
                         },
                         max_seconds: parse_float(max_seconds)?,
                         write,
@@ -2163,6 +2182,7 @@ impl ParityAnalysis {
                 timeout_seconds,
                 max_seconds,
                 admit,
+                modes,
                 stand_ins,
                 logical_tables,
                 cube_request,
@@ -2196,8 +2216,11 @@ impl ParityAnalysis {
                             stand_ins,
                             logical_tables,
                             // plan-refactor keeps only stages proved without assumed assertions
-                            admission: kumosql_cli::RefactorAdmission::without_assumed_assertions(
-                                kumosql_api::project_edit_admission(admit.as_deref())?.data,
+                            admission: with_modes(
+                                kumosql_cli::RefactorAdmission::without_assumed_assertions(
+                                    kumosql_api::project_edit_admission(admit.as_deref())?.data,
+                                ),
+                                modes,
                             ),
                         },
                         cube_request,
@@ -2291,5 +2314,17 @@ impl ParityAnalysis {
                 common.pretty,
             ),
         })
+    }
+}
+
+/// `admission` with the proof modes of the command line.
+fn with_modes(
+    admission: kumosql_cli::RefactorAdmission,
+    modes: crate::ProofModeArgs,
+) -> kumosql_cli::RefactorAdmission {
+    kumosql_cli::RefactorAdmission {
+        same_tie_breaking: modes.same_tie_breaking,
+        congruence: modes.congruence,
+        ..admission
     }
 }

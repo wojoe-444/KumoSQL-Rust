@@ -234,6 +234,8 @@ fn probe_options(
             .collect(),
         timeout,
         admission: plan.admission,
+        same_tie_breaking: plan.same_tie_breaking,
+        congruence: plan.congruence,
         proof_cache: plan.cache.clone(),
         max_sql_bytes: Some(plan.max_sql_bytes),
         ..MinimizeOptions::default()

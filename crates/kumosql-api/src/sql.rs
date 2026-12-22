@@ -9,8 +9,6 @@ use kumosql_prover::{
     ContainmentSemantics, ContainmentStatus, EquivalenceStatus, TieReport,
 };
 use kumosql_rewrite::{apply_rules_incremental, canonical_rule_order, VerificationStatus};
-use kumosql_sql::ast::{Expr, GroupBy, GroupByItem, Literal, SelectItem, SetExpr, WindowType};
-use kumosql_sql::printer::query_to_sql;
 use kumosql_sql::{mask_sqlx, parse_query, split_sqlx_sections, sqlx, tokenize};
 use kumosql_types::{run_static_checks_ast, StaticCheckResult};
 use serde::Serialize;
@@ -232,7 +230,8 @@ pub struct UnadmittedOutput {
     /// Absent when SQLX cannot be rendered to a standalone query.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub check_sql: Option<String>,
-    /// Each returns no rows when one window ordering of the input leaves no tie.
+    /// Each counts the groups of rows that tie on one window ordering of the input
+    /// (`tied_groups`, 0 when that window has no choice to make).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tie_check_sql: Vec<String>,
 }
@@ -264,13 +263,24 @@ pub fn rewrite_with(
     )
 }
 
+/// What the caller of `rewrite` authorizes beyond the facts it declares.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct RewriteAuthority {
+    /// `--admit`.
+    pub(crate) admit: crate::CategorySet,
+    /// `--same-tie-breaking`.
+    pub(crate) same_tie_breaking: bool,
+    /// `--congruence`.
+    pub(crate) congruence: bool,
+}
+
 pub(crate) fn rewrite_with_inputs(
     sql: &str,
     rules: &[String],
     schema: Option<&kumosql_pipeline::SchemaFile>,
     facts: Option<&crate::JsonInput>,
     contracts: Option<&std::path::Path>,
-    admit: crate::CategorySet,
+    authority: RewriteAuthority,
 ) -> Result<Envelope<RewriteOutput>, CliError> {
     parse_query(&query_body(sql)?).map_err(|_| invalid_query())?;
     let table_facts = crate::parity_core::parse_table_facts(facts)?;
@@ -279,15 +289,17 @@ pub(crate) fn rewrite_with_inputs(
     if let Some(set) = &contract_set {
         crate::proofs::apply_contracts(set, &mut prover_schema);
     }
-    let (mut policy, admit_execution) = crate::edit_policy(admit);
+    let (mut policy, admit_execution) = crate::edit_policy(authority.admit);
     policy.authorized_facts |= facts.is_some() || contracts.is_some();
     let options = kumosql_rewrite::IncrementalOptions {
         prove: kumosql_prover::ProveOptions {
             schema: (!prover_schema.is_empty()).then_some(prover_schema),
+            same_tie_breaking: authority.same_tie_breaking,
             ..Default::default()
         },
         policy,
         admit_execution,
+        congruence: authority.congruence,
     };
     let rules = if rules.is_empty() {
         canonical_rule_order()
@@ -359,100 +371,14 @@ fn comparison_check(original: &str, candidate: &str) -> Option<String> {
     ))
 }
 
-/// For each window of the outer `SELECT` whose result depends on tied rows: a query listing the
-/// tied groups.
+/// For each window of the input whose result depends on tied rows: a query counting the tied
+/// groups.
 fn tie_checks(sql: &str) -> Vec<String> {
-    let Some(query) = query_body(sql).ok().and_then(|sql| parse_query(&sql).ok()) else {
-        return Vec::new();
-    };
-    if check_query_ties(&query, &Default::default()).deterministic() {
-        return Vec::new();
-    }
-    let SetExpr::Select(select) = &query.body else {
-        return Vec::new();
-    };
-    // a grouped query's windows read the groups, not the rows of FROM
-    if select.group_by.is_some() || select.having.is_some() {
-        return Vec::new();
-    }
-    let mut windows = Vec::new();
-    let items = select.projection.iter().filter_map(|item| match item {
-        SelectItem::Expr { expr, .. } => Some(expr),
-        _ => None,
-    });
-    for expr in items.chain(&select.qualify) {
-        expr.walk_shallow(&mut |e| {
-            if let Expr::Function(f) = e {
-                let name = f
-                    .name
-                    .0
-                    .last()
-                    .map_or(String::new(), |p| p.value.to_uppercase());
-                let spec = match &f.over {
-                    Some(WindowType::Spec(spec)) => Some(spec),
-                    Some(WindowType::Named(name)) => select
-                        .window
-                        .iter()
-                        .find(|w| w.name.value.eq_ignore_ascii_case(&name.value))
-                        .map(|w| &w.spec),
-                    None => None,
-                };
-                if let Some(spec) = spec.filter(|s| {
-                    s.base.is_none()
-                        && matches!(
-                            name.as_str(),
-                            "ROW_NUMBER"
-                                | "NTILE"
-                                | "LAG"
-                                | "LEAD"
-                                | "FIRST_VALUE"
-                                | "LAST_VALUE"
-                                | "NTH_VALUE"
-                                | "ARRAY_AGG"
-                                | "STRING_AGG"
-                        )
-                }) {
-                    let keys: Vec<Expr> = spec
-                        .partition_by
-                        .iter()
-                        .chain(spec.order_by.iter().map(|o| &o.expr))
-                        .cloned()
-                        .collect();
-                    if !windows.contains(&keys) {
-                        windows.push(keys);
-                    }
-                }
-            }
-            true
-        });
-    }
-    windows
-        .into_iter()
-        .filter_map(|keys| {
-            let template = parse_query("SELECT COUNT(*) AS tied_rows FROM t HAVING COUNT(*) > 1");
-            let mut check = template.ok()?;
-            let SetExpr::Select(grouped) = &mut check.body else {
-                return None;
-            };
-            grouped.from = select.from.clone();
-            grouped.where_clause = select.where_clause.clone();
-            if !keys.is_empty() {
-                grouped.group_by = Some(GroupBy::Items(
-                    (1..=keys.len())
-                        .map(|i| GroupByItem::Expr(Expr::Literal(Literal::int(i as i64))))
-                        .collect(),
-                ));
-                for (i, key) in keys.into_iter().enumerate() {
-                    grouped.projection.insert(
-                        i,
-                        SelectItem::expr(key, Some(&format!("tie_key_{}", i + 1))),
-                    );
-                }
-            }
-            check.with = query.with.clone();
-            Some(query_to_sql(&check))
-        })
-        .collect()
+    query_body(sql)
+        .ok()
+        .and_then(|sql| parse_query(&sql).ok())
+        .map(|query| kumosql_prover::tie_check_sql(&query))
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Serialize)]

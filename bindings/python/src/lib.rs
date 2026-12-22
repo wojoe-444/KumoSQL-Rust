@@ -480,6 +480,8 @@ fn rewrite(
             facts,
             contracts,
             admit: Default::default(),
+            same_tie_breaking: false,
+            congruence: false,
         },
         schema_text,
     )

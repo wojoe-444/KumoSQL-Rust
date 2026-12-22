@@ -546,6 +546,7 @@ pub fn check_observable_admitting(
                     shared_choice: authority.shared_choice,
                     conditional: authority.conditional,
                     admit_execution: authority.admit_execution,
+                    same_tie_breaking: authority.same_tie_breaking,
                     ..ProveModelsOptions::default()
                 };
                 let outcome = match prove_models(&combined, key, after, &options) {

@@ -202,6 +202,8 @@ pub struct ProjectReduction {
     /// Every rejected move by reason code, over all moves the search checked (`rejected_moves`
     /// keeps only a few examples with their text).
     pub rejections: Rejections,
+    /// See [`crate::table_minimizer::TableMinimization::tie_check_sql`].
+    pub tie_check_sql: Vec<String>,
     /// The cap on one table's SQL the rewrite search and the final proof ran under, in bytes (see
     /// [`ReduceOptions::max_sql_bytes`]).
     pub max_sql_bytes: usize,
@@ -473,6 +475,9 @@ impl ProjectReduction {
         }
         if !self.generated.is_empty() {
             out["generated"] = json!(self.generated);
+        }
+        if !self.tie_check_sql.is_empty() {
+            out["tie_check_sql"] = json!(self.tie_check_sql);
         }
         if self.timed_out {
             out["timed_out"] = json!(true);
@@ -1935,6 +1940,13 @@ pub struct ReduceOptions {
     /// rewritten, and kept outputs proved under
     /// [`kumosql_prover::volatile::STABLE_QUERY_ASSUMPTION`] list it. Off by default.
     pub admit_execution: bool,
+    /// `--same-tie-breaking` (see
+    /// [`crate::table_minimizer::MinimizeOptions::same_tie_breaking`]): tied rows are assumed to
+    /// be broken alike, so an untouched tie-dependent window does not block an edit elsewhere.
+    pub same_tie_breaking: bool,
+    /// `--congruence` (see [`crate::table_minimizer::MinimizeOptions::congruence`]): prove the
+    /// changed subtrees plus an identical context when the whole-pair proof fails.
+    pub congruence: bool,
     /// Assume that the enabled assertions the reduction keeps pass. When some declared fact is
     /// stated by such an assertion, every declared fact that is not (a declaration alone, an
     /// assertion that is switched off or whose `disabled` is computed, one the reduction drops,
@@ -2040,6 +2052,8 @@ impl Default for ReduceOptions {
             progress: None,
             admission: Default::default(),
             admit_execution: false,
+            same_tie_breaking: false,
+            congruence: false,
             assume_assertions: false,
             withheld_facts: Vec::new(),
             fact_check_sql: false,
@@ -2080,6 +2094,8 @@ struct Plan {
     column_sources: crate::column_origins::ColumnSources,
     admission: kumosql_prover::admission::AdmissionPolicy,
     admit_execution: bool,
+    same_tie_breaking: bool,
+    congruence: bool,
     cache: Option<std::sync::Arc<kumosql_prover::ProofCache>>,
     /// The cap on one table's SQL, in bytes.
     max_sql_bytes: usize,
@@ -2302,6 +2318,8 @@ fn reduce_state(
             progress: options.progress.clone(),
             admission: plan.admission,
             admit_execution: plan.admit_execution,
+            same_tie_breaking: plan.same_tie_breaking,
+            congruence: plan.congruence,
             exclude_moves: options.exclude_moves.clone(),
             ranking: Some(std::sync::Arc::new(ranking_config(options))),
             ..MinimizeOptions::default()
@@ -2998,6 +3016,8 @@ fn plan_in(
         column_sources,
         admission,
         admit_execution: options.admit_execution,
+        same_tie_breaking: options.same_tie_breaking,
+        congruence: options.congruence,
         cache: options.proof_cache.clone(),
         max_sql_bytes,
         generated_paths,
@@ -3151,6 +3171,7 @@ fn build_with_state(
         result.tried = m.tried;
         result.rejected = m.rejected;
         result.rejections = m.rejections.clone();
+        result.tie_check_sql = m.tie_check_sql.clone();
         result.timed_out = m.timed_out_proofs > 0;
         result.work_units = m.work_units;
         result.move_ids = m.move_ids.clone();
@@ -3864,6 +3885,8 @@ fn verify_against_plan(
         timeout,
         admission: plan.admission,
         admit_execution: plan.admit_execution,
+        same_tie_breaking: plan.same_tie_breaking,
+        congruence: plan.congruence,
         proof_cache: plan.cache.clone(),
         max_sql_bytes: Some(plan.max_sql_bytes),
         ..MinimizeOptions::default()

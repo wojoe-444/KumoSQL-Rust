@@ -34,6 +34,7 @@ mod semantic_config;
 mod semantic_e2e;
 mod semantic_parity;
 mod shared_api;
+mod tie_breaking;
 mod untangle;
 mod untangle_expressions;
 mod verify_cycles;

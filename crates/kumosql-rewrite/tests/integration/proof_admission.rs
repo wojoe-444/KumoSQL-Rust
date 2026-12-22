@@ -701,10 +701,12 @@ const AUDITED: &[(&str, &str, usize)] = &[
         "VerificationStatus::Proven",
         2,
     ),
+    // Two of these accept a step, after `decide`. The other three only choose a proof to judge
+    // (the congruence fallback) or a premise to report (tied rows broken alike): none accepts.
     (
         "kumosql-rewrite/src/rewrite.rs",
         "EquivalenceStatus::Proven",
-        2,
+        5,
     ),
     (
         "kumosql-rewrite/src/rewrite.rs",

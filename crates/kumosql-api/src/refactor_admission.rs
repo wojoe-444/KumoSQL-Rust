@@ -44,6 +44,14 @@ pub struct RefactorAdmission {
     /// failed check of is never used. For `model-reuse`, which reads no project, its enabled
     /// assertion contracts are also the assertions assumed to pass.
     pub contracts: Option<PathBuf>,
+    /// `--same-tie-breaking` (also implied by `--admit execution`): a proof may assume that rows
+    /// tying on an ordering are broken the same way before and after. It covers only an edit that
+    /// leaves every tie-dependent window and `LIMIT` as it was, and is listed in `assumptions`.
+    /// Not for `model-reuse`.
+    pub same_tie_breaking: bool,
+    /// `--congruence`: when the whole-pair proof fails, prove the changed subtrees plus an
+    /// identical context. Not for `model-reuse`.
+    pub congruence: bool,
 }
 
 impl Default for RefactorAdmission {
@@ -53,6 +61,8 @@ impl Default for RefactorAdmission {
             admit: None,
             data: None,
             contracts: None,
+            same_tie_breaking: false,
+            congruence: false,
         }
     }
 }
@@ -70,12 +80,7 @@ impl RefactorAdmission {
     /// `--admit` authorizes declared facts: strict, unless `data` already authorizes every one.
     pub fn without_assumed_assertions(admits_data: bool) -> Self {
         if admits_data {
-            Self {
-                assume_assertions: true,
-                admit: None,
-                data: None,
-                contracts: None,
-            }
+            Self::default()
         } else {
             Self::strict()
         }
@@ -95,6 +100,11 @@ impl RefactorAdmission {
 
     /// The policy of `model-reuse`: `--admit` takes `universal` and `data`.
     pub(crate) fn resolve(&self) -> Result<ResolvedAdmission, CliError> {
+        if self.same_tie_breaking || self.congruence {
+            return Err(bad_args(
+                "model-reuse takes neither --same-tie-breaking nor --congruence",
+            ));
+        }
         self.resolve_inner(None, false)
     }
 
@@ -159,6 +169,8 @@ impl RefactorAdmission {
                 accept_error_scope: policy.admit.universal,
             },
             execution: policy.admit.execution,
+            same_tie_breaking: self.same_tie_breaking,
+            congruence: self.congruence,
             check_sql,
             withheld,
             contracts,
@@ -176,6 +188,10 @@ pub(crate) struct ResolvedAdmission {
     /// Admit execution assumptions (`--admit execution` of reduce, verify, apply-plan and
     /// consolidate).
     pub execution: bool,
+    /// Assume tied rows are broken alike (`--same-tie-breaking`).
+    pub same_tie_breaking: bool,
+    /// Prove by congruence when needed (`--congruence`).
+    pub congruence: bool,
     /// Give the check SQL of the declared facts a proof would need.
     pub check_sql: bool,
     /// Facts a contract records a failed check of.

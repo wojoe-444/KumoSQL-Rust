@@ -35,6 +35,8 @@ pub struct OutputVerdict {
     /// For a proved output: what produced the proof and the fingerprints of the base and head
     /// SQL it relates (see [`kumosql_prover::output_record`]).
     pub record: Option<Value>,
+    /// See [`crate::table_minimizer::ProtectedProof::tie_check_sql`].
+    pub tie_check_sql: Vec<String>,
 }
 
 impl OutputVerdict {
@@ -47,6 +49,9 @@ impl OutputVerdict {
         }
         if let Some(record) = &self.record {
             out["record"] = record.clone();
+        }
+        if !self.tie_check_sql.is_empty() {
+            out["tie_check_sql"] = json!(self.tie_check_sql);
         }
         out
     }
@@ -80,6 +85,7 @@ impl OutputVerdict {
             proof: json["proof"].as_str().map(str::to_string),
             chain: json["chain"].as_array().cloned().unwrap_or_default(),
             record: json.get("record").cloned(),
+            tie_check_sql: proof.tie_check_sql.clone(),
         }
     }
 
@@ -93,6 +99,7 @@ impl OutputVerdict {
             proof: None,
             chain: Vec::new(),
             record: None,
+            tie_check_sql: Vec::new(),
         }
     }
 }
@@ -486,6 +493,8 @@ fn verify_base(
         timeout: options.timeout,
         admission: plan.admission,
         admit_execution: plan.admit_execution,
+        same_tie_breaking: plan.same_tie_breaking,
+        congruence: plan.congruence,
         proof_cache: plan.cache.clone(),
         ..MinimizeOptions::default()
     };
@@ -988,6 +997,7 @@ fn upstream_checked(
         proof: Some("composed".into()),
         chain: Vec::new(),
         record: None,
+        tie_check_sql: Vec::new(),
     }
 }
 
