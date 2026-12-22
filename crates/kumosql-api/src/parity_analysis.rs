@@ -3058,6 +3058,11 @@ pub struct ReduceOutput {
     /// keeps a few examples with their text): `{total, by_reason: [{code, count}]}`, most frequent
     /// first, then by code.
     pub rejections: Rejections,
+    /// Changes that are not proven and not in the patch, each `{moves, unproved, files, diff,
+    /// checks}`: the files apply on top of the patch, and each check returns zero `violations`
+    /// when that output keeps its rows.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unproven: Vec<Value>,
     /// The cap on one table's SQL the rewrite search and the final proof ran under, in bytes
     /// (`--max-sql-bytes`; 200000 unless set).
     pub max_sql_bytes: usize,
@@ -3413,6 +3418,7 @@ pub(crate) fn reduce_with_schema(
             tried: reduction.tried,
             rejected: reduction.rejected,
             rejections: reduction.rejections,
+            unproven: reduction.unproven,
             max_sql_bytes: reduction.max_sql_bytes,
             column_sources: json["column_sources"].take(),
             files: json["files"].as_array().cloned().unwrap_or_default(),

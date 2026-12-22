@@ -2549,6 +2549,22 @@ fn reduce_state(
         };
     }
     refuse_removed_reads(project, &plan, &final_sql, &mut result);
+    // the rejected moves start from the search's answer, so only when that answer is the patch
+    if let Some(m) = minimized
+        .as_ref()
+        .filter(|_| result.verified && result.unproven.is_empty())
+    {
+        salvage::offer_rejected_moves(
+            project,
+            &mut plan,
+            m,
+            &mut result,
+            &options.new_table_type,
+            &notes,
+            options.timeout,
+            in_memory_pipeline,
+        );
+    }
     if let (true, Some(limit)) = (result.timed_out, options.timeout) {
         result.notes.push(format!(
             "at least one proof attempt reached the {} ms time limit and counted as not proved",
