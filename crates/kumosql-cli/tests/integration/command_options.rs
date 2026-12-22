@@ -1,7 +1,7 @@
 //! Options that reach engine settings no command offered before, one run of the binary each:
 //! `ci-check --usage`, `fingerprint-sql --where/--model-where/--key` over a project, partitioned
-//! tables of `project-checks --schema`, `incremental --changing-table`, `pipeline-graph
-//! --jobs-where`, `minimize --stats`, `serve --seeds`, `untangle --endpoint`, `rollups --mapping`
+//! tables of `project-checks --schema`, `incremental --changing-table` and `--timeout-seconds`,
+//! `pipeline-graph --jobs-where`, `minimize --stats`, `serve --seeds`, `untangle --endpoint`, `rollups --mapping`
 //! and `lineage --schema` on one query. Invented names, offline.
 
 use kumosql_cli::Command;
@@ -172,6 +172,35 @@ fn an_append_is_safe_when_the_dimension_never_changes() {
     let frozen = run(&["--changing-table", "raw.orders"]);
     assert_eq!(outcome(&frozen), "safe", "{frozen:#}");
     folder.refused(&["incremental", ".", "--changing-table", "raw.secret"]);
+}
+
+/// No rule proves this model safe when rows arrive twice, and no sequence shows a difference, so
+/// the search runs until its sequences or its time are used up.
+#[test]
+fn a_longer_search_of_incremental_can_be_given_its_time() {
+    let folder = Folder::new("search-time");
+    folder.write(
+        "definitions/latest.sqlx",
+        "config { type: \"incremental\", uniqueKey: [\"id\"] }\n\
+         select id, max(created_at) as created_at from ${ref(\"raw\", \"orders\")} group by id\n",
+    );
+    let verdict = |more: &[&str]| {
+        let report = folder.report(Command::Incremental, &["."], more);
+        let row = find(&report["models"], "model", "acme.shop.latest");
+        row["verdicts"]["late_and_duplicate"].clone()
+    };
+    assert_eq!(verdict(&["--timeout-seconds", "600"])["outcome"], "unknown");
+    let cut = verdict(&["--seeds", "100000000", "--timeout-seconds", "0.05"]);
+    assert_eq!(cut["outcome"], "timeout", "{cut:#}");
+    let detail = cut["detail"].as_str().unwrap();
+    assert!(
+        detail.ends_with(" of 100000000 random sequences"),
+        "{cut:#}"
+    );
+    for seconds in ["0", "3601"] {
+        let message = folder.refused(&["incremental", ".", "--timeout-seconds", seconds]);
+        assert!(message.contains("--timeout-seconds"), "{message}");
+    }
 }
 
 #[test]

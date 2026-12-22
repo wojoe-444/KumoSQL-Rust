@@ -2726,6 +2726,7 @@ pub fn incremental(
         change_kinds,
         &[],
         facts,
+        None,
         load_schema(schema)?.as_ref(),
     )
 }
@@ -2741,6 +2742,7 @@ pub(crate) fn incremental_with_schema(
     change_kinds: &[String],
     changing_tables: &[String],
     facts: &IncrementalFacts,
+    timeout_seconds: Option<FloatArg>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<IncrementalOutput>, CliError> {
     for kind in change_kinds {
@@ -2748,13 +2750,14 @@ pub(crate) fn incremental_with_schema(
             return Err(bad_args("unknown --change-kind value"));
         }
     }
+    let default = SearchOptions::default();
     let mut search = SearchOptions {
         seeds,
         batches,
         seed,
         tables: (!changing_tables.is_empty()).then(|| changing_tables.to_vec()),
-        time_limit: Some(Duration::from_secs(30)),
-        stated: StatedFacts::default(),
+        time_limit: parse_timeout(timeout_seconds, "--timeout-seconds")?.or(default.time_limit),
+        stated: default.stated,
     };
     let overrides: BTreeMap<String, Vec<(String, String)>> = schema
         .map(|sf| {

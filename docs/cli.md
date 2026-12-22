@@ -199,7 +199,7 @@ For `prove` and `query-containment`, inspect `status`, `reason`, `method`, and `
 
 `prove`, `prove-backend`, `query-containment`, `metric-proof` and `contracts-withdraw` look for a small database on which the two sides differ. By default they try 300 databases with at most 3 rows per table. When the answer is `unknown`, a difference may need more rows than that: raise `--search-rows` (at most 50) or `--search-trials` (at most 100000). `--search-seed` tries other databases, and the same seed tries the same ones. A larger search can find a counterexample. It never turns `unknown` into a proof. Add `--counterexample` to `prove` or `query-containment` to print the rows that show the difference. They can hold literals of both queries, so they are left out by default. `metrics consistency --prove` takes the search bounds too.
 
-`--timeout-seconds N` (or `--timeout N`) stops each proof attempt after that many seconds, more than 0 and at most 3600. These commands take it: `prove`, `prove-backend`, `query-containment`, `difference`, `rewrite`, `optimize`, `fix`, `semantic-parity`, `model-reuse`, `shared-models`, `change-report`, `ci-check`, `contracts-withdraw`, `report-map`, `replay`, and `metrics consistency --prove`. The limit is for one proof, so a report over many models can take longer in total. A proof that is cut short is `unknown`, never a verdict, and says that it timed out. Because it depends on the machine, a run with a limit can answer `unknown` where another run finds a proof. `metric-proof`, `duplicate-drift` and the refactor commands (`reduce`, `verify` and others) have an option of the same name.
+`--timeout-seconds N` (or `--timeout N`) stops each proof attempt after that many seconds, more than 0 and at most 3600. These commands take it: `prove`, `prove-backend`, `query-containment`, `difference`, `rewrite`, `optimize`, `fix`, `semantic-parity`, `model-reuse`, `shared-models`, `change-report`, `ci-check`, `contracts-withdraw`, `report-map`, `replay`, and `metrics consistency --prove`. The limit is for one proof, so a report over many models can take longer in total. A proof that is cut short is `unknown`, never a verdict, and says that it timed out. Because it depends on the machine, a run with a limit can answer `unknown` where another run finds a proof. `metric-proof`, `duplicate-drift`, `incremental` and the refactor commands (`reduce`, `verify` and others) have an option of the same name.
 
 ```sh
 kumosql prove 'SELECT COUNT(*) > 5 AS big FROM t' 'SELECT FALSE AS big'                    # unknown
@@ -1364,7 +1364,7 @@ kumosql eval "SELECT COUNT(*) FROM mart.orders" --tables rows.json
 | `congruence` | Matches the unchanged parts and proves only the changed ones, listed in `congruence.subtrees` |
 | `shared-templates` | Reads a SQLX expression spelled the same on both sides as one unknown value |
 | `z3` | Runs your `z3` program (`KUMOSQL_Z3`, or `z3` on `PATH`) |
-| `sqlsolver` | Runs your SQLSolver JAR (`KUMOSQL_SQLSOLVER_HOME`) with your Java |
+| `sqlsolver` | Runs your SQLSolver JAR (`KUMOSQL_SQLSOLVER_HOME`) with your Java (`KUMOSQL_JAVA`, a `jre` folder in that home, `JAVA_HOME` or `PATH`) |
 | `auto` | `algebraic`, then `sqlsolver` when that decides nothing |
 
 `z3`, `sqlsolver` and `auto` start a program on this computer and give it both queries in a temporary folder that is removed afterwards. Nothing is downloaded. When the program is missing, the status is `unknown` and `reason` says so.
@@ -1615,6 +1615,8 @@ The made-up rows are only as good as what is known about the sources. State what
 - `--ignore-column COLUMN`: an output column that may differ from a full refresh, such as a load time.
 
 Each can be given more than once. `assumptions` lists what you stated: nothing checks it, and the verdicts rest on it.
+
+`--seeds N` sets how many random sequences are tried (default 20) and `--batches N` how many changes each has (default 4). The search stops after 30 seconds for each model and kind of change; `--timeout-seconds N` (at most 3600) changes that. A search cut short has the outcome `timeout`, and its `detail` says how many of the sequences were tried.
 
 ```sh
 kumosql incremental . --changing-table raw.orders --schema schema.sql
