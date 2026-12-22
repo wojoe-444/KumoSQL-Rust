@@ -10,7 +10,7 @@ cargo test --locked --workspace --all-features
 
 `scripts/check-feature-profiles.sh all` checks the `kumosql` features one by one, the example applications for each [feature profile](feature-profiles.md), their dependency counts and release sizes.
 
-To investigate a smaller area, use `cargo test -p CRATE`. The workspace exercises the Rust APIs and MCP protocol with local data and mocked services. See the [Windows build notes](../README.md#windows).
+To investigate a smaller area, use `cargo test -p CRATE`. Before pushing a change, follow [Local testing](../AGENTS.md#local-testing): unit and integration tests of each touched crate, plus the CLI integration test for the changed commands. The workspace exercises the Rust APIs and MCP protocol with local data and mocked services. See the [Windows build notes](../README.md#windows).
 
 ## Lean SQL and SQLX checks
 
