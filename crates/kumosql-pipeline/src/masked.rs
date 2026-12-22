@@ -1,8 +1,9 @@
 //! Dataform expressions the loader could not evaluate.
 //!
 //! Each stands in a model's SQL as a placeholder, `__sqlx_token_N__`. `N` is a digest of the
-//! expression, so one placeholder means one expression in every model of a project, and two
-//! different expressions never look like the same table or value. The placeholder is internal:
+//! exact expression (and of what else decides its value in the file that holds it), so one
+//! placeholder means one expression in every model of a project, and two different expressions
+//! never look like the same table or value. The placeholder is internal:
 //! a report puts the expression back with [`Pipeline::restore_masked`].
 
 use std::borrow::Cow;
@@ -20,8 +21,9 @@ use crate::sqlutil::digest16;
 /// The placeholder for `expression`. `scope` is whatever else decides what it expands to in the
 /// file that holds it (empty when the text alone does).
 pub(crate) fn placeholder(expression: &str, scope: &str) -> String {
-    let words = expression.split_whitespace().collect::<Vec<_>>().join(" ");
-    let digest = digest16(&format!("{words}\0{scope}"));
+    // Whitespace can sit inside a string, so the text is hashed as written. Only line endings are
+    // unified: JavaScript reads CRLF as LF, and a checkout may rewrite them.
+    let digest = digest16(&format!("{expression}\0{scope}").replace("\r\n", "\n"));
     let number = u64::from_str_radix(&digest[..12], 16).unwrap_or_default();
     // At least four digits, so it never looks like a positional placeholder of the masker.
     format!("__sqlx_token_{}__", number + 1000)
@@ -172,5 +174,111 @@ mod tests {
             .trim_start_matches("__sqlx_token_")
             .trim_end_matches("__");
         assert!(digits.parse::<u64>().unwrap() >= 1000);
+    }
+
+    /// The pipeline of a project that holds the given files under `definitions/`.
+    fn load(files: &[(&str, &str)]) -> Pipeline {
+        let files = files
+            .iter()
+            .map(|(name, text)| (format!("definitions/{name}"), text.to_string()))
+            .chain([(
+                "workflow_settings.yaml".to_string(),
+                "defaultProject: p\ndefaultDataset: d\n".to_string(),
+            )])
+            .collect();
+        crate::loader::load_from_files_with(&files, &crate::LoadOptions::default()).unwrap()
+    }
+
+    /// The one masked expression of each of two models has its own placeholder, and each is
+    /// restored as written.
+    fn assert_apart(pipeline: &Pipeline, one: &str, other: &str) {
+        let tokens = |model: &str| pipeline.models[model].masked_tokens.clone();
+        assert_eq!(tokens(one).len(), 1, "{:?}", pipeline.models[one]);
+        assert_eq!(tokens(other).len(), 1, "{:?}", pipeline.models[other]);
+        assert_ne!(tokens(one), tokens(other), "{one} and {other} read as one");
+        for model in [one, other] {
+            assert_eq!(
+                pipeline.restore_masked_text(&tokens(model)[0]),
+                pipeline.models[model].masked_expressions[0]
+            );
+        }
+    }
+
+    #[test]
+    fn whitespace_inside_an_expression_tells_tables_apart() {
+        let pipeline = load(&[
+            ("one.sqlx", "SELECT id FROM ${helpers.source(\"a b\")}\n"),
+            ("two.sqlx", "SELECT id FROM ${helpers.source(\"a  b\")}\n"),
+        ]);
+        assert_apart(&pipeline, "p.d.one", "p.d.two");
+    }
+
+    #[test]
+    fn line_endings_do_not_change_a_placeholder() {
+        let text = "SELECT id FROM ${helpers.source(\n  \"orders\"\n)}\n";
+        let windows = text.replace('\n', "\r\n");
+        let tokens = |text: &str| {
+            load(&[("one.sqlx", text)]).models["p.d.one"]
+                .masked_tokens
+                .clone()
+        };
+        assert_eq!(tokens(text), tokens(&windows));
+    }
+
+    #[test]
+    fn javascript_actions_of_different_files_do_not_share_a_name() {
+        let action = |name: &str| {
+            format!(
+                "const table = helpers.pick(\"{name}\");\n\
+                 publish(\"{name}\").query(ctx => `SELECT id FROM ${{table}}`);\n"
+            )
+        };
+        let pipeline = load(&[("one.js", &action("one")), ("two.js", &action("two"))]);
+        assert_apart(&pipeline, "p.d.one", "p.d.two");
+    }
+
+    #[test]
+    fn javascript_actions_of_one_file_do_not_share_a_name() {
+        let text = "{\n  const table = helpers.pick(\"a\");\n  \
+                    publish(\"one\").query(ctx => `SELECT id FROM ${table}`);\n}\n\
+                    {\n  const table = helpers.pick(\"b\");\n  \
+                    publish(\"two\").query(ctx => `SELECT id FROM ${table}`);\n}\n";
+        let pipeline = load(&[("both.js", text)]);
+        assert_apart(&pipeline, "p.d.one", "p.d.two");
+    }
+
+    #[test]
+    fn a_name_bound_by_any_statement_of_a_js_block_is_the_files_own() {
+        for binding in [
+            "const { table } = helpers.pick(\"NAME\");",
+            "const [table] = helpers.pick(\"NAME\");",
+            "const first = 1, table = helpers.pick(\"NAME\");",
+            "let other;\n  table = helpers.pick(\"NAME\");",
+        ] {
+            let action = |name: &str| {
+                format!(
+                    "js {{\n  {}\n}}\nSELECT id FROM ${{table}}\n",
+                    binding.replace("NAME", name)
+                )
+            };
+            let pipeline = load(&[("one.sqlx", &action("a")), ("two.sqlx", &action("b"))]);
+            assert_apart(&pipeline, "p.d.one", "p.d.two");
+        }
+    }
+
+    #[test]
+    fn a_js_block_that_only_calls_an_include_leaves_its_tables_shared() {
+        let pipeline = load(&[
+            (
+                "one.sqlx",
+                "js {\n  const day = helpers.today();\n}\n\
+                 SELECT id FROM ${helpers.source(\"orders\")}\n",
+            ),
+            ("two.sqlx", "SELECT id FROM ${helpers.source(\"orders\")}\n"),
+        ]);
+        assert_eq!(
+            pipeline.models["p.d.one"].masked_tokens,
+            pipeline.models["p.d.two"].masked_tokens
+        );
     }
 }

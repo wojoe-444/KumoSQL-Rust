@@ -924,9 +924,11 @@ fn compute_second_step(
     };
     let (full, incremental) = render_variants(&asset.body, true);
     let js = js_blocks(&asset.raw);
+    let js_action = ends_with_ascii_ci(&asset.relative, ".js")
+        .then(|| format!("{}\0{}", asset.relative, asset.target.key()));
     let mut names = Vec::new();
     let mut mask_in_file = |sql: &str| {
-        let (sql, masked, tokens) = mask(sql, &js, &asset.target);
+        let (sql, masked, tokens) = mask(sql, &js, js_action.as_deref(), &asset.target);
         names.extend(tokens.iter().cloned().zip(masked.iter().cloned()));
         (sql, masked, tokens)
     };
@@ -1156,13 +1158,23 @@ fn replace_operation_separators(sql: &str) -> String {
 /// `(masked sql, originals, sentinels)`.
 type Masked = (String, Vec<String>, Vec<String>);
 
-/// What besides its text decides what `expression` expands to: the file's `js` blocks when they
-/// define a name it uses, and the action when it asks for its own name.
-fn expression_scope(expression: &str, js: &str, target: &Target) -> String {
+/// What besides its text decides what `expression` expands to. In a `.js` file that is the
+/// action itself (`js_action`): the file's constants, parameters and loop variables are not read.
+/// In a `.sqlx` file it is the `js` blocks when they may bind a name the expression uses, and the
+/// action when it asks for its own name.
+fn expression_scope(
+    expression: &str,
+    js: &str,
+    js_action: Option<&str>,
+    target: &Target,
+) -> String {
+    if let Some(action) = js_action {
+        return action.to_string();
+    }
     let mut scope = String::new();
     if ident_word_re()
         .find_iter(expression)
-        .any(|word| declares_name(js, word.as_str()))
+        .any(|word| may_bind(js, word.as_str()))
     {
         scope.push_str(js);
     }
@@ -1174,8 +1186,26 @@ fn expression_scope(expression: &str, js: &str, target: &Target) -> String {
     scope
 }
 
+/// Whether `js` may give `name` a value of its own: a declaration, or any use of the name other
+/// than reading a member of it or calling it (destructuring, a later declarator, an assignment).
+/// Errs towards `true`, which only keeps two expressions apart.
+fn may_bind(js: &str, name: &str) -> bool {
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    declares_name(js, name)
+        || js.match_indices(name).any(|(at, _)| {
+            let before = js[..at].chars().next_back();
+            let after = js[at + name.len()..].chars().next();
+            if before.is_some_and(|c| is_word(c) || c == '.') || after.is_some_and(is_word) {
+                return false;
+            }
+            !js[at + name.len()..]
+                .trim_start()
+                .starts_with(['.', '(', '['])
+        })
+}
+
 /// Comment templates defused, the rest masked (see [`crate::masked`]).
-fn mask(sql: &str, js: &str, target: &Target) -> Masked {
+fn mask(sql: &str, js: &str, js_action: Option<&str>, target: &Target) -> Masked {
     let sql = defuse_comment_templates(sql);
     if !sql.contains("${") {
         return (sql, Vec::new(), Vec::new());
@@ -1187,7 +1217,7 @@ fn mask(sql: &str, js: &str, target: &Target) -> Masked {
     let mut originals = Vec::new();
     let mut tokens = Vec::new();
     for item in masked.restorations {
-        let scope = expression_scope(&item.original, js, target);
+        let scope = expression_scope(&item.original, js, js_action, target);
         let token = crate::masked::placeholder(&item.original, &scope);
         text = text.replacen(&item.token, &token, 1);
         originals.push(item.original);
@@ -1756,7 +1786,8 @@ fn build(
                 if let Some(tables) = parse_pure_ddl_statements(text) {
                     return ParsedFile::Ddl { path, tables };
                 }
-                let (sql, masked, tokens) = mask(text, "", &Target::new("", "", stem.clone()));
+                let (sql, masked, tokens) =
+                    mask(text, "", None, &Target::new("", "", stem.clone()));
                 return ParsedFile::PlainSql {
                     path,
                     stem: stem.clone(),

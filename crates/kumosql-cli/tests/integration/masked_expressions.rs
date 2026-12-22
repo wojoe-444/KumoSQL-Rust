@@ -122,6 +122,51 @@ fn comparing_two_snapshots_prints_expressions_instead_of_placeholders() {
     clean(&["ci-check", base.path(), head.path()]);
 }
 
+/// A placeholder of a `.js` action names its file and action, so it is the same in two snapshots
+/// whose file is: an edit elsewhere in the project does not make the action look changed.
+#[test]
+fn an_unchanged_javascript_action_stays_unchanged_between_snapshots() {
+    let snapshot = |column: &str| {
+        let dir = Dir::new("amount", "paid");
+        std::fs::write(
+            dir.0.join("definitions/built.js"),
+            "const table = helpers.pick(\"a\");\n\
+             publish(\"built\").query(ctx => `SELECT id FROM ${table}`);\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.0.join("definitions/edited.sqlx"),
+            format!("config {{ type: \"table\" }}\nSELECT {column} AS id\n"),
+        )
+        .unwrap();
+        dir
+    };
+    let changed = |base: &Dir, head: &Dir| -> Vec<String> {
+        let out = clean(&["change-report", base.path(), head.path()]);
+        let report: Value = serde_json::from_str(&out).expect("a JSON report");
+        report["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["model"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let (base, same, edited) = (snapshot("1"), snapshot("1"), snapshot("2"));
+    assert_eq!(changed(&base, &same), Vec::<String>::new());
+    assert_eq!(changed(&base, &edited), ["d.edited"]);
+    let out = clean(&[
+        "verify",
+        "--base",
+        base.path(),
+        "--head",
+        same.path(),
+        "--keep",
+        "built",
+    ]);
+    let verdict: Value = serde_json::from_str(&out).expect("a JSON verdict");
+    assert_eq!(verdict["outputs"][0]["label"], "unchanged", "{out}");
+}
+
 #[test]
 fn project_reports_print_expressions_instead_of_placeholders() {
     let dir = Dir::new("amount", "paid");
