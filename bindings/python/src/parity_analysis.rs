@@ -400,6 +400,7 @@ fn incremental(
     run(
         py,
         Request::Incremental {
+            changing_tables: Vec::new(),
             project_dir,
             compiled,
             sqlx,

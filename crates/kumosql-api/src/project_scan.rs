@@ -49,7 +49,7 @@ pub struct ProjectLocation {
 }
 
 /// Settings of one run that reach the project scan.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RunOptions {
     /// Extra ignore globs (`ignore:` of `kumosql.yaml`), relative to the given project folder.
     pub ignore: Vec<String>,
@@ -79,12 +79,15 @@ pub struct RunOptions {
     /// `INFORMATION_SCHEMA.VIEWS` exports. The commands that trace columns through a project read
     /// them (see [`kumosql_pipeline::view_definitions::with_saved_views`]); the others do not.
     pub views: Vec<std::path::PathBuf>,
+    /// How metrics are compared (`metrics:` of `kumosql.yaml`): `change-report` reads it. The
+    /// metric commands take theirs in their request.
+    pub metrics: crate::MetricsConfig,
 }
 
 impl RunOptions {
     /// The settings of `config` that reach a run: `ignore`, `malloy_ignore` and
-    /// `semantic.ignore`, `generated_marker`, `generated_header_lines`, `functions`, `views` and
-    /// the `semantic:` paths.
+    /// `semantic.ignore`, `generated_marker`, `generated_header_lines`, `functions`, `views`,
+    /// `metrics` and the `semantic:` paths.
     /// No cache (pass one with [`RunOptions::cache`]).
     pub fn from_config(config: &crate::LoadedConfig) -> RunOptions {
         RunOptions {
@@ -96,6 +99,7 @@ impl RunOptions {
             semantic: config.semantic_paths(),
             functions: config.function_paths(),
             views: config.view_paths(),
+            metrics: config.settings.metrics.clone(),
         }
     }
 }
@@ -109,6 +113,7 @@ struct Scan {
     semantic: crate::SemanticPaths,
     functions: Vec<std::path::PathBuf>,
     views: Vec<std::path::PathBuf>,
+    metrics: crate::MetricsConfig,
     loaded: Vec<ProjectLocation>,
 }
 
@@ -127,6 +132,7 @@ pub(crate) fn begin(options: &RunOptions) {
             semantic: options.semantic.clone(),
             functions: options.functions.clone(),
             views: options.views.clone(),
+            metrics: options.metrics.clone(),
             loaded: Vec::new(),
         });
     });
@@ -215,6 +221,16 @@ pub(crate) fn configured_views() -> Vec<std::path::PathBuf> {
         s.borrow()
             .as_ref()
             .map(|s| s.views.clone())
+            .unwrap_or_default()
+    })
+}
+
+/// The `metrics:` section of this run ([`RunOptions::metrics`]).
+pub(crate) fn configured_metrics() -> crate::MetricsConfig {
+    SCAN.with(|s| {
+        s.borrow()
+            .as_ref()
+            .map(|s| s.metrics.clone())
             .unwrap_or_default()
     })
 }

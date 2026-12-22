@@ -296,6 +296,14 @@ fn the_advisor_uses_prices_schedules_and_the_changed_share() {
     };
     assert!(share(&plain) < 0.01);
     assert_eq!(share(&with(&["--changed-fraction", "0.25"])), 0.25);
+    let spread = with(&["--late-spread", "4", "--key-span", "5"]);
+    let assumed = &spread["incremental_fit"]["models"][0]["cost"]["assumptions"];
+    assert_eq!(
+        (&assumed["late_spread"], &assumed["key_span"]),
+        (&json!(4.0), &json!(5.0))
+    );
+    let message = folder.refused(&[&base[..], &["--key-span=-1"]].concat());
+    assert!(message.contains("--key-span"), "{message}");
 
     let message = folder.refused(&[&base[..], &["--changed-fraction", "2"]].concat());
     assert!(message.contains("--changed-fraction"), "{message}");

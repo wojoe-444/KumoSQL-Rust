@@ -74,6 +74,7 @@ fn serve_text(
         py,
         document,
         Operation::Serve {
+            limits: Default::default(),
             target,
             target_sql,
             target_grain: Vec::new(),

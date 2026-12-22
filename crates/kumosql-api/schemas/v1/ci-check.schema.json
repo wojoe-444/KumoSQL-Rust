@@ -229,6 +229,22 @@
         "outcome": { "type": "string" }
       }
     },
+    "externalConsumer": {
+      "type": "object",
+      "required": ["consumer", "type", "table", "columns_known", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "consumer": { "type": "string", "minLength": 1 },
+        "type": { "type": "string", "minLength": 1 },
+        "table": { "type": "string", "minLength": 1 },
+        "columns": { "description": "Lower-case columns the consumer reads, * for a star; absent when the export does not say.", "type": "array", "items": { "type": "string" } },
+        "columns_known": { "type": "boolean" },
+        "affected_columns": { "description": "For a column change: the changed columns this consumer reads.", "type": "array", "items": { "type": "string" } },
+        "last_seen": { "type": "string" },
+        "frequency": { "type": "integer", "minimum": 0 },
+        "reason": { "enum": ["table_removed", "columns_changed", "query_changed", "downstream_of_change", "table_not_in_project", "drop_column", "rename_column", "change_expression", "drop_table", "downstream_of_target"] }
+      }
+    },
     "change": {
       "type": "object",
       "required": ["model", "kind", "verification", "consumers", "cost"],
@@ -245,6 +261,11 @@
             "checks": { "type": "array", "items": { "$ref": "#/$defs/check" } },
             "unknown_reason": { "$ref": "#/$defs/unknown_reason" }
           }
+        },
+        "external_consumers": {
+          "description": "Readers outside the project (from --usage) that this change reaches, with the columns they read and why they are listed.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/externalConsumer" }
         },
         "consumers": {
           "type": "object",

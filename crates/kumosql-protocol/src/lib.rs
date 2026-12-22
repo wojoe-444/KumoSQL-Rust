@@ -174,7 +174,7 @@ fn native(op: Operation) -> Value {
     let mut schema = None;
     let req = match op {
         Operation::Check { sql } => Request::Check { sql },
-        Operation::Lineage { sql } => Request::Lineage { sql },
+        Operation::Lineage { sql } => Request::Lineage { sql, schema: None },
         Operation::Prove { left, right } => Request::Prove {
             left,
             right,

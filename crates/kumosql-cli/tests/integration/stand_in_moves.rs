@@ -169,6 +169,25 @@ pub(crate) fn reduce_moves_the_reader_only_with_data_admission() {
         fs::read_to_string(dir.join("proj/definitions/mart_revenue.sqlx")).unwrap(),
         MART_REVENUE
     );
+    // a contract may use logical names, which `--logical-tables` maps to tables
+    let logical = CONTRACT
+        .replace("legacy_orders_mart", "old_sales")
+        .replace("canonical_orders", "sales");
+    fs::write(dir.join("logical.json"), logical).unwrap();
+    fs::write(
+        dir.join("names.yaml"),
+        "old_sales: p.d.legacy_orders_mart\nsales: p.d.canonical_orders\n",
+    )
+    .unwrap();
+    let mut by_name = REDUCE.to_vec();
+    by_name.extend(["logical.json", "--admit", "data"]);
+    let (unknown, _, _) = cli(&dir, &by_name);
+    assert!(unknown.get("stand_in_rewrites").is_none(), "{unknown:#}");
+    by_name.extend(["--logical-tables", "names.yaml"]);
+    let (named, err, code) = cli(&dir, &by_name);
+    assert_eq!(code, Some(0), "{err}\n{named}");
+    validate(Command::Reduce, &named);
+    assert_eq!(removed(&named), gone);
     // the contract file named directly gives the same rewrite
     let mut direct = REDUCE.to_vec();
     direct.extend(["contracts/legacy_orders.json", "--admit", "data"]);

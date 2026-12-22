@@ -19,8 +19,8 @@ use kumosql_analysis::fingerprint::{
     Locator, PlanOptions,
 };
 use kumosql_analysis::incremental::{
-    check_incremental, infer_sources, scan_pipeline, summarise as summarise_incremental,
-    SearchOptions, CHANGE_KINDS, CONTRACTS,
+    check_incremental, infer_sources, known_source_columns, same_table, scan_pipeline_with,
+    source_names, summarise as summarise_incremental, SearchOptions, CHANGE_KINDS, CONTRACTS,
 };
 use kumosql_analysis::join_sql;
 use kumosql_analysis::joinorder::{
@@ -290,15 +290,34 @@ pub(crate) fn selected_models(
 fn parse_grain_mappings(specs: &[String]) -> Result<Vec<GrainMapping>, CliError> {
     let mut out = Vec::new();
     for spec in specs {
-        let Some((child, parent)) = spec.split_once('=') else {
-            return Err(bad_args("--mapping expects CHILD=PARENT"));
-        };
-        let child = child.trim();
-        let parent = parent.trim();
-        if child.is_empty() || parent.is_empty() {
-            return Err(bad_args("--mapping expects CHILD=PARENT"));
+        let expected = || bad_args("--mapping expects CHILD=PARENT[,fixed][,complete]");
+        // the words after the parent, from the right: an expression may hold commas of its own
+        let mut rest = spec.as_str();
+        let (mut fixed, mut complete) = (false, false);
+        while let Some((before, word)) = rest.rsplit_once(',') {
+            match word.trim() {
+                "fixed" => fixed = true,
+                "complete" => complete = true,
+                _ => break,
+            }
+            rest = before;
         }
-        out.push(GrainMapping::new(child, parent));
+        let (child, parent) = rest.split_once('=').ok_or_else(expected)?;
+        let (child, parent) = (child.trim(), parent.trim());
+        if child.is_empty() || parent.is_empty() {
+            return Err(expected());
+        }
+        // a profile writes every column this way, so another spelling would match nothing
+        if !(child.contains("col:") && parent.contains("col:")) {
+            return Err(bad_args(
+                "--mapping expects columns as col:project.dataset.table.column",
+            ));
+        }
+        out.push(GrainMapping {
+            changes_over_time: fixed.then_some(false),
+            complete: complete.then_some(true),
+            ..GrainMapping::new(child, parent)
+        });
     }
     Ok(out)
 }
@@ -1519,6 +1538,9 @@ pub struct FingerprintScope {
     pub models: Vec<String>,
     /// Columns left out of every checksum, such as load times.
     pub ignore_columns: Vec<String>,
+    /// With a project: `MODEL=PREDICATE` limits both reads of that model, in place of the predicate
+    /// for every model.
+    pub model_where: Vec<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1610,6 +1632,14 @@ pub(crate) fn fingerprint_sql_with_schema(
         if before.is_some() || after.is_some() {
             return Err(bad_args("give either --project or --before/--after"));
         }
+        if !columns.is_empty() || label.is_some() {
+            return Err(bad_args(
+                "--column and --label need --before and --after (with --project, use --model and --ignore-column)",
+            ));
+        }
+        if limit == Some(0) {
+            return Err(bad_args("--limit must be at least 1"));
+        }
         let b_ds = before_dataset
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -1619,18 +1649,36 @@ pub(crate) fn fingerprint_sql_with_schema(
             .filter(|s| !s.is_empty())
             .ok_or_else(|| bad_args("--project mode requires --after-dataset"))?;
         let pipeline = load_project_with(dir, schema, compiled)?;
+        let model_key = |name: &str, flag: &str| {
+            pipeline
+                .resolve(name)
+                .filter(|key| pipeline.models.contains_key(key))
+                .ok_or_else(|| {
+                    CliError::new(
+                        ErrorKind::NotFound,
+                        format!("{flag} names no model of the project"),
+                    )
+                })
+        };
         let models = scope
             .models
             .iter()
-            .map(|name| {
-                pipeline
-                    .resolve(name)
-                    .filter(|key| pipeline.models.contains_key(key))
-                    .ok_or_else(|| {
-                        CliError::new(ErrorKind::NotFound, "--model names no model of the project")
-                    })
-            })
+            .map(|name| model_key(name, "--model"))
             .collect::<Result<BTreeSet<String>, CliError>>()?;
+        let mut predicates: BTreeMap<String, String> = BTreeMap::new();
+        if let Some(predicate) = where_clause {
+            for key in pipeline.models.keys() {
+                predicates.insert(key.clone(), predicate.to_string());
+            }
+        }
+        for spec in &scope.model_where {
+            let (name, predicate) = spec
+                .split_once('=')
+                .map(|(name, predicate)| (name.trim(), predicate.trim()))
+                .filter(|(name, predicate)| !name.is_empty() && !predicate.is_empty())
+                .ok_or_else(|| bad_args("--model-where expects MODEL=PREDICATE"))?;
+            predicates.insert(model_key(name, "--model-where")?, predicate.to_string());
+        }
         let options = PlanOptions {
             before_location: Some(Locator::At(Location {
                 dataset: Some(b_ds.to_string()),
@@ -1643,7 +1691,7 @@ pub(crate) fn fingerprint_sql_with_schema(
             models: (!models.is_empty()).then_some(models),
             normalize: normalize.clone(),
             ignore_columns: scope.ignore_columns.clone(),
-            r#where: BTreeMap::new(),
+            r#where: predicates,
         };
         let plan = plan_output_comparison(&pipeline, None, options).map_err(|_| {
             bad_input("before and after locations could not produce a valid comparison plan")
@@ -1652,20 +1700,56 @@ pub(crate) fn fingerprint_sql_with_schema(
         let mut diagnostics = Vec::new();
         for t in plan.tables {
             let cols = t.columns.as_deref();
-            let before_sql =
-                table_fingerprint_sql(&t.before_table, cols, Some(&t.model), None, &plan.normalize);
-            let after_sql =
-                table_fingerprint_sql(&t.after_table, cols, Some(&t.model), None, &plan.normalize);
+            let predicate = plan.r#where.get(&t.model).map(String::as_str);
+            let before_sql = table_fingerprint_sql(
+                &t.before_table,
+                cols,
+                Some(&t.model),
+                predicate,
+                &plan.normalize,
+            );
+            let after_sql = table_fingerprint_sql(
+                &t.after_table,
+                cols,
+                Some(&t.model),
+                predicate,
+                &plan.normalize,
+            );
             let compare_sql = compare_tables_sql(
                 &t.before_table,
                 &t.after_table,
                 cols,
                 Some(&t.model),
-                None,
+                predicate,
                 &plan.normalize,
             );
+            let has_keys = || {
+                keys.iter()
+                    .all(|key| cols.is_some_and(|c| c.iter().any(|c| c.eq_ignore_ascii_case(key))))
+            };
+            let diff_sql = if keys.is_empty() && limit.is_none() {
+                None
+            } else if !has_keys() {
+                diagnostics.push(FingerprintDiagnostic {
+                    model: t.model.clone(),
+                    code: "key_not_in_columns".to_string(),
+                });
+                None
+            } else {
+                let sql = diff_rows_sql(
+                    &t.before_table,
+                    &t.after_table,
+                    cols,
+                    keys,
+                    predicate,
+                    &plan.normalize,
+                    limit.unwrap_or(20),
+                );
+                Some(sql.map_err(|_| bad_args("could not build diff SQL (check --limit)"))?)
+            };
             let invalid_code = [&before_sql, &after_sql, &compare_sql]
                 .into_iter()
+                .chain(diff_sql.as_ref())
                 .find_map(|sql| {
                     kumosql_sql::validation::validate_generated_readonly_query(sql)
                         .err()
@@ -1697,7 +1781,7 @@ pub(crate) fn fingerprint_sql_with_schema(
                 before_sql,
                 after_sql,
                 compare_sql,
-                diff_sql: None,
+                diff_sql,
             });
         }
         diagnostics.extend(plan.diagnostics.into_iter().map(|d| FingerprintDiagnostic {
@@ -1717,8 +1801,13 @@ pub(crate) fn fingerprint_sql_with_schema(
         ));
     }
 
-    if !scope.models.is_empty() {
-        return Err(bad_args("--model needs --project"));
+    if !scope.models.is_empty() || !scope.model_where.is_empty() {
+        return Err(bad_args("--model and --model-where need --project"));
+    }
+    if before_dataset.is_some() || after_dataset.is_some() {
+        return Err(bad_args(
+            "--before-dataset and --after-dataset need --project",
+        ));
     }
     let before_table = before
         .map(str::trim)
@@ -2225,6 +2314,7 @@ pub fn incremental(
         batches,
         seed,
         change_kinds,
+        &[],
         load_schema(schema)?.as_ref(),
     )
 }
@@ -2238,6 +2328,7 @@ pub(crate) fn incremental_with_schema(
     batches: usize,
     seed: u64,
     change_kinds: &[String],
+    changing_tables: &[String],
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<IncrementalOutput>, CliError> {
     for kind in change_kinds {
@@ -2249,8 +2340,36 @@ pub(crate) fn incremental_with_schema(
         seeds,
         batches,
         seed,
-        tables: None,
+        tables: (!changing_tables.is_empty()).then(|| changing_tables.to_vec()),
         time_limit: Some(Duration::from_secs(30)),
+    };
+    let overrides: BTreeMap<String, Vec<(String, String)>> = schema
+        .map(|sf| {
+            sf.tables
+                .iter()
+                .map(|(t, fields)| {
+                    let typed = |f: &kumosql_pipeline::SchemaField| {
+                        let ty = f.field_type.clone().unwrap_or_else(|| "STRING".into());
+                        (f.name.clone(), ty)
+                    };
+                    (t.clone(), fields.iter().map(typed).collect())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let check_changing = |read: &mut dyn Iterator<Item = String>| {
+        let read: Vec<String> = read.collect();
+        if changing_tables
+            .iter()
+            .all(|table| read.iter().any(|source| same_table(source, table)))
+        {
+            Ok(())
+        } else {
+            Err(CliError::new(
+                ErrorKind::NotFound,
+                "--changing-table names a table that no incremental model reads",
+            ))
+        }
     };
     match (project_dir, sqlx) {
         (Some(dir), None) => {
@@ -2260,7 +2379,8 @@ pub(crate) fn incremental_with_schema(
                 ));
             }
             let pipeline = load_project_with(dir, schema, compiled)?;
-            let models = scan_pipeline(&pipeline, &search);
+            check_changing(&mut source_names(&pipeline).into_iter())?;
+            let models = scan_pipeline_with(&pipeline, &search, &overrides);
             let summary = summarise_incremental(&models);
             Ok(Envelope::new(
                 Command::Incremental,
@@ -2277,28 +2397,8 @@ pub(crate) fn incremental_with_schema(
             check_project_sql(text)?;
             let model = kumosql_analysis::incremental::parse_incremental_sqlx(text, "model")
                 .map_err(|_| bad_input("could not parse incremental SQLX model"))?;
-            let overrides: BTreeMap<String, Vec<(String, String)>> = schema
-                .map(|sf| {
-                    sf.tables
-                        .iter()
-                        .map(|(t, fields)| {
-                            (
-                                t.clone(),
-                                fields
-                                    .iter()
-                                    .map(|f| {
-                                        (
-                                            f.name.clone(),
-                                            f.field_type.clone().unwrap_or_else(|| "STRING".into()),
-                                        )
-                                    })
-                                    .collect(),
-                            )
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            let sources = infer_sources(&model, &overrides);
+            let sources = infer_sources(&model, &known_source_columns(&model, &overrides));
+            check_changing(&mut sources.keys().cloned())?;
             let verdicts = if change_kinds.is_empty() {
                 CONTRACTS
                     .iter()
@@ -2382,6 +2482,9 @@ pub struct CiCheckDetails {
     pub costs: Option<PathBuf>,
     /// Compare each added or modified model with the tables that may already compute the same.
     pub overlaps: bool,
+    /// Usage exports, as `change-report --usage` reads them: each change lists the readers outside
+    /// the project that it reaches, and the comment names them.
+    pub usage: Vec<PathBuf>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2396,6 +2499,7 @@ pub(crate) fn ci_check_with_schema(
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<CiCheckOutput>, CliError> {
     let cost_context = details.cost.context()?;
+    let usage = crate::load_usage_opt(&details.usage)?;
     let anchors = crate::git_input::Anchors::new(repo, &[base, head]);
     let mut base_side = crate::git_input::load_side(base, &anchors, schema, base_compiled)?;
     let mut head_side = crate::git_input::load_side(head, &anchors, schema, head_compiled)?;
@@ -2408,6 +2512,7 @@ pub(crate) fn ci_check_with_schema(
         head_texts: head_side.texts.as_ref(),
         generated_at: Some(String::new()),
         skip_overlaps: !details.overlaps,
+        usage: usage.as_ref(),
         costs: crate::cost_options::supplied_costs(
             details.costs.as_deref(),
             [&head_side.pipeline, &base_side.pipeline],
@@ -2432,16 +2537,7 @@ pub(crate) fn ci_check_with_schema(
             }
         }
     }
-    let mut diagnostics = Vec::new();
-    for (snapshot, pipeline) in [("base", &base_pipeline), ("head", &head_pipeline)] {
-        for diagnostic in pipeline.all_diagnostics() {
-            diagnostics.push(crate::SnapshotDiagnostic {
-                snapshot: snapshot.to_owned(),
-                asset: diagnostic.model,
-                code: diagnostic.code,
-            });
-        }
-    }
+    let diagnostics = crate::local::snapshot_diagnostics(&base_pipeline, &head_pipeline);
     // Project to redacted structured data before rendering the CI comment so raw parser
     // messages, proof text, and host paths never appear in the output.
     let sanitized_diags: Vec<Value> = diagnostics
@@ -3167,6 +3263,9 @@ pub struct MinimizeRules {
     pub max_attempts: Option<u64>,
     /// `--score-weight`, `--max-axis-worsening` and `--allow-worsening`.
     pub axes: crate::MoveAxes,
+    /// `--stats` and `--dry-run-bytes`: the axes of each move then include the bytes the tables
+    /// read (`scan_bytes`). The rates are not used.
+    pub cost: crate::CostOptions,
 }
 
 /// Limits that make a minimization reproducible, and the opt-in proof cache.
@@ -3343,6 +3442,7 @@ pub(crate) fn minimize_with_schema(
         exclude_moves,
         max_attempts,
         axes,
+        cost,
     } = rules;
     let mut fixed = BTreeMap::new();
     for spec in pin {
@@ -3365,10 +3465,10 @@ pub(crate) fn minimize_with_schema(
         .iter()
         .map(|name| given_table(&map, name, "--check"))
         .collect::<Result<Vec<_>, _>>()?;
-    let ranking = if axes.is_empty() {
+    let ranking = if axes.is_empty() && cost.is_empty() {
         None
     } else {
-        let config = axes.ranking(&crate::CostOptions::default())?;
+        let config = axes.ranking(cost)?;
         Some(std::sync::Arc::new(config))
     };
     let table_pairs: Vec<(String, String)> = map.into_iter().collect();
@@ -3824,6 +3924,7 @@ pub(crate) fn reduce_with_schema(
         same_tie_breaking,
         congruence,
         stand_ins: _, // `stand_in_contracts`
+        logical_tables: _,
     } = keep_args;
     let crate::CongruenceArgs {
         congruence,
@@ -4072,6 +4173,12 @@ pub struct AdvisorInputs {
     /// The share of a table's partitions with new or changed rows per run, for the cost of an
     /// incremental build (default: one day of a year).
     pub changed_fraction: Option<FloatArg>,
+    /// `--late-spread`: how many partitions of the table one changed parent partition touches,
+    /// when the two are partitioned by different columns (default 2).
+    pub late_spread: Option<FloatArg>,
+    /// `--key-span`: how many partitions hold the old and the new rows of the changed keys, for a
+    /// build by key (default 3).
+    pub key_span: Option<FloatArg>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4089,11 +4196,18 @@ pub(crate) fn advisor_with_schema(
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<AdvisorOutput>, CliError> {
     let pricing = inputs.pricing.pricing()?;
-    let assumptions = match inputs.changed_fraction {
-        None => CostAssumptions::default(),
-        Some(share) => CostAssumptions::with_changed_fraction(share.get())
-            .map_err(|_| bad_args("--changed-fraction must be above 0 and at most 1"))?,
-    };
+    let defaults = CostAssumptions::default();
+    let given = |value: Option<FloatArg>, default: f64| value.map_or(default, FloatArg::get);
+    let assumptions = CostAssumptions::new(
+        given(inputs.changed_fraction, defaults.changed_fraction),
+        given(inputs.late_spread, defaults.late_spread),
+        given(inputs.key_span, defaults.key_span),
+    )
+    .map_err(|_| {
+        bad_args(
+            "--changed-fraction must be above 0 and at most 1, and --late-spread and --key-span not below 0",
+        )
+    })?;
     let pipeline = load_project_with(project_dir, schema, compiled)?;
     let loaded_jobs = match jobs {
         Some(path) => {

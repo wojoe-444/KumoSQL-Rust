@@ -175,6 +175,7 @@ impl StackFlags {
                 same_tie_breaking: ties.same_tie_breaking,
                 congruence: congruence.options(),
                 stand_ins: Vec::new(),
+                logical_tables: Vec::new(),
             },
             timeout_seconds: parse_float(timeout_seconds)?,
             stand_ins,
@@ -309,8 +310,10 @@ pub enum ParityAnalysis {
         /// Target SQL query text, or - for stdin.
         #[arg(long, value_name = "SQL")]
         sql: Option<String>,
-        /// Finer-to-coarser grain mapping as CHILD=PARENT (repeatable).
-        #[arg(long = "mapping", value_name = "SPEC")]
+        /// Finer-to-coarser grain mapping as CHILD=PARENT (repeatable), each a column with the full
+        /// name of its table: col:project.dataset.table.column. Add `,fixed` when a child never changes its parent and
+        /// `,complete` when every child has one; without them the result names both as conditions.
+        #[arg(long = "mapping", value_name = "CHILD=PARENT[,fixed][,complete]")]
         mappings: Vec<String>,
         /// Assumed table grain as TABLE=col1,col2 (repeatable).
         #[arg(long = "assume-grain", value_name = "SPEC")]
@@ -464,19 +467,21 @@ pub enum ParityAnalysis {
         /// After dataset override (project mode).
         #[arg(long)]
         after_dataset: Option<String>,
-        /// Explicit column names (repeatable).
+        /// Explicit column names (repeatable; not with --project).
         #[arg(long = "column")]
         columns: Vec<String>,
         /// Optional model label for single-pair mode.
         #[arg(long)]
         label: Option<String>,
-        /// Optional WHERE predicate applied to both sides.
+        /// Predicate that limits both sides, such as a partition filter. With --project it applies
+        /// to every compared model.
         #[arg(long = "where")]
         where_clause: Option<String>,
         /// JSON object mapping column name to normalization template with `{col}`.
         #[arg(long)]
         normalize: Option<String>,
-        /// Key columns for keyed row diff SQL (repeatable).
+        /// Key columns for keyed row diff SQL (repeatable). With --project a model without them
+        /// gets the diagnostic `key_not_in_columns` and no `diff_sql`.
         #[arg(long = "key")]
         keys: Vec<String>,
         /// Row limit for optional diff SQL.
@@ -485,6 +490,9 @@ pub enum ParityAnalysis {
         /// Compare only this model of --project (repeatable).
         #[arg(long = "model", value_name = "MODEL", requires = "project")]
         models: Vec<String>,
+        /// The predicate of one model of --project, in place of --where (repeatable).
+        #[arg(long, value_name = "MODEL=PREDICATE", requires = "project")]
+        model_where: Vec<String>,
         /// Leave this column out of every checksum, e.g. a load time (repeatable). Without
         /// --project it needs --schema or --column.
         #[arg(long = "ignore-column", value_name = "COLUMN")]
@@ -580,6 +588,10 @@ pub enum ParityAnalysis {
         /// Change kinds for single-model SQLX mode (repeatable).
         #[arg(long = "change-kind")]
         change_kinds: Vec<String>,
+        /// Only this source table changes between runs (repeatable; default: every source). A
+        /// dimension that never changes can make an append over a join safe.
+        #[arg(long = "changing-table", value_name = "TABLE")]
+        changing_tables: Vec<String>,
         #[command(flatten)]
         compiled: CompiledArg,
         #[command(flatten)]
@@ -610,6 +622,10 @@ pub enum ParityAnalysis {
         /// At most 25 models.
         #[arg(long)]
         overlaps: bool,
+        /// A usage export naming readers outside the project (repeatable, also the `usage` config
+        /// key), as `change-report --usage`: the comment lists the ones each change reaches.
+        #[arg(long, value_name = "FILE")]
+        usage: Vec<PathBuf>,
         #[command(flatten)]
         graphs: SnapshotGraphArgs,
         #[command(flatten)]
@@ -826,6 +842,14 @@ pub enum ParityAnalysis {
         /// Limit the search to this many prover checks (candidate moves checked).
         #[arg(long, value_name = "CHECKS")]
         max_attempts: Option<u64>,
+        /// A table statistics export, as `reduce --stats` reads it (repeatable). The axes of each
+        /// move then include `scan_bytes`, the estimated bytes the tables read.
+        #[arg(long, value_name = "FILE")]
+        stats: Vec<PathBuf>,
+        /// A file mapping a table name or a query hash (`sql_hash`) to the bytes a dry run
+        /// reported; it replaces the estimate from statistics.
+        #[arg(long, value_name = "FILE")]
+        dry_run_bytes: Option<PathBuf>,
         /// Weight an axis of the moves (repeatable, `AXIS=N`): `complexity`, `duplication` or
         /// `depth`, default 1. With any weight the search takes a move only when the weighted
         /// change of the axes is below 0.
@@ -979,6 +1003,11 @@ pub enum ParityAnalysis {
         /// otherwise it is refused and stand_in_checks carries the contract's read-only check SQL.
         #[arg(long = "stand-ins", value_name = "PATH")]
         stand_ins: Vec<PathBuf>,
+        /// Logical table names for --stand-ins (repeatable): files or folders of semantic source
+        /// documents with `source` and `table`, or mappings of name to table. Default:
+        /// `semantic.logical_tables` of kumosql.yaml.
+        #[arg(long = "logical-tables", value_name = "PATH")]
+        logical_tables: Vec<PathBuf>,
         #[command(flatten)]
         cost: crate::cost_args::CostArgs,
         #[command(flatten)]
@@ -1027,6 +1056,14 @@ pub enum ParityAnalysis {
         /// cost of an incremental build (default: one day of a year).
         #[arg(long, value_name = "X")]
         changed_fraction: Option<f64>,
+        /// How many partitions of a table one changed parent partition touches when the two are
+        /// partitioned by different columns (default 2).
+        #[arg(long, value_name = "X")]
+        late_spread: Option<f64>,
+        /// How many partitions hold the old and new rows of the changed keys, for a build by key
+        /// (default 3).
+        #[arg(long, value_name = "X")]
+        key_span: Option<f64>,
         #[command(flatten)]
         compiled: CompiledArg,
         #[command(flatten)]
@@ -1837,6 +1874,7 @@ impl ParityAnalysis {
                 limit,
                 models,
                 ignore_columns,
+                model_where,
                 common,
             } => (
                 Request::FingerprintSql {
@@ -1857,6 +1895,7 @@ impl ParityAnalysis {
                     scope: kumosql_cli::FingerprintScope {
                         models,
                         ignore_columns,
+                        model_where,
                     },
                     schema: common.schema,
                 },
@@ -1947,6 +1986,7 @@ impl ParityAnalysis {
                 batches,
                 seed,
                 change_kinds,
+                changing_tables,
                 compiled,
                 common,
             } => {
@@ -1963,6 +2003,7 @@ impl ParityAnalysis {
                         batches,
                         seed,
                         change_kinds,
+                        changing_tables,
                         schema: common.schema,
                     },
                     common.pretty,
@@ -1976,6 +2017,7 @@ impl ParityAnalysis {
                 cost,
                 costs,
                 overlaps,
+                usage,
                 graphs:
                     SnapshotGraphArgs {
                         base_compiled,
@@ -1994,6 +2036,7 @@ impl ParityAnalysis {
                         cost: cost.options(),
                         costs: costs.costs,
                         overlaps,
+                        usage,
                     },
                     schema: common.schema,
                 },
@@ -2126,6 +2169,8 @@ impl ParityAnalysis {
                 check,
                 exclude_moves,
                 max_attempts,
+                stats,
+                dry_run_bytes,
                 score_weights,
                 max_axis_worsening,
                 allow_worsening,
@@ -2166,6 +2211,11 @@ impl ParityAnalysis {
                                 max_axis_worsening: parse_float(max_axis_worsening)?,
                                 allow_worsening,
                             },
+                            cost: kumosql_cli::CostOptions {
+                                stats,
+                                dry_run_bytes,
+                                ..Default::default()
+                            },
                         },
                         schema: common.schema,
                     },
@@ -2205,6 +2255,7 @@ impl ParityAnalysis {
                 congruence,
                 ties,
                 stand_ins,
+                logical_tables,
                 cost,
                 admission,
                 common,
@@ -2245,6 +2296,7 @@ impl ParityAnalysis {
                         same_tie_breaking: ties.same_tie_breaking,
                         congruence: congruence.options(),
                         stand_ins,
+                        logical_tables,
                     },
                     admission: admission.admission(None),
                     schema: common.schema,
@@ -2266,6 +2318,8 @@ impl ParityAnalysis {
                 usd_per_gb_month,
                 schedules,
                 changed_fraction,
+                late_spread,
+                key_span,
                 common,
             } => (
                 Request::Advisor {
@@ -2285,6 +2339,8 @@ impl ParityAnalysis {
                         pricing: pricing.args(usd_per_gb_month),
                         schedules: schedules.files(),
                         changed_fraction: parse_float(changed_fraction)?,
+                        late_spread: parse_float(late_spread)?,
+                        key_span: parse_float(key_span)?,
                     },
                     schema: common.schema,
                 },

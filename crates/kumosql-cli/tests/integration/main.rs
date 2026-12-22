@@ -55,6 +55,7 @@ mod asset_index;
 mod baseline_gates;
 mod baseline_gates_schema;
 mod call_and_proof_options;
+mod command_options;
 mod commands;
 mod costs_and_reports;
 mod dataform_files;

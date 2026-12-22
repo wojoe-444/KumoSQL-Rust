@@ -252,6 +252,7 @@ fn pipeline_graph(
     run(
         py,
         Request::ParityCore(ParityCoreRequest::PipelineGraph {
+            jobs_where: Vec::new(),
             project_dir,
             compiled: None,
             jobs: Vec::new(),

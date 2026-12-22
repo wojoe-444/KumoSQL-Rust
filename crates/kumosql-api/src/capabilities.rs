@@ -704,6 +704,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "dataform-project",
                 "git-revision",
                 "compiled-graph-json",
+                "usage-export",
                 "table-schema",
                 "cost-stats",
                 "dry-run-bytes",
@@ -751,7 +752,13 @@ fn entry(command: Command) -> Option<Entry> {
             "minimize",
             "minimize",
             "kumosql_refactor::table_minimizer",
-            &["json-input", "table-schema", "compiled-graph-json"],
+            &[
+                "json-input",
+                "table-schema",
+                "compiled-graph-json",
+                "cost-stats",
+                "dry-run-bytes",
+            ],
         ),
         Command::Reduce => e(
             "reduce",
@@ -763,6 +770,9 @@ fn entry(command: Command) -> Option<Entry> {
                 "table-schema",
                 "usage-export",
                 "contracts",
+                "stand-in-contracts",
+                "cost-stats",
+                "dry-run-bytes",
             ],
         ),
         Command::Advisor => e(

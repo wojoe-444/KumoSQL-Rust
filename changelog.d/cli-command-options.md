@@ -1,0 +1,6 @@
+### New
+
+- **More options on the command line.** `untangle` and `baseline` take `--endpoint` and `--generated-model`; `serve` takes `--seeds` and `--timeout-seconds`; `advisor` takes `--late-spread` and `--key-span`; `reduce` takes `--logical-tables`; `minimize` takes `--stats` and `--dry-run-bytes`; `pipeline-graph` takes `--jobs-where`; `incremental` takes `--changing-table`; `ci-check` takes `--usage`, and its comment names the readers outside the project; plain `lineage` takes `--schema`; `rollups --mapping` takes `,fixed` and `,complete`.
+- **`fingerprint-sql --project` uses `--where` and `--key`.** `--model-where MODEL=PREDICATE` sets the predicate of one model, and a model without the key column gets the diagnostic `key_not_in_columns`. Options that did nothing with a project are now refused.
+- **`project-checks` and `incremental` read `--schema`.** `project-checks` finds reads of a partitioned source table without a partition filter, and `incremental` tests with the real columns of the source tables.
+- **`change-report` and `ci-check` name the files they could not read.** A file whose include or package may define actions is listed in `diagnostics` with the code `unread_definitions`. `change-report` also compares metrics with the `metrics` settings of `kumosql.yaml`.

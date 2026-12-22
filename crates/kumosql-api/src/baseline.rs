@@ -37,7 +37,8 @@ pub struct BaselineScoring {
     pub usage: Vec<PathBuf>,
     pub generated_tags: Vec<String>,
     pub generated_paths: Vec<String>,
-    /// `--group-by`, `tag_groups` and `score_weights`. Only these fields are read. With no
+    /// `--group-by`, `tag_groups`, `score_weights`, `endpoint_models` and `generated_models`. Only
+    /// these fields are read. With no
     /// grouping, `baseline write` uses `folder`, and `baseline update` keeps the file's.
     pub options: UntangleOptions,
 }
