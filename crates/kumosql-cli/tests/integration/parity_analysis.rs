@@ -1950,9 +1950,6 @@ fn an_asserted_unique_key_is_not_read_as_the_incremental_merge_key() {
     };
     // Dataform appends without a top-level `uniqueKey`; an assertion only checks afterwards
     let appended = run("");
-    assert_eq!(
-        run(", assertions: { uniqueKey: [\"order_id\"] }"),
-        appended
-    );
+    assert_eq!(run(", assertions: { uniqueKey: [\"order_id\"] }"), appended);
     assert_ne!(run(", uniqueKey: [\"order_id\"]"), appended);
 }
