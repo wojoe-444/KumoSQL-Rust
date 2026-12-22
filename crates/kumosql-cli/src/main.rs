@@ -3,9 +3,11 @@
 
 mod config_args;
 mod cost_args;
+mod equivalence_args;
 mod existing_args;
 mod format_args;
 mod malloy_args;
+mod mcp_serve_args;
 
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
@@ -668,6 +670,9 @@ enum Cmd {
     ParityCore(parity_core_args::ParityCore),
     #[command(flatten)]
     ProjectReports(project_report_args::ProjectReports),
+    /// The saved crosswalk: which tables and columns are equal, differ or have no counterpart.
+    #[command(subcommand)]
+    Equivalence(equivalence_args::Equivalence),
     /// Print the settings of kumosql.yaml after flags are applied; --explain shows each origin.
     Config {
         /// The project folder, overriding project_dir.
@@ -1091,6 +1096,10 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
             let common = cmd.common_mut();
             (&mut common.schema, common.pretty, in_use)
         }
+        Cmd::Equivalence(cmd) => match cmd.common_mut() {
+            Some(common) => (&mut common.schema, common.pretty, false),
+            None => return Ok(None),
+        },
         Cmd::Metrics(args) => {
             let common = args.common_mut();
             (&mut common.schema, common.pretty, false)
@@ -1828,6 +1837,7 @@ fn request(
         } => (Request::CacheClear { dir: cache_dir }, output.pretty),
         Cmd::ParityCore(inner) => inner.request()?,
         Cmd::ProjectReports(inner) => inner.request()?,
+        Cmd::Equivalence(inner) => inner.request()?,
         Cmd::Config {
             project_dir,
             schema,
@@ -2007,6 +2017,11 @@ fn cli_main() -> ExitCode {
                 let _ = e.print();
                 return ExitCode::SUCCESS;
             }
+            let emit = if mcp_serve_args::requested(&args) {
+                mcp_serve_args::refuse
+            } else {
+                emit
+            };
             if let Err(error) = &loaded {
                 // A broken config file is the first thing to fix.
                 let pretty = std::env::args_os().any(|a| a == "--pretty");
@@ -2028,6 +2043,19 @@ fn cli_main() -> ExitCode {
             Ok(true) => ExitCode::SUCCESS,
             _ => ExitCode::FAILURE,
         };
+    }
+    if let Cmd::Local(local_args::Local::Mcp(local_args::Mcp::Serve(serve))) = cli.command {
+        let config = match loaded {
+            Ok(config) => config,
+            Err(error) => return mcp_serve_args::refuse(&Output::error(&error, false)),
+        };
+        let wanted = cli.cache
+            || cli.cache_dir.is_some()
+            || config
+                .as_ref()
+                .is_some_and(|c| c.settings.cache == Some(true));
+        let cache = (wanted && !cli.no_cache).then_some(cli.cache_dir);
+        return serve.run(config.as_ref(), cache);
     }
     let pretty_flag = std::env::args_os().any(|a| a == "--pretty");
     // A schema or an LSP session reads no project, so the file is not read for them.

@@ -45,6 +45,7 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql assets tableau <path>` | Table reads from Tableau workbooks |
 | `kumosql assets notebook <path>` | Table reads and writes from notebook SQL cells |
 | `kumosql change-report <base> <head>` | Model changes between two Dataform project states, each a local folder or a git revision; `--format markdown\|sarif` for pull requests. `--fail-on behavior_change` is a [CI gate](baseline-gates.md) for protected outputs |
+| `kumosql mcp serve [<project>]` | The stdio [MCP server](mcp-server.md) for an agent: it loads the project once and answers one question per call |
 | `kumosql mcp tools` | Available local MCP tools and their input schemas |
 | `kumosql mcp call <project-dir> <tool> [--arguments FILE]` | One bounded answer from a local tool |
 | `kumosql facts <project-dir>` | Dataform assertions as facts and a reusable contract manifest |
@@ -69,6 +70,10 @@ Every command below is in the 0.4.4 CLI. The first table lists the commands of t
 | `kumosql shared-logic <project-dir> [--jobs FILE]...` | SELECTs repeated, exactly or nearly, across models, each as a proposed shared model with its proof |
 | `kumosql filter-pushdown <project-dir> [--jobs FILE]...` | Filters every reader of a model applies, so the model could apply them once |
 | `kumosql report-map <project-dir> --report MODEL [--models DIR]` | The columns of a SQL report mapped onto the fields of a Malloy model, with a draft Malloy query |
+| `kumosql equivalence list [--table T] [--column C] [--status S]` | The saved crosswalk: tables and columns that are equal, differ on purpose or have no counterpart |
+| `kumosql equivalence add LEFT RIGHT [LEFTCOL=RIGHTCOL]... [--whole] [--status S]` | Save an entry. Writes to the KumoSQL data folder or `--data-dir` |
+| `kumosql equivalence remove RIGHT [--left T] [--status S]` | Delete entries of the saved crosswalk |
+| `kumosql equivalence suggest <project-dir> --left TABLES --right TABLES` | Candidate entries between two sets of tables, matched on what their columns mean. Saves nothing |
 | `kumosql infer-schema <project-dir>` | The columns of undeclared source tables, derived from how the project reads them: [labeled `inferred_from_usage`](pipeline-analysis.md#column-lists-from-a-snapshot-or-from-usage), never complete, with a read-only SQL existence check |
 | `kumosql capabilities` | The commands, schemas, input formats and optional features of this binary, as `kumosql/capabilities/v1` |
 | `kumosql cache clear [--cache-dir DIR]` | Empty the local [analysis cache](analysis-cache.md) folder created by `--cache` (`kumosql/cache-clear/v1`) |
@@ -216,7 +221,7 @@ Most teams already run `dataform compile --json` (or an equivalent compile scrip
 
 | Command | Flag |
 | --- | --- |
-| `actions`, `transforms`, `reduce`, `shared-models`, `overlap`, `rollups`, `consolidate`, `view-candidates`, `repeated-work`, `advisor`, `table-profile`, `duplicate-drift`, `metric-candidates`, `metric-diff`, `incremental`, `find-expression`, `definition-conflicts`, `policy-tags`, `boundary`, `shared-logic`, `filter-pushdown`, `report-map` | `--compiled FILE` for `PROJECT_DIR` |
+| `actions`, `transforms`, `reduce`, `shared-models`, `overlap`, `rollups`, `consolidate`, `view-candidates`, `repeated-work`, `advisor`, `table-profile`, `duplicate-drift`, `metric-candidates`, `metric-diff`, `incremental`, `find-expression`, `definition-conflicts`, `policy-tags`, `boundary`, `shared-logic`, `filter-pushdown`, `report-map`, `equivalence suggest`, `mcp serve` | `--compiled FILE` for `PROJECT_DIR` |
 | `untangle` | `--compiled FILE` for `PROJECT_DIR`, `--compare-compiled FILE` for `--compare` |
 | `change-report` | `--base-compiled FILE` for `BASE`, `--compiled FILE` (or `--head-compiled`) for `HEAD` |
 | `lineage` | `--compiled FILE` alone, as before with `--compiled-graph` |
@@ -741,6 +746,14 @@ kumosql change-report base head --pretty
 
 Supply two Dataform project states, each a local folder or a [git revision](#comparing-git-revisions). An optional `--schema` applies to both. The `changes` array lists added, removed and modified models by key. A rename appears as a removal and an addition. Each change includes a verification label and check outcomes, downstream consumers and whether the reader list is complete. `consumers` lists the `models` and the `assertions` that read the changed model apart; when `complete` is `false`, `incomplete_reasons` says why, as sorted `{code, affected}` entries (a diagnostic code such as `parse_error` or `unknown_reads`, or `low_confidence_edge`, with the actions it concerns by name, never SQL). With a compiled graph a model is verified on the graph's SQL, not on its `.sqlx` text, and an action the graph lists with its dependencies does not make the list incomplete when only its SQL could not be parsed. A changed output contract can also list added, removed or reordered columns, changed lineage and changes in table reads. `definition_changed` names execution settings that changed besides the full-refresh query, such as `disabled` or an incremental table's `incremental_query` and `merge_key`, without their SQL; such a change is never labelled proven. Each modified model also has a `class` (`config_only`, `refactor`, `behavior_change` or `unclassified`) with its `class_evidence`; see [change classes](cost-and-change-reports.md#change-classes). Costs are unavailable because this command takes no billing data, and each `cost` says so in `missing_input`. With `--stats FILE` (repeatable), `--dry-run-bytes FILE` or the rate flags `--slot-ms-per-gb`, `--usd-per-tb` and `--usd-per-slot-hour` (defaults from `cost_rates` of `kumosql.yaml`), each change also has a `cost_estimate` with the bytes, slot time and money of the model `before` and `after`, each with its source or the input that is missing; see [cost estimates](cost-estimates.md). A verification labelled `unproven` carries an `unknown_reason` (a typed code, where, and what would settle it; fragments never include literals). Check `diagnostics` for the snapshot, asset and diagnostic code before relying on an empty change list. `--usage FILE` (repeatable, or the `usage` key of `kumosql.yaml`) adds [readers outside the project](external-consumers.md): each change lists the BI workbooks, scheduled jobs and warehouse readers it reaches as `external_consumers`, with the columns they read, and `unmatched_external_consumers` lists readers of tables neither snapshot has. Each change also has the project-relative `file` of the model and, when both files could be read, the `line` of the first difference in it. The command skips overlap searches and excludes raw diagnostic text, proof details and timestamps. It applies no edits. `--format markdown` prints a pull request comment (a table of changed models with class, verification, consumers including external ones and changed lineage columns, then details) and `--format sarif` code scanning annotations; see [Markdown and SARIF output](#markdown-and-sarif-output). A git revision is read read-only from the object store; see [Comparing git revisions](#comparing-git-revisions).
 
+### Serve MCP to an agent
+
+```sh
+kumosql mcp serve dataform --schema schema.sql
+```
+
+Runs the [MCP server](mcp-server.md) over stdin and stdout until stdin closes. It loads the project once, reloads it after an edit, and answers one question per call. `PROJECT` is a Dataform folder, a folder of `.sql` files or the JSON of `dataform compile --json`; without one (and without `project_dir` in `kumosql.yaml`) the server answers questions about inline SQL and serves the saved data profiles. A server that cannot start prints one line on stderr and exits with status 2, and stdout stays empty. See [inputs, files it touches and client setup](mcp-server.md#start-the-server).
+
 ### Discover and call local MCP tools
 
 ```sh
@@ -749,11 +762,11 @@ kumosql mcp call dataform list_tables
 kumosql mcp call dataform describe_table --arguments describe.json
 ```
 
-For the last example, `describe.json` contains `{"table":"summary","max_bytes":1000}`. The file must contain a JSON object (a leading UTF-8 BOM is stripped). Omitting it supplies `{}`. Each entry in `tools` includes an `inputSchema` with accepted arguments. The available offline tools are `list_tables`, `find_tables`, `describe_table`, `trace_column`, `impact`, `rows_filtered`, `find_existing`, `compare_queries`, `clean_query`, `rewrite_query`, `fix_query`, `format_query`, `convert_to_sqlx`, `project_checks`, `deployed_status`, `check_malloy` (inline `text` only), `metric_consistency`, `check_fd_contracts`, `check_stand_ins`, `semantic_coverage` and `cube_plan`. The semantic tools read the `semantic:` paths of `kumosql.yaml` when a call names no input, and their path arguments may name files inside the project folder or the configured paths (see [semantic tools](mcp-server.md#semantic-tools-and-kumosqlyaml)). Unsupported tools, invalid arguments and unresolved requests return an input error with a structural reason and without echoing private SQL, identifiers or file contents.
+For the last example, `describe.json` contains `{"table":"summary","max_bytes":1000}`. The file must contain a JSON object (a leading UTF-8 BOM is stripped). Omitting it supplies `{}`. Each entry in `tools` includes an `inputSchema` with accepted arguments. The available offline tools are `describe_table`, `trace_column`, `impact`, `find_existing`, `find_tables`, `compare_queries`, `check_query`, `profile_table` (inline `data` only), `list_tables`, `clean_query`, `rewrite_query`, `fix_query`, `format_query`, `convert_to_sqlx`, `project_checks`, `join_profile` (inline `left_rows` and `right_rows` only), `rows_filtered`, `deployed_status`, `writers`, `readers`, `freshness`, `owner`, `where_defined`, `check_malloy` (inline `text` only), `metric_consistency`, `reconcile_summary` (inline `result` only), `check_fd_contracts`, `check_stand_ins`, `semantic_coverage` and `cube_plan`. The asset tools (`writers` to `where_defined`) answer from the project's own code: they have no job history here, and say so. The other tools need the files or inputs of [`mcp serve`](mcp-server.md#start-the-server) or are commands of their own (`shared-core`, `suggest-tests`). The semantic tools read the `semantic:` paths of `kumosql.yaml` when a call names no input, and their path arguments may name files inside the project folder or the configured paths (see [semantic tools](mcp-server.md#semantic-tools-and-kumosqlyaml)). Unsupported tools, invalid arguments and unresolved requests return an input error with a structural reason and without echoing private SQL, identifiers or file contents.
 
 The `result` object contains the tool's answer, with tool-specific fields, counts and next steps. The tool bounds the compact answer to about 2 KB by default. Use `max_bytes` (1,000–20,000; the answer never exceeds it) to change the size bound. A cut answer has `truncated: true` and a `cursor`; pass it back in `--arguments` as `cursor` (not with `offset`) for the next page. Answers cite project-relative files and action keys under `references`. Successful answers may contain expressions from the project. Treat them as project data. Suggestions in an answer can mention other server tools. Only the tools listed by `mcp tools` are callable here.
 
-Each call uses the given Dataform project in memory. It starts no server or external program, reads no saved profiles or crosswalks, and writes no cache or logs. Warehouse calls, DuckDB execution and tool-specified file access are unavailable.
+Each call uses the given Dataform project in memory. It starts no server or external program, reads no saved profiles or crosswalks, and writes no cache or logs. Warehouse calls, DuckDB execution and tool-specified file access are unavailable. `mcp serve` reads files and DuckDB databases inside the project folder.
 
 ### Facts, proofs and checks
 
@@ -845,6 +858,23 @@ Finds filters that every reader of a model applies, so the model could apply the
 
 Maps each output column of a SQL report onto the measures and dimensions of a Malloy model. A column is `proven` when the field has the same table, aggregate, columns and filters, `likely` when part of that evidence is missing, and `no_measure_yet` otherwise; a similar name alone never proves anything. The report also has Malloy to add for what the model lacks and `draft_malloy`, a query that keeps the report's filters and grain. `--models` defaults to `semantic.models` of `kumosql.yaml`. Give `--schema` when the report reads undeclared columns.
 
+### `kumosql equivalence list|add|remove|suggest`
+
+```sh
+kumosql equivalence suggest dataform --left legacy --right mart
+kumosql equivalence add mart.orders legacy.orders order_id=id amount=total --verified-at 2026-12-01
+kumosql equivalence add mart.orders legacy.orders_net net=total --status differs --explanation "net of tax"
+kumosql equivalence add - legacy.audit_log --status missing
+kumosql equivalence list --table legacy.orders
+kumosql equivalence remove legacy.orders
+```
+
+The crosswalk records how the tables of two versions of a project correspond. An `equal` entry says `RIGHT` holds the same values as `LEFT`, in the listed column pairs or, with `--whole`, in every column. It is a declaration, not a proof: any proof that reads `RIGHT` may assume it, so check it first. `differs` and `missing` entries are records only and never enter a proof. `metrics consistency` and `definition-conflicts --data-dir` treat a `differs` entry as acknowledged.
+
+`add` and `remove` write `equivalences.json` (`equal`) or `crosswalk.json` (`differs`, `missing`) in the KumoSQL data folder (`KUMOSQL_HOME`, else the platform's) or in `--data-dir`. They write nothing else, and they refuse to write when either file cannot be read as a whole. An entry that repeats or contradicts a saved one is refused; remove the old one first.
+
+`suggest` compares every table `--left` names with every table `--right` names. Each takes tables, datasets, project folders, name prefixes or globs. Columns match on the source column, aggregate or expression behind them, whatever they are called, and a shared name alone never makes a suggestion. Each suggestion has a `score`, what to `review`, and a `command_hint` that would save it. It proposes `equal` only when the grain and the row filters of both tables agree. Nothing is saved.
+
 ### `kumosql overlap <project-dir> (--model MODEL | --sql SQL) [--min-coverage RATIO]`
 
 Compares the target with every other table of the project. A column whose lineage or type is unknown no longer rules a table out: the known columns are compared and each match carries `coverage` (`known_columns`, `total_columns`, `ratio`) and `unknown_columns` (names only). A match that holds for the known columns of a partly known target has the kind `known_columns_match` (confidence `low`), never `same_meaning` or `contains`, and sorts after both. `--min-coverage` (0 to 1, default 0.5) is the smallest share of the target's columns that must be known; a table under it, or a target with no known column, is skipped as `incomplete_lineage` and counted in `skipped`.
@@ -915,7 +945,7 @@ Prints one `kumosql/capabilities/v1` document that lists what this binary has, s
 
 - `features`: the optional Cargo features compiled in (`lsp`).
 - `commands`: every command that prints a report, with its `invocation`, `schema` id and `schema_version`, the `kumosql_api` function (`api_function`) and library module that run it, and the `inputs` it accepts (ids described in `input_formats`).
-- `other_commands`: `schema`, and `lsp` with `available` set from the build.
+- `other_commands`: `schema`, `mcp serve`, and `lsp` with `available` set from the build.
 
 The list is generated from the registry the commands are built from, and `docs/command-map.md` repeats it in a table that a test keeps equal, so neither can drift. The document is stable across patch releases: a patch release never removes or renames a command, an input format id or a field, and for one feature set only `kumosql_version` differs between releases. `kumosql schema capabilities` prints its schema.
 

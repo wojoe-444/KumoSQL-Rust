@@ -1233,7 +1233,15 @@ fn every_top_level_subcommand_maps_to_command_enum() {
         // catalog-import)
         if matches!(
             name.as_str(),
-            "schema" | "lsp" | "mcp" | "malloy" | "metrics" | "baseline" | "cache" | "catalog"
+            "schema"
+                | "lsp"
+                | "mcp"
+                | "malloy"
+                | "metrics"
+                | "baseline"
+                | "cache"
+                | "catalog"
+                | "equivalence"
         ) {
             continue;
         }

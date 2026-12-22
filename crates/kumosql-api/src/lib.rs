@@ -124,6 +124,8 @@ pub use cube_plan::{
 };
 mod config;
 pub use config::*;
+mod equivalence;
+pub use equivalence::*;
 mod untangle_options;
 pub use kumosql_analysis::untangle_groups::GroupBy;
 pub use untangle_options::{check_score_weights, UntangleGates, UntangleOptions};
@@ -162,6 +164,8 @@ pub use format_files::{
 };
 mod local;
 pub use local::*;
+mod mcp_serve;
+pub use mcp_serve::{mcp_cache_dir, mcp_serve, McpPrincipals, McpServeOptions};
 mod capabilities;
 pub use capabilities::{
     api_function, capabilities, invocation, library_module, Capabilities, CommandCapability,
@@ -372,6 +376,10 @@ define_commands! {
     SharedLogic => ("shared-logic", false),
     FilterPushdown => ("filter-pushdown", false),
     ReportMap => ("report-map", false),
+    EquivalenceList => ("equivalence-list", false),
+    EquivalenceAdd => ("equivalence-add", false),
+    EquivalenceRemove => ("equivalence-remove", false),
+    EquivalenceSuggest => ("equivalence-suggest", false),
     Replay => ("replay", false),
     CacheClear => ("cache-clear", false),
     CatalogImport => ("catalog-import", false),
@@ -1723,6 +1731,8 @@ pub enum Request {
     ParityCore(ParityCoreRequest),
     /// One analysis over one project folder (see [`ProjectReport`]).
     ProjectReport(ProjectReportRequest),
+    /// List, add or remove entries of the saved crosswalk.
+    Equivalence(EquivalenceRequest),
     /// `change-report`, `untangle` or `project-checks` printed as Markdown or SARIF
     /// (`--format`): the request runs as usual and its document is rendered.
     Rendered(Box<RenderedRequest>),
@@ -2362,6 +2372,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::JoinOrder { .. }
         | Request::Capabilities { .. }
         | Request::CacheClear { .. }
+        | Request::Equivalence(_)
         | Request::Usage { .. }
         | Request::McpTools
         | Request::Config { .. }
@@ -2393,6 +2404,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::JoinOrder { .. }
         | Request::Capabilities { .. }
         | Request::CacheClear { .. }
+        | Request::Equivalence(_)
         | Request::Usage { .. }
         | Request::McpTools
         | Request::Config { .. }
@@ -2791,6 +2803,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         ),
         Request::ParityCore(inner) => inner.run(schema, pretty),
         Request::ProjectReport(inner) => inner.run(schema, pretty),
+        Request::Equivalence(inner) => inner.run(pretty),
         Request::Rendered(_) => Output::error(&CliError::internal("unrendered request"), pretty),
         Request::TableProfile {
             project_dir,

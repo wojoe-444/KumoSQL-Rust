@@ -1,0 +1,139 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/equivalence-add.schema.json",
+  "title": "kumosql equivalence-add",
+  "description": "The crosswalk entry that was saved.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "added",
+    "file",
+    "assumed_by_proofs"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/equivalence-add/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "added": {
+      "$ref": "#/$defs/entry"
+    },
+    "file": {
+      "description": "The file it is in, inside the crosswalk folder.",
+      "enum": [
+        "equivalences.json",
+        "crosswalk.json"
+      ]
+    },
+    "assumed_by_proofs": {
+      "description": "Whether proofs may assume the entry (status equal).",
+      "type": "boolean"
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "entry": {
+      "type": "object",
+      "required": [
+        "left",
+        "right",
+        "columns",
+        "whole",
+        "status",
+        "explanation",
+        "evidence",
+        "verified_at",
+        "label"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "left": {
+          "description": "The table that stands for both; null when the right table has no counterpart.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "right": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "columns": {
+          "description": "[left column, right column] pairs; null for a column with no counterpart.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "whole": {
+          "description": "The tables hold the same rows, and a column that is not listed keeps its name.",
+          "type": "boolean"
+        },
+        "status": {
+          "enum": [
+            "equal",
+            "differs",
+            "missing"
+          ]
+        },
+        "explanation": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "evidence": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verified_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "description": "The entry in words.",
+          "type": "string"
+        }
+      }
+    }
+  }
+}

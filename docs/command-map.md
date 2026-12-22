@@ -12,8 +12,8 @@ a patch release never removes or renames a command, an input format id or a fiel
 `kumosql_version` differs between two builds with the same features. New commands arrive in minor
 releases and add rows to `commands`.
 
-`kumosql lsp` (feature `lsp`) and `kumosql schema` print no report and are listed under
-`other_commands`. The `features` list names the optional Cargo features compiled into the binary
+`kumosql lsp` (feature `lsp`), `kumosql mcp serve` and `kumosql schema` print no report and are
+listed under `other_commands`. The `features` list names the optional Cargo features compiled into the binary
 (`lsp`); the Python package is built without optional features.
 
 ## Commands
@@ -109,6 +109,10 @@ schema` name is the first column.
 | `shared-logic` | `kumosql shared-logic` | `kumosql_api::shared_logic` | `kumosql_analysis::shared_logic` | `kumosql/shared-logic/v1` |
 | `filter-pushdown` | `kumosql filter-pushdown` | `kumosql_api::filter_pushdown` | `kumosql_rewrite::filter_pushdown` | `kumosql/filter-pushdown/v1` |
 | `report-map` | `kumosql report-map` | `kumosql_api::report_map` | `kumosql_analysis::report_map` | `kumosql/report-map/v1` |
+| `equivalence-list` | `kumosql equivalence list` | `kumosql_api::equivalence_list` | `kumosql_analysis::equivalences` | `kumosql/equivalence-list/v1` |
+| `equivalence-add` | `kumosql equivalence add` | `kumosql_api::equivalence_add` | `kumosql_analysis::equivalences` | `kumosql/equivalence-add/v1` |
+| `equivalence-remove` | `kumosql equivalence remove` | `kumosql_api::equivalence_remove` | `kumosql_analysis::equivalences` | `kumosql/equivalence-remove/v1` |
+| `equivalence-suggest` | `kumosql equivalence suggest` | `kumosql_api::equivalence_suggest` | `kumosql_analysis::crosswalk` | `kumosql/equivalence-suggest/v1` |
 | `replay` | `kumosql replay` | `kumosql_api::replay` | `kumosql_prover::record` | `kumosql/replay/v1` |
 | `cache-clear` | `kumosql cache clear` | `kumosql_api::cache_clear` | `kumosql_pipeline::analysis_cache` | `kumosql/cache-clear/v1` |
 | `catalog-import` | `kumosql catalog import` | `kumosql_api::catalog_import` | `kumosql_assets::openmetadata_import` | `kumosql/catalog-import/v1` |
@@ -153,6 +157,7 @@ schema (`kumosql schema error`) but no command line of its own.
 | `openmetadata-entities` | OpenMetadata entity documents (JSON or YAML): one entity, a list, an API list response, a kumosql OpenMetadata export bundle, or a folder of them; read locally, never fetched |
 | `stand-in-contracts` | kumosql/stand-in/v1 contracts (YAML or JSON, one per file) or header-less equivalence files (version: 1 and a contracts list), as files or folders: a stand-in table, its canonical table, keys and mapped columns (names or expressions), with optional scopes, grouping, pivot or a stand-in function |
 | `boundary-file` | A YAML or JSON file naming the producers and consumers outside the repository, with the local files that hold their SQL, Malloy or other text (paths relative to the file) |
+| `crosswalk` | The saved crosswalk: equivalences.json (equal) and crosswalk.json (differs, missing) in the KumoSQL data folder or the folder given with --data-dir |
 
 ## Library modules and their commands
 
@@ -170,14 +175,14 @@ means adding a command or writing down why not.
 | `kumosql_analysis::audit_columns` | | Library-only: proposes load-timestamp columns from comparison results a caller produced; no local input format is defined. |
 | `kumosql_analysis::baseline` | `baseline-write`, `baseline-update`, `untangle` | |
 | `kumosql_analysis::cost` | `change-report`, `untangle`, `cube-plan` | |
-| `kumosql_analysis::crosswalk` | | Library-only: column crosswalk suggestions over equivalences an application keeps. |
+| `kumosql_analysis::crosswalk` | `equivalence-suggest` | |
 | `kumosql_analysis::cube_existing` | `cube-plan` | |
 | `kumosql_analysis::cube_plan` | `cube-plan` | |
 | `kumosql_analysis::cube_semantic` | `cube-plan` | |
 | `kumosql_analysis::data_profile` | | Generates read-only profiling SQL for a caller-supplied executor. `kumosql` runs no SQL; `containment` reads the saved profiles. |
 | `kumosql_analysis::duckdb_executor` | | Runs generated SQL on a caller's DuckDB database. The command line runs no SQL. |
 | `kumosql_analysis::duplicates` | `duplicates` | |
-| `kumosql_analysis::equivalences` | | Saved column equivalences kept by an application; state, not an analysis. |
+| `kumosql_analysis::equivalences` | `equivalence-list`, `equivalence-add`, `equivalence-remove` | |
 | `kumosql_analysis::expression_search` | `find-expression` | |
 | `kumosql_analysis::fingerprint` | `fingerprint-sql` | |
 | `kumosql_analysis::incremental` | `incremental` | |
@@ -195,9 +200,9 @@ means adding a command or writing down why not.
 | `kumosql_analysis::repeated_work` | `repeated-work` | |
 | `kumosql_analysis::report_map` | `report-map` | |
 | `kumosql_analysis::rollups` | `rollups` | |
-| `kumosql_analysis::semantic_contracts` | | Exposed offline through MCP tools `check_fd_contracts` and `check_stand_ins` (via `kumosql mcp call` and `kumosql-mcp`), with inline text, path arguments or the `semantic.contracts` of `kumosql.yaml`; `fd_contract_consumers` and `resolve_stand_in_tables` back their table resolution, check SQL and consumer lists. |
+| `kumosql_analysis::semantic_contracts` | | Exposed offline through MCP tools `check_fd_contracts` and `check_stand_ins` (via `kumosql mcp call` and `kumosql mcp serve`), with inline text, path arguments or the `semantic.contracts` of `kumosql.yaml`; `fd_contract_consumers` and `resolve_stand_in_tables` back their table resolution, check SQL and consumer lists. |
 | `kumosql_analysis::contract_tables` | | Contract table name resolution (exact key, Dataform naming settings, unique table name, logical names): used by `check_fd_contracts`, `check_stand_ins` (`logical_tables`, `logical_tables_text`, or `semantic.logical_tables`) and the stand-in rewrites of `reduce`, `verify`, `apply-plan` and `plan-refactor` (`--logical-tables` or `semantic.logical_tables`). |
-| `kumosql_analysis::semantic_coverage` | | Exposed offline through MCP tool `semantic_coverage` (via `kumosql mcp call` and `kumosql-mcp`), with Malloy models, output specs, a catalog and BI dashboards inline, by path or from `semantic:` of `kumosql.yaml`. |
+| `kumosql_analysis::semantic_coverage` | | Exposed offline through MCP tool `semantic_coverage` (via `kumosql mcp call` and `kumosql mcp serve`), with Malloy models, output specs, a catalog and BI dashboards inline, by path or from `semantic:` of `kumosql.yaml`. |
 | `kumosql_analysis::semantic_parity` | `semantic-parity` | |
 | `kumosql_analysis::shared_core` | `shared-core` | |
 | `kumosql_analysis::shared_logic` | `shared-logic` | |
@@ -270,7 +275,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::view_definitions` | | Support module: view definitions loaded for lineage. |
 | `kumosql_pipeline::warehouse_schema` | | Support module: warehouse schema snapshot type; `--schema` reads schemas. |
 | `kumosql_pipeline::workflow_configs` | | Support module: workflow configuration reader for the loader. |
-| `kumosql_pipeline::writers` | | Writes project files. The command line writes no files. |
+| `kumosql_pipeline::writers` | | Library-only: the job statements that write each table, a part of `lineage --jobs`. |
 | `kumosql_refactor::advisor` | `advisor` | |
 | `kumosql_refactor::assumed_facts` | `reduce`, `verify`, `apply-plan`, `consolidate`, `model-reuse` | |
 | `kumosql_refactor::backtest` | | Compares predicted with measured savings from a ledger an application keeps. |
@@ -338,8 +343,8 @@ here, or that have no analysis to expose.
 | `kumosql-eval` | no | In-memory evaluator behind `eval`. |
 | `kumosql-facts` | no | Fact graph behind `facts`, `facts-propagate` and `contracts-admit`. |
 | `kumosql-googlesql-fixtures` | no | Test fixtures. |
-| `kumosql-lineage` | no | Documentation generator. |
-| `kumosql-mcp` | no | Tools behind `mcp tools` and `mcp call`. |
+| `kumosql-lineage` | no | Library-only: complete column lineage of BigQuery scripts for language bindings. `lineage` reports lineage from `kumosql_pipeline`. |
+| `kumosql-mcp` | no | The server and tools behind `mcp serve`, `mcp tools` and `mcp call`. |
 | `kumosql-pipeline` | yes | |
 | `kumosql-protocol` | no | Wire types for the inline protocol. |
 | `kumosql-prover` | no | Equivalence prover behind `prove`, `query-containment`, `simplify-fd` and `ties`. |
