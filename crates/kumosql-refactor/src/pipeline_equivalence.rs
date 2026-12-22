@@ -321,7 +321,7 @@ fn refused_verdict(code: AdmissionCode, detail: impl Into<String>) -> Admission 
 
 use crate::sqltools::{
     bare_reads, cte_names, nondeterministic, print, query_or_error, replace_in_query,
-    run_dependent, single_query, table_for, ReplaceError,
+    run_dependent, run_dependent_beyond_stable, single_query, table_for, ReplaceError,
 };
 
 pub const MAX_INLINE_CHARS: usize = 400_000;
@@ -1200,7 +1200,12 @@ pub fn prove_models(
         let Some(parsed) = single_query(&sql) else {
             continue;
         };
-        if !run_dependent(&parsed).is_empty() {
+        let run_dependent = if options.admit_execution {
+            run_dependent_beyond_stable(&parsed)
+        } else {
+            run_dependent(&parsed)
+        };
+        if !run_dependent.is_empty() {
             continue; // two runs of it differ, even when another model has the same SQL
         }
         let shortcut = nondeterministic(&parsed).is_empty();
@@ -1367,8 +1372,26 @@ pub fn prove_models(
     } else {
         attempts.push(layered_decision);
     }
-    let flat_a = inlined(pipeline, &a, &options.declared);
-    let flat_b = inlined(pipeline, &b, &options.declared);
+    // Upstream stable-per-query calls are pasted in as well: a proof over them states the
+    // stable-query premise, which `decide` refuses unless execution assumptions are admitted.
+    let flat = |key: &str, stable: &mut BTreeSet<String>, blocked: &mut Option<String>| {
+        let mut expansion = Expansion {
+            through_stable: true,
+            ..Expansion::default()
+        };
+        let flat = expansion.flat(pipeline, key, &options.declared);
+        stable.append(&mut expansion.stable);
+        if let Some(why) = expansion.blocked {
+            blocked.get_or_insert(why);
+        }
+        flat
+    };
+    let mut stable_upstream = BTreeSet::new();
+    let mut run_blocked = None;
+    let flat_a = flat(&a, &mut stable_upstream, &mut run_blocked);
+    let flat_b = flat(&b, &mut stable_upstream, &mut run_blocked);
+    // a proof found only through such a call and refused for it: another route may need no premise
+    let mut refused_stable: Option<PipelineResult> = None;
     let mut direct_reason = None;
     if let (Some((fa, ua)), Some((fb, ub))) = (&flat_a, &flat_b) {
         let direct = prove(fa, fb, false);
@@ -1377,9 +1400,16 @@ pub fn prove_models(
         if direct.status == EquivalenceStatus::Proven {
             let used: Vec<Equivalence> =
                 crate::util::dedup_keep_order(ua.iter().chain(ub).cloned());
-            let verdict = finish("inlined", &direct, decision, &used, &[]);
-            if verdict.admission.permitted || refused_proof.is_none() {
+            let mut verdict = finish("inlined", &direct, decision, &used, &[]);
+            if verdict.admission.permitted {
                 return Ok(verdict);
+            }
+            if refused_proof.is_none() {
+                if stable_upstream.is_empty() {
+                    return Ok(verdict);
+                }
+                name_stable_upstream(&mut verdict.admission, &stable_upstream);
+                refused_stable = Some(verdict);
             }
         } else {
             direct_reason = Some(direct.reason);
@@ -1430,7 +1460,7 @@ pub fn prove_models(
             .fallback_reason
             .map(|why| format!("congruence did not apply: {why}"));
     }
-    if let Some(verdict) = refused_proof {
+    if let Some(verdict) = refused_proof.or(refused_stable) {
         return Ok(verdict);
     }
     if options.conditional {
@@ -1475,6 +1505,9 @@ pub fn prove_models(
         }
     }
     let mut reason = direct_reason.unwrap_or(layered.reason);
+    if let Some(why) = run_blocked {
+        reason = format!("{why}; {reason}");
+    }
     if let Some(note) = congruence_note {
         reason = format!("{reason}; {note}");
     }
@@ -1497,7 +1530,9 @@ pub fn prove_models(
     outcome.lemmas = notes;
     if let Some(check) = &options.bounded_check {
         let (left, right) = match (&flat_a, &flat_b) {
-            (Some((fa, _)), Some((fb, _))) => (fa.clone(), fb.clone()),
+            (Some((fa, _)), Some((fb, _))) if stable_upstream.is_empty() => {
+                (fa.clone(), fb.clone())
+            }
             _ => (left_sql, right_sql),
         };
         outcome.bounded = check(&left, &right);
@@ -1511,10 +1546,70 @@ pub fn inlined(
     key: &str,
     declared: &[Equivalence],
 ) -> Option<(String, Vec<Equivalence>)> {
-    let mut used = Vec::new();
-    let query = expand(pipeline, key, &[], declared, &mut used)?;
-    let sql = print(&query);
-    (sql.len() <= MAX_INLINE_CHARS).then_some((sql, used))
+    Expansion::default().flat(pipeline, key, declared)
+}
+
+/// One [`inlined`] run: what it may paste in, and what it met.
+#[derive(Default)]
+struct Expansion {
+    /// Paste in upstream models that call stable-per-query functions, and list them in `stable`.
+    /// A proof over the result rests on [`kumosql_prover::volatile::STABLE_QUERY_ASSUMPTION`],
+    /// which the prover states itself. Off: such a model ends the expansion.
+    through_stable: bool,
+    used: Vec<Equivalence>,
+    /// `<model> calls <functions>` for each pasted model with stable-per-query calls.
+    stable: BTreeSet<String>,
+    /// Why an upstream model could not be pasted in, when its rows change from run to run. Names
+    /// functions, never SQL text.
+    blocked: Option<String>,
+}
+
+impl Expansion {
+    fn flat(
+        &mut self,
+        pipeline: &Pipeline,
+        key: &str,
+        declared: &[Equivalence],
+    ) -> Option<(String, Vec<Equivalence>)> {
+        let query = expand(pipeline, key, &[], declared, self)?;
+        let sql = print(&query);
+        (sql.len() <= MAX_INLINE_CHARS).then(|| (sql, std::mem::take(&mut self.used)))
+    }
+
+    /// Whether the query of upstream model `key` may stand for its table.
+    fn admits(&mut self, key: &str, query: &Query) -> bool {
+        if run_dependent(query).is_empty() {
+            return true;
+        }
+        if self.through_stable && run_dependent_beyond_stable(query).is_empty() {
+            let calls = crate::sqltools::stable_calls(query).join(", ");
+            self.stable.insert(format!("{key} calls {calls}"));
+            return true;
+        }
+        if let crate::sqltools::RunVolatility::Volatile(why) =
+            crate::sqltools::query_volatility(query)
+        {
+            self.blocked.get_or_insert(format!(
+                "{key} returns other rows on each run ({why}), so its query cannot stand for its table"
+            ));
+        }
+        false
+    }
+}
+
+/// Say in a refusal for stable-per-query calls which upstream models make them.
+fn name_stable_upstream(admission: &mut Admission, stable: &BTreeSet<String>) {
+    let refusal = admission
+        .reasons
+        .iter()
+        .any(|r| r.detail == STABLE_QUERY_REFUSAL);
+    if refusal {
+        let calls: Vec<&str> = stable.iter().map(String::as_str).collect();
+        admission.reasons.push(AdmissionReason::new(
+            AdmissionCode::ExternalPremise,
+            calls.join("; "),
+        ));
+    }
 }
 
 fn expand(
@@ -1522,7 +1617,7 @@ fn expand(
     key: &str,
     trail: &[String],
     declared: &[Equivalence],
-    used: &mut Vec<Equivalence>,
+    expansion: &mut Expansion,
 ) -> Option<Query> {
     let model = pipeline.models.get(key)?;
     if opaque(model) || trail.iter().any(|t| t == key) {
@@ -1530,19 +1625,19 @@ fn expand(
     }
     let mut query = single_query(&model.sql)?;
     if !trail.is_empty()
-        && (!stored_rows_differ(model).is_empty() || !run_dependent(&query).is_empty())
+        && (!stored_rows_differ(model).is_empty() || !expansion.admits(key, &query))
     {
         return None; // its stored rows are not what a fresh run of its query returns
     }
     let mut deeper = trail.to_vec();
     deeper.push(key.to_string());
     paste_upstream(pipeline, &mut query, &mut |found| {
-        expand(pipeline, found, &deeper, declared, used)
+        expand(pipeline, found, &deeper, declared, expansion)
             .map(Some)
             .ok_or(())
     })?;
     for rule in rewrite_reads(pipeline, &mut query, declared) {
-        crate::util::push_unique(used, rule);
+        crate::util::push_unique(&mut expansion.used, rule);
     }
     Some(query)
 }
