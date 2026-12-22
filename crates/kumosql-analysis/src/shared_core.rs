@@ -14,6 +14,7 @@ mod canonical;
 #[cfg(test)]
 mod canonical_tests;
 mod kept;
+mod per_table;
 mod plan;
 mod rewrite;
 mod trace;
@@ -1584,7 +1585,9 @@ impl<'a> Engine<'a> {
                 .get(&m.key)
                 .is_some_and(|m| !m.masked_expressions.is_empty());
             let check = rewrite.as_ref().filter(|_| !masked).and_then(|q| {
-                check_sql(m.query, q, core_query.as_ref(), &base.table, &m.rel.columns)
+                let named = self.tracer.borrow_mut().names_columns(m.query);
+                let columns = named.then_some(m.rel.columns.as_slice());
+                check_sql(m.query, q, core_query.as_ref(), &base.table, columns)
             });
             if masked {
                 notes.push("no check: the model has Dataform expressions left unresolved".into());
@@ -1659,7 +1662,17 @@ impl<'a> Engine<'a> {
         }
         let mut columns_to_add = serving.lacking.clone();
         let mut sql = core_query.as_ref().map(query_to_sql);
-        if !columns_to_add.is_empty() && sql.take().is_some() {
+        if let (Some(kept), false) = (kept_base, columns_to_add.is_empty()) {
+            let left: Vec<&str> = columns_to_add
+                .iter()
+                .map(|c| c.expression.as_str())
+                .collect();
+            notes.push(format!(
+                "sql leaves out {}: one row per {} has no place for it",
+                left.join(", "),
+                kept.anchor
+            ));
+        } else if !columns_to_add.is_empty() && sql.take().is_some() {
             notes.push("no sql: the columns to add cannot be written into this model here".into());
         }
         let entry = |(name, e): &(String, Expr)| (name.clone(), naming.text(e));
@@ -1945,11 +1958,14 @@ pub fn find_shared_cores(pipeline: &Pipeline, options: &SharedCoreOptions<'_>) -
 }
 
 /// Whether there is something to do with a cluster: an existing model to read, a new base that
-/// can be written, or a rewrite.
+/// can be written, or a rewrite that drops joins.
 fn is_actionable(cluster: &SharedCoreCluster) -> bool {
     cluster.base.kind == "existing"
         || cluster.base.sql.is_some()
-        || cluster.consumers.iter().any(|c| c.rewrite_sql.is_some())
+        || cluster.consumers.iter().any(|c| {
+            let by_table = |n: &String| n.starts_with(per_table::BY_TABLE);
+            c.rewrite_sql.is_some() && !c.notes.iter().any(by_table)
+        })
 }
 
 /// Actionable clusters first, then most logic removed, then by id.
