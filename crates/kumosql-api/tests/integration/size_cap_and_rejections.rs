@@ -72,6 +72,7 @@ fn minimize_request(max_sql_bytes: Option<usize>) -> Request {
         proof_cache: None,
         admit: Default::default(),
         rules: Default::default(),
+        same_tie_breaking: false,
         schema: None,
         congruence: Default::default(),
     }

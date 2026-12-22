@@ -172,6 +172,7 @@ fn options(
         allow_worsening: _,
         cost: _,
         admit,
+        same_tie_breaking,
         congruence,
         stand_ins: _, // `reduce` only
     } = keep_args;
@@ -210,6 +211,7 @@ fn options(
         progress: None,
         admission: policy,
         admit_execution: execution,
+        same_tie_breaking: *same_tie_breaking,
         congruence,
         shared_choice,
         assume_assertions: assume,

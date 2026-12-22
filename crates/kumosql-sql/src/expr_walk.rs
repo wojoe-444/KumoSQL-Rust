@@ -42,8 +42,9 @@ pub(crate) enum Part<'a> {
     Label(&'a Expr),
 }
 
-/// Mutable counterpart of [`Part`].
-pub(crate) enum PartMut<'a> {
+/// One direct child of a syntax node, borrowed mutably. A walk with its own rule per kind of node
+/// matches on this and calls [`PartMut::visit_parts`], which knows the children of every node.
+pub enum PartMut<'a> {
     Statement(&'a mut Statement),
     Query(&'a mut Query),
     With(&'a mut With),
@@ -711,7 +712,7 @@ macro_rules! part_walkers {
         impl<'a> $part<'a> {
             /// Visit every direct child of this node.
             #[inline]
-            pub(crate) fn visit_parts<B>(
+            pub fn visit_parts<B>(
                 self,
                 f: &mut impl FnMut($part<'a>) -> ControlFlow<B>,
             ) -> ControlFlow<B> {

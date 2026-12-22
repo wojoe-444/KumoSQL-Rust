@@ -64,6 +64,10 @@ pub struct ReduceKeepArgs {
     /// outputs proved under the `stable_query` assumption list it. Applies to `reduce`, `verify`
     /// and `apply-plan` (its reduce steps and its final proof). The default admits none.
     pub admit: crate::CategorySet,
+    /// `--same-tie-breaking`: tied rows are assumed to be broken alike before and after, so an
+    /// edit that leaves every tie-dependent window as it was may be proven, and lists the
+    /// premise. Applies to `reduce`, `verify`, `apply-plan` and `plan-refactor`.
+    pub same_tie_breaking: bool,
     /// `--congruence` and `--shared-choice`: also prove a rewrite or a kept output by
     /// congruence. Applies to `reduce`, `verify`, `apply-plan` and `plan-refactor`.
     pub congruence: crate::CongruenceArgs,

@@ -89,7 +89,8 @@
         "tables": { "type": "array", "items": { "type": "string" } },
         "repeats": { "type": "array", "items": { "$ref": "#/$defs/repeat" } },
         "join_keys": { "description": "repeated_join only: the normalized join predicates (table.column = table.column, sorted); with the sorted table set they form the cluster key.", "type": "array", "items": { "type": "string" } },
-        "sql": { "type": "string" }
+        "sql": { "type": "string" },
+        "unresolved_expressions": { "description": "Dataform expressions this entry names that could not be evaluated, as written.", "type": "array", "items": { "type": "string" } }
       }
     }
   }

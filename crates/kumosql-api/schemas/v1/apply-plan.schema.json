@@ -349,6 +349,7 @@
         "assumptions": {
           "$ref": "#/$defs/strings"
         },
+        "tie_check_sql": { "description": "Left unproven only because rows can tie: one read-only query per unchanged tie-dependent window, returning tied_groups (0 when none tie). --same-tie-breaking assumes ties are broken alike. Left out otherwise.", "type": "array", "items": { "type": "string" } },
         "record": { "$ref": "#/$defs/output_record" },
         "proof": {
           "description": "How a proved output was proved: direct (one proof against the base) or composed (local proofs of each edited model joined by congruence, see chain).",

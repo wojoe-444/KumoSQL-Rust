@@ -2731,6 +2731,8 @@ pub(crate) fn near_duplicate_supersets_from_clusters(
         shared_choice: false,
         conditional: false,
         admit_execution,
+        // the superset is not an edit of one model: there are no unchanged windows to speak of
+        same_tie_breaking: false,
     };
     let run_cluster =
         |cluster: &kumosql_analysis::duplicates::NearDuplicateCluster| -> Option<NearDuplicateSuperset> {

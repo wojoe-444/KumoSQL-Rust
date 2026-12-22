@@ -435,6 +435,8 @@ struct Project {
     /// The replaced definitions themselves, in the order they were replaced (see
     /// [`Pipeline::replaced_definitions`]).
     replaced_models: Vec<Model>,
+    /// [`Pipeline::masked_names`].
+    masked_names: BTreeMap<String, String>,
 }
 
 /// Whether `text` declares `name` itself (`const name`, `let name`, `var name`, `function name`).
@@ -816,6 +818,7 @@ impl Project {
         }
         self.book
             .keep(&key, out.docs, &out.relative, &out.docs_label);
+        self.masked_names.extend(out.masked_names);
         self.insert_model(out.model);
     }
 
@@ -847,6 +850,7 @@ struct SecondStepOutput {
     docs: (ColumnDocs, Vec<crate::column_docs::Unread>),
     relative: String,
     docs_label: String,
+    masked_names: Vec<(String, String)>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -919,8 +923,17 @@ fn compute_second_step(
         (full, incremental)
     };
     let (full, incremental) = render_variants(&asset.body, true);
+    let js = js_blocks(&asset.raw);
+    let js_action = ends_with_ascii_ci(&asset.relative, ".js")
+        .then(|| format!("{}\0{}", asset.relative, asset.target.key()));
+    let mut names = Vec::new();
+    let mut mask_in_file = |sql: &str| {
+        let (sql, masked, tokens) = mask(sql, &js, js_action.as_deref(), &asset.target);
+        names.extend(tokens.iter().cloned().zip(masked.iter().cloned()));
+        (sql, masked, tokens)
+    };
     // Each operation can have its own condition even when the query has none.
-    let mut operations_of = |texts: &[String]| {
+    let mut operations_of = |texts: &[String], mask: &mut dyn FnMut(&str) -> Masked| {
         let mut full_ops = Vec::new();
         let mut incremental_ops = None;
         for text in texts {
@@ -944,8 +957,8 @@ fn compute_second_step(
         let incremental_ops = incremental_ops.filter(|ops| *ops != full_ops);
         (full_ops, incremental_ops)
     };
-    let (pre, incremental_pre) = operations_of(&asset.pre);
-    let (post, incremental_post) = operations_of(&asset.post);
+    let (pre, incremental_pre) = operations_of(&asset.pre, &mut mask_in_file);
+    let (post, incremental_post) = operations_of(&asset.post, &mut mask_in_file);
     for dependency in &asset.config.dependencies {
         let found = match dependency {
             SqlxDependency::Name(name) => resolver.resolve_args(&format!("{name:?}")),
@@ -993,11 +1006,11 @@ fn compute_second_step(
             )),
         }
     }
-    let mask_body = |body: &str| {
+    let mut mask_body = |body: &str| {
         if asset.kind == ModelKind::Operations && body.contains("---") {
-            mask(&replace_operation_separators(body))
+            mask_in_file(&replace_operation_separators(body))
         } else {
-            mask(body)
+            mask_in_file(body)
         }
     };
     let (sql, masked, tokens) = mask_body(&full.sql);
@@ -1118,6 +1131,7 @@ fn compute_second_step(
         docs,
         relative: asset.relative,
         docs_label: asset.docs_label,
+        masked_names: names,
     }
 }
 
@@ -1141,28 +1155,75 @@ fn replace_operation_separators(sql: &str) -> String {
     out
 }
 
-/// `(masked sql, originals, sentinels)`: comment templates defused, the rest masked.
-fn mask(sql: &str) -> (String, Vec<String>, Vec<String>) {
+/// `(masked sql, originals, sentinels)`.
+type Masked = (String, Vec<String>, Vec<String>);
+
+/// What besides its text decides what `expression` expands to. In a `.js` file that is the
+/// action itself (`js_action`): the file's constants, parameters and loop variables are not read.
+/// In a `.sqlx` file it is the `js` blocks when they may bind a name the expression uses, and the
+/// action when it asks for its own name.
+fn expression_scope(
+    expression: &str,
+    js: &str,
+    js_action: Option<&str>,
+    target: &Target,
+) -> String {
+    if let Some(action) = js_action {
+        return action.to_string();
+    }
+    let mut scope = String::new();
+    if ident_word_re()
+        .find_iter(expression)
+        .any(|word| may_bind(js, word.as_str()))
+    {
+        scope.push_str(js);
+    }
+    static OWN_NAME: OnceLock<Regex> = OnceLock::new();
+    let own_name = OWN_NAME.get_or_init(|| Regex::new(r"\b(self|name)\s*\(").expect("valid regex"));
+    if own_name.is_match(expression) {
+        scope.push_str(&target.key());
+    }
+    scope
+}
+
+/// Whether `js` may give `name` a value of its own: a declaration, or any use of the name other
+/// than reading a member of it or calling it (destructuring, a later declarator, an assignment).
+/// Errs towards `true`, which only keeps two expressions apart.
+fn may_bind(js: &str, name: &str) -> bool {
+    let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    declares_name(js, name)
+        || js.match_indices(name).any(|(at, _)| {
+            let before = js[..at].chars().next_back();
+            let after = js[at + name.len()..].chars().next();
+            if before.is_some_and(|c| is_word(c) || c == '.') || after.is_some_and(is_word) {
+                return false;
+            }
+            !js[at + name.len()..]
+                .trim_start()
+                .starts_with(['.', '(', '['])
+        })
+}
+
+/// Comment templates defused, the rest masked (see [`crate::masked`]).
+fn mask(sql: &str, js: &str, js_action: Option<&str>, target: &Target) -> Masked {
     let sql = defuse_comment_templates(sql);
     if !sql.contains("${") {
         return (sql, Vec::new(), Vec::new());
     }
-    match mask_sqlx(&sql) {
-        Ok(masked) => (
-            masked.masked,
-            masked
-                .restorations
-                .iter()
-                .map(|r| r.original.clone())
-                .collect(),
-            masked
-                .restorations
-                .iter()
-                .map(|r| r.token.clone())
-                .collect(),
-        ),
-        Err(_) => (sql, Vec::new(), Vec::new()),
+    let Ok(masked) = mask_sqlx(&sql) else {
+        return (sql, Vec::new(), Vec::new());
+    };
+    let mut text = masked.masked;
+    let mut originals = Vec::new();
+    let mut tokens = Vec::new();
+    for item in masked.restorations {
+        let scope = expression_scope(&item.original, js, js_action, target);
+        let token = crate::masked::placeholder(&item.original, &scope);
+        text = text.replacen(&item.token, &token, 1);
+        originals.push(item.original);
+        tokens.push(token);
     }
+    (text, originals, tokens)
 }
 
 fn ident_word_re() -> &'static Regex {
@@ -1725,7 +1786,8 @@ fn build(
                 if let Some(tables) = parse_pure_ddl_statements(text) {
                     return ParsedFile::Ddl { path, tables };
                 }
-                let (sql, masked, tokens) = mask(text);
+                let (sql, masked, tokens) =
+                    mask(text, "", None, &Target::new("", "", stem.clone()));
                 return ParsedFile::PlainSql {
                     path,
                     stem: stem.clone(),
@@ -1761,6 +1823,9 @@ fn build(
                 if !masked.is_empty() {
                     model.unread.push("a `${...}` expression".to_string());
                 }
+                project
+                    .masked_names
+                    .extend(tokens.iter().cloned().zip(masked.iter().cloned()));
                 model.masked_expressions = masked;
                 model.masked_tokens = tokens;
                 project.add_known(&stem, model.target.clone());
@@ -2003,6 +2068,7 @@ fn finish(mut project: Project, options: &LoadOptions) -> Pipeline {
         limits: options.limits.unwrap_or_else(LineageLimits::from_env),
         warehouse_schema: options.warehouse_schema.clone(),
         cache: options.cache.clone(),
+        masked_names: project.masked_names,
         ..Pipeline::default()
     };
     pipeline.invalidate();

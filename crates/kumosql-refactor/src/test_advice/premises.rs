@@ -11,14 +11,14 @@ use kumosql_contracts::fd::{FdContract, FdKind, NullSemantics, FD_CONTRACT_SCHEM
 use kumosql_contracts::premise_assertion;
 use kumosql_contracts::ContractAssertion;
 use kumosql_prover::smt::{Condition, ConditionKind};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::RecommendationKind;
 
 /// One premise, normalized: tables resolved and lower case, columns lower case, unique-key
 /// columns sorted, foreign-key column pairs sorted by the child column.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PremiseKey {
     /// `columns` is unique in `table`.

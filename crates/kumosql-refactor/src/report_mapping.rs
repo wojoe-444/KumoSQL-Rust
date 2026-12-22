@@ -26,7 +26,7 @@ use kumosql_pipeline::malloy_check::import_loader;
 use kumosql_pipeline::malloy_model::read_malloy_dir_ignoring;
 use kumosql_pipeline::{Pipeline, SchemaFile};
 use kumosql_sql::{Expr, GroupBy, GroupByItem, Literal, Query, SetExpr, Statement};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::pipeline_equivalence::inlined;
 
@@ -81,7 +81,7 @@ impl std::fmt::Display for ReportMappingError {
 impl std::error::Error for ReportMappingError {}
 
 /// The report's columns the draft does not produce, and the other way round.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DraftColumns {
     /// Report columns the draft does not produce.
     pub missing: Vec<String>,
@@ -91,7 +91,7 @@ pub struct DraftColumns {
 }
 
 /// The grain of the draft against the report's.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DraftGrain {
     /// `matches`, `differs` or `unknown`.
     pub status: String,
@@ -103,7 +103,7 @@ pub struct DraftGrain {
 
 /// The static comparison of the whole draft with the report. It never changes a column label
 /// upwards.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DraftEquivalence {
     /// `proved`, `proved_on_shared_columns`, `refuted`, `unknown` or `not_run`.
     pub status: String,
@@ -115,7 +115,7 @@ pub struct DraftEquivalence {
 }
 
 /// What `serve`'s checker makes of the draft `.malloy` file.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Draft {
     /// Every `run:` statement compiled.
     pub compiles: bool,
@@ -129,14 +129,14 @@ pub struct Draft {
 }
 
 /// A report column the comparison leaves out.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotCompared {
     pub column: String,
     pub reason: String,
 }
 
 /// The one query that compares the report with the draft, or why it cannot be written.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Reconciliation {
     /// One read-only BigQuery query; `None` when it cannot be written.
     pub sql: Option<String>,
@@ -158,7 +158,7 @@ pub struct Reconciliation {
 }
 
 /// The whole answer.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReportMapping {
     /// Always false: nothing ran against a warehouse.
     pub executed: bool,

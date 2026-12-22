@@ -106,7 +106,7 @@ A change that was found but is not admitted is never part of `sql`. It is report
 - `missing_premises`: each premise with the `admit` category that grants it, or `null` when none does.
 - `admit`: the categories that, added to yours, make this exact `sql` the proven output. Empty when none does.
 - `check_sql`: a read-only BigQuery query that returns no rows when `sql` returns the same rows as the input. It tests the current data only, and a query with a volatile call or tied rows can differ between its two runs. KumoSQL never runs it.
-- `tie_check_sql`: for tie-dependent windows of the outer `SELECT`, queries that return no rows when the window ordering leaves no tie.
+- `tie_check_sql`: for each tie-dependent window of the input, a query counting the tied groups (`tied_groups`, 0 when the window ordering leaves no tie). `--same-tie-breaking`, or `--admit execution`, assumes tied rows are broken alike.
 
 `skipped_rules` still holds codes and names only; the SQL of an unadmitted change is under `unadmitted`.
 

@@ -1655,6 +1655,19 @@ pub fn score_pipeline(
             }
         }
     });
+    for key in &scored_keys {
+        let masked = &pipeline.models[key].masked_expressions;
+        if !masked.is_empty() {
+            unknown.push(UntangleUnknown {
+                model: key.clone(),
+                code: "masked_expression".to_string(),
+                reason: format!(
+                    "Dataform expressions could not be evaluated: {}",
+                    masked.join(", ")
+                ),
+            });
+        }
+    }
     let mut complexity_by_model: BTreeMap<String, (f64, bool, f64)> = BTreeMap::new();
     let mut complexity_total = 0.0;
     for (key, (raw, estimated, unk)) in scored_keys.iter().zip(complexity_results) {

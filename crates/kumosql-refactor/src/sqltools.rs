@@ -567,6 +567,26 @@ pub fn query_volatility(query: &Query) -> RunVolatility {
     }
 }
 
+/// Whether the only reason `query` can differ between runs is a window whose rows can tie (and,
+/// with `admit_execution`, stable-per-query calls): what a same tie-breaking assumption covers.
+pub(crate) fn only_window_ties(query: &Query, admit_execution: bool) -> bool {
+    let scan = kumosql_prover::volatile::scan_query(query);
+    (!scan.positional_windows.is_empty() || !scan.row_frames.is_empty())
+        && scan.per_row.is_empty()
+        && !scan.sampling
+        && scan.system.is_empty()
+        && scan.approximate.is_empty()
+        && scan.order_dependent.is_empty()
+        && (admit_execution || scan.stable.is_empty())
+        && scan.inner_limits == 0
+        && query.limit.is_none()
+        && !query
+            .pipes
+            .iter()
+            .any(|p| matches!(p, PipeOperator::Limit(_)))
+        && placement_dependent(query).is_none()
+}
+
 /// The [`RunVolatility`] of a query's text. Text that is not exactly one query is
 /// `Volatile("unreadable")`.
 pub fn run_volatility(sql: &str) -> RunVolatility {

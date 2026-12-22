@@ -7,8 +7,8 @@ use clap::{Args, Subcommand, ValueEnum};
 use kumosql_cli::{read_parity_text, CliError, ErrorKind, FloatArg, Request};
 
 use super::shared_args::{
-    ColumnGraphArg, CompiledArg, CongruenceArgs, EditAdmitArgs, PatchGraphArg, ProjectGraphArg,
-    RefactorAdmissionArgs,
+    ColumnGraphArg, CompiledArg, CongruenceArgs, EditAdmitArgs, EditTieArgs, PatchGraphArg,
+    ProjectGraphArg, RefactorAdmissionArgs,
 };
 use super::{Common, SqlOutput};
 
@@ -117,6 +117,7 @@ impl StackKeepRules {
         self,
         admit: kumosql_api::CategorySet,
         congruence: kumosql_api::CongruenceArgs,
+        same_tie_breaking: bool,
     ) -> kumosql_cli::ReduceKeepArgs {
         let Self {
             usage,
@@ -141,6 +142,7 @@ impl StackKeepRules {
             allow_worsening: false,
             cost: Default::default(),
             admit,
+            same_tie_breaking,
             congruence,
             stand_ins: Vec::new(),
         }
@@ -571,6 +573,8 @@ pub enum ParityAnalysis {
         #[arg(long, value_name = "CATEGORIES")]
         admit: Option<String>,
         #[command(flatten)]
+        ties: EditTieArgs,
+        #[command(flatten)]
         admission: RefactorAdmissionArgs,
         /// Settle the inline `assertions` (uniqueKey, nonNull, rowConditions) of each folded
         /// table as `reduce --migrate-assertions` does: subsumed by the target, moved into its
@@ -709,6 +713,8 @@ pub enum ParityAnalysis {
         #[arg(long)]
         allow_worsening: bool,
         #[command(flatten)]
+        ties: EditTieArgs,
+        #[command(flatten)]
         compiled: ColumnGraphArg,
         #[command(flatten)]
         common: Common,
@@ -837,6 +843,8 @@ pub enum ParityAnalysis {
         admit: EditAdmitArgs,
         #[command(flatten)]
         congruence: CongruenceArgs,
+        #[command(flatten)]
+        ties: EditTieArgs,
         /// A kumosql/stand-in/v1 contract file (JSON or YAML) or a folder of them (repeatable;
         /// config `stand_ins` and the stand-in contracts among `semantic.contracts`). A reader of
         /// a contract's stand_in table that reads only its keys and column_map columns is
@@ -1113,6 +1121,8 @@ pub enum ParityAnalysis {
         admit: EditAdmitArgs,
         #[command(flatten)]
         congruence: CongruenceArgs,
+        #[command(flatten)]
+        ties: EditTieArgs,
         /// A kumosql/stand-in/v1 contract file (JSON or YAML) or a folder of them (repeatable;
         /// config `stand_ins` and the stand-in contracts among `semantic.contracts`). A reader of
         /// a contract's stand_in table that reads only its keys and column_map columns is
@@ -1185,6 +1195,8 @@ pub enum ParityAnalysis {
         admit: EditAdmitArgs,
         #[command(flatten)]
         congruence: CongruenceArgs,
+        #[command(flatten)]
+        ties: EditTieArgs,
         /// A kumosql/stand-in/v1 contract file or folder that every replace_stand_in and reduce
         /// step reads (repeatable; default: `stand_ins` of kumosql.yaml, and the stand-in
         /// contracts among `semantic.contracts`). Applied only with --admit data; the final proof
@@ -1251,6 +1263,8 @@ pub enum ParityAnalysis {
         admit: EditAdmitArgs,
         #[command(flatten)]
         congruence: CongruenceArgs,
+        #[command(flatten)]
+        ties: EditTieArgs,
         /// A kumosql/stand-in/v1 contract file or folder (repeatable; default: `stand_ins` of
         /// kumosql.yaml). The plan's replace_stand_in step names these paths.
         #[arg(long = "stand-ins", value_name = "PATH")]
@@ -1891,6 +1905,7 @@ impl ParityAnalysis {
                 timeout_seconds,
                 compiled,
                 admit,
+                ties,
                 admission,
                 migrate_assertions,
                 usage,
@@ -1906,6 +1921,7 @@ impl ParityAnalysis {
                     include_generated,
                     timeout_seconds: parse_float(timeout_seconds)?,
                     admission: admission.admission(admit),
+                    same_tie_breaking: ties.same_tie_breaking,
                     migrate_assertions,
                     usage,
                     allow_delete,
@@ -1960,6 +1976,7 @@ impl ParityAnalysis {
                 max_sql_bytes,
                 admit,
                 congruence,
+                ties,
                 compiled,
                 pin,
                 keep_columns,
@@ -1992,6 +2009,7 @@ impl ParityAnalysis {
                         proof_cache,
                         max_sql_bytes,
                         admit,
+                        same_tie_breaking: ties.same_tie_breaking,
                         congruence: congruence.options(),
                         rules: kumosql_api::MinimizeRules {
                             pin,
@@ -2041,6 +2059,7 @@ impl ParityAnalysis {
                 allow_worsening,
                 admit,
                 congruence,
+                ties,
                 stand_ins,
                 cost,
                 admission,
@@ -2079,6 +2098,7 @@ impl ParityAnalysis {
                         allow_worsening,
                         cost: cost.options(),
                         admit: admit.categories()?,
+                        same_tie_breaking: ties.same_tie_breaking,
                         congruence: congruence.options(),
                         stand_ins,
                     },
@@ -2266,6 +2286,7 @@ impl ParityAnalysis {
                 timeout_seconds,
                 admit,
                 congruence,
+                ties,
                 admission,
                 stand_ins,
                 logical_tables,
@@ -2286,7 +2307,11 @@ impl ParityAnalysis {
                             protect_names,
                             keep_assertions,
                         }
-                        .keep_args(admit.categories()?, congruence.options()),
+                        .keep_args(
+                            admit.categories()?,
+                            congruence.options(),
+                            ties.same_tie_breaking,
+                        ),
                         timeout_seconds: parse_float(timeout_seconds)?,
                         stand_ins,
                         logical_tables,
@@ -2312,6 +2337,7 @@ impl ParityAnalysis {
                 write,
                 admit,
                 congruence,
+                ties,
                 stand_ins,
                 logical_tables,
                 admission,
@@ -2338,7 +2364,11 @@ impl ParityAnalysis {
                                 protect_names,
                                 keep_assertions,
                             }
-                            .keep_args(admit.categories()?, congruence.options()),
+                            .keep_args(
+                                admit.categories()?,
+                                congruence.options(),
+                                ties.same_tie_breaking,
+                            ),
                             timeout_seconds: parse_float(timeout_seconds)?,
                             stand_ins,
                             logical_tables,
@@ -2365,6 +2395,7 @@ impl ParityAnalysis {
                 max_seconds,
                 admit,
                 congruence,
+                ties,
                 stand_ins,
                 logical_tables,
                 cube_request,
@@ -2392,7 +2423,11 @@ impl ParityAnalysis {
                                 protect_names,
                                 keep_assertions,
                             }
-                            .keep_args(admit.categories()?, congruence.options()),
+                            .keep_args(
+                                admit.categories()?,
+                                congruence.options(),
+                                ties.same_tie_breaking,
+                            ),
                             timeout_seconds: parse_float(timeout_seconds)?,
                             stand_ins,
                             logical_tables,
