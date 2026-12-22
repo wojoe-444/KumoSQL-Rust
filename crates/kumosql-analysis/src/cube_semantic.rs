@@ -3799,7 +3799,6 @@ struct BlockResult {
 }
 
 impl Engine<'_> {
-    #[allow(clippy::too_many_arguments)]
     /// The `serve` translator over the file that defines `source` and what it imports.
     fn translator(&self, source: usize) -> Result<Rc<CubeTranslator>, String> {
         let file = &self.src(source).file;
