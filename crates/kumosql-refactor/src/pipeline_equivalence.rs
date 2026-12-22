@@ -195,22 +195,15 @@ pub fn decide_proof(
     }
     // an execution admission discharges the execution premises, as `AssumptionPolicy` does
     let mut stable_refused = false;
-    for p in &mut judged.premises {
-        if p.discharge != kumosql_prover::admission::Discharge::External
-            || kumosql_prover::assumptions::category_of(p.kind)
-                != kumosql_prover::assumptions::AssumptionCategory::Execution
-        {
-            continue;
-        }
-        if authority.admit_execution {
-            p.discharge = kumosql_prover::admission::Discharge::Input;
-            notes.push(AdmissionReason::new(
-                AdmissionCode::AuthorizedPremise,
-                p.text.clone(),
-            ));
-        } else if p.kind == PremiseKind::StableQuery {
-            stable_refused = true;
-        }
+    if authority.admit_execution {
+        notes.extend(kumosql_prover::admission::grant_execution_premises(
+            &mut judged,
+        ));
+    } else {
+        stable_refused = judged.premises.iter().any(|p| {
+            p.kind == PremiseKind::StableQuery
+                && p.discharge == kumosql_prover::admission::Discharge::External
+        });
     }
     let mut admission = kumosql_prover::admission::decide(&judged, &authority.policy);
     if admission.permitted {

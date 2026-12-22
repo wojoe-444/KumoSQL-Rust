@@ -25,7 +25,7 @@
 
 use super::*;
 use crate::schema::key_comparison;
-use crate::util::{children, contains_subquery};
+use crate::util::contains_subquery;
 
 /// Functions whose result is an exact type (a string, date or integer) when their input is.
 const EXACT_KEY_FUNCTIONS: &[&str] = &[
@@ -86,7 +86,7 @@ fn reads_outside_aggregates(e: &Expr, key: &Expr) -> bool {
             return false;
         }
     }
-    children(e)
+    e.children()
         .into_iter()
         .any(|c| reads_outside_aggregates(c, key))
 }

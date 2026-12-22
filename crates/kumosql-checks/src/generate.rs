@@ -182,16 +182,7 @@ impl<'a> Gen<'a> {
 
     /// A backtick-quoted identifier. Backtick and backslash are escaped.
     pub(crate) fn ident(&self, name: &str) -> String {
-        let mut out = String::with_capacity(name.len() + 2);
-        out.push('`');
-        for c in name.chars() {
-            match c {
-                '`' => out.push_str("\\`"),
-                '\\' => out.push_str("\\\\"),
-                c => out.push(c),
-            }
-        }
-        out.push('`');
+        let out = crate::typed::ident(name);
         self.note_hazard(&out, "identifier");
         out
     }

@@ -508,7 +508,7 @@ impl ReplaceWalker {
                 self.query(q);
             }
             other => {
-                for child in sqlutil::children_mut(other) {
+                for child in other.children_mut() {
                     self.expr(child);
                 }
             }

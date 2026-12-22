@@ -325,7 +325,7 @@ fn read_stdin_utf8() -> Result<String, CliError> {
         .map_err(|_| CliError::new(ErrorKind::NotReadable, "cannot read stdin as UTF-8"))
 }
 
-fn read_sql(value: String) -> Result<String, CliError> {
+pub(crate) fn read_sql(value: String) -> Result<String, CliError> {
     if value == "-" {
         read_stdin_utf8()
     } else {

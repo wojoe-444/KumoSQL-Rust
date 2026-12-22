@@ -45,7 +45,7 @@ pub fn admission_policy(
         .map_err(|message| CliError::new(ErrorKind::BadArguments, message))
 }
 
-/// `--admit` for the commands that edit or re-prove a project (`minimize`, `reduce`, `verify`,
+/// `--admit` for the commands that edit or re-prove SQL (`rewrite`, `minimize`, `reduce`, `verify`,
 /// `apply-plan`): the assumption categories a kept step or output may rest on. `universal`
 /// accepts the successful-results scope (`AdmissionPolicy::accept_error_scope`), `data` the
 /// declared facts of the schema (`AdmissionPolicy::authorized_facts`) and `execution` the
@@ -57,7 +57,7 @@ pub fn project_edit_admission(admit: Option<&str>) -> Result<CategorySet, CliErr
     if set.user {
         return Err(CliError::new(
             ErrorKind::BadArguments,
-            "--admit for minimize, reduce, verify and apply-plan accepts universal, execution and data, not user",
+            "--admit for rewrite, minimize, reduce, verify and apply-plan accepts universal, execution and data, not user",
         ));
     }
     Ok(set)
@@ -174,6 +174,8 @@ pub use sqlx_project::SqlxProjectInput;
 mod cache_clear;
 mod infer_schema;
 pub use cache_clear::{cache_clear, CacheClearOutput};
+mod project_reports;
+pub use project_reports::*;
 mod repeated_work;
 mod usage_input;
 pub use infer_schema::{infer_schema, InferSchemaOutput};
@@ -363,6 +365,13 @@ define_commands! {
     Assertions => ("assertions", false),
     Usage => ("usage", false),
     RepeatedWork => ("repeated-work", false),
+    FindExpression => ("find-expression", true),
+    DefinitionConflicts => ("definition-conflicts", false),
+    PolicyTags => ("policy-tags", false),
+    Boundary => ("boundary", false),
+    SharedLogic => ("shared-logic", false),
+    FilterPushdown => ("filter-pushdown", false),
+    ReportMap => ("report-map", false),
     Replay => ("replay", false),
     CacheClear => ("cache-clear", false),
     CatalogImport => ("catalog-import", false),
@@ -1509,6 +1518,9 @@ pub enum Request {
         facts: Option<JsonInput>,
         /// A contract manifest or saved facts report, applied as `prove --contracts` does.
         contracts: Option<PathBuf>,
+        /// The assumption categories a kept step may rest on (`--admit`, see
+        /// [`project_edit_admission`]).
+        admit: CategorySet,
     },
     Prove {
         left: String,
@@ -1709,6 +1721,8 @@ pub enum Request {
     },
     /// Offline parity batch A requests.
     ParityCore(ParityCoreRequest),
+    /// One analysis over one project folder (see [`ProjectReport`]).
+    ProjectReport(ProjectReportRequest),
     /// `change-report`, `untangle` or `project-checks` printed as Markdown or SARIF
     /// (`--format`): the request runs as usual and its document is rendered.
     Rendered(Box<RenderedRequest>),
@@ -2274,6 +2288,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::TableProfile { schema, .. }
         | Request::Duplicates { schema, .. }
         | Request::RepeatedWork { schema, .. }
+        | Request::ProjectReport(ProjectReportRequest { schema, .. })
         | Request::InferSchema { schema, .. }
         | Request::Overlap { schema, .. }
         | Request::Rollups { schema, .. }
@@ -2534,9 +2549,17 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             rules,
             facts,
             contracts,
+            admit,
             ..
         } => Output::document(
-            sql::rewrite_with_inputs(sql, rules, schema, facts.as_ref(), contracts.as_deref()),
+            sql::rewrite_with_inputs(
+                sql,
+                rules,
+                schema,
+                facts.as_ref(),
+                contracts.as_deref(),
+                *admit,
+            ),
             pretty,
         ),
         Request::Prove {
@@ -2767,6 +2790,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             pretty,
         ),
         Request::ParityCore(inner) => inner.run(schema, pretty),
+        Request::ProjectReport(inner) => inner.run(schema, pretty),
         Request::Rendered(_) => Output::error(&CliError::internal("unrendered request"), pretty),
         Request::TableProfile {
             project_dir,

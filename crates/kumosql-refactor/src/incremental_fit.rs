@@ -982,7 +982,7 @@ fn find_aggregate(e: &Expr) -> Option<&Expr> {
     match e {
         Expr::Function(f) if f.over.is_some() => None,
         Expr::Function(f) if sqlutil::is_aggregate_call(f) => Some(e),
-        _ => sqlutil::children(e).into_iter().find_map(find_aggregate),
+        _ => e.children().into_iter().find_map(find_aggregate),
     }
 }
 

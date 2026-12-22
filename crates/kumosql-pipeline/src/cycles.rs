@@ -165,36 +165,88 @@ impl CycleReport {
     }
 }
 
-/// The components of `upstream` (child to parents) that are cycles: more than one model, or a
-/// model that is its own parent. Members sorted, components sorted.
-pub(crate) fn cyclic_components(upstream: &BTreeMap<String, BTreeSet<String>>) -> Vec<Vec<String>> {
-    let ids: Vec<&String> = upstream.keys().collect();
-    let index: HashMap<&str, usize> = ids
-        .iter()
-        .enumerate()
-        .map(|(i, k)| (k.as_str(), i))
+/// One strongly connected component of a dependency graph.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Component {
+    /// Its members, sorted.
+    pub members: Vec<String>,
+    /// The longest path to it from a component with no parents.
+    pub depth: usize,
+    /// More than one member, or a member that is its own parent.
+    pub cyclic: bool,
+}
+
+/// The components of `upstream` (child to parents; a parent need not be a key) in build order:
+/// parents before children, ties by first member. No recursion, so any size is safe.
+pub fn condensation(upstream: &BTreeMap<String, BTreeSet<String>>) -> Vec<Component> {
+    let ids: BTreeSet<&str> = upstream
+        .keys()
+        .chain(upstream.values().flatten())
+        .map(String::as_str)
         .collect();
+    let ids: Vec<&str> = ids.into_iter().collect();
+    let index: HashMap<&str, usize> = ids.iter().enumerate().map(|(i, k)| (*k, i)).collect();
     let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); ids.len()];
     let mut selfish = vec![false; ids.len()];
     for (key, parents) in upstream {
         let child = index[key.as_str()];
         for parent in parents {
-            if let Some(&p) = index.get(parent.as_str()) {
-                adjacency[p].push(child);
-                if p == child {
-                    selfish[child] = true;
-                }
+            let p = index[parent.as_str()];
+            adjacency[p].push(child);
+            selfish[child] |= p == child;
+        }
+    }
+    let mut components = tarjan(&adjacency);
+    let mut component_of = vec![0usize; ids.len()];
+    for (c, members) in components.iter_mut().enumerate() {
+        // `ids` is sorted, so index order is name order
+        members.sort_unstable();
+        for &m in members.iter() {
+            component_of[m] = c;
+        }
+    }
+    let count = components.len();
+    let mut indegree = vec![0usize; count];
+    let mut next: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); count];
+    for (u, targets) in adjacency.iter().enumerate() {
+        for &d in targets {
+            let (cu, cd) = (component_of[u], component_of[d]);
+            if cu != cd && next[cu].insert(cd) {
+                indegree[cd] += 1;
             }
         }
     }
-    let mut out: Vec<Vec<String>> = tarjan(&adjacency)
+    let mut ready: BTreeSet<(usize, usize)> = (0..count)
+        .filter(|&c| indegree[c] == 0)
+        .map(|c| (components[c][0], c))
+        .collect();
+    let mut depth = vec![0usize; count];
+    let mut out = Vec::with_capacity(count);
+    while let Some((_, c)) = ready.pop_first() {
+        let members = &components[c];
+        out.push(Component {
+            members: members.iter().map(|&m| ids[m].to_string()).collect(),
+            depth: depth[c],
+            cyclic: members.len() > 1 || selfish[members[0]],
+        });
+        for &d in &next[c] {
+            depth[d] = depth[d].max(depth[c] + 1);
+            indegree[d] -= 1;
+            if indegree[d] == 0 {
+                ready.insert((components[d][0], d));
+            }
+        }
+    }
+    out
+}
+
+/// The components of `upstream` (child to parents) that are cycles (see [`Component::cyclic`]).
+/// Members sorted, components sorted.
+pub fn cyclic_components(upstream: &BTreeMap<String, BTreeSet<String>>) -> Vec<Vec<String>> {
+    let mut out: Vec<Vec<String>> = condensation(upstream)
         .into_iter()
-        .filter(|c| c.len() > 1 || c.iter().any(|&m| selfish[m]))
-        .map(|c| {
-            let mut names: Vec<String> = c.iter().map(|&m| ids[m].clone()).collect();
-            names.sort();
-            names
-        })
+        .filter(|c| c.cyclic)
+        .map(|c| c.members)
         .collect();
     out.sort();
     out
@@ -978,5 +1030,29 @@ impl CycleReport {
             .chain(&self.benign)
             .filter(|c| c.component.iter().any(|m| m == model))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_chain_with_a_loop_and_a_self_read() {
+        let n = 100_000;
+        let name = |i: usize| format!("m{i:06}");
+        // m000000 is read but is not a key
+        let mut upstream: BTreeMap<String, BTreeSet<String>> = (1..n)
+            .map(|i| (name(i), BTreeSet::from([name(i - 1)])))
+            .collect();
+        upstream.entry(name(1)).or_default().insert(name(1));
+        upstream.entry(name(n - 3)).or_default().insert(name(n - 1));
+        assert_eq!(
+            cyclic_components(&upstream),
+            [vec![name(1)], vec![name(n - 3), name(n - 2), name(n - 1)]]
+        );
+        let components = condensation(&upstream);
+        assert_eq!(components.len(), n - 2);
+        assert_eq!(components.last().unwrap().depth, n - 3);
     }
 }

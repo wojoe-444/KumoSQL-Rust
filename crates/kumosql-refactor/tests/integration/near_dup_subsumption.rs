@@ -173,10 +173,14 @@ fn volatile_and_unfilterable_clusters_are_never_proposed() {
             "SELECT DISTINCT o.customer_id, o.status, o.channel FROM shop.orders AS o WHERE o.amount > 0 AND o.id > 0",
         ),
     ]);
-    for g in &distinct {
-        assert!(!g.proven(), "{}", dump(&distinct));
-        assert!(g.shared_sql.is_none());
-    }
+    // DISTINCT variants share the rows before deduplication and stay DISTINCT themselves
+    let group = only(&distinct, "distinct_rows");
+    assert!(group.proven(), "{}", dump(&distinct));
+    assert!(!group.shared_sql.as_ref().unwrap().contains("DISTINCT"));
+    assert!(group
+        .callers
+        .iter()
+        .all(|c| c.sql.as_ref().unwrap().contains("SELECT DISTINCT")));
 }
 
 // ---------------------------------------------------------------------------------- minimizer

@@ -30,6 +30,7 @@ use sha2::{Digest, Sha256};
 
 use crate::malloy::{read_malloy, MalloySource};
 use crate::pipeline::Pipeline;
+use crate::table_profile::{profile_pipeline, profile_query, DeclaredGrains, TableProfile};
 use crate::types::ModelKind;
 
 pub const FORMAT: &str = "definition-conflicts-1";
@@ -210,29 +211,68 @@ pub trait Profiles {
     }
 }
 
-impl Profiles for BTreeMap<String, crate::table_profile::TableProfile> {
+fn facts_of(profile: &TableProfile) -> TableProfileFacts {
+    TableProfileFacts {
+        attributes: profile
+            .attributes
+            .iter()
+            .map(|a| AttributeProfile {
+                column: a.column.clone(),
+                meaning: a.meaning.clone().filter(|_| a.status == "known"),
+                reason: a.reason.clone(),
+                transform: a.transform.clone().unwrap_or_default(),
+            })
+            .collect(),
+        filters: profile.row_scope.filters.clone(),
+        grain: profile.grain.known().then(|| {
+            if profile.grain.keys.is_empty() {
+                "single row".to_string()
+            } else {
+                profile.grain.keys.join(", ")
+            }
+        }),
+    }
+}
+
+impl Profiles for BTreeMap<String, TableProfile> {
     fn model(&self, key: &str) -> Option<TableProfileFacts> {
-        let profile = self.get(key)?;
-        Some(TableProfileFacts {
-            attributes: profile
-                .attributes
-                .iter()
-                .map(|a| AttributeProfile {
-                    column: a.column.clone(),
-                    meaning: a.meaning.clone().filter(|_| a.status == "known"),
-                    reason: a.reason.clone(),
-                    transform: a.transform.clone().unwrap_or_default(),
-                })
-                .collect(),
-            filters: profile.row_scope.filters.clone(),
-            grain: profile.grain.known().then(|| {
-                if profile.grain.keys.is_empty() {
-                    "single row".to_string()
-                } else {
-                    profile.grain.keys.join(", ")
-                }
-            }),
-        })
+        self.get(key).map(facts_of)
+    }
+}
+
+/// Every table profile of a pipeline, and the profile of any query over it. Malloy fields are
+/// compared through such queries, so [`check_project`] with Malloy sources needs this rather
+/// than a map of saved profiles.
+pub struct PipelineProfiles<'p> {
+    pipeline: &'p Pipeline,
+    declared: DeclaredGrains,
+    models: BTreeMap<String, TableProfile>,
+}
+
+impl<'p> PipelineProfiles<'p> {
+    /// Profile every model of `pipeline`, with the grains a caller states for its sources.
+    pub fn new(pipeline: &'p Pipeline, declared: DeclaredGrains) -> Self {
+        PipelineProfiles {
+            models: profile_pipeline(pipeline, &declared),
+            pipeline,
+            declared,
+        }
+    }
+}
+
+impl Profiles for PipelineProfiles<'_> {
+    fn model(&self, key: &str) -> Option<TableProfileFacts> {
+        self.models.model(key)
+    }
+
+    fn queries(&self, queries: &BTreeMap<String, String>) -> BTreeMap<String, TableProfileFacts> {
+        queries
+            .iter()
+            .map(|(key, sql)| {
+                let profile = profile_query(self.pipeline, sql, &self.declared);
+                (key.clone(), facts_of(&profile))
+            })
+            .collect()
     }
 }
 
@@ -240,7 +280,7 @@ impl Pipeline {
     /// Compare output definitions using the pipeline's own column meanings and row filters.
     /// For custom profiles, Malloy sources or saved equivalences use [`check_project`].
     pub fn definition_conflicts(&self) -> Report {
-        let profiles = crate::table_profile::profile_pipeline(self, &Default::default());
+        let profiles = PipelineProfiles::new(self, Default::default());
         check_project(self, &profiles, &[], &Options::default())
     }
 }
@@ -488,10 +528,6 @@ fn malloy_aggregate(name: &str) -> Option<&'static str> {
 /// A field of a Malloy source by name: `(kind, expression)`.
 type Fields = BTreeMap<String, (String, String)>;
 
-fn quote(name: &str) -> String {
-    format!("`{name}`")
-}
-
 fn closing(tokens: &[(&str, String)], start: usize) -> Result<usize, String> {
     let mut depth = 0i32;
     for (j, t) in tokens.iter().enumerate().skip(start) {
@@ -558,7 +594,7 @@ pub fn malloy_sql(text: &str, fields: &Fields, trail: &[String]) -> Result<Strin
             if let (true, Some(agg), true) =
                 (method.0 == "word", malloy_aggregate(&method.1), closes)
             {
-                let mut argument = quote(&value);
+                let mut argument = kumosql_sql::quote_backtick_ident_escaped(&value);
                 if let Some((other_kind, expression)) = fields.get(&value) {
                     if other_kind != "dimension"
                         || trail.contains(&value)
@@ -612,9 +648,11 @@ pub fn malloy_sql(text: &str, fields: &Fields, trail: &[String]) -> Result<Strin
             continue;
         }
         if kind == "word" && !MALLOY_KEYWORDS.contains(&value.to_lowercase().as_str()) {
-            out.push(quote(&value));
+            out.push(kumosql_sql::quote_backtick_ident_escaped(&value));
         } else if kind == "quoted" {
-            out.push(quote(value.trim_matches('`')));
+            out.push(kumosql_sql::quote_backtick_ident_escaped(
+                value.trim_matches('`'),
+            ));
         } else {
             out.push(value);
         }
