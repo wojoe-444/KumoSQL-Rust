@@ -316,7 +316,10 @@
       "additionalProperties": false,
       "properties": {
         "gate": {
-          "const": "findings"
+          "enum": [
+            "findings",
+            "ties"
+          ]
         },
         "passed": {
           "type": "boolean"

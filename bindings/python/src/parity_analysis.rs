@@ -558,6 +558,7 @@ fn minimize(
             proof_cache,
             max_sql_bytes,
             admit,
+            congruence: Default::default(),
             schema,
         },
         schema_text,

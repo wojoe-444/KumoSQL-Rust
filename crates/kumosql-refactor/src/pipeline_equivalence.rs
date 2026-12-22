@@ -459,14 +459,29 @@ pub struct ProveModelsOptions {
 }
 
 impl ProveModelsOptions {
+    /// Every field of both structs is listed: a new one does not compile until it is placed.
     fn authority(&self) -> Authority {
+        let ProveModelsOptions {
+            declared: _,
+            schema: _,
+            edited_copy: _,
+            conditional,
+            bounded_check: _,
+            timeout: _,
+            contracts: _,
+            admission,
+            stable_selection,
+            congruence,
+            shared_choice,
+            admit_execution,
+        } = self;
         Authority {
-            policy: self.admission,
-            stable_selection: self.stable_selection,
-            congruence: self.congruence,
-            shared_choice: self.shared_choice,
-            conditional: self.conditional,
-            admit_execution: self.admit_execution,
+            policy: *admission,
+            stable_selection: *stable_selection,
+            congruence: *congruence,
+            shared_choice: *shared_choice,
+            conditional: *conditional,
+            admit_execution: *admit_execution,
         }
     }
 }

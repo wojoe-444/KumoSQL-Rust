@@ -11,7 +11,7 @@ use kumosql_types::partition_pruning::{
 use kumosql_types::{CatalogColumn, GType, TypeCatalog};
 use serde_json::Value;
 
-use crate::schema_file::{SchemaField, SchemaFile};
+use crate::schema_file::{looks_like_create_table, parse_ddl_schema, SchemaField, SchemaFile};
 
 /// Where the partitioning of [`schema_partitioning`] was read.
 const SOURCE: &str = "schema file";
@@ -75,6 +75,41 @@ impl SchemaFile {
             );
         }
         catalog
+    }
+
+    /// Fill in the mode of every column that `text`, the text this file was read from, states
+    /// outside of it: the `is_nullable` of an `INFORMATION_SCHEMA.COLUMNS` export, and DDL, where a
+    /// column without `NOT NULL` may be NULL. A DDL primary key column stays as it is.
+    pub fn with_nullability_of(mut self, text: &str) -> SchemaFile {
+        let text = text.trim_start_matches('\u{feff}').trim();
+        if !text.starts_with(['{', '[']) && looks_like_create_table(text) {
+            let Ok(ddl) = parse_ddl_schema(text) else {
+                return self;
+            };
+            for (table, fields) in &mut self.tables {
+                let keys = ddl.unique_keys.get(table);
+                for field in fields.iter_mut().filter(|f| f.mode.is_none()) {
+                    let in_key = keys.is_some_and(|keys| {
+                        keys.iter()
+                            .flatten()
+                            .any(|c| kumosql_core::names::same(c, &field.name))
+                    });
+                    if ddl.schema.tables.contains_key(table) && !in_key {
+                        field.mode = Some("NULLABLE".into());
+                    }
+                }
+            }
+        } else if let Ok(snapshot) = kumosql_types::parse_schema_snapshot(text, None, SOURCE, None)
+        {
+            for (table, fields) in &mut self.tables {
+                for field in fields.iter_mut().filter(|f| f.mode.is_none()) {
+                    field.mode = snapshot
+                        .column_is_nullable(table, &field.name)
+                        .map(|yes| if yes { "NULLABLE" } else { "REQUIRED" }.into());
+                }
+            }
+        }
+        self
     }
 }
 
@@ -217,6 +252,31 @@ mod tests {
         assert_eq!(types[3], None);
         assert_eq!(catalog.column_nullable("d.t", "id"), Some(false));
         assert_eq!(catalog.column_nullable("d.t", "mystery"), None);
+    }
+
+    #[test]
+    fn ddl_and_exports_say_which_columns_may_be_null() {
+        let nullable = |text: &str, column: &str| {
+            SchemaFile::parse(text, "schema")
+                .unwrap()
+                .with_nullability_of(text)
+                .type_catalog()
+                .column_nullable("d.t", column)
+        };
+        let ddl =
+            "CREATE TABLE d.t (id INT64 NOT NULL, k INT64, v STRING, PRIMARY KEY (k) NOT ENFORCED)";
+        assert_eq!(nullable(ddl, "id"), Some(false));
+        assert_eq!(nullable(ddl, "v"), Some(true));
+        assert_eq!(nullable(ddl, "k"), None);
+        let export = "table_schema,table_name,column_name,data_type,is_nullable\n\
+                      d,t,id,INT64,NO\nd,t,v,STRING,YES\nd,t,w,STRING,\n";
+        assert_eq!(nullable(export, "id"), Some(false));
+        assert_eq!(nullable(export, "v"), Some(true));
+        assert_eq!(nullable(export, "w"), None);
+        assert_eq!(
+            nullable(r#"{"d.t": [{"name": "v", "type": "INT64"}]}"#, "v"),
+            None
+        );
     }
 
     #[test]

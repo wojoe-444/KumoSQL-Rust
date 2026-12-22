@@ -9,6 +9,8 @@ use kumosql_cli::{
     ProveBackendArgs, QueryTool, Request, SampleCheckArgs, SampleDataArgs, TableDeclarations,
 };
 
+use crate::shared_args::TieArgs;
+
 /// What the caller declares about the tables.
 #[derive(Debug, Args)]
 pub struct Tables {
@@ -135,9 +137,8 @@ pub enum QueryTools {
         right: String,
         #[command(flatten)]
         tables: Tables,
-        /// Assume ties are broken the same way in both queries.
-        #[arg(long)]
-        same_tie_breaking: bool,
+        #[command(flatten)]
+        ties: TieArgs,
         /// The name of the known-difference rule in the report.
         #[arg(long, value_name = "NAME")]
         rule_name: Option<String>,
@@ -212,9 +213,8 @@ pub enum QueryTools {
         /// congruence: assume that an unchanged arbitrary choice picks the same rows in both.
         #[arg(long)]
         shared_choice: bool,
-        /// Assume ties are broken the same way in both queries.
-        #[arg(long)]
-        same_tie_breaking: bool,
+        #[command(flatten)]
+        ties: TieArgs,
         /// Compare the order of the rows too.
         #[arg(long)]
         ordered: bool,
@@ -274,7 +274,7 @@ impl QueryTools {
                 left,
                 right,
                 tables,
-                same_tie_breaking,
+                ties,
                 rule_name,
                 save_rule,
                 printing,
@@ -285,7 +285,7 @@ impl QueryTools {
                         left,
                         right,
                         tables: tables.into_declarations(),
-                        same_tie_breaking,
+                        same_tie_breaking: ties.same_tie_breaking,
                         rule_name,
                         save_rule,
                     }),
@@ -338,7 +338,7 @@ impl QueryTools {
                 exact_arithmetic,
                 extended_syntax,
                 shared_choice,
-                same_tie_breaking,
+                ties,
                 ordered,
                 ignore_names,
                 printing,
@@ -353,7 +353,7 @@ impl QueryTools {
                         timeout_seconds: timeout,
                         exact_arithmetic,
                         shared_choice,
-                        same_tie_breaking,
+                        same_tie_breaking: ties.same_tie_breaking,
                         ordered,
                         ignore_names,
                         extended_syntax,

@@ -1056,7 +1056,12 @@ impl<'a> Engine<'a> {
         let new = self
             .new_core(shapes, members)
             .map(|base| self.serve(base, None, shapes, members, facts));
-        let wanted: BTreeSet<&str> = shapes.iter().map(|s| s.text.as_str()).collect();
+        // a join every member writes counts for more than a lookup two of them share
+        let wanted: BTreeMap<&str, usize> = shapes
+            .iter()
+            .map(|s| (s.text.as_str(), s.models.len()))
+            .collect();
+        let written: usize = wanted.values().sum();
         let mut candidates: Vec<(f64, usize)> = Vec::new();
         for i in 0..self.models.len() {
             let m = &self.models[i];
@@ -1075,8 +1080,8 @@ impl<'a> Engine<'a> {
                 hit as f64 / expressions.len().max(1) as f64
             } else {
                 let behind = self.joins_behind(i);
-                let hit = behind.iter().filter(|j| wanted.contains(j.1.as_str()));
-                hit.count() as f64 / wanted.len() as f64
+                let hit = behind.iter().filter_map(|j| wanted.get(j.1.as_str()));
+                hit.sum::<usize>() as f64 / written as f64
             };
             if held >= 0.5 {
                 candidates.push((held, i));

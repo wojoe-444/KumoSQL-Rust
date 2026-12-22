@@ -332,7 +332,11 @@ fn each_backend_gives_its_own_answer() {
     );
 
     for backend in ["z3", "sqlsolver"] {
-        let missing = ask(left, right, &["--backend", backend]);
+        let missing = ask(
+            left,
+            right,
+            &["--backend", backend, "--schema", "schema.sql"],
+        );
         assert_eq!(missing["status"], "unknown", "{missing:#}");
         assert!(missing["reason"].as_str().unwrap().contains("unavailable"));
     }

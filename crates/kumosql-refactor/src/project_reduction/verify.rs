@@ -469,26 +469,9 @@ fn verify_base(
         .filter(|p| after_keys.contains(*p))
         .cloned()
         .collect();
-    let minimize = MinimizeOptions {
-        sources: plan.sources.clone(),
-        fixed: plan
-            .fixed
-            .iter()
-            .filter(|(k, _)| after_keys.contains(*k))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect(),
-        checked: plan
-            .checked
-            .iter()
-            .filter(|c| after_keys.contains(*c))
-            .cloned()
-            .collect(),
-        timeout: options.timeout,
-        admission: plan.admission,
-        admit_execution: plan.admit_execution,
-        proof_cache: plan.cache.clone(),
-        ..MinimizeOptions::default()
-    };
+    let mut minimize = plan.check_options(&after_keys, options.timeout);
+    // the kept outputs of a head are read under the default cap, whatever cap the search had
+    minimize.max_sql_bytes = None;
     // An action kept as written that the head changed or removed cannot be proved, and neither can
     // what reads it. Every other output still gets its own verdict, so the prover is given the
     // base's text for the kept actions and the outputs that read a changed one are failed below.

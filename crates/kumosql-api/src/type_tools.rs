@@ -54,11 +54,13 @@ impl TypeSources {
         let mut catalog = TypeCatalog::new();
         let mut partitioning = BTreeMap::new();
         if let Some(path) = &self.schema {
+            let loaded = crate::load_schema(Some(path))?;
+            let text = read(path, "schema file")?;
             // Column lists that were guessed from queries are not complete, so they stay out.
-            if let Some(schema) = crate::load_schema(Some(path))? {
-                catalog = schema.complete().type_catalog();
+            if let Some(schema) = loaded {
+                catalog = schema.complete().with_nullability_of(&text).type_catalog();
             }
-            partitioning = schema_partitioning(&read(path, "schema file")?);
+            partitioning = schema_partitioning(&text);
         }
         for path in &self.functions {
             add_functions(path, &mut catalog)?;

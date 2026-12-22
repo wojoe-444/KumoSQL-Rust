@@ -159,7 +159,7 @@
       "additionalProperties": false,
       "properties": {
         "gate": {
-          "const": "findings"
+          "const": "stale"
         },
         "passed": {
           "type": "boolean"

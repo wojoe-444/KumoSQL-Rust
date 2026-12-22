@@ -118,7 +118,14 @@ impl RefactorAdmission {
         edit: Option<CategorySet>,
         execution: bool,
     ) -> Result<ResolvedAdmission, CliError> {
-        let mut policy = crate::admission_policy(self.admit.as_deref(), self.data.as_deref())?;
+        // every field is listed: a new one does not compile until it is resolved here
+        let Self {
+            assume_assertions,
+            admit,
+            data,
+            contracts,
+        } = self;
+        let mut policy = crate::admission_policy(admit.as_deref(), data.as_deref())?;
         if policy.admit.user || (policy.admit.execution && edit.is_none() && !execution) {
             return Err(bad_args(if execution {
                 "--admit for consolidate takes `universal`, `data` and `execution`, not `user`"
@@ -126,18 +133,24 @@ impl RefactorAdmission {
                 "--admit for model-reuse takes only `universal` and `data`"
             }));
         }
-        if let Some(edit) = edit {
-            policy.admit.universal |= edit.universal;
-            policy.admit.data |= edit.data;
-            policy.admit.execution |= edit.execution;
-            if edit.user {
+        if let Some(CategorySet {
+            universal,
+            execution,
+            data,
+            user,
+        }) = edit
+        {
+            policy.admit.universal |= universal;
+            policy.admit.data |= data;
+            policy.admit.execution |= execution;
+            if user {
                 return Err(bad_args(
                     "--admit for reduce, verify and apply-plan accepts universal, execution and data, not user",
                 ));
             }
         }
         let authorize = policy.admit.data || policy.data == DataRule::Authorize;
-        if authorize && !self.assume_assertions {
+        if authorize && !*assume_assertions {
             return Err(bad_args(
                 "--strict-admission cannot be combined with --admit data or --data authorize",
             ));
@@ -145,9 +158,8 @@ impl RefactorAdmission {
         let check_sql = !authorize && policy.data == DataRule::RequireCheckSql;
         // an explicit --data rule replaces the assumption: refuse and require_check_sql assume
         // nothing, authorize admits every declared fact
-        let assume = self.assume_assertions && self.data.is_none() && !authorize;
-        let contracts = self
-            .contracts
+        let assume = *assume_assertions && data.is_none() && !authorize;
+        let contracts = contracts
             .as_deref()
             .map(crate::proofs::load_contracts)
             .transpose()?;

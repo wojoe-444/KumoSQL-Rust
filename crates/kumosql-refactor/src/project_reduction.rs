@@ -1935,6 +1935,13 @@ pub struct ReduceOptions {
     /// rewritten, and kept outputs proved under
     /// [`kumosql_prover::volatile::STABLE_QUERY_ASSUMPTION`] list it. Off by default.
     pub admit_execution: bool,
+    /// Also prove a rewrite, or a kept output, by congruence when the whole-query proof fails
+    /// (see [`crate::table_minimizer::MinimizeOptions::congruence`]): the rewrite search, the
+    /// final proof of the patch and [`verify::verify_states`] all try it. Off by default.
+    pub congruence: bool,
+    /// With `congruence`: state [`kumosql_prover::SHARED_CHOICE_ASSUMPTION`]. A proof resting on
+    /// it is reported but refused by every admission policy.
+    pub shared_choice: bool,
     /// Assume that the enabled assertions the reduction keeps pass. When some declared fact is
     /// stated by such an assertion, every declared fact that is not (a declaration alone, an
     /// assertion that is switched off or whose `disabled` is computed, one the reduction drops,
@@ -2040,6 +2047,8 @@ impl Default for ReduceOptions {
             progress: None,
             admission: Default::default(),
             admit_execution: false,
+            congruence: false,
+            shared_choice: false,
             assume_assertions: false,
             withheld_facts: Vec::new(),
             fact_check_sql: false,
@@ -2053,6 +2062,53 @@ impl Default for ReduceOptions {
             ranking: Default::default(),
             stand_ins: Vec::new(),
             deadline: None,
+        }
+    }
+}
+
+impl Plan {
+    /// The options of a [`verify_tables`] proof over this plan's tables: its facts, admission and
+    /// proof routes, and no search setting. `after_keys` are the actions of the state checked.
+    /// Every [`MinimizeOptions`] field is listed: a new one does not compile until it is placed.
+    fn check_options(
+        &self,
+        after_keys: &BTreeSet<String>,
+        timeout: Option<Duration>,
+    ) -> MinimizeOptions {
+        MinimizeOptions {
+            sources: self.sources.clone(),
+            dialect: None,
+            max_seconds: None,
+            max_steps: None,
+            work_budget: None,
+            max_attempts: None,
+            max_sql_bytes: Some(self.max_sql_bytes),
+            resume: None,
+            proof_cache: self.cache.clone(),
+            fixed: self
+                .fixed
+                .iter()
+                .filter(|(k, _)| after_keys.contains(*k))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            incremental: Vec::new(),
+            checked: self
+                .checked
+                .iter()
+                .filter(|c| after_keys.contains(*c))
+                .cloned()
+                .collect(),
+            keep_columns: BTreeMap::new(),
+            factor: false,
+            lower_score_only: false,
+            timeout,
+            progress: None,
+            admission: self.admission,
+            congruence: self.congruence,
+            shared_choice: self.shared_choice,
+            admit_execution: self.admit_execution,
+            exclude_moves: Vec::new(),
+            ranking: None,
         }
     }
 }
@@ -2080,6 +2136,8 @@ struct Plan {
     column_sources: crate::column_origins::ColumnSources,
     admission: kumosql_prover::admission::AdmissionPolicy,
     admit_execution: bool,
+    congruence: bool,
+    shared_choice: bool,
     cache: Option<std::sync::Arc<kumosql_prover::ProofCache>>,
     /// The cap on one table's SQL, in bytes.
     max_sql_bytes: usize,
@@ -2285,26 +2343,66 @@ fn reduce_state(
     // pinned again, and the search runs once more: each round pins at least one more table.
     let mut searching = options.rewrite;
     while searching {
+        // every field of both structs is listed: a new one does not compile until it is placed
+        let ReduceOptions {
+            keep_assertions: _,
+            assertions: _,
+            migrate_assertions: _,
+            strict: _,
+            rewrite: _,
+            factor,
+            new_table_type: _,
+            source_columns: _,
+            max_seconds: _, // `search_seconds`
+            work_budget,
+            max_attempts,
+            max_sql_bytes: _, // `plan`
+            resume: _,        // loaded above
+            proof_cache,
+            timeout,
+            progress,
+            admission: _,       // `plan`
+            admit_execution: _, // `plan`
+            congruence: _,      // `plan`
+            shared_choice: _,   // `plan`
+            assume_assertions: _,
+            withheld_facts: _,
+            fact_check_sql: _,
+            compiled_graph: _,
+            include_generated: _,
+            generated_marker: _,
+            generated_header_lines: _,
+            keep_policy: _, // `ranking_config`
+            exclude_moves,
+            pin: _,
+            ranking: _, // `ranking_config`
+            stand_ins: _,
+            deadline: _, // `search_seconds`
+        } = options;
         let minimize = MinimizeOptions {
             sources: plan.sources.clone(),
-            fixed: plan.fixed.clone(),
-            checked: plan.checked.clone(),
-            keep_columns: plan.keep_columns.clone(),
-            factor: options.factor,
-            lower_score_only: true,
-            timeout: options.timeout,
+            dialect: None,
             max_seconds: Some(search_seconds(options, started)),
-            work_budget: options.work_budget,
-            max_attempts: options.max_attempts,
+            max_steps: None,
+            work_budget: *work_budget,
+            max_attempts: *max_attempts,
             max_sql_bytes: Some(plan.max_sql_bytes),
             resume: saved.take(),
-            proof_cache: options.proof_cache.clone(),
-            progress: options.progress.clone(),
+            proof_cache: proof_cache.clone(),
+            fixed: plan.fixed.clone(),
+            incremental: Vec::new(),
+            checked: plan.checked.clone(),
+            keep_columns: plan.keep_columns.clone(),
+            factor: *factor,
+            lower_score_only: true,
+            timeout: *timeout,
+            progress: progress.clone(),
             admission: plan.admission,
+            congruence: plan.congruence,
+            shared_choice: plan.shared_choice,
             admit_execution: plan.admit_execution,
-            exclude_moves: options.exclude_moves.clone(),
+            exclude_moves: exclude_moves.clone(),
             ranking: Some(std::sync::Arc::new(ranking_config(options))),
-            ..MinimizeOptions::default()
         };
         minimized = None;
         plan.settlement = migration::Settlement::default();
@@ -2998,6 +3096,8 @@ fn plan_in(
         column_sources,
         admission,
         admit_execution: options.admit_execution,
+        congruence: options.congruence,
+        shared_choice: options.shared_choice,
         cache: options.proof_cache.clone(),
         max_sql_bytes,
         generated_paths,
@@ -3847,27 +3947,7 @@ fn verify_against_plan(
         result.verified = false;
         return;
     }
-    let options = MinimizeOptions {
-        sources: plan.sources.clone(),
-        fixed: plan
-            .fixed
-            .iter()
-            .filter(|(k, _)| after_keys.contains(*k))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect(),
-        checked: plan
-            .checked
-            .iter()
-            .filter(|c| after_keys.contains(*c))
-            .cloned()
-            .collect(),
-        timeout,
-        admission: plan.admission,
-        admit_execution: plan.admit_execution,
-        proof_cache: plan.cache.clone(),
-        max_sql_bytes: Some(plan.max_sql_bytes),
-        ..MinimizeOptions::default()
-    };
+    let options = plan.check_options(after_keys, timeout);
     // every check moved off a removed table: its rows are proved again against the patch
     let probes: Vec<&migration::Probe> =
         plan.settlement.decisions.iter().map(|d| &d.probe).collect();
