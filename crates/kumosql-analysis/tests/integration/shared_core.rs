@@ -211,6 +211,8 @@ fn a_stand_in_and_a_joined_rollup_stay_in_the_cluster() {
     assert!(legacy.rewrite_sql.is_some());
     assert!(legacy.notes.iter().any(|n| n.contains("p.old.shipments")));
     let totals = consumer("p.rpt.with_totals").rewrite_sql.unwrap();
-    assert_eq!(consumer("p.rpt.constant").rewrite_sql, None);
+    // its own query is kept, so the grouping by a constant is not lost
+    let constant = consumer("p.rpt.constant").rewrite_sql.unwrap();
+    assert!(constant.starts_with("SELECT DISTINCT 1 AS any_late"));
     assert!(totals.contains("LEFT JOIN (") && totals.contains("p.mart.shipment_core"));
 }

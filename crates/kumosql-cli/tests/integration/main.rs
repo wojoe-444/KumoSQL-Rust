@@ -66,6 +66,7 @@ mod shared_core;
 mod shared_core_existing;
 mod shared_core_mirrors;
 mod shared_core_ranking;
+mod shared_core_rewrites;
 mod shared_flags;
 mod shared_model_conventions;
 mod stack;
