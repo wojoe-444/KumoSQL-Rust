@@ -12,13 +12,13 @@ use kumosql_rewrite::{apply_rules_incremental, canonical_rule_order, Verificatio
 use kumosql_sql::ast::{Expr, GroupBy, GroupByItem, Literal, SelectItem, SetExpr, WindowType};
 use kumosql_sql::printer::query_to_sql;
 use kumosql_sql::{mask_sqlx, parse_query, split_sqlx_sections, sqlx, tokenize};
-use kumosql_types::{run_static_checks_ast, StaticCheckResult};
+use kumosql_types::StaticCheckResult;
 use serde::Serialize;
 
 use crate::{CliError, Command, Envelope, ErrorKind};
 
 // Parser errors can include excerpts. Never forward one to the error document or stderr.
-fn invalid_query() -> CliError {
+pub(crate) fn invalid_query() -> CliError {
     CliError::new(
         ErrorKind::BadInput,
         "expected one parseable SQL or SQLX query",
@@ -27,7 +27,7 @@ fn invalid_query() -> CliError {
 
 /// The query body only. A standalone draft has no project prefixes or self target.
 /// Do not silently pick a branch of an incremental model or evaluate JavaScript.
-fn query_body(sql: &str) -> Result<Cow<'_, str>, CliError> {
+pub(crate) fn query_body(sql: &str) -> Result<Cow<'_, str>, CliError> {
     if !kumosql_sql::looks_like_sqlx(sql) {
         return Ok(Cow::Borrowed(sql));
     }
@@ -460,18 +460,22 @@ pub struct CheckOutput {
     #[serde(flatten)]
     pub checks: StaticCheckResult,
     pub ties: TieReport,
+    /// Present when the caller declared tables or functions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub types: Option<crate::QueryTypes>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gates: Vec<kumosql_analysis::baseline::GateResult>,
 }
 
-/// Static checks and tie analysis without a catalog or warehouse.
+/// Static checks and tie analysis without a catalog or warehouse. [`crate::check_query`] also
+/// takes a schema.
 pub fn check(sql: &str) -> Result<Envelope<CheckOutput>, CliError> {
-    let query = parse_query(&query_body(sql)?).map_err(|_| invalid_query())?;
-    Ok(Envelope::new(
-        Command::Check,
-        CheckOutput {
-            checks: run_static_checks_ast(&query, &Default::default()),
-            ties: check_query_ties(&query, &Default::default()),
-        },
-    ))
+    crate::check_query(&crate::CheckArgs {
+        sql: sql.into(),
+        sources: Default::default(),
+        fail_on_findings: false,
+        fail_on_ties: false,
+    })
 }
 
 #[derive(Debug, Serialize)]

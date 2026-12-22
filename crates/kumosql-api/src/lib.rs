@@ -168,8 +168,16 @@ mod local_data;
 pub use local_data::*;
 mod dataform_files;
 pub use dataform_files::*;
+mod query_tools;
+pub use query_tools::*;
+mod type_tools;
+pub use type_tools::*;
 mod script_lineage;
 pub use script_lineage::*;
+mod asof_check;
+pub use asof_check::*;
+mod job_usage;
+pub use job_usage::*;
 mod workbooks;
 pub use workbooks::*;
 mod saved_assets;
@@ -419,6 +427,19 @@ define_commands! {
     SqlxConfigEdit => ("sqlx-config-edit", false),
     Schedules => ("schedules", false),
     ScriptLineage => ("script-lineage", false),
+    TableUsage => ("table-usage", false),
+    Workload => ("workload", false),
+    MeasuredSavings => ("measured-savings", false),
+    AsofCheck => ("asof-check", false),
+    Optimize => ("optimize", false),
+    Canonicalize => ("canonicalize", false),
+    Difference => ("difference", false),
+    SampleCheck => ("sample-check", false),
+    SampleData => ("sample-data", false),
+    ProveBackend => ("prove-backend", false),
+    RewriteRules => ("rewrite-rules", false),
+    Types => ("types", false),
+    SnapshotCheck => ("snapshot-check", false),
     CatalogImport => ("catalog-import", false),
     CatalogCheck => ("catalog-check", false),
     CatalogExport => ("catalog-export", false),
@@ -1786,6 +1807,12 @@ pub enum Request {
     DataformFiles(DataformFilesRequest),
     /// The complete column lineage of BigQuery scripts.
     ScriptLineage(ScriptLineageArgs),
+    /// A tool over one or two standalone queries.
+    QueryTool(QueryTool),
+    /// A query read against a schema file, or a check of that file.
+    TypeTool(TypeTool),
+    /// Whether an as-of join can match several periods.
+    AsofCheck(AsOfCheckArgs),
     /// Read or change one Tableau workbook, or read one notebook.
     Workbook(WorkbookRequest),
     /// Build or question the saved asset index, or rename tables with it.
@@ -2445,6 +2472,9 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::LocalData(_)
         | Request::DataformFiles(_)
         | Request::ScriptLineage(_)
+        | Request::QueryTool(_)
+        | Request::TypeTool(_)
+        | Request::AsofCheck(_)
         | Request::Workbook(_)
         | Request::SavedAssets(_)
         | Request::CatalogCheck { .. }
@@ -2484,6 +2514,9 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::LocalData(_)
         | Request::DataformFiles(_)
         | Request::ScriptLineage(_)
+        | Request::QueryTool(_)
+        | Request::TypeTool(_)
+        | Request::AsofCheck(_)
         | Request::Workbook(_)
         | Request::SavedAssets(_)
         | Request::CatalogCheck { .. }
@@ -2898,6 +2931,9 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         Request::LocalData(inner) => inner.run(pretty),
         Request::DataformFiles(inner) => inner.run(pretty),
         Request::ScriptLineage(args) => args.run(pretty),
+        Request::QueryTool(tool) => tool.run(pretty),
+        Request::TypeTool(tool) => tool.run(pretty),
+        Request::AsofCheck(args) => args.run(pretty),
         Request::Workbook(inner) => inner.run(pretty),
         Request::SavedAssets(inner) => inner.run(pretty),
         Request::CatalogCheck {

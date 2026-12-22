@@ -1497,7 +1497,7 @@ fn verifier(answer: &mut Answer, sql: &str) {
         answer.field(
             "verifier_not_shown",
             format!(
-                "{} characters, longer than an answer holds; write it with kumosql prove-sql-equivalent LEFT.sql RIGHT.sql --verifier-sql OUT.sql",
+                "{} characters, longer than an answer holds; kumosql difference LEFT RIGHT prints it as verifier_sql",
                 crate::warehouse::thousands(sql.chars().count() as u64)
             ),
         );

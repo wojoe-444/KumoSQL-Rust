@@ -3,45 +3,337 @@
   "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/check.schema.json",
   "title": "kumosql check",
   "type": "object",
-  "required": ["schema", "kumosql_version", "findings", "gaps", "ties"],
+  "required": [
+    "schema",
+    "kumosql_version",
+    "findings",
+    "gaps",
+    "ties"
+  ],
   "additionalProperties": false,
   "properties": {
-    "schema": {"const": "kumosql/check/v1"},
-    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
-    "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
+    "schema": {
+      "const": "kumosql/check/v1"
+    },
+    "kumosql_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
     "findings": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["check", "what", "fix"],
+        "required": [
+          "check",
+          "what",
+          "fix"
+        ],
         "additionalProperties": false,
-        "properties": {"check": {"type": "string"}, "what": {"type": "string"}, "fix": {"type": "string"}}
+        "properties": {
+          "check": {
+            "type": "string"
+          },
+          "what": {
+            "type": "string"
+          },
+          "fix": {
+            "type": "string"
+          }
+        }
       }
     },
-    "gaps": {"type": "array", "items": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 2}},
+    "gaps": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "minItems": 2,
+        "maxItems": 2
+      }
+    },
     "ties": {
       "type": "object",
-      "required": ["findings", "sites_checked", "judged_assuming", "unsupported"],
+      "required": [
+        "findings",
+        "sites_checked",
+        "judged_assuming",
+        "unsupported"
+      ],
       "additionalProperties": false,
       "properties": {
         "findings": {
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["kind", "function", "location", "detail", "fix"],
+            "required": [
+              "kind",
+              "function",
+              "location",
+              "detail",
+              "fix"
+            ],
             "additionalProperties": false,
             "properties": {
-              "kind": {"type": "string"},
-              "function": {"type": "string"},
-              "location": {"type": "string"},
-              "detail": {"type": "string"},
-              "fix": {"type": "string"}
+              "kind": {
+                "type": "string"
+              },
+              "function": {
+                "type": "string"
+              },
+              "location": {
+                "type": "string"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "fix": {
+                "type": "string"
+              }
             }
           }
         },
-        "sites_checked": {"type": "integer", "minimum": 0},
-        "judged_assuming": {"type": "array", "items": {"type": "string"}},
-        "unsupported": {"type": ["string", "null"]}
+        "sites_checked": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "judged_assuming": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "unsupported": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "types": {
+      "description": "Present when --schema or --functions is given.",
+      "type": "object",
+      "required": [
+        "columns",
+        "findings",
+        "unknown",
+        "operands"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "columns": {
+          "description": "The output columns in order, or null when they are not known.",
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/columnType"
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "findings": {
+          "description": "Errors the query certainly has.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/typeProblem"
+          }
+        },
+        "unknown": {
+          "description": "What could not be typed, with the reason.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "operands": {
+          "$ref": "#/$defs/operands"
+        }
+      }
+    },
+    "gates": {
+      "description": "With --fail-on. A failed gate sets exit status 3.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/gateResult"
+      }
+    }
+  },
+  "$defs": {
+    "columnType": {
+      "type": "object",
+      "required": [
+        "name",
+        "type",
+        "required"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "Null for a column without a name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "description": "The GoogleSQL type, or null when it is not known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "required": {
+          "description": "True when the column can never be NULL.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "typeProblem": {
+      "type": "object",
+      "required": [
+        "code",
+        "what"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "unknown_table",
+            "unknown_column",
+            "ambiguous_column",
+            "incompatible_operands",
+            "set_operation_width",
+            "set_operation_type",
+            "invalid_field_access",
+            "no_matching_signature",
+            "star_except_missing"
+          ]
+        },
+        "what": {
+          "type": "string"
+        },
+        "fix": {
+          "type": "string"
+        }
+      }
+    },
+    "operands": {
+      "description": "Comparisons, calls and operators whose operand types were checked.",
+      "type": "object",
+      "required": [
+        "decided",
+        "undecided",
+        "unnamed",
+        "unknown"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "decided": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "undecided": {
+          "description": "Not checked because a type is unknown.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "unnamed": {
+          "description": "Undecided ones whose operand is computed, so no column is named.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "unknown": {
+          "description": "The columns whose type would decide more.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "column",
+              "table",
+              "place"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "column": {
+                "type": "string"
+              },
+              "table": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "place": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "gateResult": {
+      "type": "object",
+      "required": [
+        "gate",
+        "passed",
+        "measured",
+        "threshold",
+        "offenders",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "gate": {
+          "const": "findings"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "measured": {
+          "type": "number"
+        },
+        "threshold": {
+          "type": "number"
+        },
+        "offenders": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "message": {
+          "type": "string"
+        }
       }
     }
   }

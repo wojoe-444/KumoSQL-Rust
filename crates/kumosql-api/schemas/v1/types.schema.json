@@ -1,0 +1,313 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/types.schema.json",
+  "title": "kumosql types",
+  "description": "The output columns of one query with their types.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "columns",
+    "findings",
+    "unknown",
+    "operands",
+    "complete",
+    "tables"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/types/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "columns": {
+      "description": "The output columns in order, or null when they are not known.",
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/columnType"
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "findings": {
+      "description": "Errors the query certainly has.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/typeProblem"
+      }
+    },
+    "unknown": {
+      "description": "What could not be typed, with the reason.",
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "minItems": 2,
+        "maxItems": 2
+      }
+    },
+    "operands": {
+      "$ref": "#/$defs/operands"
+    },
+    "complete": {
+      "description": "Whether every output column has a complete type.",
+      "type": "boolean"
+    },
+    "tables": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "known"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "known": {
+            "description": "Whether the schema has its columns.",
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "qualified": {
+      "description": "With --qualify.",
+      "type": "object",
+      "required": [
+        "sql",
+        "qualified",
+        "ambiguous",
+        "skipped_selects"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "sql": {
+          "description": "The source with the qualifiers added. Its layout and comments stay.",
+          "type": "string"
+        },
+        "qualified": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ambiguous": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "column",
+              "owners"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "column": {
+                "type": "string"
+              },
+              "owners": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "skipped_selects": {
+          "description": "SELECTs left as written because a table in them is not known.",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "gates": {
+      "description": "With --fail-on findings. A failed gate sets exit status 3.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/gateResult"
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "columnType": {
+      "type": "object",
+      "required": [
+        "name",
+        "type",
+        "required"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "Null for a column without a name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "description": "The GoogleSQL type, or null when it is not known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "required": {
+          "description": "True when the column can never be NULL.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "typeProblem": {
+      "type": "object",
+      "required": [
+        "code",
+        "what"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "unknown_table",
+            "unknown_column",
+            "ambiguous_column",
+            "incompatible_operands",
+            "set_operation_width",
+            "set_operation_type",
+            "invalid_field_access",
+            "no_matching_signature",
+            "star_except_missing"
+          ]
+        },
+        "what": {
+          "type": "string"
+        },
+        "fix": {
+          "type": "string"
+        }
+      }
+    },
+    "operands": {
+      "description": "Comparisons, calls and operators whose operand types were checked.",
+      "type": "object",
+      "required": [
+        "decided",
+        "undecided",
+        "unnamed",
+        "unknown"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "decided": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "undecided": {
+          "description": "Not checked because a type is unknown.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "unnamed": {
+          "description": "Undecided ones whose operand is computed, so no column is named.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "unknown": {
+          "description": "The columns whose type would decide more.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "column",
+              "table",
+              "place"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "column": {
+                "type": "string"
+              },
+              "table": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "place": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "gateResult": {
+      "type": "object",
+      "required": [
+        "gate",
+        "passed",
+        "measured",
+        "threshold",
+        "offenders",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "gate": {
+          "const": "findings"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "measured": {
+          "type": "number"
+        },
+        "threshold": {
+          "type": "number"
+        },
+        "offenders": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

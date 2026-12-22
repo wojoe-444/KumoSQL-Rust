@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/rewrite-rules.schema.json",
+  "title": "kumosql rewrite-rules",
+  "description": "The rules that rewrite, optimize and fix know.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "rewrite",
+    "optimize",
+    "fix",
+    "cost"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/rewrite-rules/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "rewrite": {
+      "description": "What rewrite --rule takes, in the order the default ones run.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "default"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "default": {
+            "description": "Whether rewrite runs it without --rule.",
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "optimize": {
+      "description": "In the order they are tried.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "fix": {
+      "description": "SQLFluff rule codes.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "cost": {
+      "description": "Rules that lower cost, the planned ones included.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "state",
+          "safe_when",
+          "requires"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "state": {
+            "enum": [
+              "shipped",
+              "not_implemented"
+            ]
+          },
+          "safe_when": {
+            "type": "string"
+          },
+          "requires": {
+            "enum": [
+              "proven",
+              "review"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    }
+  }
+}

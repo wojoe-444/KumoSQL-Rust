@@ -1,0 +1,183 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/snapshot-check.schema.json",
+  "title": "kumosql snapshot-check",
+  "description": "What an INFORMATION_SCHEMA.COLUMNS export holds, and how old it is.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "file",
+    "tables",
+    "columns",
+    "skipped_rows",
+    "has_partitioning",
+    "has_clustering",
+    "partitioned_tables",
+    "nullable_known",
+    "unread_types",
+    "age"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/snapshot-check/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "file": {
+      "type": "string",
+      "minLength": 1
+    },
+    "tables": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "columns": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "skipped_rows": {
+      "description": "Rows without a table, column or type, and repeated columns.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "has_partitioning": {
+      "description": "Whether the export has is_partitioning_column.",
+      "type": "boolean"
+    },
+    "has_clustering": {
+      "type": "boolean"
+    },
+    "partitioned_tables": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "nullable_known": {
+      "description": "Columns whose is_nullable is given.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "unread_types": {
+      "description": "Columns whose type KumoSQL does not read.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "table",
+          "column",
+          "data_type"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "table": {
+            "type": "string"
+          },
+          "column": {
+            "type": "string"
+          },
+          "data_type": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "age": {
+      "anyOf": [
+        {
+          "type": "object",
+          "required": [
+            "seconds",
+            "source",
+            "description"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "seconds": {
+              "type": "number",
+              "minimum": 0
+            },
+            "source": {
+              "description": "exported: from the timestamp column of the file.",
+              "enum": [
+                "exported",
+                "file_modified"
+              ]
+            },
+            "description": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "gates": {
+      "description": "With --max-age-days. A failed gate sets exit status 3.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/gateResult"
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "gateResult": {
+      "type": "object",
+      "required": [
+        "gate",
+        "passed",
+        "measured",
+        "threshold",
+        "offenders",
+        "message"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "gate": {
+          "const": "findings"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "measured": {
+          "type": "number"
+        },
+        "threshold": {
+          "type": "number"
+        },
+        "offenders": {
+          "type": "array",
+          "maxItems": 0
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}
